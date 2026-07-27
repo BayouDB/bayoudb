@@ -265,6 +265,25 @@ impl Drop for TestDatabase {
     /// panic would abort the process and destroy the failure the test was about
     /// to print; and a leaked database is recoverable with `make test-clean`,
     /// while a lost failure message is not.
+    ///
+    /// # Known cost: this blocks the calling thread
+    ///
+    /// The `join()` below blocks whatever thread is dropping the handle —
+    /// usually a Tokio worker — until the `DROP DATABASE` answers or the
+    /// request timeout expires. Against a healthy local server that is
+    /// sub-millisecond, and against a *refusing* endpoint it is immediate
+    /// (`ECONNREFUSED` arrives at once). The bad case is a **black-hole**
+    /// endpoint — one that drops packets without sending a reset, such as a
+    /// firewalled host or a container that froze mid-run. There each teardown
+    /// stalls a worker for the full [`ClickHouseSettings::timeout`], 30s by
+    /// default, and a suite with many handles pays that repeatedly.
+    ///
+    /// It is left this way deliberately. Detaching the thread instead would let
+    /// the process exit before the `DROP` was sent, leaking a database on every
+    /// normal run to save time in a pathological one. A shorter teardown-only
+    /// timeout would just be a second arbitrary number to keep in sync. If this
+    /// ever bites, lower `timeout` on the settings for that suite —
+    /// [`clickhouse_with`] exists for exactly that kind of override.
     fn drop(&mut self) {
         let url = self.settings.url.clone();
         let user = self.settings.user.clone();

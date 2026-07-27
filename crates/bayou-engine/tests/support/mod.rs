@@ -26,7 +26,153 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
-use bayou_engine::{EngineState, router};
+use bayou_engine::{EngineState, METRIC_ID, router};
+use bayou_testkit::TestDatabase;
+
+/// Every numeric aggregate the view builds, read through the `-Merge`
+/// functions — the only shape in which an `AggregateFunction` column means
+/// anything.
+///
+/// # Why this is here rather than in each test file
+///
+/// It was written twice: `ingest.rs` and `end_to_end.rs` each had their own
+/// six-`-Merge` constant, differing only in column order and a `WHERE` clause.
+/// That is the same pathology as the two `tests/support/mod.rs` copies this
+/// task collapsed, one layer up — two statements of the same fact, free to
+/// drift, with nothing to notice when they do. A seventh aggregate added to
+/// the view must change one place, not two.
+///
+/// `avgMerge` and `quantilesDDMerge` are load-bearing: neither can be derived
+/// from the others, so a state that failed to build shows up here rather than
+/// hiding behind a sum that happens to be right.
+///
+/// `quantilesDDMerge`'s **first** parameter is the relative accuracy, not a
+/// level — `quantilesDDMerge(0.5)(...)` is a one-argument call and the server
+/// rejects it with `NUMBER_OF_ARGUMENTS_DOESNT_MATCH`. So this asks for the
+/// median at the pinned 0.01 accuracy and takes element `[1]`.
+///
+/// A function rather than a `const` so the metric filter is tied to
+/// [`METRIC_ID`] itself, instead of a literal that could drift from it.
+fn merged_aggregates_sql() -> String {
+    format!(
+        "SELECT
+             countMerge(num_count),
+             sumMerge(num_sum),
+             minMerge(num_min),
+             maxMerge(num_max),
+             avgMerge(num_avg),
+             quantilesDDMerge(0.01, 0.5)(num_quantiles)[1]
+         FROM metrics
+         WHERE metric_id = '{METRIC_ID}'"
+    )
+}
+
+/// A merged read of every aggregate for this phase's metric.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aggregates {
+    pub count: u64,
+    pub sum: f64,
+    pub min: f64,
+    pub max: f64,
+    pub avg: f64,
+    pub p50: f64,
+}
+
+impl Aggregates {
+    /// Read the aggregate states as they are stored right now.
+    ///
+    /// # Panics
+    ///
+    /// If the server refuses the query or answers in an unexpected shape.
+    pub async fn read(db: &TestDatabase) -> Self {
+        let row = db.scalar(&merged_aggregates_sql()).await;
+        let fields: Vec<&str> = row.split('\t').collect();
+        assert_eq!(fields.len(), 6, "unexpected read shape: {row}");
+        let number = |i: usize| -> f64 {
+            fields[i]
+                .parse()
+                .unwrap_or_else(|e| panic!("field {i} of `{row}`: {e}"))
+        };
+        Self {
+            count: fields[0].parse().expect("countMerge"),
+            sum: number(1),
+            min: number(2),
+            max: number(3),
+            avg: number(4),
+            p50: number(5),
+        }
+    }
+
+    /// The same, after forcing the background merge.
+    ///
+    /// This is the difference that earns `end_to_end.rs` its own file:
+    /// `-Merge` aggregates across parts at query time, so [`Self::read`] passes
+    /// even for states that could never survive a real merge. Collapsing the
+    /// parts first makes the assertion about what is *durably stored*.
+    pub async fn after_forced_merge(db: &TestDatabase) -> Self {
+        db.optimize_metrics().await;
+        Self::read(db).await
+    }
+
+    /// Assert the four exact aggregates plus the count.
+    ///
+    /// The sketch is deliberately **not** here — see [`Self::then_p50_between`],
+    /// which chains off the value this returns.
+    ///
+    /// # Panics
+    ///
+    /// If any aggregate disagrees.
+    pub fn assert_is(&self, count: u64, sum: f64, min: f64, max: f64, avg: f64) -> &Self {
+        assert_eq!(self.count, count, "countMerge: {self:?}");
+        for (label, got, want) in [
+            ("sumMerge", self.sum, sum),
+            ("minMerge", self.min, min),
+            ("maxMerge", self.max, max),
+            ("avgMerge", self.avg, avg),
+        ] {
+            assert!(
+                (got - want).abs() < f64::EPSILON,
+                "{label} = {got}, expected {want}: {self:?}"
+            );
+        }
+        self
+    }
+
+    /// Assert the median lands within the pinned 1% DDSketch accuracy of the
+    /// closed interval `[low, high]`.
+    ///
+    /// # Why an interval rather than a single true value
+    ///
+    /// DDSketch's guarantee is that the value it returns is within the relative
+    /// accuracy of **an actual observation at that rank** — not of the
+    /// interpolated median a textbook would compute. With an even number of
+    /// observations there are two central order statistics and either is a
+    /// legitimate answer, so the honest expectation is the band between them.
+    ///
+    /// This is not hypothetical, and it is why this assertion is separate:
+    /// asserting the interpolated 50.5 for the values `1..=100` fails against a
+    /// real server. The sketch returns ≈49.90 — 0.2% from the lower central
+    /// observation 50, comfortably inside the guarantee, but 1.18% from 50.5
+    /// and so outside a naive check. Widening the tolerance to make that pass
+    /// would have blunted the guard that catches a view rebuilt at the wrong
+    /// accuracy, which is the one thing this assertion exists for.
+    ///
+    /// For an odd count, or a single distinct value, pass the same number twice.
+    ///
+    /// # Panics
+    ///
+    /// If the median falls outside the band.
+    pub fn then_p50_between(&self, low: f64, high: f64) {
+        let floor = low * 0.99;
+        let ceiling = high * 1.01;
+        assert!(
+            self.p50 >= floor && self.p50 <= ceiling,
+            "p50 = {}, outside [{floor}, {ceiling}] — the pinned 1% DDSketch \
+             accuracy around the central observations [{low}, {high}]: {self:?}",
+            self.p50
+        );
+    }
+}
 
 /// An engine serving on an ephemeral port, for the lifetime of this value.
 pub struct TestEngine {

@@ -127,6 +127,14 @@ db.client();      // a MetricWriter already bound to this database
 db.config();      // the ClickHouseConfig behind it, for a hand-built writer
 db.query(sql);    // one statement against this database
 db.scalar(sql);   // the same, TabSeparatedRaw and trimmed
+db.settings();    // the endpoint and credentials this handle is bound to
+
+// Two fixtures for things a test cannot express any other way without
+// hand-writing DDL for the production schema:
+db.optimize_metrics();   // OPTIMIZE TABLE metrics FINAL — read genuinely
+                         // merged states, not query-time grouping over parts
+db.drop_ingest_table();  // make every later write fail with UNKNOWN_TABLE,
+                         // the only route to a real permanent server error
 ```
 
 One more entry point exists for a reason the shape above does not show:
@@ -177,15 +185,26 @@ scheme it will use is already shared rather than ClickHouse-specific
 ### Connection settings
 
 The helper reads these, with defaults that match `docker/compose.yaml` and
-`.env.example`, so a developer who has run `make bootstrap` needs to set nothing:
+`.env.example`, so a developer who has run `make bootstrap` needs to set nothing.
 
-| Variable | Default |
-| --- | --- |
-| `BAYOU_TEST_CLICKHOUSE_URL` | `http://127.0.0.1:8123` |
-| `BAYOU_TEST_CLICKHOUSE_USER` | `bayoudb` |
-| `BAYOU_TEST_CLICKHOUSE_PASSWORD` | `bayoudb_dev_password` |
-| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres` |
-| `BAYOU_TEST_RUN_ID` | *(generated per process)* |
+**The `Status` column is not decoration — read it.** A row marked *Phase 2* is a
+reservation, not shipped behaviour: nothing in `crates/` reads it today
+(`grep -rn POSTGRES crates/` returns nothing), and setting it has no effect.
+
+| Variable | Default | Status |
+| --- | --- | --- |
+| `BAYOU_TEST_CLICKHOUSE_URL` | `http://127.0.0.1:8123` | **Read today** |
+| `BAYOU_TEST_CLICKHOUSE_USER` | `bayoudb` | **Read today** |
+| `BAYOU_TEST_CLICKHOUSE_PASSWORD` | `bayoudb_dev_password` | **Read today** |
+| `BAYOU_TEST_RUN_ID` | *(generated per process)* | **Read today** |
+| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres` | ⏳ **Phase 2 — not read by any code** |
+
+`BAYOU_TEST_RUN_ID`, when set, must match `[a-z0-9_]+` and be at most 32
+characters. It is validated rather than sanitised: a hyphen or an upper-case
+letter panics naming the variable and the value, because mangling it silently
+would produce a name that no longer identifies the run, and passing it through
+would produce a SQL syntax error a long way from its cause. An empty value is
+treated as unset.
 
 > **`127.0.0.1`, not `localhost` — do not "tidy" this back.** Compose publishes
 > both services on IPv4 only (`0.0.0.0:8123`, `0.0.0.0:5432`); neither is bound
@@ -205,9 +224,11 @@ The helper reads these, with defaults that match `docker/compose.yaml` and
 > platform-dependence the note is about. The default has to hold on Linux and
 > in CI too.
 
-`BAYOU_TEST_POSTGRES_URL` points at the `postgres` maintenance database — the
-helper connects there in order to `CREATE DATABASE`, then reconnects to the one
-it made.
+**Phase 2, when `bayou_testkit::postgres()` is built:**
+`BAYOU_TEST_POSTGRES_URL` will point at the `postgres` maintenance database —
+the helper will connect there in order to `CREATE DATABASE`, then reconnect to
+the one it made. None of that happens today; see the Postgres note above for why
+the function is deferred rather than shipped untested.
 
 The application databases created by `docker/compose.yaml` (`bayoudb` on both
 servers) are the **development** databases. Integration tests never write to

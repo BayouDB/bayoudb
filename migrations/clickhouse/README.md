@@ -12,9 +12,15 @@ hand (or by whatever runner we eventually choose) in filename order.
 
 - **Ordering is the filename.** Four-digit zero-padded prefix, applied
   ascending. Never renumber a file that has been applied anywhere.
-- **One statement per file** unless the statements are inseparable. The apply
-  commands below post the whole file as a single query, which is what the HTTP
-  interface expects.
+- **Exactly one statement per file. No exceptions, and there is no escape
+  hatch.** The apply commands below post the whole file as a single query, and
+  ClickHouse's HTTP interface rejects a multi-statement body outright with
+  `Code: 62 (SYNTAX_ERROR)`. This is not a style preference: `bayou-testkit`
+  applies these same files the same way to build every integration test's
+  database, so a file with two statements in it fails **every** test in the
+  workspace, with a syntax error pointing at the schema rather than at the file
+  that broke it. Two objects that must be created together ship as two numbered
+  files — 0002 and 0003 are exactly that case, and 0003's header says so.
 - **Unqualified table names.** No file names a database. The database is chosen
   by the caller (`--database` / `?database=`), so the deployment's
   `CLICKHOUSE_DB` stays the single source of truth. The database itself is

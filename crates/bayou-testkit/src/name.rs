@@ -30,28 +30,56 @@ const PREFIX: &str = "bayou_test_";
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static RUN_ID: OnceLock<String> = OnceLock::new();
 
+/// The longest `run_id` this accepts.
+///
+/// Postgres truncates identifiers at 63 bytes and does it *silently*, which
+/// would turn two long run ids into one name and undo the isolation the run id
+/// exists to provide. The full name is `bayou_test_` (11) + `run_id` + `_` (1)
+/// plus six digits, so 45 would be the true ceiling; 32 is well inside it and
+/// matches the doc's "short token".
+const MAX_RUN_ID_LEN: usize = 32;
+
 /// The next unique database name for this process.
 ///
 /// # Panics
 ///
-/// If `BAYOU_TEST_RUN_ID` is set to something outside `[a-z0-9_]+`. Mangling it
-/// silently would produce a name that no longer identifies the run it came
-/// from; passing it through would produce a ClickHouse syntax error far from
-/// its cause.
+/// If `BAYOU_TEST_RUN_ID` is set to something outside `[a-z0-9_]+`, or longer
+/// than [`MAX_RUN_ID_LEN`]. Mangling it silently would produce a name that no
+/// longer identifies the run it came from; passing it through would produce a
+/// ClickHouse syntax error far from its cause.
 #[must_use]
 pub fn next_database_name() -> String {
-    let run_id = RUN_ID.get_or_init(|| match std::env::var(ENV_RUN_ID) {
-        Ok(id) if !id.is_empty() => {
-            assert!(
-                is_legal_identifier_part(&id),
-                "{ENV_RUN_ID} is `{id}`, which is not a legal unquoted SQL \
-                 identifier fragment. Use only [a-z0-9_]."
-            );
-            id
-        }
-        _ => generated_run_id(),
-    });
+    let run_id = RUN_ID.get_or_init(|| resolve_run_id(std::env::var(ENV_RUN_ID).ok()));
     compose(run_id, SEQUENCE.fetch_add(1, Ordering::SeqCst))
+}
+
+/// The run id for this process, given whatever the environment held.
+///
+/// Split out from [`next_database_name`] so the rules can be tested without
+/// mutating a process-global environment — which is `unsafe` in edition 2024
+/// and would race every other test in the binary besides.
+fn resolve_run_id(from_env: Option<String>) -> String {
+    // An empty value is treated as unset, not as an empty run id.
+    // `BAYOU_TEST_RUN_ID=` in a sourced `.env` is a common way to "unset" a
+    // variable, and honouring it literally would produce `bayou_test__000000`
+    // — a legal name that silently collides across every process on the host.
+    let Some(id) = from_env.filter(|id| !id.is_empty()) else {
+        return generated_run_id();
+    };
+
+    assert!(
+        is_legal_identifier_part(&id),
+        "{ENV_RUN_ID} is `{id}`, which is not a legal unquoted SQL identifier \
+         fragment. Use only [a-z0-9_]."
+    );
+    assert!(
+        id.len() <= MAX_RUN_ID_LEN,
+        "{ENV_RUN_ID} is {} characters; the limit is {MAX_RUN_ID_LEN}. Postgres \
+         truncates identifiers past 63 bytes silently, which would merge two \
+         runs onto one database name.",
+        id.len()
+    );
+    id
 }
 
 /// `bayou_test_<run_id>_<seq>`, with `seq` zero-padded to six digits.
@@ -151,5 +179,48 @@ mod tests {
         }
         // And the shape CI actually sets is accepted.
         assert!(is_legal_identifier_part("ci1234567890_2"));
+    }
+
+    #[test]
+    fn the_shape_ci_sets_is_taken_verbatim() {
+        assert_eq!(
+            resolve_run_id(Some("ci1234567890_2".to_owned())),
+            "ci1234567890_2"
+        );
+    }
+
+    #[test]
+    fn an_unset_or_empty_run_id_falls_back_to_a_generated_one() {
+        // Unset and empty must behave identically. `BAYOU_TEST_RUN_ID=` in a
+        // sourced `.env` is how people "unset" a variable, and taking it
+        // literally would yield `bayou_test__000000` on every host at once.
+        for absent in [None, Some(String::new())] {
+            let id = resolve_run_id(absent);
+            assert_eq!(id.len(), 8, "{id}");
+            assert!(is_legal_identifier_part(&id), "{id}");
+        }
+        assert!(!compose(&resolve_run_id(Some(String::new())), 0).contains("__"));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a legal unquoted SQL identifier")]
+    fn an_injection_shaped_run_id_panics_before_any_sql_is_built() {
+        let _ = resolve_run_id(Some("x; CREATE DATABASE probe; --".to_owned()));
+    }
+
+    #[test]
+    #[should_panic(expected = "the limit is 32")]
+    fn an_over_long_run_id_panics_rather_than_being_truncated_by_postgres() {
+        let _ = resolve_run_id(Some("a".repeat(MAX_RUN_ID_LEN + 1)));
+    }
+
+    #[test]
+    fn a_run_id_at_the_limit_still_leaves_the_name_inside_postgres_63_bytes() {
+        let id = "a".repeat(MAX_RUN_ID_LEN);
+        assert_eq!(resolve_run_id(Some(id.clone())), id);
+        assert!(
+            compose(&id, 999_999).len() <= 63,
+            "the longest legal name must survive Postgres' NAMEDATALEN"
+        );
     }
 }

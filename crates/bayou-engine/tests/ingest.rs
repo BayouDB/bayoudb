@@ -18,14 +18,9 @@ use bayou_clickhouse::{ClickHouseConfig, WriteError};
 use bayou_core::{Granularity, LabelSet, MetricRow};
 use bayou_engine::{IngestReport, MAX_EVENTS_PER_REQUEST, METRIC_ID};
 
-const STACK: &str = "requires the local stack: make up";
+use support::Aggregates;
 
-/// The read shape the product uses: `-Merge` over the aggregate states, never a
-/// peek at raw parts.
-const READ_BACK: &str = "SELECT sumMerge(num_sum), countMerge(num_count), avgMerge(num_avg), \
-     minMerge(num_min), maxMerge(num_max), \
-     quantilesDDMerge(0.01, 0.5)(num_quantiles)[1] \
-     FROM metrics WHERE metric_id = 'phase1.value'";
+const STACK: &str = "requires the local stack: make up";
 
 // ---------------------------------------------------------------------------
 // The phase's stated goal
@@ -50,18 +45,12 @@ async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
     assert_eq!(body["groups"][0]["event_indices"], serde_json::json!([0]));
 
     // The acknowledgement means "stored", so there is nothing to wait for.
-    let row = db.scalar(READ_BACK).await;
-    let columns: Vec<&str> = row.split('\t').collect();
-    assert_eq!(columns[0], "42.5", "sum: {row}");
-    assert_eq!(columns[1], "1", "count: {row}");
-    assert_eq!(columns[2], "42.5", "avg: {row}");
-    assert_eq!(columns[3], "42.5", "min: {row}");
-    assert_eq!(columns[4], "42.5", "max: {row}");
-    let p50: f64 = columns[5].parse().expect("p50");
-    assert!(
-        (p50 - 42.5).abs() / 42.5 < 0.01,
-        "p50 {p50} outside DDSketch accuracy"
-    );
+    // Read as the states lie, across whatever parts the write produced —
+    // `end_to_end.rs` is the file that forces a merge first.
+    Aggregates::read(&db)
+        .await
+        .assert_is(1, 42.5, 42.5, 42.5, 42.5)
+        .then_p50_between(42.5, 42.5);
 }
 
 #[tokio::test]
@@ -85,12 +74,12 @@ async fn many_events_in_one_bucket_aggregate_into_one_series() {
         .await;
     assert_eq!(series, "1", "100 events must be one series, not 100");
 
-    let row = db.scalar(READ_BACK).await;
-    let columns: Vec<&str> = row.split('\t').collect();
-    assert_eq!(columns[0], "5050", "sum of 1..=100: {row}");
-    assert_eq!(columns[1], "100", "count: {row}");
-    assert_eq!(columns[3], "1", "min: {row}");
-    assert_eq!(columns[4], "100", "max: {row}");
+    // Sum of 1..=100 is 5050, mean 50.5, true median 50.5.
+    Aggregates::read(&db)
+        .await
+        .assert_is(100, 5050.0, 1.0, 100.0, 50.5)
+        // Even count: 50 and 51 are both legitimate DDSketch answers.
+        .then_p50_between(50.0, 51.0);
 }
 
 #[tokio::test]

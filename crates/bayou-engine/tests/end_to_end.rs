@@ -8,18 +8,34 @@
 //! would not distinguish a working write path from one that stored empty
 //! states.
 //!
-//! # Why this is separate from `ingest.rs`
+//! # Why this is separate from `ingest.rs`, stated plainly
 //!
-//! `ingest.rs` asserts the **response contract**: status codes, rejected
-//! indices, retry advice, group reports. It reads ClickHouse only enough to
-//! confirm the response was not lying.
+//! **These two files overlap, and the overlap is real, not apparent.** Three of
+//! the four tests here have a close counterpart in `ingest.rs`: both POST the
+//! same shapes of body, both assert on the same response fields, and both read
+//! the aggregate states back through the same six `-Merge` functions — which is
+//! now literally the same code, [`support::Aggregates`].
 //!
-//! This file asserts the **stored aggregate state**, and does it after
-//! `OPTIMIZE TABLE metrics FINAL`. That distinction is the point: `-Merge`
-//! aggregates across parts at query time, so an unmerged read passes even if
-//! the states could never survive a background merge. Forcing the merge first
-//! makes these assertions about what is *durably stored*, which is what a
-//! producer is actually promised.
+//! Exactly one thing separates them, and it is the reason both stay:
+//!
+//! * `ingest.rs` reads the states **as they lie**, across whatever parts the
+//!   writes produced.
+//! * this file reads them **after `OPTIMIZE TABLE metrics FINAL`**.
+//!
+//! That is not a stylistic difference. `-Merge` aggregates across parts at
+//! query time, so an unmerged read passes even for states that could never
+//! survive a real background merge — a `quantilesDD` state built at the wrong
+//! accuracy, say, reads correctly until the moment two of them are merged and
+//! the coarser mapping wins permanently. Only the forced merge turns these into
+//! assertions about what is *durably stored*, which is what a producer is
+//! actually promised.
+//!
+//! So: if you are here to remove duplication, the answer is **not** to delete
+//! either file. Deleting this one loses every post-merge assertion in the
+//! workspace. Deleting `ingest.rs` loses the response-contract coverage —
+//! statuses, retry advice, group reports, the `207` path — which this file does
+//! not attempt. The shared read-back lives in `support/mod.rs`; that is where
+//! the duplication actually was, and it is gone.
 //!
 //! Each test creates its own ephemeral database through `bayou-testkit` and
 //! drops it. Nothing here touches the development `bayoudb` database, and
@@ -28,60 +44,8 @@
 mod support;
 
 use bayou_engine::METRIC_ID;
-use bayou_testkit::TestDatabase;
 
-use support::TestEngine;
-
-/// Every numeric aggregate the view builds, read the way the product reads
-/// them. `avgMerge` and `quantilesDDMerge` cannot be derived from the others,
-/// so a state that failed to build shows up here rather than hiding behind a
-/// sum that happens to be right.
-///
-/// `quantilesDDMerge`'s **first** parameter is the relative accuracy, not a
-/// level — `quantilesDDMerge(0.5)(...)` is a one-argument call and the server
-/// rejects it with `NUMBER_OF_ARGUMENTS_DOESNT_MATCH`. So this asks for the
-/// median at the pinned 0.01 accuracy and takes element `[1]`.
-const READ_BACK: &str = "SELECT
-         countMerge(num_count),
-         sumMerge(num_sum),
-         minMerge(num_min),
-         maxMerge(num_max),
-         avgMerge(num_avg),
-         quantilesDDMerge(0.01, 0.5)(num_quantiles)[1]
-     FROM metrics";
-
-/// A merged read of `READ_BACK`, as parsed numbers.
-struct Aggregates {
-    count: u64,
-    sum: f64,
-    min: f64,
-    max: f64,
-    avg: f64,
-    p50: f64,
-}
-
-async fn read_merged(db: &TestDatabase) -> Aggregates {
-    // Collapse the parts first, so what follows is an assertion about stored
-    // state rather than about query-time grouping over one part.
-    db.optimize_metrics().await;
-
-    let row = db.scalar(READ_BACK).await;
-    let fields: Vec<&str> = row.split('\t').collect();
-    assert_eq!(fields.len(), 6, "unexpected read shape: {row}");
-    let number = |i: usize| -> f64 {
-        fields[i]
-            .parse()
-            .unwrap_or_else(|e| panic!("field {i} of `{row}`: {e}"))
-    };
-    Aggregates {
-        count: fields[0].parse().expect("countMerge"),
-        sum: number(1),
-        min: number(2),
-        max: number(3),
-        avg: number(4),
-        p50: number(5),
-    }
-}
+use support::{Aggregates, TestEngine};
 
 /// One event in, one series out, every aggregate correct.
 #[tokio::test]
@@ -100,19 +64,13 @@ async fn a_single_posted_event_lands_in_the_aggregate_state() {
     // `async_insert` with `wait_for_async_insert=1` means the 200 already
     // promises durability — no sleep, no retry loop. If one were needed here,
     // the write path would have a bug and this test would be hiding it.
-    let read = read_merged(&db).await;
-    assert_eq!(read.count, 1, "the observation reached num_count");
-    assert!((read.sum - 42.5).abs() < f64::EPSILON, "sum {}", read.sum);
-    assert!((read.min - 42.5).abs() < f64::EPSILON, "min {}", read.min);
-    assert!((read.max - 42.5).abs() < f64::EPSILON, "max {}", read.max);
-    assert!((read.avg - 42.5).abs() < f64::EPSILON, "avg {}", read.avg);
-    // The sketch is lossy by construction; 1% relative accuracy is pinned in
-    // the view's DDL and guarded by `QuantileAccuracy::PINNED`.
-    assert!(
-        (read.p50 - 42.5).abs() / 42.5 <= 0.01,
-        "p50 {} is outside the pinned DDSketch accuracy",
-        read.p50
-    );
+    // The sketch is lossy by construction; the 1% relative accuracy checked
+    // inside `assert_is` is pinned in the view's DDL and guarded by
+    // `QuantileAccuracy::PINNED`.
+    Aggregates::after_forced_merge(&db)
+        .await
+        .assert_is(1, 42.5, 42.5, 42.5, 42.5)
+        .then_p50_between(42.5, 42.5);
 
     // The row is identified the way this phase documents, and it is one series
     // rather than one row per observation.
@@ -141,21 +99,10 @@ async fn a_posted_batch_merges_into_one_series_holding_every_observation() {
     assert_eq!(body["rows"], 1000);
     assert_eq!(body["rejected"], serde_json::json!([]));
 
-    let read = read_merged(&db).await;
-    assert_eq!(read.count, 1000, "every observation survived the merge");
-    assert!(
-        (read.sum - 500_500.0).abs() < f64::EPSILON,
-        "sum {}",
-        read.sum
-    );
-    assert!((read.min - 1.0).abs() < f64::EPSILON, "min {}", read.min);
-    assert!((read.max - 1000.0).abs() < f64::EPSILON, "max {}", read.max);
-    assert!((read.avg - 500.5).abs() < f64::EPSILON, "avg {}", read.avg);
-    assert!(
-        (read.p50 - 500.5).abs() / 500.5 <= 0.01,
-        "p50 {} is outside the pinned DDSketch accuracy",
-        read.p50
-    );
+    Aggregates::after_forced_merge(&db)
+        .await
+        .assert_is(1000, 500_500.0, 1.0, 1000.0, 500.5)
+        .then_p50_between(500.0, 501.0);
 
     // Phase 1 writes no labels and one metric id, and the events fall in one
     // 30s bucket — so AggregatingMergeTree must collapse them onto one row.
@@ -206,12 +153,10 @@ async fn a_batch_with_invalid_elements_stores_the_valid_ones_and_names_the_rest_
 
     // And the three valid events really are stored — a partial batch is not an
     // excuse to drop the half that was fine.
-    let read = read_merged(&db).await;
-    assert_eq!(read.count, 3, "one aggregate observation per valid event");
-    assert!((read.sum - 60.0).abs() < f64::EPSILON, "sum {}", read.sum);
-    assert!((read.min - 10.0).abs() < f64::EPSILON, "min {}", read.min);
-    assert!((read.max - 30.0).abs() < f64::EPSILON, "max {}", read.max);
-    assert!((read.avg - 20.0).abs() < f64::EPSILON, "avg {}", read.avg);
+    Aggregates::after_forced_merge(&db)
+        .await
+        .assert_is(3, 60.0, 10.0, 30.0, 20.0)
+        .then_p50_between(20.0, 20.0);
 }
 
 /// Several requests over the same wire accumulate into one series.
@@ -230,10 +175,10 @@ async fn separate_requests_merge_into_one_stored_series() {
         assert_eq!(status, 200, "{body}");
     }
 
-    let read = read_merged(&db).await;
-    assert_eq!(read.count, 3, "three requests, three observations");
-    assert!((read.sum - 60.0).abs() < f64::EPSILON, "sum {}", read.sum);
-    assert!((read.max - 30.0).abs() < f64::EPSILON, "max {}", read.max);
+    Aggregates::after_forced_merge(&db)
+        .await
+        .assert_is(3, 60.0, 10.0, 30.0, 20.0)
+        .then_p50_between(20.0, 20.0);
 
     // One stored row per bucket, however many requests hit it — that is the
     // collapse. Deliberately *not* `count() = 1`: the engine timestamps from
