@@ -1,0 +1,247 @@
+# BayouDB — Execution Plan
+
+Working checklist derived from [plan.md](./plan.md). **This document tracks *what* and *when*; `plan.md` holds the *why*.** Don't duplicate rationale here — link to the relevant section instead.
+
+## Start here (new session)
+
+1. **Read [plan.md](./plan.md) in full.** It is long, but the execution tasks below assume it. Do not start from this file alone.
+2. Find the **first unchecked box**, working top to bottom. Phases are strictly ordered; tasks within a phase usually are not.
+3. Check the **[Decisions Still Needed](#decisions-still-needed)** table for anything the current phase forces. Decide it *before* writing code that depends on it, and record the outcome in the Decision Log.
+4. Confirm the local stack is up (`docker/compose.yaml`) — most tasks past Phase 0 need ClickHouse and Postgres running.
+
+## How to work this plan
+
+- **One task per session** where possible. Tasks are sized to be a single focused unit of work.
+- **Check the box when the task's "done when" is actually true**, not when the code is written.
+- Each session gets its own GitButler branch. Do not modify another agent's in-flight work. See [Version Control](./plan.md#version-control).
+- If a task turns out to be wrong, or reveals a decision the plan doesn't cover, **update `plan.md` first** and note it in the Decision Log below. Plans that drift from reality stop being useful.
+- Phases are ordered as a **vertical slice**: every phase ends with a system that runs end to end, just more capable than the last. Resist finishing a module "properly" ahead of its phase.
+
+## Repo layout
+
+```
+bayoudb/
+├─ Cargo.toml            # workspace root
+├─ crates/
+│   ├─ bayou-engine/      # bin: ingest server
+│   ├─ bayou-core/        # lib: index, descriptors, extraction, buckets
+│   ├─ bayou-clickhouse/  # lib: write path
+│   └─ bayou-bench/       # benchmark harnesses
+├─ apps/
+│   └─ web/               # Next.js — UI + API routes
+├─ docker/
+│   └─ compose.yaml       # ClickHouse + Postgres
+├─ plan.md                # design & rationale
+└─ EXECUTION.md           # this file
+```
+
+Stack decisions already made: **Rust** engine on **axum**, **Next.js** frontend, **Drizzle** for Postgres, **ClickHouse** analytical store, **Zen** rule engine, **OpenRouter** via a provider-portable AI SDK.
+
+---
+
+## Phase 0 — Foundations
+
+Scaffolding only. No behavior.
+
+- [ ] **Pin toolchain versions first** and record them here, so later sessions don't diverge: `rust-toolchain.toml`, Node version (`.nvmrc`), ClickHouse image tag, Postgres image tag. Any recent stable is fine — the point is that it is written down, not which one.
+- [ ] **Cargo workspace** — root `Cargo.toml` with the four crates stubbed and building.
+- [ ] **Next.js app** at `apps/web`, building and serving a placeholder page.
+- [ ] **Docker Compose** — ClickHouse + Postgres, pinned tags, persistent volumes.
+- [ ] **Dev bootstrap** — one documented command brings the whole stack up locally.
+- [ ] **Test strategy** — how integration tests get their ClickHouse and Postgres (shared compose stack vs. per-run containers), and how they are isolated from each other. Decide once; every later phase depends on it.
+- [ ] **CI** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`; `tsc --noEmit` and lint for the web app.
+- [ ] **README** — what BayouDB is, how to run it, where the plans live.
+
+**Done when:** a fresh clone reaches a running local stack by following the README, and CI is green.
+
+---
+
+## Phase 1 — Walking Skeleton
+
+The thinnest possible end-to-end path: `POST` an event, get a row into ClickHouse, read it back. One hardcoded extraction rule. No Postgres, no descriptors, no UI.
+
+This phase deliberately front-loads the **ClickHouse schema**, because it is the single most expensive thing to change later.
+
+- [ ] **ClickHouse metrics table migration.** `AggregatingMergeTree`, ordered by `(tenant_id, metric_id, bucket_ts, label_hash)`. `tenant_id` constant — see [Tenancy](./plan.md#tenancy). Labels as `Map(String,String)`. Numeric *and* string aggregate-state columns present per [Static Schema](./plan.md#static-schema-not-per-metric-ddl).
+- [ ] **Pick the percentile sketch** — `quantilesDD` or `quantilesTDigest`. Record the choice and reasoning in plan.md. See [Required Query Shapes](./plan.md#required-query-shapes).
+- [ ] **`label_hash` is 128-bit.** Collisions silently merge unrelated series — correctness, not performance. See [What label_hash Is Actually For](./plan.md#what-label_hash-is-actually-for).
+- [ ] **`bayou-clickhouse`** — partition-aware write path using `async_insert` with `wait_for_async_insert=1`. Chunk rows into single-partition groups below the configured single-block limits and retain each group's acknowledgement. Non-blocking IO.
+- [ ] **`bayou-engine`** — `axum` server exposing `POST /ingest`, accepting one JSON object or an array of JSON objects per [Event Model](./plan.md#event-model). Body taken as `Bytes` and parsed explicitly, **not** via the `Json<T>` extractor, so the parse stays benchmarkable and swappable.
+- [ ] **Validation response** — reject an unparseable body as a whole; filter non-object array elements and report them by index with stable reason codes. See [Partial Failure](./plan.md#partial-failure).
+- [ ] **Write-group response** — report committed and retryable single-partition/single-block groups with originating event indices. Return `207 Multi-Status` after partial commit, never request-wide rollback; test a failure after an earlier group acknowledgement and document duplicate risk when one source event spans groups.
+- [ ] **Raise the request body limit** — axum defaults to 2MB and producers are advised to batch.
+- [ ] **Confirm what Zen's Rust API accepts** (`serde_json::Value`?). Determines whether `sonic-rs`/`simd-json` can be dropped in later.
+- [ ] **`bayou-core`** — hardcoded extraction: one JSON path → numeric value. Timestamp from wall clock, rounded to a fixed 30s bucket.
+- [ ] **ClickHouse errors are explicit** — `5xx` when nothing committed, partial-write response when only some write groups committed. No buffering, no silent drops.
+- [ ] **End-to-end integration test** — POST an event, then `SELECT` and assert the aggregate state contains it.
+- [ ] **Baseline benchmark** in `bayou-bench` — single-event ingest→ack. Establishes the number everything later is measured against.
+
+**Done when:** `curl` a JSON event at the engine, then read the aggregated value back out of ClickHouse via SQL.
+
+---
+
+## Phase 2 — Definitions, Postgres, and Sync
+
+Replace the hardcoded rule with real definitions fetched from the frontend API. Engine still has no descriptors — every definition runs on every event.
+
+- [ ] **Drizzle setup** + first migration: `definitions` table and singleton monotonic `snapshot_version`. All snapshot-bearing mutations use one helper that bumps the version in the same transaction.
+- [ ] **Engine service credential** — provision a deployment-scoped sync secret outside the snapshot, require it as a bearer credential over TLS, and test rejection before any snapshot read. Browser/UI auth is separate.
+- [ ] **`GET /api/engine/snapshot`** endpoint on Next.js, with ETag and `304` support. Read the global version and matching full snapshot consistently; version every serialized component, including descriptors, sampling config, and ingestion-key add/revoke as those tables arrive.
+- [ ] **Snapshot polling** in the engine — 5–10s interval with jitter, `304` handling. See [Definition Sync](./plan.md#definition-sync).
+- [ ] **Atomic index swap** — build the new index fully, then swap. Never serve a half-built index.
+- [ ] **Stale-index tolerance** — API unavailable means keep serving last-known-good and keep ingesting.
+- [ ] **Zen integration** in `bayou-core`, with rules **AOT-compiled at snapshot load**, never per event.
+- [ ] **Filters** — boolean Zen condition gates extraction.
+- [ ] **Value types** — STRING and NUMERIC, routed to the right aggregate columns.
+- [ ] **Granularity per definition**, with the preset durations from [Granularity & Timestamps](./plan.md#granularity--timestamps). Engine rounds before writing.
+- [ ] **API keys** — table, hashed storage, delivered in the snapshot; engine validates locally. Add/revoke bumps `snapshot_version` transactionally. See [Ingestion Auth](./plan.md#ingestion-auth).
+- [ ] **Benchmark:** AOT-compiled vs interpreted Zen evaluation. Confirms the compilation step earns its complexity.
+
+**Done when:** a definition written through the transactional metadata mutation helper starts producing metrics within one poll interval, with no engine restart.
+
+---
+
+## Phase 3 — Descriptors and the Index
+
+The scaling mechanism. This is where the system stops evaluating every definition against every event.
+
+- [ ] **`descriptors` table** + inclusion in the snapshot. Descriptor mutations bump `snapshot_version` transactionally.
+- [ ] **Descriptor resolution** — given an event, produce zero or more descriptors.
+- [ ] **Descriptor → definitions index**, targeting O(1) lookup and O(k) in matching definitions.
+- [ ] **Dedupe by definition ID** across descriptors. Timestamp and parse-failure policy live on the definition, so dedupe never chooses between descriptor policies. See [Scheduling & Indexing](./plan.md#scheduling--indexing).
+- [ ] **Labels** — extract label paths, build the 128-bit `label_hash`, write the `Map`.
+- [ ] **Timestamp sourcing per definition** — wall clock or a definition-declared field; support epoch seconds, epoch millis, ISO 8601.
+- [ ] **Parse-failure strategy per definition** — fall back to wall clock, or reject that definition's output for the event.
+- [ ] **Benchmark:** descriptor resolution and index lookup, scaled across definition counts (10 / 1k / 10k). Verifies the O(1)/O(k) claim.
+- [ ] **Benchmark:** JSON deserialization cost in isolation — likely the largest per-event cost.
+
+**Done when:** with 1,000 definitions loaded, an event touching one descriptor evaluates only that descriptor's definitions, demonstrably.
+
+---
+
+## Phase 4 — Authoring UI
+
+First phase where a human can use the system without touching SQL.
+
+> **Sequencing note:** the extraction preview needs sample events, but real sampling arrives in Phase 5. Build the preview against **pasted JSON** here, then switch its source to stored samples in Phase 5. Do not reorder to chase this — sampling depends on descriptors being stable, which they only become at the end of Phase 3.
+
+- [ ] **UI auth** for the frontend. Single tenant — no tenant scoping. See [Tenancy](./plan.md#tenancy).
+- [ ] **Descriptor CRUD** — list, create, edit, disable.
+- [ ] **Definition CRUD**, including filters, value type, labels, and granularity presets.
+- [ ] **Zen intellisense** wired into the editor — surface error sections inline as the user types, not at save. See [Authoring Experience](./plan.md#authoring-experience).
+- [ ] **Extraction preview against pasted JSON** — show extracted value, labels, and whether the filter passed.
+- [ ] **API key management** — generate, list, revoke.
+- [ ] **Definition lifecycle**: disable, soft-delete. Breaking edits mint a new metric version. See [Definition Lifecycle](./plan.md#definition-lifecycle).
+
+**Done when:** a user creates a working descriptor and metric definition entirely through the UI and sees data arrive.
+
+---
+
+## Phase 5 — Event Sampling
+
+- [ ] **Samples table** — `(sample_scope_kind, sample_scope_id, sampled_at, payload, expires_at)` with row-level TTL. Keep `ttl_only_drop_parts` off unless parts are proven expiry-aligned; tune and monitor TTL merges.
+- [ ] **Per-descriptor rate limiter** in the engine — per-replica in-memory `descriptor → last_sampled_at`. Capacity estimates multiply by active replicas and include one early sample per descriptor after restart.
+- [ ] **Opt-in + TTL settings** on the descriptor, defaulting to **off** and **7 days**.
+- [ ] **Unmatched-event sampling** — separate deployment-scoped opt-in, off by default, with a stable scope ID, 24h default TTL, per-replica hard cap, and transactional snapshot-version bumps. See [Sampling Unmatched Events](./plan.md#sampling-unmatched-events).
+- [ ] **Preview switches to real samples** instead of pasted JSON.
+- [ ] **Sample access control** — descriptor samples require author access to that descriptor; unmatched samples require permission to create descriptors for the deployment.
+- [ ] **Unmatched-event rate surfaced in the UI** as an operational signal.
+
+**Done when:** enabling sampling on a descriptor populates real payloads that the authoring preview then uses.
+
+---
+
+## Phase 6 — Query API and Grafana
+
+- [ ] **Benchmark first:** `mapFilter` projection + grouping-by-`Map` on a wide scan, against hashing the projection. This is the **one blocking open question** in plan.md — settle it before building on top.
+- [ ] **Query API** covering all five [Required Query Shapes](./plan.md#required-query-shapes).
+- [ ] **Partial-label rollup** via query-time map projection.
+- [ ] **Bucket rollup** — finer stored granularity aggregated to coarser query granularity.
+- [ ] **Label filters** — equals, not equals, not like — with data-skipping indices.
+- [ ] **Multi-percentile reads** from a single sketch state.
+- [ ] **Data-browsing UI** over the query API.
+- [ ] **Materialized views for hot rollups** — only if the benchmark says the projection path is too slow.
+- [ ] **Grafana plugin.**
+
+**Done when:** all five query shapes are served through the API and charted in the UI.
+
+---
+
+## Phase 7 — AI-Assisted Recommendations
+
+- [ ] **`suggestions` table** with `suggested → accepted | dismissed` status.
+- [ ] **Provider-portable AI SDK** wired to OpenRouter.
+- [ ] **Async job runner** — descriptor creation, periodic, and shape-drift triggers.
+- [ ] **Shape-drift detection** — hash the set of JSON paths seen in samples; re-run when new paths appear.
+- [ ] **Descriptor suggestions** from unmatched samples (the cold-start case).
+- [ ] **Definition suggestions** from a descriptor's samples.
+- [ ] **Path validation** — discard any proposed path that doesn't resolve in a real stored sample, before it is ever shown.
+- [ ] **Suggestions open as drafts** in the authoring UI, never auto-applied.
+- [ ] **Dismissals persist** and are never re-proposed.
+- [ ] **Privacy disclosure** — payloads reach a third party. Revisit whether this needs its own opt-in.
+
+**Done when:** a fresh deployment with unmatched traffic proposes a usable descriptor without the user writing anything.
+
+---
+
+## Cross-Cutting — Ongoing
+
+Not a phase. These run alongside everything.
+
+### Observability
+
+- [ ] **OTel scaffolding** — start in Phase 1, minimally.
+- [ ] Events received / accepted / rejected.
+- [ ] Definitions evaluated per event; filter pass/skip ratio.
+- [ ] Extraction failures by definition — signals a rule gone stale against changing payloads.
+- [ ] ClickHouse write latency and `async_insert` batch behavior.
+- [ ] **Index age** — blocks the staleness-ceiling decision until it exists.
+- [ ] Sample write rate and unmatched-event rate.
+- [ ] Evaluate ClickStack as the backend.
+- [ ] **Dogfood:** ingest BayouDB's own OTel output as events and define metrics over it.
+
+### Performance
+
+Per [Performance & Benchmarking](./plan.md#performance--benchmarking), benchmarks are for catching regressions *and* testing assumptions. Every phase above ships its own; additionally:
+
+- [ ] **Benchmarks run in CI** with regression thresholds, once the baseline is meaningful.
+- [ ] **Set rough targets** — events/sec/node, definitions evaluated/sec, ingest→queryable lag. Currently unset, which makes "as fast as possible" untestable.
+
+### Hazards knowingly shipped
+
+Call these out in the README so they aren't discovered in production:
+
+- [ ] **Cardinality is unenforced.** A label bound to `user_id` will hurt ClickHouse badly.
+- [ ] **Duplicates inflate `SUM`/`COUNT`/`AVG`** — at-least-once plus client retries.
+- [ ] **Late arrival is unbounded** — events may write into arbitrarily old buckets.
+
+---
+
+## Decisions Still Needed
+
+Each is forced by the phase listed. Deciding earlier is fine; later is not.
+
+| Decision | Forced by | Notes |
+| --- | --- | --- |
+| **Event Model sign-off** | Phase 1 | Wire format and partial-failure semantics are *proposed* in plan.md, not confirmed. Blocks `/ingest`. |
+| Batch size cap | Phase 1 | Interacts with the raised body limit. |
+| Percentile sketch — `quantilesDD` vs `quantilesTDigest` | Phase 1 | Table schema. Both merge correctly; DDSketch gives a uniform relative error bound. |
+| ClickHouse partitioning key and retention | Phase 1 | Interacts with unbounded late arrival. |
+| Invalid-input accounting | Phase 1 | Decide how whole-body parse failures and rejected array elements are counted and exposed. |
+| Postgres table layout and metric-definition versioning/history | Phase 2 | Global snapshot versioning is settled; per-definition history is not. |
+| Descriptor format and registration | Phase 3 | |
+| Index staleness ceiling | Phase 3 | Needs the index-age metric first. |
+| Granularity refinement behavior | Phase 4 | New metric version, or coarse-before/fine-after with a marker? |
+| Descriptor deletion cascade | Phase 4 | Cascade to dependent definitions, or block? |
+| Disabling sampling — purge or just stop? | Phase 5 | Lingering payloads after a user believes sampling is off. |
+| Label layout cost | Phase 6 | **Blocking.** Benchmark, not discussion. |
+| AI prompt/context strategy | Phase 7 | Samples per request, truncation of large payloads. |
+| AI privacy opt-in | Phase 7 | Payloads leave the system boundary. |
+
+## Decision Log
+
+Record decisions made *during* execution that changed or added to plan.md. Newest first.
+
+<!-- - YYYY-MM-DD — What was decided, why, and which plan.md section was updated. -->
+
+_(empty)_

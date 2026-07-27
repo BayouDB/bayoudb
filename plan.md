@@ -1,0 +1,618 @@
+# BayouDB
+
+A multi-module database system for ingesting raw JSON events and extracting user-defined metrics from them.
+
+> **This document holds design and rationale.** For the phased task breakdown and progress tracking, see [EXECUTION.md](./EXECUTION.md).
+
+## Overview
+
+Most metrics systems make you decide what to measure at instrumentation time. A producer calls `counter.increment("login.success", {platform: "pc"})` and that choice is baked into deployed code. When someone later asks for p99 login duration broken out by region, the answer is: change the producer, redeploy, wait. The data needed to compute it was never sent.
+
+BayouDB moves that decision out of the producer. Producers send whole events as raw JSON — no schema, no required fields, no negotiation:
+
+```json
+{ "eventName": "login", "appName": "web", "duration_ms": 42, "platform": "pc", "region": "us" }
+```
+
+Extraction is configured separately, against traffic already flowing: *"when `eventName` is `login`, extract `$.duration_ms` as a numeric value, labeled by `$.platform` and `$.region`, bucketed at 30 seconds."* That definition goes live within seconds and can be edited or removed without touching a producer. This suits teams whose event streams are polyglot, or whose producers they do not control — the cost of being wrong about what to measure drops to editing a rule.
+
+The workflow:
+
+1. **Send events.** Point producers at the ingest endpoint.
+2. **Define descriptors** — which fields identify a kind of event (`eventName` + `appName`). These make extraction selective, so a rule is only evaluated against events it could plausibly match.
+3. **Define metrics** — value, labels, filter, granularity. Authored in a UI with live rule validation and a preview run against real sampled traffic, so you see what a rule extracts before saving it.
+4. **Query** the resulting aggregations through the API, the UI, or Grafana.
+
+Mechanically: a stateless Rust engine receives events, resolves descriptors, evaluates rules with [Zen](https://github.com/gorules/zen), and writes pre-bucketed rows into ClickHouse, which does the aggregation. A Next.js app owns authoring, metadata, and the query surface. See [Architecture](#architecture).
+
+**One honest limit.** "Decide later" means later than *instrumentation*, not later than *ingest*. Extraction happens as events arrive and raw payloads are not retained, so a new definition produces data from the moment it is created — there is no backfill over history. [Sampling](#event-sampling) keeps a small window of raw payloads, but for authoring and preview, not replay.
+
+## Goals / Non-Goals
+
+### Goals
+
+- **Unopinionated about incoming data.** Rather than imposing a schema or strong requirements on producers, data arrives raw (JSON for now) and injectable rules drive runtime extraction of the specific pieces we care about.
+- **Horizontally scalable core.** The engine scales by adding containers/nodes. Multiple ways to get data in: `POST` requests to start, Kafka consumption later.
+- **Metrics as dynamic extraction.** A metric's job is to pull a value out of an incoming JSON event, plus any labels (e.g. `platform`, `region`), and push it downstream to ClickHouse so its AggregatingMergeTree can serve dynamic aggregations.
+- **Polyglot data in, queryable aggregations out.** You instruct the system what to extract and over what granularity; the resulting aggregations are queryable through the frontend API, with additional layers on top (e.g. a Grafana plugin).
+- **Tens to thousands of live metric definitions.** Supported via highly efficient in-memory indexes (see [Data Descriptors](#data-descriptors) and [Scheduling & Indexing](#scheduling--indexing)).
+- **Performance is a first-class priority, not a later optimization.** Consume, process, and write events as fast and as efficiently as the hardware allows — line speed as the deliberately unreachable target. See [Performance & Benchmarking](#performance--benchmarking).
+
+### Non-Goals
+
+Explicitly out of scope for now. Each is a deliberate deferral, not an oversight.
+
+- **Kafka consumption.** Designed for, not built yet. `POST` is the only ingestion path in v1.
+- **Exactly-once delivery.** At-least-once is accepted; see [Delivery Semantics](#delivery-semantics).
+- **Bounded late arrival.** Events may land for arbitrarily old buckets, unbounded.
+- **Cardinality enforcement.** A known hazard we knowingly ship without — see [Knowingly shipping without](#knowingly-shipping-without).
+- **Per-descriptor AI opt-in.** Revisit once the recommendation feature has shape.
+- **Multi-tenancy.** Single tenant for v1, with `tenant_id` reserved in the ClickHouse sort key so it stays retrofittable — see [Tenancy](#tenancy).
+
+## Architecture
+
+<!-- High-level diagram or description of how the components fit together -->
+
+Two planes, split by responsibility, each backed by its own store:
+
+- **Control plane — Frontend / API (Next.js) → Postgres.** Metadata and UI. Users browse data and author metric definitions and descriptors here; Postgres is the system of record for them.
+- **Data plane — Engine / Core (Rust) → ClickHouse.** Events are ingested *directly* by the Rust component, not routed through the frontend API. The core pulls definitions and descriptors *from* the frontend API and writes extracted metrics to ClickHouse.
+
+The two stores are deliberately separate: Postgres holds a small, transactional, frequently-read-but-rarely-written config set, while ClickHouse holds the high-volume append-only metric stream. Nothing in the hot path touches Postgres directly — the engine reads definitions through the frontend API and caches them in memory.
+
+Core property to preserve: **the Rust core engine and runtime are effectively stateless.** Values are extracted with Zen and written directly to ClickHouse, which is the stateful aggregation system.
+
+## Tenancy
+
+**Single tenant for v1 — with one column reserved.**
+
+No tenant filtering anywhere: no `tenant_id` in Postgres, no tenant scoping in UI auth, no key→tenant mapping in the engine. A deployment serves one group of people, and everyone who logs in sees every descriptor, metric, and sample.
+
+The one exception is the ClickHouse sort key, which reserves `tenant_id` in the **leading position** from day one, holding a constant value:
+
+```sql
+ORDER BY (tenant_id, metric_id, bucket_ts, label_hash)
+--        ^^^^^^^^^ constant in v1
+```
+
+Why this one thing and nothing else: virtually every part of multi-tenancy is cheap to retrofit. A `tenant_id` column in Postgres is a migration and a backfill. UI filtering is application code. Descriptor identity is a schema change on a small table. But ClickHouse permits *appending* to a sort key only under narrow conditions and **never prepending** — and `tenant_id` has to be a prefix to be useful, so one tenant's queries scan only their own data. Adding it later means building a new table and re-inserting all history through it, which on the high-volume metrics table is the most expensive migration in the system.
+
+A constant column compresses to nearly nothing and a constant sort-key prefix does no discriminating work at query time, so the reservation costs approximately zero. It buys back the only door that is genuinely expensive to reopen.
+
+If multi-tenancy ever arrives, these are the places it reaches: descriptor identity (two tenants sending `eventName: "login"` must resolve to different descriptors), ingestion auth (an API key would identify a tenant, and the engine would stamp it per row), sample isolation (cross-tenant sample access would be a breach, not an annoyance, given what payloads may contain), and AI suggestions (tenant A's samples must never inform tenant B's).
+
+## Components
+
+### Frontend / API (Next.js)
+
+<!-- API shape (REST/gRPC/GraphQL?), auth, tenancy -->
+
+Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the ingestion path.
+
+- UI for browsing the data and authoring metric definitions and descriptors.
+- CRUD for metric definitions and data descriptors (backed by the metadata store).
+- Serves those definitions and descriptors to the Rust core, which fetches them to build its in-memory index.
+- Query surface over the aggregations stored in ClickHouse.
+- Foundation for higher layers (e.g. Grafana plugin).
+
+**Long-lived, not serverless.** The engine polls this API every 5–10s per node, and the deferred push path needs streaming connections — neither fits a serverless model.
+
+**Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
+
+<!-- Open: UI auth (ingestion auth is decided — see Ingestion Auth) -->
+
+#### Authoring Experience
+
+A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
+
+- **Real-time validation.** Zen's intellisense returns the specific sections of a rule that contain errors, so the UI can surface them inline as the user types rather than failing at save time.
+- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, and whether the filter passed. The user commits with confidence instead of guessing and checking against live data.
+
+This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
+
+Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON.
+
+### Engine / Core
+
+Rust. Stateless. Owns the **ingestion and extraction path**.
+
+**HTTP via `axum`** — hyper + tower on the same tokio runtime as the ClickHouse client, so there is one runtime and no bridging. Plain `async fn` handlers keep the hot path legible under a profiler, and the tower layer stack covers API-key auth, timeouts, concurrency limits, and body caps. Chosen for ecosystem fit rather than throughput: per-request cost here is dominated by JSON deserialization, Zen evaluation, and the ClickHouse ack, none of which the framework touches.
+
+**Deserialization stays explicit, not hidden in an extractor.** Take the body as `Bytes` and parse it directly rather than using `Json<T>`. JSON parsing is likely the largest per-event cost, and an extractor makes it neither benchmarkable in isolation nor swappable. Start with `serde_json`; `sonic-rs` or `simd-json` are the upgrade path once measurement justifies it.
+
+<!-- Open: verify what Zen's Rust API accepts (serde_json::Value?) — it constrains which parsers can help. simd-json also mutates its input buffer in place and needs padding. -->
+<!-- Open: request body limit. axum defaults to 2MB; producers are advised to batch, so this needs raising deliberately. -->
+
+- Receives events directly (`POST` today, Kafka later) — traffic does not pass through the frontend API.
+- Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.
+- Resolves descriptors from an incoming event.
+- Looks up candidate metric definitions via that index.
+- Evaluates filters and runs extraction through [Zen](https://github.com/gorules/zen) (Rust + TypeScript bindings).
+- Writes extracted values and labels to ClickHouse.
+
+#### Delivery Semantics
+
+**At-least-once. Duplicates are accepted.** `AggregatingMergeTree` aggregates rather than replaces, so a duplicated event does inflate `SUM`/`COUNT`/`AVG` (`MIN`/`MAX`/`uniq` are naturally idempotent). We take that tradeoff knowingly rather than carrying dedup state in a stateless engine. No event ID is required of producers.
+
+**The response is tied to ClickHouse acknowledgements.** ClickHouse's `async_insert` does the batching server-side — many outstanding client writes are transparently grouped into parts — so we get large-batch write efficiency without buffering in the engine and without acknowledging data before ClickHouse has accepted it. The cost is slightly higher response time, which is the right trade: the producer learns the truth.
+
+- Group extracted rows by ClickHouse partition, then chunk them below the configured single-block limits. Submit each single-partition, single-block **write group** using `async_insert` with `wait_for_async_insert=1`.
+- A write group is atomic. A request spanning write groups is **not** atomic as a whole; ClickHouse may commit each group independently.
+- The response identifies committed and retryable write groups by group ID and partition, including the originating event indices. A caller should retry only source events involved in failed groups. If one source event produced outputs in both committed and failed groups, retrying it can duplicate the committed outputs; that is explicitly covered by the at-least-once contract. V1 does not promise idempotent retries.
+- Return a retryable `5xx` only when no group committed. If some groups committed and others failed, return `207 Multi-Status` with each write group's status rather than implying that nothing was stored.
+- Non-blocking IO throughout, so waiting on ClickHouse costs a task rather than a thread.
+- Flush thresholds (how long ClickHouse waits to accumulate a batch) are tunable later.
+- **Producers are advised to batch.** Cheaper per event on both sides.
+
+**When ClickHouse is unavailable, the failure is reported to the client** so it can retry. No disk buffering, no silent drops. This closes the loop with at-least-once: retries are exactly how events survive an outage, and duplicates from those retries are the accepted cost.
+
+Note this differs deliberately from the frontend-API-down behavior, where the engine serves a stale index and keeps ingesting. Definitions going stale degrades gracefully; metric writes vanishing does not.
+
+**An unparseable request body is rejected as a whole with a 4xx.** Per-event rejection applies only after the body parses successfully; see [Partial Failure](#partial-failure).
+
+#### Ingestion Auth
+
+**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot.
+
+This works out well against the alternatives:
+
+- No database lookup on the hot path — the engine validates against a set it already holds in memory, so the "engine never touches Postgres" rule survives.
+- No JWT infrastructure, and no token-refresh flow pushed onto machine producers, who are generally better served by a long-lived credential.
+- Revocation lands within one poll interval (5–10s), which is a reasonable ceiling.
+- Reuses distribution machinery that exists anyway rather than adding a second channel.
+
+JWT remains the fallback if revocation latency ever needs to be zero — its advantage is needing no distribution at all, at the cost of genuinely awkward revocation. Revisit then, not now.
+
+#### Definition Sync
+
+The engine polls the frontend API for definitions and descriptors — it does **not** connect to Postgres, and there is no push channel in v1.
+
+- Poll the engine-only snapshot endpoint (`GET /api/engine/snapshot`) every 5–10s, with jitter so N nodes don't wake together. Send the last global snapshot version as an ETag; return `304` only when that version is unchanged.
+- The snapshot carries definitions, descriptors (with their sampling settings), and **hashed ingestion API keys** — see [Ingestion Auth](#ingestion-auth).
+- The version covers **every serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor; changing sampling configuration; and adding or revoking an ingestion key all bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
+- On change, fetch the **full snapshot**, rebuild and AOT-compile the index, and swap it atomically.
+- Definitions are authored by humans in a UI, so seconds of propagation delay is acceptable.
+
+Why snapshot-and-swap rather than applying incremental deltas: **deletes**. A missed create is benign — the metric starts a little late. A missed delete means the engine keeps extracting and writing a metric the user removed, indefinitely and silently. Rebuilding from a snapshot handles deletion by absence, so there is no delete event to miss. At tens-to-thousands of definitions the snapshot is small enough that this costs nothing.
+
+If the API is unavailable, the engine keeps serving its last-known-good index and continues ingesting. Stale definitions are strictly better than dropped events.
+
+**The snapshot endpoint has service authentication from the day it is introduced.** Each deployment provisions a separate high-entropy engine sync credential through its secret manager and configures it on both the Next.js control plane and every engine replica. Engines send it as a bearer credential over TLS; the API authenticates it before reading snapshot data. This credential is not an ingestion API key, is never included in the snapshot, and is not replaced by browser session/UI authentication. Private network placement is additional defense, not the authentication mechanism.
+
+<!-- Open: staleness ceiling — is there a point where the engine should alarm, or refuse, rather than run on an old index? -->
+
+**Deferred: push-based propagation.** If sub-second propagation is ever wanted, add an authenticated `GET /api/engine/snapshot/watch` stream (SSE or gRPC) using the same engine service credential, with the API using Postgres `LISTEN/NOTIFY` internally to sync its own replicas. Engines keep the polling loop as a backstop at a longer interval. Notably, `LISTEN/NOTIFY` is fire-and-forget — notifications reach only currently-connected listeners, so a restart or failover loses them permanently. That makes it a latency optimization layered on polling, never a replacement for it.
+
+### Database — Metadata Store (Postgres)
+
+System of record for metric definitions, data descriptors, hashed ingestion API keys, and the config the engine needs to build its in-memory index.
+
+- Written by the frontend API when a user authors or edits a definition or descriptor.
+- Read by the frontend API when serving snapshots to the engine (see [Definition Sync](#definition-sync)).
+- **Not** on the ingestion hot path — the engine never connects to Postgres directly, not even for change notifications.
+
+Use a singleton monotonic `snapshot_version`. Every application transaction that changes anything serialized into the engine snapshot bumps it before commit, and the endpoint reads the version and corresponding snapshot from one consistent Postgres transaction. This prevents a descriptor edit, sampling change, or key revocation from being hidden behind a definition-only ETag. Direct database mutations are unsupported unless they also bump the version; test fixtures use the same transactional mutation helper as the API.
+
+Low volume and transactional: definitions number in the tens to thousands, change rarely, and benefit from real constraints and referential integrity between descriptors and the definitions that reference them.
+
+<!-- Open: schema, definition versioning/history -->
+
+### Database — Analytical Store (ClickHouse)
+
+ClickHouse, using AggregatingMergeTree for dynamic aggregations. Written by the engine, read by the frontend API's query surface.
+
+- **Numeric values** are materialized as separate aggregate columns (MIN, MAX, SUM, AVG, percentiles, etc).
+- **String values** support aggregations such as COUNT DISTINCT via `uniq` (ClickHouse's hybrid HLL).
+
+Rows arrive pre-bucketed — the engine rounds the timestamp to the metric definition's granularity before writing (see [Granularity & Timestamps](#granularity--timestamps)), so the table itself has no granularity logic.
+
+Ordered by `(tenant_id, metric_id, bucket_ts, label_hash)` — so ClickHouse's aggregation scan rolls rows up to the lowest defined granularity automatically, and the API layer rolls them up further from there. `tenant_id` leads and is constant in v1; see [Tenancy](#tenancy) for why it is reserved rather than omitted.
+
+A second, much smaller table holds raw event samples for the authoring UI — see [Event Sampling](#event-sampling).
+
+#### Required Query Shapes
+
+The query API is specified later, but the storage layout has to support these from day one. They are the real constraints on the table design:
+
+1. **Scan a metric** over a time range.
+2. **Roll up by partial labels** — a metric stored by `(region, platform)` queried by `region` alone.
+3. **Roll up to a coarser bucket** — 5s rows aggregated to 5min.
+4. **Filter by label criteria** — equals, not equals, not like, etc.
+5. **Scan multiple percentiles** — p50 and p99 from the same read.
+
+Two consequences worth locking in early, because they are expensive to retrofit:
+
+**Percentiles need one flexible state, not a column per percentile.** Requirement 5 rules out storing `p50` and `p99` as separate fixed aggregates — that decides the available percentiles at write time forever. Store a single mergeable sketch state instead and extract any percentile at read time. Same storage, no commitment.
+
+Two candidates, and the difference matters more than it looks:
+
+- `quantilesTDigest` — more established, most accurate at the extremes, less precise mid-distribution. Accuracy varies by quantile.
+- `quantilesDD` — ClickHouse's DDSketch implementation, which guarantees a **relative** error bound uniformly across all quantiles.
+
+For latency-shaped data, `quantilesDD` is arguably the better default precisely because the error statement stays simple: every percentile is within ε, so "p99 is 1000ms ±1%" is a claim we can actually make. With t-digest the honest statement depends on which quantile was asked for. Both merge correctly under `AggregatingMergeTree`, so this is a tuning choice rather than a structural one.
+
+**Partial-label rollup, mechanically.** Rewrite the grouping key on scan, dropping keys not part of the requested rollup:
+
+```
+{"platform": "PC", "region": "US"}   -- stored
+{"region": "US"}                     -- projected, when rolling up by region alone
+```
+
+Then group by the projection. In ClickHouse over a `Map` that is a `mapFilter` on the key set, which means **the `Map` representation is sufficient for requirement 2** — no discrete label columns needed, and no need for the sort key to enumerate labels.
+
+**The projection must happen at query time, from the full stored `Map`.** No precomputed key can substitute for it, because hashes do not compose: `hash({"region":"US"})` is not derivable from `hash({"platform":"PC","region":"US"})`. Any design that stores only a digest of the label set makes arbitrary partial rollup impossible.
+
+#### What `label_hash` Is Actually For
+
+Given the above, the `label_hash` in the sort key is easy to misread. It does no work on reads — rollup never consults it. Its job is **merges**: `AggregatingMergeTree` collapses rows sharing a sort key, so `label_hash` is what makes two writes carrying the same `(metric_id, bucket_ts, label set)` recognize each other as the same series and combine their aggregate states. Without it in the `ORDER BY`, identical series would never collapse and the table would grow one row per write.
+
+That makes hash width a **correctness** concern rather than a performance one. A collision merges two unrelated series into one, silently and irreversibly — arguably the worst failure mode in the system, since the resulting number looks perfectly plausible and there is no artifact left to debug. At 64 bits, collision probability crosses into non-negligible territory around 10⁸ distinct series. **Prefer a 128-bit hash**; the extra 8 bytes per row are irrelevant next to the aggregate states, and it removes the concern entirely rather than making it unlikely.
+
+ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom filter over `mapKeys(labels)`), which should cover requirement 4 without discrete columns.
+
+<!-- Open: partitioning key, retention. Cost of map projection + grouping on wide scans needs benchmarking. -->
+
+## Schema Lifecycle
+
+Owned entirely by the frontend. **The engine never issues DDL** — it is on the hot path, runs N replicas, and must stay stateless; having it mutate schema would mean N nodes racing to alter the same table. The frontend is the single writer of both metadata and schema.
+
+There are two distinct schema surfaces with different lifecycles:
+
+| Surface | Changes when | Driven by |
+| --- | --- | --- |
+| **Postgres** (definitions, descriptors, config) | We ship code | Migrations at deploy |
+| **ClickHouse** (metrics, samples) | We ship code — *not* when a user creates a metric | Migrations at deploy |
+
+### Static Schema, Not Per-Metric DDL
+
+The important decision: **creating a metric definition must not create a ClickHouse table or column.** One wide, generic table holds every metric, keyed by `metric_id`, with a fixed set of aggregate-state columns.
+
+The alternative — DDL per definition — fails at this scale for several reasons at once: thousands of tables or columns, a schema-change round trip in the user's save path, DDL replication lag before the engine can write, and a migration burden every time the shape changes. With a static schema, authoring a metric is a plain `INSERT` into Postgres and nothing else. The engine picks it up on its next poll and starts writing rows that the existing table already accommodates.
+
+Concretely, one row per `(metric_id, bucket, label set)` with both the numeric aggregate-state columns and the string ones present; a definition writes whichever its value type calls for and leaves the rest empty. Sparse columns cost effectively nothing in ClickHouse.
+
+Labels live in a `Map` on that row — see [Required Query Shapes](#required-query-shapes) for why that representation is the one that satisfies partial rollup.
+
+### Definition Lifecycle
+
+**Create.** Validated in the UI (Zen intellisense + preview against samples), written to Postgres, version bumped. Live within one engine poll interval. No schema change.
+
+**Update — non-breaking.** Filter tweaks, description and display-name edits, retiming a poll. Applied in place; the series continues uninterrupted.
+
+**Update — breaking.** Changing the value type, the extracted path, or the label set makes new data incomparable to old under the same `metric_id`. Proposal: these **mint a new metric version** rather than mutating in place, so history stays coherent and the UI can render a version boundary on the chart instead of a silent discontinuity.
+
+Granularity changes are a special case worth calling out, because they are asymmetric:
+
+- **Coarsening** (5s → 60s) is safe. Old finer-grained rows roll up into the new buckets at query time; the series stays continuous.
+- **Refining** (60s → 5s) is not. Historical buckets cannot be subdivided after the fact — that detail was discarded at write time. The series can only be fine-grained from the change forward.
+
+<!-- Open: does refining force a new metric version, or do we show a coarse-before / fine-after series with a marker? -->
+
+**Disable.** Engine stops extracting; historical data untouched. Reversible.
+
+**Delete.** Soft-delete by default. Removing a definition should stop collection without destroying the history that was already collected — those are separate user intents, and conflating them makes deletion unnecessarily destructive. Purging history is an explicit, separate action.
+
+**Orphaned data stays orphaned.** Deleting a definition leaves its ClickHouse rows in place; nothing chases them down. Simple and non-destructive, at the cost of rows nobody can reach through the UI. Acceptable now — revisit if orphaned volume becomes material.
+
+<!-- Open: whether deleting a descriptor cascades to the definitions that reference it -->
+
+## Event Model
+
+**Proposed — needs sign-off before Phase 1.**
+
+There is deliberately **no envelope and no required fields inside an event**. An event must be a JSON object, but its keys and values are otherwise unrestricted; meaning is assigned later by descriptors and definitions, not by an ingest-time schema. This is the [unopinionated-about-incoming-data goal](#goals) taken literally — adding a mandatory `timestamp` or `source` field would quietly make BayouDB opinionated after all.
+
+A request body is a **JSON array of events**, since producers are advised to batch:
+
+```json
+[
+  { "eventName": "foo", "appName": "someApp", "duration_ms": 42 },
+  { "eventName": "bar", "appName": "someApp", "duration_ms": 17 }
+]
+```
+
+A bare object is accepted as a single-event batch, so trivial producers stay trivial.
+
+### Partial Failure
+
+The request body is parsed once as JSON. If parsing fails, or the top level is neither an object nor an array, reject the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
+
+**Invalid individual elements are filtered, not fatal to an otherwise parseable array.** An array element is invalid when it is not a JSON object. Later phases may add per-event validation that is knowable before writing, such as a definition's explicit reject-on-bad-timestamp policy. Valid events are written; rejected elements are reported by their original array index and a stable reason code.
+
+```json
+{ "accepted": 998, "rejected": [{ "index": 41, "code": "event_must_be_object" }] }
+```
+
+The reasoning matters more than the shape. All-or-nothing batching interacts badly with two decisions already made — [at-least-once with accepted duplicates](#delivery-semantics), and producers batching heavily. One invalid element in a batch of 1,000 should not force a retry of the 999 valid events. Partial acceptance keeps a producer bug from amplifying into metric corruption.
+
+The tradeoff is that producers must read the response body to notice partial failure, and many will not. Mitigated by exposing a rejected-event counter in [Observability](#observability) so the operator sees it even when the producer ignores it.
+
+**Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above.
+
+<!-- Open: cap on batch size. -->
+
+## Data Descriptors
+
+A descriptor declares which values in a JSON payload act as an *index* or *identity* for that event. Less frequently used than metric definitions, but the thing that makes them efficient.
+
+Given an event like:
+
+```json
+{ "eventName": "foo", "appName": "someApp", ... }
+```
+
+a descriptor would likely be `eventName` + `appName`, or even just `eventName`. When those fields are present, we use them to identify the event so we can be highly selective about which metric definitions get scheduled for extraction.
+
+An event may produce zero or more descriptors.
+
+A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](#event-sampling)).
+
+Timestamp behavior is deliberately **not descriptor context**. A metric definition owns exactly one timestamp source and parse-failure policy, so the same definition behaves identically no matter which matching descriptor schedules it. Descriptors remain reusable indexing identities rather than hidden execution-policy containers.
+
+<!-- Open: descriptor definition format and how descriptors are registered -->
+
+## Event Sampling
+
+To make the authoring preview work against *real* payloads, the engine trickles a small sample of raw events into ClickHouse, keyed by descriptor. We explicitly do **not** store every event — that would defeat the point of the system. The design goal is: enough coverage to author against, at a footprint that is effectively noise.
+
+**Sample by per-descriptor quota, not by percentage of traffic.** A global sample rate is the wrong instrument here — it drowns in samples from hot descriptors while rare descriptors, the ones a user most needs an example of, may never get captured. Each engine replica keeps *at most one sample per descriptor per interval*. The consequence is the important part:
+
+> Storage scales with **descriptor cardinality × active engine replicas**, both small and known, not with **event volume**, which is unbounded.
+
+Rough footprint at 1,000 descriptors, one sample per descriptor per 5 minutes, 72h retention, ~1 KB/event: **under 1 GB per continuously running replica** — regardless of whether ingest is 1k/s or 1M/s. Fleet estimates multiply by the maximum active replica count and allow up to one extra sample per descriptor after each replica restart.
+
+**Engine-side mechanism.** Each replica has a small in-memory map of `descriptor → last_sampled_at`; if the interval has elapsed, write the raw payload alongside the normal metric write. O(1), sized by descriptor count. This is deliberately a per-replica rate limiter, not durable or globally coordinated state. Losing it on restart permits one early sample for each descriptor on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest.
+
+**Storage.** A separate ClickHouse table from the metrics — different schema, different retention, different access pattern. Roughly `(sample_scope_kind, sample_scope_id, sampled_at, payload String, expires_at)` ordered by `(sample_scope_kind, sample_scope_id, sampled_at)`, with expiry driven per-row (see [Retention & Opt-In](#retention--opt-in)). Descriptor samples use `sample_scope_kind = 'descriptor'` and the descriptor ID; unmatched samples use a deployment-wide scope ID. The frontend reads the most recent N for an authorized scope when populating the authoring preview.
+
+### Sampling Unmatched Events
+
+Descriptor-keyed sampling has a bootstrapping gap: it can only show you events for descriptors that **already exist**. But defining a *new* descriptor is exactly the case where you have no descriptor to key on yet.
+
+Optionally sample a hard-capped trickle of events that resolved to **zero** descriptors. That set is precisely "traffic BayouDB is currently blind to," which makes it useful for two things at once: authoring new descriptors, and as an operational signal that something is arriving unclaimed.
+
+Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, and a stable `sample_scope_id`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica applies the hard cap locally, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
+
+### Retention & Opt-In
+
+Sampling is the only thing in BayouDB that writes raw payloads down — the aggregation path persists extracted values and nothing else. Because the system is deliberately unopinionated about incoming data, we cannot know what those payloads contain: emails, tokens, user identifiers, whatever a producer included. Retention is therefore an explicit decision on the relevant sample scope, never an implicit side effect of receiving traffic.
+
+**Sampling is opt-in per descriptor, off by default, with a user-configurable TTL defaulting to 7 days.**
+
+Both settings live on the descriptor in Postgres and ride along with the engine snapshot.
+
+**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Only users authorized to create descriptors may view unmatched samples. Descriptor-author access does not implicitly grant access to the unmatched scope.
+
+ClickHouse can drive row expiry from a **column expression** rather than a fixed interval. The engine computes `expires_at` from the authorized scope's configured retention when it writes each row:
+
+```sql
+TTL expires_at
+```
+
+Also decided:
+
+- **Access control** — descriptor samples are visible only to users who can author against that descriptor; unmatched samples are visible only to users who can create descriptors for the deployment.
+- **No field-level redaction.** Tempting, but self-defeating: the entire value of a sample is seeing fields the user has *not* yet written a rule for.
+
+Two behaviors of row-driven TTL to design around, both stemming from the expiry being baked into each row at write time:
+
+- **Changing a scope's TTL only affects rows written afterward.** Existing samples keep the `expires_at` they were written with. Shortening a TTL to reduce exposure will not retroactively expire what is already stored — that needs an explicit purge/update operation, or an accepted lag until the old rows age out on their own.
+- **TTL expiry happens during merges, so `expires_at` marks eligibility, not a deletion deadline.** Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout` plus monitoring to meet the product's deletion objective. Do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times: it waits until the whole part is expired and can retain short-TTL rows behind long-TTL rows. It is valid only if partitioning and part construction deliberately align every row in a part to the same expiry window. A compliance-grade deadline additionally requires a measured deletion SLA and an explicit purge path rather than relying on background TTL alone.
+
+<!-- Open: whether disabling sampling should also purge existing samples, or just stop writing new ones -->
+
+## Metric Definitions
+
+A metric definition is simple but powerful. In plain terms:
+
+> For events from this descriptor, matching these values, extract a VALUE and optionally some LABELS.
+
+Example:
+
+> If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
+
+Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen). Two properties make it a good fit:
+
+- It extracts values out of deserialized JSON directly from Rust `serde` — no separate traversal layer needed.
+- Rules can be **compiled ahead of time**, saving further CPU on the hot path. Compilation should happen when the index is built/refreshed, not per event.
+
+**Value types.** Either STRING or NUMERIC.
+
+- Numeric → ClickHouse numeric aggregations (MIN, MAX, SUM, AVG, percentile, …) as separate columns via AggregatingMergeTree.
+- String → aggregations such as COUNT DISTINCT via `uniq`.
+
+**Filters.** A definition may carry a boolean Zen condition. If it evaluates true, extraction proceeds; if not, the record is skipped entirely.
+
+**Wire format: JSON.** The contract between Postgres, the API, and the engine's index builder stays plain JSON — no schema registry, no binary encoding. Definitions are small and fetched on a 5–10s interval, so encoding efficiency is irrelevant here and legibility is worth more.
+
+**Bounded cost per definition.** Zen rules are declarative — "extract this path," "compare this value" — not arbitrary code. That keeps evaluation time predictable and means one pathological definition cannot stall ingestion the way an embedded scripting language could. Worth preserving as a property: if a future feature wants arbitrary user code on the hot path, this guarantee is what it would be spending.
+
+<!-- Open: definition versioning; label cardinality limits (see Non-Goals — deliberately unenforced for now) -->
+
+### Granularity & Timestamps
+
+Every incoming event needs a timestamp associated with it. Two sources:
+
+1. **Wall clock** — when we received the event.
+2. **A field selected by the metric definition** — optional, e.g. the event carries `.timestamp`.
+
+For (2) we support multiple encodings: epoch seconds, epoch millis, ISO 8601, etc.
+
+**Parse failure is a user-chosen strategy.** A metric definition that extracts its timestamp from a field also declares what to do when that field is missing or unparseable — fall back to wall clock, or reject that definition's output for the event. There is no universally right answer: wall clock keeps data flowing but silently misattributes late or replayed events, while rejecting surfaces the producer bug at the cost of dropping data. The user owns that call per definition.
+
+Because the timestamp source and parse-failure policy live on the definition, deduplication never has to choose among descriptor policies. A definition reached through several matching descriptors executes once with its own policy.
+
+Whichever the source, the timestamp is **bucketed according to the metric definition's granularity**. Granularity stays explicitly definable, but the frontend surfaces a short list of presets, named for Louisiana water moving from fast to still:
+
+| Preset | Bucket | Stored value | For |
+| --- | --- | --- | --- |
+| **Spillway** | 5 seconds | `5s` | Live dashboards, incident response |
+| **Bayou** | 30 seconds | `30s` | Default operational monitoring |
+| **Backwater** | 1 minute | `60s` | Trends, capacity, cost-sensitive volume |
+| **Custom** | user-defined | e.g. `15s` | Anything else |
+
+A spillway is water under pressure moving fast; a backwater barely moves at all; the bayou in between is the namesake and the default. The ordering reads correctly even to someone who has never been to Louisiana, which is the main thing a preset name has to do.
+
+Names are display-only — the definition stores the literal duration (`5s`, `30s`, `60s`), so the engine never resolves a label and the presets can be renamed or extended without touching stored data.
+
+The rounding happens in the engine, so the metric that arrives at ClickHouse **already carries its bucketed timestamp**. The target table never has to think about granularity.
+
+### Scheduling & Indexing
+
+One event may have zero or more metric definitions scheduled against it. To scale, we index definitions by descriptor: resolve the event's descriptors, then look up which definitions match.
+
+Target complexity:
+
+- **O(1)** to find definitions from a descriptor.
+- **O(k)** where *k* is the number of metric definitions matching that descriptor.
+
+This avoids scheduling definitions that have no business touching the event, saving a large number of CPU cycles.
+
+**Fan-out across descriptors is by design.** When an event resolves to several descriptors, each independently contributes its definitions — that is intended, not a bug to be suppressed with precedence rules.
+
+**The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but all execution policy — including timestamp source and parse-failure handling — lives on the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
+
+## AI-Assisted Recommendations
+
+A frontend feature that turns [samples](#event-sampling) into suggested descriptors and metric definitions. It exists because a fresh BayouDB is otherwise a blank page: the user has events flowing in and no idea what is worth extracting from them.
+
+Two cases, which map onto the two kinds of sample we collect:
+
+- **Descriptors, when none exist.** Drawn from *unmatched* samples — events that resolved to zero descriptors. "These payloads consistently carry `eventName` and `appName`; that pair looks like an identity." This is the cold-start case and the highest-value moment for the feature.
+- **Metric definitions, for a descriptor that exists.** Drawn from that descriptor's samples. "`$.duration_ms` is numeric and varies widely — a good VALUE. `$.platform` has four distinct values across 200 samples — a good LABEL, not a value."
+
+### Async and Precomputed, Stored in Postgres
+
+Recommended over generating on demand, for four reasons:
+
+- **Latency.** Model calls take seconds. Precomputed suggestions render instantly; on-demand puts a spinner in the middle of the authoring flow.
+- **Cost.** One job per descriptor per interval, not one call per page view. Like sampling, spend scales with **descriptor cardinality**, not traffic or usage.
+- **Suggestions need state.** A user dismissing a suggestion must be durable — re-proposing something already rejected is the fastest way to make the feature feel broken. That requires storage regardless.
+- **Proactive surfacing.** Precomputed means the UI can show "3 suggestions for this descriptor" without the user asking.
+
+Suggestions live in Postgres with a status: `suggested` → `accepted` | `dismissed`.
+
+**Triggers.** On descriptor creation; periodically thereafter; and on **payload shape drift** — hash the set of JSON paths seen in samples, and re-run when previously unseen paths appear. Drift is the interesting one: it catches a producer adding a field that nobody thought to extract yet.
+
+### Grounding
+
+Two properties keep this trustworthy rather than a novelty:
+
+- **Validate proposed paths against real samples before showing them.** Any suggested path that does not resolve in an actual stored payload is discarded programmatically. Cheap deterministic filter, removes an entire class of plausible-looking but nonexistent field suggestions.
+- **Suggestions are always drafts, never auto-applied.** Accepting one opens the normal authoring UI pre-filled, where the existing Zen preview runs it against real samples and shows exactly what would be extracted before anything is saved.
+
+That second point is the reason this composes well: the model proposes, and the **deterministic preview the user already trusts** is what verifies. A bad suggestion is visibly bad before it is ever committed, so the failure mode is a wasted click rather than a silently wrong metric.
+
+### Provider
+
+Use a framework that keeps the provider swappable — Vercel AI SDK or equivalent — rather than coding against one vendor's client. **Targeting OpenRouter initially**, which adds a second layer of portability across models behind one API.
+
+The reason to care: this feature's quality depends on model capability that is still moving fast, and the cost profile differs by an order of magnitude across providers. Neither is a decision worth welding shut now.
+
+<!-- Open: prompt/context strategy — how many samples per request, how to truncate large payloads -->
+
+### Privacy
+
+Sending raw sampled payloads to a model is a larger step than [retaining them](#retention--opt-in) — payloads leave the system boundary entirely.
+
+**Deferred for now**, to be revisited once the feature has shape. Recorded so it does not get mistaken for settled: with OpenRouter as the target, payloads reach a third party, and sampling's opt-in does not currently disclose that. A self-hosted model would change the calculus substantially.
+
+### Later: Surfacing Interesting Data
+
+Beyond authoring, the same machinery could flag things worth a human's attention: a label whose cardinality is exploding, a metric that silently stopped receiving data, a descriptor suddenly matching far more or less traffic than usual. Distinct from the suggestion engine and larger in scope — noted here so the sampling and job infrastructure is not designed in a way that precludes it.
+
+## Performance & Benchmarking
+
+Performance is a **primary requirement**, not a phase that comes after correctness. The aspiration is to consume, process, and write events as fast and as efficiently as the hardware permits — line speed as the deliberately unreachable target.
+
+Which means the hot path needs **benchmark harnesses from the start**, not eventually:
+
+- Descriptor resolution and index lookup.
+- Zen evaluation, comparing AOT-compiled against interpreted to confirm the compilation step actually pays.
+- JSON deserialization — likely the single largest per-event cost, and the least obvious.
+- Row construction and the ClickHouse write path.
+
+Two things the harnesses are for, in order of importance:
+
+1. **Catching regressions.** A refactor that quietly halves throughput should fail something, not get discovered in production six weeks later.
+2. **Testing assumptions.** This plan asserts that descriptor indexing avoids meaningful work, that AOT compilation is worth its complexity, and that sparse ClickHouse columns are ~free. Each is plausible and none is measured. Benchmarks are how they stop being assumptions.
+
+<!-- Open: concrete targets — events/sec/node, definitions evaluated/sec, end-to-end ingest→queryable lag. No numbers yet; set rough ones early so benchmarks have something to fail against. -->
+
+## Observability
+
+BayouDB has to be observable itself, not just a tool for observing other things.
+
+**OpenTelemetry** for emission — vendor-neutral, and the obvious default given the domain. ClickHouse's **ClickStack** is a natural backend to evaluate, since it is OTel-native and we already operate ClickHouse.
+
+What needs instrumenting, at minimum:
+
+- Events received, accepted, rejected.
+- Definitions evaluated per event; filter pass/skip ratio.
+- Extraction failures, by definition — the signal that a rule has gone stale against changing payloads.
+- Rows written to ClickHouse; write latency; `async_insert` batch behavior.
+- **Index age** — how long since the last successful definition fetch. This is what the open staleness-ceiling question depends on; you cannot alarm on stale definitions without measuring it.
+- Sample write rate, and unmatched-event rate (the latter doubles as a product signal — see [Sampling Unmatched Events](#sampling-unmatched-events)).
+
+There is a pleasant symmetry available here: BayouDB emitting OTel means BayouDB can ingest its own telemetry as events and define metrics over them. Good dogfooding, and a genuinely useful early test case.
+
+## Version Control
+
+This project uses **GitButler** (`but`) for its version-control workflow — branching, committing, diffing, and history edits.
+
+- Multiple agents may work in this repository concurrently. Do not modify another agent's work — no amending, squashing, discarding, or force-pushing their commits.
+- Each agent session gets a dedicated branch; commit only what belongs to that session.
+- Unrelated changes in one file get split by hunk rather than committed together. Tests travel with the behavior they verify.
+- Small follow-up fixes get amended into the unpublished commit they belong with, rather than accumulating fixup commits.
+- Commit messages state what changed, why, and any decision worth recording.
+
+## Data Flow
+
+<!-- Step-by-step path of an event from ingestion to queryable metric -->
+
+0. Engine has fetched metric definitions and descriptors from the frontend API and built its in-memory index.
+1. Event arrives directly at the Rust core (`POST` today, Kafka later) — bypassing the frontend API.
+2. Engine resolves descriptors from the payload.
+3. Index lookup yields candidate metric definitions; the same definition may be reached through several descriptors.
+4. Candidate definitions are deduped by ID. Timestamp and parse-failure policy live on the definition, so no behavior-bearing descriptor context is discarded.
+5. Filters evaluated (Zen); non-matching records skipped.
+6. Value + labels extracted (Zen); timestamp resolved and rounded to the definition's granularity.
+7. Rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.
+8. Queried via the frontend API / Grafana plugin.
+
+## Open Questions
+
+Decisions made have moved into the sections they belong to; deliberate deferrals are in [Non-Goals](#non-goals). What remains genuinely open:
+
+### Blocking
+
+**Label layout cost, not shape.** The shape is settled — labels in a `Map`, projected with `mapFilter` at query time for partial rollup, data-skipping indices for label filters. Precomputed keys are ruled out on capability grounds, not performance: hashes don't compose, so no digest can serve arbitrary rollup.
+
+What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-`Map` costs on a wide scan.** The only variant worth measuring against it is hashing the projected map and grouping on that fixed-width value instead — identical flexibility, since the projection is still dynamic, and possibly no gain at all given ClickHouse already hashes internally to build the aggregation table. **Needs benchmarking, not discussion**, and the fallback if it is too slow is materialized views for known-hot rollups rather than a different base layout.
+
+### Specify before the relevant module is built
+
+- **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
+- **Percentile sketch** — `quantilesDD` or `quantilesTDigest`. Tuning choice, both merge correctly; pick once there is real data to measure error against.
+- **Postgres table layout** and metric-definition versioning/history beyond the settled global snapshot version.
+- **Descriptor format** and how descriptors get registered.
+- **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
+- **Granularity refinement** — new metric version, or a coarse-before/fine-after series with a marker?
+- **Descriptor deletion** — cascade to dependent definitions, or block?
+- **AI prompt/context strategy** — samples per request, truncation of large payloads.
+
+### Not yet sized
+
+**Performance targets.** [Performance & Benchmarking](#performance--benchmarking) establishes that speed is a primary requirement and that hot paths need harnesses, but there are still no numbers: events/sec/node, definitions evaluated/sec, acceptable ingest→queryable lag. Rough guesses are fine and better than nothing — benchmarks need something to fail against, and "as fast as possible" cannot regress.
+
+### Knowingly shipping without
+
+Tracked here rather than in Non-Goals because these are hazards rather than scope cuts, and should be called out in the repo:
+
+- **Cardinality enforcement.** A label bound to `user_id` will hurt ClickHouse badly. Being unopinionated about incoming data makes this likely rather than hypothetical. We write anyway for now.
+- **Duplicate-driven inflation.** At-least-once plus client retries means `SUM`/`COUNT`/`AVG` can overcount during an outage recovery.
+- **Unbounded late arrival.** Events may write into arbitrarily old buckets.
+
+## Milestones / Phasing
+
+See [EXECUTION.md](./EXECUTION.md) — phased task breakdown, progress tracking, and which decisions each phase forces.
