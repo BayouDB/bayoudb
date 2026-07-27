@@ -181,7 +181,8 @@ JWT remains the fallback if revocation latency ever needs to be zero — its adv
 The engine polls the frontend API for definitions and descriptors — it does **not** connect to Postgres, and there is no push channel in v1.
 
 - Poll the engine-only snapshot endpoint (`GET /api/engine/snapshot`) every 5–10s, with jitter so N nodes don't wake together. Send the last global snapshot version as an ETag; return `304` only when that version is unchanged.
-- The snapshot carries definitions, descriptors (with their sampling settings), and **hashed ingestion API keys** — see [Ingestion Auth](#ingestion-auth).
+- Snapshot schema v2 carries definitions with descriptor associations, ordered labels and timestamp configuration; descriptors with ordered typed selectors; and **hashed ingestion API keys** — see [Ingestion Auth](#ingestion-auth). Every component is read in one read-only repeatable-read Postgres transaction and explicitly ordered. A matching ETag remains a singleton version read only.
+- Deployment is engine-first: the engine temporarily accepts schema v1 through the Phase 2 flat evaluator and schema v2 through the descriptor index. The migration to v2 bumps `snapshot_version` once so an existing v1 ETag cannot hide the changed serialized contract. Remove v1 compatibility only after the control plane rollout is complete.
 - Polling disables redirects so the service credential is never forwarded to an unvalidated target, and applies finite connect/request timeouts plus a strict response-size cap. A stalled or oversized control-plane response is a failed refresh: retain last-known-good and retry on the normal jittered schedule.
 - Replacement is monotonic at the atomic store boundary. Concurrent refresh attempts may compile concurrently, but an older version can never overwrite a newer installed snapshot.
 - The version covers **every serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor; changing sampling configuration; and adding or revoking an ingestion key all bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
@@ -302,7 +303,9 @@ Labels live in a `Map` on that row — see [Required Query Shapes](#required-que
 
 **Update — non-breaking.** Filter tweaks, description and display-name edits, retiming a poll. Applied in place; the series continues uninterrupted.
 
-**Update — breaking.** Changing the value type, the extracted path, or the label set makes new data incomparable to old under the same `metric_id`. These **mint a new metric version UUID** rather than mutating in place, so history stays coherent and the UI can render a version boundary on the chart instead of a silent discontinuity. The stable logical definition UUID remains unchanged.
+**Update — breaking.** Changing the value type, the extracted path, the ordered label declarations, or the timestamp source/path/encoding makes new data incomparable to old under the same `metric_id`. These **mint a new metric version UUID** rather than mutating in place, so history stays coherent and the UI can render a version boundary on the chart instead of a silent discontinuity. Changing only timestamp parse-failure policy is non-breaking. The stable logical definition UUID remains unchanged.
+
+**Label declarations.** A definition stores an ordered list of output name plus static source path. Output names must be unique within a definition. Extraction reads scalar values directly from Zen `Variable`: strings and booleans render as their ordinary textual values, and numbers use one canonical decimal rendering fixed by golden tests. Missing, null, object, array, or otherwise unsupported values reject only that definition's output. `LabelSet::canonical_bytes` and the existing 128-bit hash algorithm remain unchanged.
 
 Granularity changes are a special case worth calling out, because they are asymmetric:
 
@@ -352,7 +355,7 @@ Two stable reason codes are defined. `event_must_be_object` applies from the fir
 
 The second code is an extension of these semantics rather than a change to them: the element is reported by index, counted in the rejected-events counter, and the rest of the batch is written normally. One unrepresentable number never fails a batch.
 
-**Not yet true as built.** The engine currently parses the body with `serde_json::Value`, which rejects numbers beyond `f64` at parse time, so an unrepresentable number today fails the *whole body* as an unparseable request rather than its own element — one bad value in a batch of 10,000 rejects all 10,000. That is the letter of the whole-body rule above and the opposite of its intent, which is precisely to keep one bad element from destroying a batch. Closing it means parsing the array shell into raw per-element slices so each element is converted on its own; that lands with `Variable` conversion, and until it does, this paragraph describes the contract rather than the behaviour.
+**Built in Phase 2.** The engine parses the top-level object or array into raw per-element JSON slices, then converts each object independently into Zen `Variable`. A number outside `rust_decimal::Decimal` is therefore reported as `numeric_out_of_range` for only that element; it does not reject the rest of the batch. Extraction traverses typed `Variable` values directly and never serde-round-trips them.
 
 The reasoning matters more than the shape. All-or-nothing batching interacts badly with two decisions already made — [at-least-once with accepted duplicates](#delivery-semantics), and producers batching heavily. One invalid element in a batch of 1,000 should not force a retry of the 999 valid events. Partial acceptance keeps a producer bug from amplifying into metric corruption.
 
@@ -374,13 +377,15 @@ Given an event like:
 
 a descriptor would likely be `eventName` + `appName`, or even just `eventName`. When those fields are present, we use them to identify the event so we can be highly selective about which metric definitions get scheduled for extraction.
 
-An event may produce zero or more descriptors.
+**Descriptor contract.** A descriptor has a stable UUID and a non-empty ordered conjunction of selectors. Each selector contains a static event path and one exact expected scalar: string, number, boolean, or null. Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine. Every selector must match for the descriptor to resolve. An event may resolve zero, one, or several descriptors.
 
-A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](#event-sampling)).
+Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
+
+Selectors and associations are authored through the Postgres control plane. Descriptor deletion remains restricted while associations exist; deciding a user-facing delete/cascade policy belongs to Phase 4.
+
+A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](#event-sampling)). Those fields arrive in Phase 5 and are not part of the Phase 3 schema.
 
 Timestamp behavior is deliberately **not descriptor context**. A metric definition owns exactly one timestamp source and parse-failure policy, so the same definition behaves identically no matter which matching descriptor schedules it. Descriptors remain reusable indexing identities rather than hidden execution-policy containers.
-
-<!-- Open: descriptor definition format and how descriptors are registered -->
 
 ## Event Sampling
 
@@ -477,9 +482,9 @@ Every incoming event needs a timestamp associated with it. Two sources:
 
 For (2) we support multiple encodings: epoch seconds, epoch millis, ISO 8601, etc.
 
-**Parse failure is a user-chosen strategy.** A metric definition that extracts its timestamp from a field also declares what to do when that field is missing or unparseable — fall back to wall clock, or reject that definition's output for the event. There is no universally right answer: wall clock keeps data flowing but silently misattributes late or replayed events, while rejecting surfaces the producer bug at the cost of dropping data. The user owns that call per definition.
+**Parse failure is a user-chosen strategy.** A metric definition that extracts its timestamp from a field also declares its encoding explicitly — epoch seconds, epoch milliseconds, or RFC 3339-compatible ISO 8601 with a required timezone — and what to do when that field is missing, malformed, the wrong scalar type, pre-epoch, or outside ClickHouse's `0..=u32::MAX` second range: fall back to wall clock, or reject that definition's output for the event. Encoding is never inferred from numeric magnitude. There is no universally right failure policy: wall clock keeps data flowing but silently misattributes late or replayed events, while rejecting surfaces the producer bug at the cost of dropping data. The user owns that call per definition.
 
-Because the timestamp source and parse-failure policy live on the definition, deduplication never has to choose among descriptor policies. A definition reached through several matching descriptors executes once with its own policy.
+Because the timestamp source and parse-failure policy live on the definition, deduplication never has to choose among descriptor policies. A definition reached through several matching descriptors executes once with its own policy. Timestamp source, field path, or encoding changes mint a new metric version; changing only the failure policy is non-breaking.
 
 Whichever the source, the timestamp is **bucketed according to the metric definition's granularity**. Granularity stays explicitly definable, but the frontend surfaces a short list of presets, named for Louisiana water moving from fast to still:
 
@@ -510,6 +515,8 @@ This avoids scheduling definitions that have no business touching the event, sav
 **Fan-out across descriptors is by design.** When an event resolves to several descriptors, each independently contributes its definitions — that is intended, not a bug to be suppressed with precedence rules.
 
 **The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but all execution policy — including timestamp source and parse-failure handling — lives on the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
+
+**Acceptance proof separates selectivity from deduplication.** With 1,000 definitions spread evenly over ten descriptors, the selectivity fixture resolves exactly one descriptor and proves at the engine scheduling layer that only its 100 definitions produce statistics and rows. A separate overlap fixture resolves two descriptors and proves a definition associated with both still executes once. Combining both claims into only an overlap fixture would leave the literal one-descriptor scaling claim untested.
 
 ## AI-Assisted Recommendations
 
@@ -632,7 +639,6 @@ What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-
 ### Specify before the relevant module is built
 
 - **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
-- **Descriptor format** and how descriptors get registered.
 - **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
 - **Granularity refinement** — new metric version, or a coarse-before/fine-after series with a marker?
 - **Descriptor deletion** — cascade to dependent definitions, or block?

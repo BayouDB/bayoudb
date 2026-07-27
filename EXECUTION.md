@@ -114,17 +114,20 @@ Replace the hardcoded rule with real definitions fetched from the frontend API. 
 
 The scaling mechanism. This is where the system stops evaluating every definition against every event.
 
-- [ ] **`descriptors` table** + inclusion in the snapshot. Descriptor mutations bump `snapshot_version` transactionally.
-- [ ] **Descriptor resolution** — given an event, produce zero or more descriptors.
-- [ ] **Descriptor → definitions index**, targeting O(1) lookup and O(k) in matching definitions.
-- [ ] **Dedupe by definition ID** across descriptors. Timestamp and parse-failure policy live on the definition, so dedupe never chooses between descriptor policies. See [Scheduling & Indexing](./plan.md#scheduling--indexing).
-- [ ] **Labels** — extract label paths, build the 128-bit `label_hash`, write the `Map`.
-- [ ] **Timestamp sourcing per definition** — wall clock or a definition-declared field; support epoch seconds, epoch millis, ISO 8601.
-- [ ] **Parse-failure strategy per definition** — fall back to wall clock, or reject that definition's output for the event.
-- [ ] **Benchmark:** descriptor resolution and index lookup, scaled across definition counts (10 / 1k / 10k). Verifies the O(1)/O(k) claim.
-- [ ] **Benchmark:** JSON deserialization cost in isolation — likely the largest per-event cost.
+- [x] **`descriptors` table** + many-to-many definition associations + inclusion in snapshot schema v2. Descriptor and association mutations bump `snapshot_version` exactly once transactionally; failed mutations leave metadata and version unchanged. Numeric selectors use canonical decimal strings validated at the TypeScript and Postgres boundaries and parsed exactly by the engine, including values beyond JavaScript's safe-integer range. The v2 migration bumps once to invalidate stale ETags. Descriptor deletion is `RESTRICT` in this phase.
+- [x] **Definition-version extraction contract** — ordered label declarations and explicit timestamp source/path/encoding/failure policy. Label and timestamp source/path/encoding edits are breaking; policy-only timestamp edits are non-breaking.
+- [x] **Descriptor resolution** — given an event, produce zero or more descriptors using exact typed conjunctive selectors and an inverted selector index rather than a descriptor scan.
+- [x] **Descriptor → definitions index**, targeting O(1) lookup and O(k) in matching definitions.
+- [x] **Dedupe by definition ID** across descriptors. Timestamp and parse-failure policy live on the definition, so dedupe never chooses between descriptor policies. See [Scheduling & Indexing](./plan.md#scheduling--indexing).
+- [x] **Labels** — extract label paths, build the 128-bit `label_hash`, write the `Map`.
+- [x] **Timestamp sourcing per definition** — wall clock or a definition-declared field; support epoch seconds, epoch millis, ISO 8601.
+- [x] **Parse-failure strategy per definition** — fall back to wall clock, or reject that definition's output for the event.
+- [x] **Benchmark:** descriptor resolution and index lookup separately and combined, scaled across definition counts (10 / 1k / 10k), with hit/miss, fixed-k, k-sweep, and multi-descriptor dedupe fixtures. Timings support the complexity claim; they do not prove it alone. Candidate evaluation is timed separately, and JSON deserialization remains isolated in `ingest/stage/parse`; hardware, fixture shape, commands, and reference results are recorded in `docs/testing.md`.
+- [x] **Retain isolated JSON deserialization coverage** at `crates/bayou-bench/benches/ingest.rs` → `ingest/stage/parse`; do not duplicate it for Phase 3.
+- [x] **Index-age instrumentation** — measure from the last successfully installed snapshot, not the last poll attempt; do not fail ingestion closed without a separately documented threshold decision.
+- [x] **Exact 1,000-definition acceptance** — definitions span ten descriptors with known `k = 100`. The primary engine fixture resolves exactly one descriptor and asserts `evaluated == 100`, no non-candidate stats, and candidate-only rows. A separate overlap fixture resolves two descriptors while retaining the same candidate set and proves once-only evaluation for a definition reached through both descriptors.
 
-**Done when:** with 1,000 definitions loaded, an event touching one descriptor evaluates only that descriptor's definitions, demonstrably.
+**Done when:** with 1,000 definitions loaded, an event resolving exactly one descriptor evaluates only that descriptor's 100 definitions at the engine scheduling layer.
 
 ---
 
@@ -204,7 +207,7 @@ Not a phase. These run alongside everything.
 - [x] Definitions evaluated per event; filter pass/skip ratio.
 - [x] Extraction failures by definition — signals a rule gone stale against changing payloads.
 - [x] ClickHouse write latency and `async_insert` batch behavior.
-- [ ] **Index age** — blocks the staleness-ceiling decision until it exists. *(No index before Phase 3.)*
+- [x] **Index age** — measured from the last successfully installed snapshot; the staleness ceiling remains a separate policy decision.
 - [ ] Sample write rate and unmatched-event rate. *(No sampling before Phase 5.)*
 - [ ] Evaluate ClickStack as the backend.
 - [ ] **Dogfood:** ingest BayouDB's own OTel output as events and define metrics over it.
@@ -239,7 +242,7 @@ Each is forced by the phase listed. Deciding earlier is fine; later is not.
 | ~~ClickHouse partitioning key and retention~~ | Phase 1 | **Resolved (key)** — `PARTITION BY toYYYYMM(bucket_ts)`; monthly bounds the partition count under unbounded late arrival and keeps a time-spanning batch from shattering into many write groups. `migrations/clickhouse/0001_create_metrics.sql`. Retention is still unset — no TTL on `metrics`. |
 | ~~Invalid-input accounting~~ | Phase 1 | **Resolved** — whole-body failures count on `bayou.ingest.requests.rejected` by code; rejected elements count on `bayou.ingest.events.rejected` by code, with `received = accepted + rejected` as an asserted invariant. Clean batches emit no rejection series at all. `crates/bayou-engine/src/telemetry.rs`. |
 | ~~Postgres table layout and metric-definition versioning/history~~ | Phase 2 | **Resolved** — a stable logical definition UUID owns positive integer versions; each version has an independent UUID used as ClickHouse `metric_id`. Non-breaking edits retain the current version identity; data-incompatible edits mint one. ClickHouse `metric_id` is consequently `UUID`, not `String`. |
-| Descriptor format and registration | Phase 3 | |
+| ~~Descriptor format and registration~~ | Phase 3 | **Resolved** — stable UUID; non-empty ordered conjunction of exact tagged scalar selectors on static paths; many-to-many stable definition associations; no unassigned evaluate-all fallback; descriptor deletion restricted in Phase 3. |
 | Index staleness ceiling | Phase 3 | Needs the index-age metric first. |
 | Granularity refinement behavior | Phase 4 | New metric version, or coarse-before/fine-after with a marker? |
 | Descriptor deletion cascade | Phase 4 | Cascade to dependent definitions, or block? |
@@ -256,6 +259,7 @@ Record decisions made *during* execution that changed or added to plan.md. Newes
 
 <!-- - YYYY-MM-DD — What was decided, why, and which plan.md section was updated. -->
 
+- 2026-07-29 — **Phase 3 descriptor, label, timestamp, and snapshot v2 contracts are fixed before implementation.** Descriptors use exact typed conjunctive selectors and many-to-many stable definition associations with no implicit fallback; labels are ordered static paths with per-definition rejection and unchanged canonical hashing; timestamps have explicit source/encoding/policy and identity-bearing changes mint a metric version; schema v2 rolls out engine-first and its migration bumps the global version once. Updated plan.md — [Data Descriptors](./plan.md#data-descriptors), [Granularity & Timestamps](./plan.md#granularity--timestamps), [Definition Lifecycle](./plan.md#definition-lifecycle), and [Definition Sync](./plan.md#definition-sync).
 - 2026-07-28 — **Plain HTTP ingestion is loopback-only unless a deployment explicitly asserts trusted TLS termination.** The engine does not terminate TLS, so a non-loopback bind now requires `BAYOU_TRUSTED_TLS_PROXY=true`; direct exposure would send long-lived producer keys over plaintext. Snapshot polling also disables redirects, applies finite time/size bounds, and installs versions monotonically. Updated plan.md — [Engine / Core](./plan.md#engine--core) and [Definition Sync](./plan.md#definition-sync).
 - 2026-07-28 — **Breaking definition identity is enforced at both application and database boundaries.** Constrained operations separate non-breaking edits from version-minting edits, while a Postgres trigger rejects in-place changes to `value_expression` or `value_type`. This prevents future callers or direct SQL from silently mixing incompatible values under one ClickHouse UUID. Updated plan.md — [Database — Metadata Store](./plan.md#database--metadata-store).
 - 2026-07-28 — **Path-aware deserialization is closed for the current unrestricted Zen model.** Dynamic keys, whole-object operations, and comprehensions mean BayouDB cannot infer a sound complete path set; speculative pruning would change rule semantics. Revisit only with compiler-authoritative dependencies or a deliberately restricted rule language. Updated plan.md — [Engine / Core](./plan.md#engine--core).

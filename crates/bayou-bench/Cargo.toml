@@ -31,3 +31,7 @@ harness = false
 [[bench]]
 name = "zen"
 harness = false
+
+[[bench]]
+name = "descriptors"
+harness = false

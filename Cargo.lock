@@ -195,6 +195,7 @@ dependencies = [
 name = "bayou-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -217,6 +218,7 @@ dependencies = [
  "bayou-testkit",
  "rand 0.9.5",
  "reqwest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -212,19 +212,28 @@ impl TestEngine {
         config: ClickHouseConfig,
         definitions: Vec<CompiledDefinition>,
     ) -> Self {
+        Self::start_with_runtime_snapshot(
+            config,
+            RuntimeSnapshot::new_with_api_keys(
+                1,
+                definitions,
+                vec![IngestionApiKeyHash::hash(TEST_API_KEY)],
+            ),
+        )
+        .await
+    }
+
+    pub async fn start_with_runtime_snapshot(
+        config: ClickHouseConfig,
+        snapshot: RuntimeSnapshot,
+    ) -> Self {
         let writer = MetricWriter::new(config).expect("build the engine's writer");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind an ephemeral port");
         let addr = listener.local_addr().expect("read the bound address");
         let state = EngineState::new(writer);
-        state
-            .snapshot_state()
-            .swap(RuntimeSnapshot::new_with_api_keys(
-                1,
-                definitions,
-                vec![IngestionApiKeyHash::hash(TEST_API_KEY)],
-            ));
+        state.snapshot_state().swap(snapshot);
         let app = router(state);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;

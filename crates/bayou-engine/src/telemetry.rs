@@ -49,23 +49,9 @@
 //! whole batch and emitted once, so a 10,000-event request costs six field
 //! writes rather than 60,000.
 //!
-//! # What is deliberately not here
-//!
-//! plan.md § *Observability* also lists definitions evaluated per event, filter
-//! pass/skip ratio, extraction failures by definition, and index age. **Phase 1
-//! has no definitions, no descriptors and no index**, so every one of those
-//! would be a metric that is structurally always zero — which reads on a
-//! dashboard as "this is fine" rather than "this is not measured yet", and is
-//! therefore worse than emitting nothing. They arrive with the phases that give
-//! them a subject.
-//!
-//! Extraction misses are the near miss in that list, and they are left out for
-//! the same reason. Phase 1 counts them (`Extracted::missed`) and the response
-//! reports them via `rows` against `accepted`, but plan.md is specific that the
-//! signal worth alarming on is a miss *rate* **per definition** — and with one
-//! hardcoded rule there is no per-definition breakdown to give, only a single
-//! number whose only possible interpretation is "how many events lack
-//! `$.value`". That is a Phase 2 metric.
+//! Phase 3 records candidate-only definition/filter/extraction outcomes and
+//! observes index age from the last successful immutable snapshot install.
+//! Sampling metrics remain absent until Phase 5 gives them a subject.
 
 use std::time::Duration;
 
@@ -143,6 +129,20 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
             "events rejected",
         );
     }
+}
+
+/// Observe age from the last successfully installed complete snapshot.
+pub fn record_index_age(age: Duration) {
+    if !enabled() {
+        return;
+    }
+
+    tracing::event!(
+        target: METRICS_TARGET,
+        METRICS_LEVEL,
+        histogram.bayou.index.age_seconds = age.as_secs_f64(),
+        "runtime index age observed",
+    );
 }
 
 /// Record definition evaluation outcomes for one request.
@@ -314,8 +314,9 @@ pub(crate) mod capture {
     pub(crate) const FILTERS_SKIPPED: &str = "monotonic_counter.bayou.filters.skipped";
     pub(crate) const FILTERS_FAILED: &str = "monotonic_counter.bayou.filters.failed";
     pub(crate) const EXTRACTION_FAILURES: &str = "monotonic_counter.bayou.extraction.failures";
+    pub(crate) const INDEX_AGE: &str = "histogram.bayou.index.age_seconds";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 11] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 12] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -327,6 +328,7 @@ pub(crate) mod capture {
         FILTERS_SKIPPED,
         FILTERS_FAILED,
         EXTRACTION_FAILURES,
+        INDEX_AGE,
     ];
 
     #[derive(Debug, Clone, PartialEq)]
@@ -486,8 +488,8 @@ mod tests {
 
     use super::capture::{
         ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
-        FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, RECEIVED, REJECTED, REQUESTS_REJECTED,
-        ROWS_WRITTEN, Recorder, WRITE_DURATION,
+        FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
+        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, WRITE_DURATION,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -745,6 +747,7 @@ mod tests {
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(5));
             record_definitions(&[definition_stats()]);
+            record_index_age(Duration::from_secs(5));
         });
 
         assert!(
@@ -813,6 +816,7 @@ mod tests {
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(1));
             record_definitions(&[definition_stats()]);
+            record_index_age(Duration::from_secs(5));
         });
 
         // `tracing` delivers field names whole, so these are the exact strings
@@ -834,12 +838,10 @@ mod tests {
     }
 
     #[test]
-    fn phase_two_emits_exactly_the_instruments_it_can_honestly_report() {
-        // The scope fence. plan.md lists index age, definitions evaluated per
-        // event, filter pass/skip ratio and extraction failures by definition —
-        // none of which Phase 1 has a subject for, and each of which would be
-        // structurally zero. If a later phase adds one, it updates this list
-        // deliberately rather than by accident.
+    fn phase_three_emits_exactly_the_instruments_it_can_honestly_report() {
+        // The Phase 3 scope fence: index age, candidate definition outcomes,
+        // filter outcomes and extraction failures are all real subjects now.
+        // Later phases update this list deliberately rather than by accident.
         let rejected = [RejectedEvent {
             index: 0,
             code: EVENT_MUST_BE_OBJECT,
@@ -853,6 +855,7 @@ mod tests {
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(1));
             record_definitions(&[definition_stats()]);
+            record_index_age(Duration::from_secs(5));
         });
 
         let instruments: std::collections::BTreeSet<String> = recorded
@@ -871,7 +874,7 @@ mod tests {
         let expected: std::collections::BTreeSet<String> =
             ALL_INSTRUMENTS.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(instruments, expected);
-        assert!(!instruments.iter().any(|name| name.contains("index_age")));
+        assert!(instruments.contains(INDEX_AGE));
         assert!(instruments.iter().any(|name| name.contains("definitions")));
         assert!(instruments.iter().any(|name| name.contains("filter")));
         assert!(instruments.iter().any(|name| name.contains("extraction")));

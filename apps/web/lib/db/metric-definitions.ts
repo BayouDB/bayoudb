@@ -1,6 +1,11 @@
 import { and, eq } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
+import type {
+  LabelDeclaration,
+  TimestampFailurePolicy,
+  TimestampSource,
+} from "./metadata-types";
 import {
   metricDefinitions,
   metricDefinitionVersions,
@@ -20,6 +25,8 @@ export type CreateMetricDefinition = {
   filterExpression?: string | null;
   valueType: MetricValueType;
   granularitySeconds: number;
+  labels: LabelDeclaration[];
+  timestampSource: TimestampSource;
 };
 
 export type NonBreakingMetricDefinitionEdit = {
@@ -28,11 +35,15 @@ export type NonBreakingMetricDefinitionEdit = {
   enabled: boolean;
   filterExpression?: string | null;
   granularitySeconds: number;
+  /** Only the policy is data-compatible; source/path/encoding require a breaking edit. */
+  timestampFailurePolicy?: TimestampFailurePolicy;
 };
 
 export type BreakingMetricDefinitionEdit = NonBreakingMetricDefinitionEdit & {
   valueExpression: string;
   valueType: MetricValueType;
+  labels: LabelDeclaration[];
+  timestampSource: TimestampSource;
 };
 
 export type MetricDefinitionMutation = {
@@ -45,6 +56,8 @@ function validateInput(input: {
   name: string;
   granularitySeconds: number;
   valueExpression?: string;
+  labels?: LabelDeclaration[];
+  timestampSource?: TimestampSource;
 }) {
   if (!input.name.trim()) throw new Error("metric definition name must not be empty");
   if (!Number.isSafeInteger(input.granularitySeconds) || input.granularitySeconds <= 0) {
@@ -53,6 +66,50 @@ function validateInput(input: {
   if (input.valueExpression !== undefined && !input.valueExpression.trim()) {
     throw new Error("valueExpression must not be empty");
   }
+  if (input.labels) {
+    const names = new Set<string>();
+    for (const label of input.labels) {
+      const name = label.name.trim();
+      if (!name || !label.path.trim()) {
+        throw new Error("label names and paths must not be empty");
+      }
+      if (names.has(name)) throw new Error(`duplicate label name: ${name}`);
+      names.add(name);
+    }
+  }
+  if (input.timestampSource?.kind === "field" && !input.timestampSource.path.trim()) {
+    throw new Error("timestamp field path must not be empty");
+  }
+}
+
+function timestampColumns(source: TimestampSource) {
+  if (source.kind === "wallClock") {
+    return {
+      timestampSource: "wall_clock" as const,
+      timestampPath: null,
+      timestampEncoding: null,
+      timestampFailurePolicy: null,
+    };
+  }
+  const encoding = {
+    epochSeconds: "epoch_seconds",
+    epochMillis: "epoch_millis",
+    iso8601: "iso8601",
+  } as const;
+  const failurePolicy = {
+    wallClockFallback: "wall_clock_fallback",
+    rejectOutput: "reject_output",
+  } as const;
+  return {
+    timestampSource: "field" as const,
+    timestampPath: source.path.trim(),
+    timestampEncoding: encoding[source.encoding],
+    timestampFailurePolicy: failurePolicy[source.onFailure],
+  };
+}
+
+function normalizedLabels(labels: LabelDeclaration[]): LabelDeclaration[] {
+  return labels.map((label) => ({ name: label.name.trim(), path: label.path.trim() }));
 }
 
 export function createMetricDefinition(
@@ -82,6 +139,8 @@ export async function createMetricDefinitionUsing(
         filterExpression: input.filterExpression ?? null,
         valueType: input.valueType,
         granularitySeconds: input.granularitySeconds,
+        labels: normalizedLabels(input.labels),
+        ...timestampColumns(input.timestampSource),
       })
       .returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });
     if (!version) throw new Error("failed to create metric definition version");
@@ -115,11 +174,20 @@ export async function editMetricDefinitionNonBreakingUsing(
       .returning({ id: metricDefinitions.id });
     if (!definition) throw new Error("metric definition not found");
 
+    const timestampPolicy = input.timestampFailurePolicy
+      ? {
+          timestampFailurePolicy:
+            input.timestampFailurePolicy === "wallClockFallback"
+              ? ("wall_clock_fallback" as const)
+              : ("reject_output" as const),
+        }
+      : {};
     const [version] = await tx
       .update(metricDefinitionVersions)
       .set({
         filterExpression: input.filterExpression ?? null,
         granularitySeconds: input.granularitySeconds,
+        ...timestampPolicy,
         updatedAt: new Date(),
       })
       .where(
@@ -186,6 +254,8 @@ export async function editMetricDefinitionBreakingUsing(
         filterExpression: input.filterExpression ?? null,
         valueType: input.valueType,
         granularitySeconds: input.granularitySeconds,
+        labels: normalizedLabels(input.labels),
+        ...timestampColumns(input.timestampSource),
       })
       .returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });
     if (!next) throw new Error("failed to create metric definition version");

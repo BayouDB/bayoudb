@@ -2,15 +2,21 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use bayou_core::{CompiledDefinition, Granularity, MetricId, ValueType};
+use bayou_core::{
+    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration, DescriptorId,
+    DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, MetricId, RuntimeIndex,
+    TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::IngestionApiKeyHash;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const LEGACY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotVersion(u64);
@@ -31,10 +37,31 @@ impl std::fmt::Display for SnapshotVersion {
 }
 
 #[derive(Debug)]
+pub enum RuntimeSchedule {
+    /// Temporary engine-first rollout compatibility for snapshot schema v1.
+    Flat(Arc<[CompiledDefinition]>),
+    Indexed {
+        resolver: DescriptorResolver,
+        index: RuntimeIndex,
+    },
+}
+
+impl RuntimeSchedule {
+    #[must_use]
+    pub fn definition_count(&self) -> usize {
+        match self {
+            Self::Flat(definitions) => definitions.len(),
+            Self::Indexed { index, .. } => index.definition_count(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct RuntimeSnapshot {
     pub version: SnapshotVersion,
-    pub definitions: Arc<[CompiledDefinition]>,
+    pub schedule: Arc<RuntimeSchedule>,
     pub ingestion_api_keys: Arc<[IngestionApiKeyHash]>,
+    installed_at: Instant,
 }
 
 impl RuntimeSnapshot {
@@ -42,16 +69,19 @@ impl RuntimeSnapshot {
     pub fn empty() -> Self {
         Self {
             version: SnapshotVersion::ZERO,
-            definitions: Arc::from([]),
+            schedule: Arc::new(RuntimeSchedule::Flat(Arc::from([]))),
             ingestion_api_keys: Arc::from([]),
+            installed_at: Instant::now(),
         }
     }
 
+    /// Legacy flat fixture constructor retained for schema-v1 rollout tests.
     #[must_use]
     pub fn new(version: u64, definitions: Vec<CompiledDefinition>) -> Self {
         Self::new_with_api_keys(version, definitions, Vec::new())
     }
 
+    /// Legacy flat fixture constructor retained for schema-v1 rollout tests.
     #[must_use]
     pub fn new_with_api_keys(
         version: u64,
@@ -60,9 +90,30 @@ impl RuntimeSnapshot {
     ) -> Self {
         Self {
             version: SnapshotVersion(version),
-            definitions: definitions.into(),
+            schedule: Arc::new(RuntimeSchedule::Flat(definitions.into())),
             ingestion_api_keys: ingestion_api_keys.into(),
+            installed_at: Instant::now(),
         }
+    }
+
+    #[must_use]
+    pub fn new_indexed(
+        version: u64,
+        resolver: DescriptorResolver,
+        index: RuntimeIndex,
+        ingestion_api_keys: Vec<IngestionApiKeyHash>,
+    ) -> Self {
+        Self {
+            version: SnapshotVersion(version),
+            schedule: Arc::new(RuntimeSchedule::Indexed { resolver, index }),
+            ingestion_api_keys: ingestion_api_keys.into(),
+            installed_at: Instant::now(),
+        }
+    }
+
+    #[must_use]
+    pub fn index_age(&self) -> Duration {
+        self.installed_at.elapsed()
     }
 }
 
@@ -86,16 +137,11 @@ impl SnapshotState {
         self.current.load_full()
     }
 
-    /// Replace with a newer snapshot. Kept as a convenience for in-process
-    /// fixtures; production polling inspects [`Self::install_if_newer`]'s outcome.
     pub fn swap(&self, next: RuntimeSnapshot) {
         let _ = self.install_if_newer(next);
     }
 
-    /// Install only when `next` is newer than the snapshot currently visible.
-    /// The narrow lock makes the version check and pointer store one monotonic
-    /// operation while leaving request-side loads lock-free.
-    pub fn install_if_newer(&self, next: RuntimeSnapshot) -> SnapshotInstallOutcome {
+    pub fn install_if_newer(&self, mut next: RuntimeSnapshot) -> SnapshotInstallOutcome {
         let _guard = self
             .install_lock
             .lock()
@@ -107,6 +153,8 @@ impl SnapshotState {
             };
         }
         let installed = next.version;
+        // Age is measured from successful installation, not build or poll time.
+        next.installed_at = Instant::now();
         self.current.store(Arc::new(next));
         SnapshotInstallOutcome::Installed(installed)
     }
@@ -123,6 +171,8 @@ pub enum SnapshotInstallOutcome {
 pub(crate) struct WireSnapshot {
     schema_version: u32,
     snapshot_version: String,
+    #[serde(default)]
+    descriptors: Option<Vec<WireDescriptor>>,
     definitions: Vec<WireDefinition>,
     ingestion_api_keys: Vec<WireIngestionApiKey>,
 }
@@ -135,6 +185,28 @@ struct WireIngestionApiKey {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WireDescriptor {
+    descriptor_id: Uuid,
+    selectors: Vec<WireDescriptorSelector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireDescriptorSelector {
+    path: String,
+    expected: WireTaggedScalar,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum WireTaggedScalar {
+    String { value: String },
+    Number { value: String },
+    Boolean { value: bool },
+    Null,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WireDefinition {
     definition_id: Uuid,
     metric_id: MetricId,
@@ -143,6 +215,45 @@ struct WireDefinition {
     filter_expression: Option<String>,
     value_type: WireValueType,
     granularity_seconds: u32,
+    #[serde(default)]
+    descriptor_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    labels: Option<Vec<WireLabel>>,
+    #[serde(default)]
+    timestamp_source: Option<WireTimestampSource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireLabel {
+    name: String,
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum WireTimestampSource {
+    WallClock,
+    Field {
+        path: String,
+        encoding: WireTimestampEncoding,
+        #[serde(rename = "onFailure")]
+        on_failure: WireTimestampFailurePolicy,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WireTimestampEncoding {
+    EpochSeconds,
+    EpochMillis,
+    Iso8601,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WireTimestampFailurePolicy {
+    WallClockFallback,
+    RejectOutput,
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,6 +269,10 @@ pub enum SnapshotBuildError {
     SchemaVersion(u32),
     #[error("snapshot version is not an unsigned integer: {0}")]
     SnapshotVersion(String),
+    #[error("snapshot schema v2 is missing descriptors")]
+    MissingDescriptors,
+    #[error("definition {0} is missing schema-v2 extraction configuration")]
+    MissingExtractionConfiguration(Uuid),
     #[error("definition {0} has version zero")]
     DefinitionVersion(Uuid),
     #[error("definition {0} has an empty value expression")]
@@ -174,102 +289,376 @@ pub enum SnapshotBuildError {
     ApiKeyHash { id: Uuid, message: String },
     #[error("duplicate ingestion API key SHA-256 digest")]
     DuplicateApiKeyHash,
+    #[error("descriptor {descriptor_id} is invalid: {message}")]
+    Descriptor {
+        descriptor_id: Uuid,
+        message: String,
+    },
+    #[error("definition {definition_id} extraction configuration is invalid: {message}")]
+    Extraction {
+        definition_id: Uuid,
+        message: String,
+    },
     #[error("definition {definition_id} expression compilation failed: {message}")]
     Expression {
         definition_id: Uuid,
         message: String,
     },
+    #[error("runtime index is invalid: {0}")]
+    Index(String),
 }
 
 impl TryFrom<WireSnapshot> for RuntimeSnapshot {
     type Error = SnapshotBuildError;
 
     fn try_from(wire: WireSnapshot) -> Result<Self, Self::Error> {
-        if wire.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        if !matches!(
+            wire.schema_version,
+            LEGACY_SNAPSHOT_SCHEMA_VERSION | SNAPSHOT_SCHEMA_VERSION
+        ) {
             return Err(SnapshotBuildError::SchemaVersion(wire.schema_version));
         }
-        let version = SnapshotVersion(
-            wire.snapshot_version
-                .parse()
-                .map_err(|_| SnapshotBuildError::SnapshotVersion(wire.snapshot_version.clone()))?,
-        );
-        let mut api_key_ids = HashSet::with_capacity(wire.ingestion_api_keys.len());
-        let mut api_key_hashes = HashSet::with_capacity(wire.ingestion_api_keys.len());
-        let mut ingestion_api_keys = Vec::with_capacity(wire.ingestion_api_keys.len());
-        for api_key in wire.ingestion_api_keys {
-            if !api_key_ids.insert(api_key.id) {
-                return Err(SnapshotBuildError::DuplicateApiKey(api_key.id));
-            }
-            let hash = IngestionApiKeyHash::from_hex(&api_key.sha256).map_err(|error| {
-                SnapshotBuildError::ApiKeyHash {
-                    id: api_key.id,
+        let version = wire
+            .snapshot_version
+            .parse()
+            .map_err(|_| SnapshotBuildError::SnapshotVersion(wire.snapshot_version.clone()))?;
+        let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
+
+        if wire.schema_version == LEGACY_SNAPSHOT_SCHEMA_VERSION {
+            let definitions = wire
+                .definitions
+                .into_iter()
+                .map(compile_legacy_definition)
+                .collect::<Result<Vec<_>, _>>()?;
+            validate_definition_identities(&definitions)?;
+            return Ok(Self::new_with_api_keys(
+                version,
+                definitions,
+                ingestion_api_keys,
+            ));
+        }
+
+        let wire_descriptors = wire
+            .descriptors
+            .ok_or(SnapshotBuildError::MissingDescriptors)?;
+        let mut descriptors = Vec::with_capacity(wire_descriptors.len());
+        for descriptor in wire_descriptors {
+            let id = DescriptorId::from_uuid(descriptor.descriptor_id);
+            let selectors = descriptor
+                .selectors
+                .into_iter()
+                .map(|selector| {
+                    let expected = match selector.expected {
+                        WireTaggedScalar::String { value } => DescriptorScalar::String(value),
+                        WireTaggedScalar::Number { value } => {
+                            DescriptorScalar::Number(parse_canonical_decimal(&value).map_err(
+                                |message| SnapshotBuildError::Descriptor {
+                                    descriptor_id: descriptor.descriptor_id,
+                                    message,
+                                },
+                            )?)
+                        }
+                        WireTaggedScalar::Boolean { value } => DescriptorScalar::Boolean(value),
+                        WireTaggedScalar::Null => DescriptorScalar::Null,
+                    };
+                    DescriptorSelector::compile(&wire_static_path(&selector.path), expected)
+                        .map_err(|error| SnapshotBuildError::Descriptor {
+                            descriptor_id: descriptor.descriptor_id,
+                            message: error.to_string(),
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            descriptors.push(CompiledDescriptor::compile(id, selectors).map_err(|error| {
+                SnapshotBuildError::Descriptor {
+                    descriptor_id: descriptor.descriptor_id,
                     message: error.to_string(),
                 }
-            })?;
-            if !api_key_hashes.insert(hash) {
-                return Err(SnapshotBuildError::DuplicateApiKeyHash);
-            }
-            ingestion_api_keys.push(hash);
+            })?);
         }
 
-        let mut definition_ids = HashSet::with_capacity(wire.definitions.len());
-        let mut metric_ids = HashSet::with_capacity(wire.definitions.len());
-        let mut definitions = Vec::with_capacity(wire.definitions.len());
+        let resolver = DescriptorResolver::compile(&descriptors)
+            .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
+        let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+        let registrations = wire
+            .definitions
+            .into_iter()
+            .map(compile_indexed_definition)
+            .collect::<Result<Vec<_>, _>>()?;
+        let index = RuntimeIndex::build(descriptor_ids, registrations)
+            .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
 
-        for definition in wire.definitions {
-            if !definition_ids.insert(definition.definition_id) {
-                return Err(SnapshotBuildError::DuplicateDefinition(
-                    definition.definition_id,
-                ));
+        Ok(Self::new_indexed(
+            version,
+            resolver,
+            index,
+            ingestion_api_keys,
+        ))
+    }
+}
+
+fn build_api_keys(
+    wire_keys: Vec<WireIngestionApiKey>,
+) -> Result<Vec<IngestionApiKeyHash>, SnapshotBuildError> {
+    let mut ids = HashSet::with_capacity(wire_keys.len());
+    let mut hashes = HashSet::with_capacity(wire_keys.len());
+    let mut result = Vec::with_capacity(wire_keys.len());
+    for key in wire_keys {
+        if !ids.insert(key.id) {
+            return Err(SnapshotBuildError::DuplicateApiKey(key.id));
+        }
+        let hash = IngestionApiKeyHash::from_hex(&key.sha256).map_err(|error| {
+            SnapshotBuildError::ApiKeyHash {
+                id: key.id,
+                message: error.to_string(),
             }
-            if !metric_ids.insert(definition.metric_id) {
-                return Err(SnapshotBuildError::DuplicateMetric(definition.metric_id));
-            }
-            if definition.version == 0 {
-                return Err(SnapshotBuildError::DefinitionVersion(
-                    definition.definition_id,
-                ));
-            }
-            if definition.value_expression.trim().is_empty() {
-                return Err(SnapshotBuildError::EmptyValueExpression(
-                    definition.definition_id,
-                ));
-            }
-            let granularity = Granularity::from_seconds(definition.granularity_seconds).ok_or(
-                SnapshotBuildError::ZeroGranularity(definition.definition_id),
-            )?;
-            let value_type = match definition.value_type {
-                WireValueType::Numeric => ValueType::Numeric,
-                WireValueType::String => ValueType::String,
-            };
-            definitions.push(
-                CompiledDefinition::compile(
-                    definition.definition_id,
-                    definition.metric_id,
-                    definition.version,
-                    &definition.value_expression,
-                    definition.filter_expression.as_deref(),
-                    value_type,
-                    granularity,
-                )
-                .map_err(|error| SnapshotBuildError::Expression {
+        })?;
+        if !hashes.insert(hash) {
+            return Err(SnapshotBuildError::DuplicateApiKeyHash);
+        }
+        result.push(hash);
+    }
+    Ok(result)
+}
+
+fn definition_basics(
+    definition: &WireDefinition,
+) -> Result<(Granularity, ValueType), SnapshotBuildError> {
+    if definition.version == 0 {
+        return Err(SnapshotBuildError::DefinitionVersion(
+            definition.definition_id,
+        ));
+    }
+    if definition.value_expression.trim().is_empty() {
+        return Err(SnapshotBuildError::EmptyValueExpression(
+            definition.definition_id,
+        ));
+    }
+    let granularity = Granularity::from_seconds(definition.granularity_seconds).ok_or(
+        SnapshotBuildError::ZeroGranularity(definition.definition_id),
+    )?;
+    let value_type = match definition.value_type {
+        WireValueType::Numeric => ValueType::Numeric,
+        WireValueType::String => ValueType::String,
+    };
+    Ok((granularity, value_type))
+}
+
+fn compile_legacy_definition(
+    definition: WireDefinition,
+) -> Result<CompiledDefinition, SnapshotBuildError> {
+    let (granularity, value_type) = definition_basics(&definition)?;
+    CompiledDefinition::compile(
+        definition.definition_id,
+        definition.metric_id,
+        definition.version,
+        &definition.value_expression,
+        definition.filter_expression.as_deref(),
+        value_type,
+        granularity,
+    )
+    .map_err(|error| SnapshotBuildError::Expression {
+        definition_id: definition.definition_id,
+        message: error.to_string(),
+    })
+}
+
+fn compile_indexed_definition(
+    definition: WireDefinition,
+) -> Result<DefinitionRegistration, SnapshotBuildError> {
+    let (granularity, value_type) = definition_basics(&definition)?;
+    let descriptor_ids = definition
+        .descriptor_ids
+        .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
+            definition.definition_id,
+        ))?
+        .into_iter()
+        .map(DescriptorId::from_uuid)
+        .collect();
+    let labels = definition
+        .labels
+        .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
+            definition.definition_id,
+        ))?
+        .into_iter()
+        .map(|label| {
+            CompiledLabel::compile(&label.name, &wire_static_path(&label.path)).map_err(|error| {
+                SnapshotBuildError::Extraction {
                     definition_id: definition.definition_id,
                     message: error.to_string(),
-                })?,
-            );
-        }
-
-        Ok(Self {
-            version,
-            definitions: definitions.into(),
-            ingestion_api_keys: ingestion_api_keys.into(),
+                }
+            })
         })
+        .collect::<Result<Vec<_>, _>>()?;
+    let timestamp_source = match definition.timestamp_source.ok_or(
+        SnapshotBuildError::MissingExtractionConfiguration(definition.definition_id),
+    )? {
+        WireTimestampSource::WallClock => TimestampSource::WallClock,
+        WireTimestampSource::Field {
+            path,
+            encoding,
+            on_failure,
+        } => TimestampSource::field(
+            &wire_static_path(&path),
+            match encoding {
+                WireTimestampEncoding::EpochSeconds => TimestampEncoding::EpochSeconds,
+                WireTimestampEncoding::EpochMillis => TimestampEncoding::EpochMillis,
+                WireTimestampEncoding::Iso8601 => TimestampEncoding::Iso8601,
+            },
+            match on_failure {
+                WireTimestampFailurePolicy::WallClockFallback => {
+                    TimestampFailurePolicy::WallClockFallback
+                }
+                WireTimestampFailurePolicy::RejectOutput => TimestampFailurePolicy::RejectOutput,
+            },
+        )
+        .map_err(|error| SnapshotBuildError::Extraction {
+            definition_id: definition.definition_id,
+            message: error.to_string(),
+        })?,
+    };
+    let compiled = CompiledDefinition::compile_with_extraction(
+        definition.definition_id,
+        definition.metric_id,
+        definition.version,
+        &definition.value_expression,
+        definition.filter_expression.as_deref(),
+        value_type,
+        granularity,
+        labels,
+        timestamp_source,
+    )
+    .map_err(|error| SnapshotBuildError::Expression {
+        definition_id: definition.definition_id,
+        message: error.to_string(),
+    })?;
+    Ok(DefinitionRegistration {
+        definition: compiled,
+        descriptor_ids,
+    })
+}
+
+/// The control plane stores static paths in the same unrooted dotted notation
+/// used by Zen expressions. Core paths are explicitly root-qualified so they
+/// cannot be confused with expression source; qualify only at this wire seam.
+fn wire_static_path(path: &str) -> String {
+    if path.starts_with('$') {
+        path.to_owned()
+    } else {
+        format!("$.{path}")
     }
+}
+
+fn parse_canonical_decimal(value: &str) -> Result<rust_decimal::Decimal, String> {
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    if unsigned.is_empty() || value.starts_with('+') {
+        return Err("invalid canonical decimal selector".to_owned());
+    }
+    let mut parts = unsigned.split('.');
+    let integer = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || (integer.len() > 1 && integer.starts_with('0'))
+        || fraction.is_some_and(|digits| {
+            digits.is_empty()
+                || digits.len() > 28
+                || !digits.bytes().all(|byte| byte.is_ascii_digit())
+                || digits.ends_with('0')
+        })
+    {
+        return Err("invalid canonical decimal selector".to_owned());
+    }
+
+    let decimal = rust_decimal::Decimal::from_str_exact(value)
+        .map_err(|error| format!("invalid decimal selector: {error}"))?;
+    if value.starts_with('-') && decimal.is_zero() {
+        return Err("invalid canonical decimal selector".to_owned());
+    }
+    Ok(decimal)
+}
+
+fn validate_definition_identities(
+    definitions: &[CompiledDefinition],
+) -> Result<(), SnapshotBuildError> {
+    let mut definition_ids = HashSet::with_capacity(definitions.len());
+    let mut metric_ids = HashSet::with_capacity(definitions.len());
+    for definition in definitions {
+        if !definition_ids.insert(definition.definition_id()) {
+            return Err(SnapshotBuildError::DuplicateDefinition(
+                definition.definition_id(),
+            ));
+        }
+        if !metric_ids.insert(definition.metric_id()) {
+            return Err(SnapshotBuildError::DuplicateMetric(definition.metric_id()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numeric_descriptor_snapshot(value_json: &str) -> String {
+        format!(
+            r#"{{"schemaVersion":2,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
+        )
+    }
+
+    #[test]
+    fn canonical_decimal_selector_boundaries_install_losslessly() {
+        for value in [
+            "79228162514264337593543950335",
+            "-79228162514264337593543950335",
+            "0.0000000000000000000000000001",
+            "9007199254740993",
+        ] {
+            let wire: WireSnapshot =
+                serde_json::from_str(&numeric_descriptor_snapshot(&format!("\"{value}\"")))
+                    .unwrap();
+            RuntimeSnapshot::try_from(wire).unwrap();
+        }
+    }
+
+    #[test]
+    fn noncanonical_or_unrepresentable_decimal_selectors_are_rejected() {
+        for value_json in [
+            "\"79228162514264337593543950336\"",
+            "\"0.00000000000000000000000000001\"",
+            "\"1e3\"",
+            "\"1.0\"",
+            "\"-0\"",
+        ] {
+            let wire: WireSnapshot =
+                serde_json::from_str(&numeric_descriptor_snapshot(value_json)).unwrap();
+            assert!(
+                RuntimeSnapshot::try_from(wire).is_err(),
+                "accepted {value_json}"
+            );
+        }
+
+        assert!(
+            serde_json::from_str::<WireSnapshot>(&numeric_descriptor_snapshot("9007199254740993"))
+                .is_err(),
+            "numeric selectors must use the decimal string wire representation"
+        );
+    }
+
+    #[test]
+    fn index_age_resets_only_after_a_successful_install() {
+        let state = SnapshotState::empty();
+        state.swap(RuntimeSnapshot::new(1, Vec::new()));
+        std::thread::sleep(Duration::from_millis(5));
+        let before_retained_poll = state.load().index_age();
+
+        state.swap(RuntimeSnapshot::new(1, Vec::new()));
+        let after_retained_poll = state.load().index_age();
+        assert!(after_retained_poll >= before_retained_poll);
+
+        state.swap(RuntimeSnapshot::new(2, Vec::new()));
+        assert!(state.load().index_age() < after_retained_poll);
+    }
 
     #[test]
     fn installs_are_monotonic_even_when_an_older_refresh_finishes_last() {

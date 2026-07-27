@@ -15,8 +15,13 @@
 mod support;
 
 use bayou_clickhouse::{ClickHouseConfig, WriteError};
-use bayou_core::{CompiledDefinition, Granularity, LabelSet, MetricId, MetricRow, ValueType};
-use bayou_engine::{IngestReport, MAX_EVENTS_PER_REQUEST, METRIC_ID};
+use bayou_core::{
+    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration, DescriptorId,
+    DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, LabelSet, MetricId,
+    MetricRow, RuntimeIndex, TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
+};
+use bayou_engine::snapshot::RuntimeSnapshot;
+use bayou_engine::{IngestReport, IngestionApiKeyHash, MAX_EVENTS_PER_REQUEST, METRIC_ID};
 use uuid::Uuid;
 
 use support::Aggregates;
@@ -186,6 +191,80 @@ async fn definitions_route_typed_values_filters_granularities_and_numeric_reject
     assert_eq!(db.scalar(
         "SELECT uniqMerge(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '00000000-0000-0000-0000-000000000067'"
     ).await, "2\t0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip() {
+    let db = bayou_testkit::clickhouse().await;
+    let descriptor_id = DescriptorId::from_u128(500);
+    let descriptor = CompiledDescriptor::compile(
+        descriptor_id,
+        vec![
+            DescriptorSelector::compile("$.kind", DescriptorScalar::String("checkout".to_owned()))
+                .unwrap(),
+        ],
+    )
+    .unwrap();
+    let compile = |id: u128, policy| {
+        CompiledDefinition::compile_with_extraction(
+            Uuid::from_u128(id),
+            MetricId::from_u128(id + 100),
+            1,
+            "value",
+            None,
+            ValueType::Numeric,
+            Granularity::BAYOU,
+            vec![CompiledLabel::compile("region", "$.region").unwrap()],
+            TimestampSource::field("$.timestamp", TimestampEncoding::Iso8601, policy).unwrap(),
+        )
+        .unwrap()
+    };
+    let registrations = vec![
+        DefinitionRegistration {
+            definition: compile(1, TimestampFailurePolicy::RejectOutput),
+            descriptor_ids: vec![descriptor_id],
+        },
+        DefinitionRegistration {
+            definition: compile(2, TimestampFailurePolicy::WallClockFallback),
+            descriptor_ids: vec![descriptor_id],
+        },
+    ];
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+    let index = RuntimeIndex::build([descriptor_id], registrations).unwrap();
+    let engine = support::TestEngine::start_with_runtime_snapshot(
+        db.config(),
+        RuntimeSnapshot::new_indexed(
+            1,
+            resolver,
+            index,
+            vec![IngestionApiKeyHash::hash(support::TEST_API_KEY)],
+        ),
+    )
+    .await;
+
+    let (status, body) = engine
+        .ingest(r#"{"kind":"checkout","value":42.5,"region":"us","timestamp":"bad"}"#)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 1);
+    assert_eq!(
+        body["rows"], 1,
+        "reject-output must suppress only its definition"
+    );
+
+    let expected_labels = LabelSet::from_pairs([("region", "us")]);
+    let stored = db
+        .scalar("SELECT metric_id, labels['region'], toString(label_hash) FROM metrics")
+        .await;
+    assert_eq!(
+        stored,
+        format!(
+            "{}\tus\t{}",
+            MetricId::from_u128(102),
+            expected_labels.label_hash()
+        )
+    );
 }
 
 // ---------------------------------------------------------------------------

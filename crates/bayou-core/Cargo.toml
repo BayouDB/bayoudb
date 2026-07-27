@@ -16,5 +16,6 @@ siphasher.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 rust_decimal.workspace = true
+chrono.workspace = true
 zen-expression.workspace = true
 zen-types.workspace = true

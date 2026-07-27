@@ -34,9 +34,9 @@
 //!
 //! # Telemetry
 //!
-//! [`telemetry`] is the OTel seam plan.md § *Observability* asks for, kept to
-//! the six numbers Phase 1 can honestly report and emitted as `tracing` events
-//! on a target that is **off in the shipped default filter**. Running the
+//! [`telemetry`] is the OTel seam plan.md § *Observability* asks for, including
+//! candidate-only definition outcomes and index age, emitted as `tracing`
+//! events on a target that is **off in the shipped default filter**. Running the
 //! engine and posting an event requires no collector and no endpoint.
 
 #![forbid(unsafe_code)]
@@ -62,4 +62,5 @@ pub use config::{IngressConfigError, SyncConfig, SyncConfigError, validate_ingre
 pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
 pub use rule::{DefinitionStats, Extracted, METRIC_ID, evaluate_batch};
+pub use snapshot::RuntimeSchedule;
 pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};
