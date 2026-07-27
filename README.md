@@ -1,0 +1,136 @@
+# BayouDB
+
+Most metrics systems make you decide what to measure at instrumentation time. A
+producer calls `counter.increment("login.success", {platform: "pc"})`, that
+choice is baked into deployed code, and when someone later asks for p99 login
+duration by region the answer is: change the producer, redeploy, wait. BayouDB
+moves that decision out of the producer. Producers send whole events as raw
+JSON — no schema, no required fields — and extraction is configured separately,
+**against traffic already flowing**: *"when `eventName` is `login`, extract
+`$.duration_ms` as a numeric value, labeled by `$.platform` and `$.region`,
+bucketed at 30 seconds."* That definition goes live within seconds and can be
+edited or removed without touching a producer.
+
+```json
+{ "eventName": "login", "appName": "web", "duration_ms": 42, "platform": "pc", "region": "us" }
+```
+
+## Status
+
+**Early.** This is Phase 0/1 of a phased build — scaffolding and the first
+walking skeleton. The crates are stubs, there is no ingest endpoint yet, and the
+web app serves a placeholder page. Read [`EXECUTION.md`](./EXECUTION.md) before
+assuming anything works.
+
+## Architecture
+
+Two planes, split by responsibility, each with its own store:
+
+- **Control plane — Next.js (`apps/web`) → Postgres.** Authoring UI and API.
+  Metric definitions, data descriptors, and the query surface. Postgres is the
+  system of record for configuration.
+- **Data plane — Rust engine (`crates/`) → ClickHouse.** Receives events,
+  resolves descriptors, evaluates rules with [Zen](https://github.com/gorules/zen),
+  and writes pre-bucketed rows into an `AggregatingMergeTree` table.
+
+**Events are ingested directly by the Rust engine — they do not pass through the
+Next.js API.** The engine pulls definitions and descriptors *from* that API on a
+poll and caches them in memory, so nothing in the hot path touches Postgres. The
+engine is effectively stateless; ClickHouse does the aggregation.
+
+See [`plan.md` § Architecture](./plan.md#architecture) for the reasoning.
+
+## Getting started
+
+### Prerequisites
+
+Install these yourself — the bootstrap checks for them but will not install them.
+
+| Tool | Version | Notes |
+| --- | --- | --- |
+| Docker + Compose v2 | any recent | Daemon must be running |
+| Rust | pinned in [`rust-toolchain.toml`](./rust-toolchain.toml) (1.97.1) | Install via [rustup](https://rustup.rs); it reads the pin automatically |
+| Bun | pinned in [`.bun-version`](./.bun-version) (1.3.14) | [bun.sh](https://bun.sh); add `~/.bun/bin` to your `PATH` |
+| GNU Make | any | Preinstalled on macOS and most Linux |
+
+Node is not pinned and is not installed by the bootstrap, but the Next.js app
+builds and serves on the **Node runtime** — Bun is used only as the package
+manager and test runner. Never run the app with `bun --bun`.
+
+### One command
+
+```sh
+make bootstrap
+```
+
+That checks your toolchains, starts ClickHouse and Postgres via
+`docker/compose.yaml`, waits on their Compose health checks (no sleeps), installs
+the web app's dependencies, and prints the endpoints. Run `make` on its own for
+the full target list.
+
+Defaults: ClickHouse on `8123`/`9000`, Postgres on `5432`, user/password/db all
+`bayoudb` / `bayoudb_dev_password` / `bayoudb`. To change them, copy
+[`.env.example`](./.env.example) to `.env` at the repo root — the `make` targets
+pass it to Compose explicitly, since Compose otherwise looks for `.env` next to
+the compose file rather than at the repo root.
+
+Database files live in `docker/data/` (git-ignored). `make down` stops the stack
+and keeps them; `make reset` stops it and deletes them.
+
+> Extending `docker/compose.yaml` by hand? Postgres 18's image expects the data
+> bind mount at `/var/lib/postgresql`, **not** `/var/lib/postgresql/data` as in
+> pre-18 images. The compose file is already correct; this is only a warning
+> against "fixing" it.
+
+### Running each piece
+
+```sh
+make dev-web      # Next.js control plane → http://localhost:3000
+make dev-engine   # Rust ingest engine (a stub binary in Phase 0)
+make up           # stack only
+make status       # what's running, and where
+make logs         # tail stack logs
+```
+
+### Tests
+
+```sh
+make test              # unit tests: Rust + web. No stack needed.
+make test-integration  # adds tests that need ClickHouse/Postgres. Requires `make up`.
+make ci                # every check CI runs, except integration tests
+```
+
+Integration tests run against the shared Compose stack and isolate themselves
+with a uniquely named ephemeral database per test. That decision, its reasoning,
+and the rules for writing tests are in [`docs/testing.md`](./docs/testing.md) —
+read it before adding a test that touches a database.
+
+## Where the plans live
+
+- [`plan.md`](./plan.md) — design and rationale. The *why*. Long, and the
+  execution plan assumes it.
+- [`EXECUTION.md`](./EXECUTION.md) — the phased breakdown. The *what* and
+  *when*, as a working checklist.
+- [`docs/testing.md`](./docs/testing.md) — test strategy.
+
+## Known limitations
+
+These are hazards BayouDB knowingly ships with. They are listed here so they are
+not discovered in production.
+
+- **Label cardinality is unenforced.** Nothing stops you binding a label to
+  something like `user_id`. Doing so will hurt ClickHouse badly, and because the
+  system is deliberately unopinionated about incoming data this is likely rather
+  than hypothetical. We write the rows anyway.
+- **Delivery is at-least-once.** Duplicates from client retries are accepted and
+  not deduplicated. `SUM`, `COUNT`, and `AVG` will overcount — most visibly
+  during recovery from an outage, when retries cluster.
+- **Late arrival is unbounded.** There is no watermark and no cutoff. An event
+  that shows up days late will be written into whatever bucket its timestamp
+  says, however old.
+- **There is no backfill.** Raw payloads are not retained, so extraction happens
+  only as events arrive. A new metric definition produces data from the moment it
+  is created and nothing before it. "Decide later" means later than
+  *instrumentation*, not later than *ingest*.
+
+See [`plan.md` § Knowingly shipping without](./plan.md#knowingly-shipping-without).

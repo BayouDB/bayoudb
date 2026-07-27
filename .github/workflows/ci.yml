@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Data plane. No databases attached — everything here must pass on a bare
+  # runner. If a test in this job starts needing ClickHouse, it belongs in the
+  # integration job instead (see docs/testing.md).
+  # ---------------------------------------------------------------------------
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup reads rust-toolchain.toml and installs the pinned version along
+      # with the rustfmt and clippy components declared there.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  # ---------------------------------------------------------------------------
+  # Control plane. Bun is the package manager and test runner; the Next.js app
+  # itself builds and serves on the Node runtime. Never `bun --bun`.
+  # ---------------------------------------------------------------------------
+  web:
+    name: Web (typecheck, lint, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Cache Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('apps/web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: bun install
+        run: bun install --frozen-lockfile
+
+      - name: typecheck
+        run: bun run typecheck
+
+      - name: lint
+        run: bun run lint
+
+      - name: test
+        run: bun run test
+
+  # ---------------------------------------------------------------------------
+  # Integration tests. Per docs/testing.md the strategy is a shared, already-
+  # running database stack plus a unique ephemeral database per test — service
+  # containers are the CI expression of that, matching docker/compose.yaml's
+  # image tags, ports, and credentials so test code needs no CI-specific branch.
+  #
+  # These tags are pinned in two places (here and docker/compose.yaml) with
+  # nothing enforcing that they agree. Change both together.
+  # ---------------------------------------------------------------------------
+  integration:
+    name: Integration (ClickHouse + Postgres)
+    runs-on: ubuntu-latest
+
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.3.17.56-alpine
+        env:
+          CLICKHOUSE_USER: bayoudb
+          CLICKHOUSE_PASSWORD: bayoudb_dev_password
+          CLICKHOUSE_DB: bayoudb
+        ports:
+          - 8123:8123
+          - 9000:9000
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+          --health-start-period 10s
+
+      postgres:
+        image: postgres:18.4-alpine
+        env:
+          POSTGRES_USER: bayoudb
+          POSTGRES_PASSWORD: bayoudb_dev_password
+          POSTGRES_DB: bayoudb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bayoudb -d bayoudb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+          --health-start-period 10s
+
+    env:
+      # Defaults in bayou-testkit already match these; set explicitly so the
+      # job documents its own contract.
+      BAYOU_TEST_CLICKHOUSE_URL: http://localhost:8123
+      BAYOU_TEST_CLICKHOUSE_USER: bayoudb
+      BAYOU_TEST_CLICKHOUSE_PASSWORD: bayoudb_dev_password
+      BAYOU_TEST_POSTGRES_URL: postgres://bayoudb:bayoudb_dev_password@localhost:5432/postgres
+      BAYOU_TEST_RUN_ID: ci${{ github.run_id }}_${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      # GitHub already waited on the health checks above; this fails loudly and
+      # early with an obvious message if the services are up but unreachable
+      # from the job container's network namespace.
+      - name: Verify databases are reachable
+        run: |
+          curl -sf http://localhost:8123/ping
+          echo
+          timeout 10 bash -c 'until </dev/tcp/localhost/5432; do sleep 1; done'
+          echo "postgres: accepting connections"
+
+      - name: cargo test --include-ignored
+        run: cargo test --workspace --locked -- --include-ignored
