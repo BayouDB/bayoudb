@@ -1,0 +1,33 @@
+[package]
+name = "bayou-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# A dev-dependency of the workspace's own crates and nothing else.
+publish = false
+
+[lib]
+name = "bayou_testkit"
+path = "src/lib.rs"
+
+# The lowest layer in the workspace, and it stays there: a database harness that
+# depends on nothing above it. `bayou-clickhouse` is the ceiling — the handle
+# hands back a real `MetricWriter`, so the crate that defines one is needed.
+#
+# Notably absent: `bayou-engine`. The in-process router helper lives in
+# `crates/bayou-engine/tests/support/mod.rs` beside its one consumer. Bringing
+# it here would put a normal dependency on the engine underneath every crate
+# that ever wants an ephemeral database — `bayou-clickhouse`'s write-path tests
+# would build the whole HTTP server to exercise a path that knows nothing about
+# HTTP, and every crate a later phase adds would inherit that too.
+[dependencies]
+bayou-clickhouse = { path = "../bayou-clickhouse" }
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
+
+[dev-dependencies]
+# The harness's own tests write real rows, to prove isolation and teardown
+# against data rather than against an empty database.
+bayou-core = { path = "../bayou-core" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

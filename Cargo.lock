@@ -111,6 +111,7 @@ name = "bayou-clickhouse"
 version = "0.1.0"
 dependencies = [
  "bayou-core",
+ "bayou-testkit",
  "reqwest",
  "thiserror",
  "tokio",
@@ -134,6 +135,7 @@ dependencies = [
  "axum",
  "bayou-clickhouse",
  "bayou-core",
+ "bayou-testkit",
  "reqwest",
  "serde",
  "serde_json",
@@ -142,6 +144,16 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bayou-testkit"
+version = "0.1.0"
+dependencies = [
+ "bayou-clickhouse",
+ "bayou-core",
+ "reqwest",
+ "tokio",
 ]
 
 [[package]]

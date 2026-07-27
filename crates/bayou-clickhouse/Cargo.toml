@@ -17,4 +17,5 @@ tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+bayou-testkit = { path = "../bayou-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

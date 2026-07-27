@@ -4,6 +4,7 @@ members = [
     "crates/bayou-core",
     "crates/bayou-clickhouse",
     "crates/bayou-engine",
+    "crates/bayou-testkit",
     "crates/bayou-bench",
 ]
 

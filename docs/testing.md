@@ -113,27 +113,8 @@ ClickHouse and Postgres.
 
 ### How a test obtains one
 
-> ### ⚠ `bayou-testkit` DOES NOT EXIST YET
->
-> Everything below this line — the crate, its functions, the handle type, and
-> the `cargo test` invocations that reference them — is a **specification, not
-> shipped code**. As of Phase 0 the workspace has exactly four members
-> (`bayou-core`, `bayou-clickhouse`, `bayou-engine`, `bayou-bench`) and none of
-> them is a testkit. Nothing in this repository imports `bayou_testkit`, and
-> `cargo build` will fail if you try.
->
-> **Building it is part of Phase 1's "End-to-end integration test" task** in
-> [`EXECUTION.md`](../EXECUTION.md#phase-1--walking-skeleton). That task must add
-> `crates/bayou-testkit` as a workspace member before it can write the test it
-> is actually about. Whoever picks it up owns implementing this section, not
-> just consuming it.
->
-> Treat the API below as a contract to build to. If implementing it reveals that
-> some part is wrong, change this document in the same commit — a spec that
-> silently diverges from the code is worse than no spec.
-
-Through a helper crate, `bayou-testkit`, added to the workspace as a
-`dev-dependency` only. Its shape:
+Through a helper crate, `bayou-testkit` (`crates/bayou-testkit`), a workspace
+member every other crate takes as a `dev-dependency` only. Its shape:
 
 ```rust
 // Creates bayou_test_<run_id>_<seq>, applies migrations/clickhouse/**, and
@@ -142,8 +123,32 @@ let db = bayou_testkit::clickhouse().await;
 
 db.name();        // "bayou_test_a3f91c02_000004"
 db.http_url();    // base URL for HTTP inserts/queries
-db.client();      // a client already bound to this database
+db.client();      // a MetricWriter already bound to this database
+db.config();      // the ClickHouseConfig behind it, for a hand-built writer
+db.query(sql);    // one statement against this database
+db.scalar(sql);   // the same, TabSeparatedRaw and trimmed
 ```
+
+One more entry point exists for a reason the shape above does not show:
+`bayou_testkit::clickhouse_with(ClickHouseSettings { .. })` — the same, at an
+explicitly chosen endpoint. The environment is process-global, so a test that
+needs to point the harness elsewhere cannot use a variable without racing every
+other test in the process. This is the seam the fail-loudly test uses.
+
+### What the testkit is not
+
+**It is the lowest layer, and it depends on nothing above `bayou-clickhouse`.**
+That is a rule, not an accident. Every crate a later phase adds will want an
+ephemeral database, and each one inherits whatever the testkit depends on — so
+a dependency added here is a dependency added to every future test suite.
+
+The concrete case already settled: the in-process ingest server used to drive
+`POST /ingest` over real TCP lives in `crates/bayou-engine/tests/support/mod.rs`,
+beside its one consumer, **not** here. Putting it here would give the testkit a
+normal dependency on `bayou-engine`, and `bayou-clickhouse`'s write-path tests
+would then build the entire HTTP server in order to exercise a path that knows
+nothing about HTTP. If a second consumer ever appears, that is the moment to
+reconsider — not before.
 
 Three rules the helper must hold to:
 
@@ -160,7 +165,14 @@ Three rules the helper must hold to:
 
 The equivalent entry point for Postgres is `bayou_testkit::postgres()`, same
 naming scheme, same three rules, `WITH (FORCE)` on the drop so a leaked
-connection cannot block teardown.
+connection cannot block teardown. **It is not built yet, and deliberately so:**
+Phase 1 has no Postgres in the product and no Postgres client in the workspace,
+so the function could only ship untested — and an untested harness is the one
+thing worse than a missing one, because every test that trusts it inherits its
+bugs. It arrives with Phase 2's first test that touches Postgres. The naming
+scheme it will use is already shared rather than ClickHouse-specific
+(`bayou_testkit::next_database_name`), which is why `[a-z0-9_]` is enforced on
+`BAYOU_TEST_RUN_ID` today.
 
 ### Connection settings
 
@@ -202,10 +214,6 @@ servers) are the **development** databases. Integration tests never write to
 them.
 
 ## Running integration tests locally
-
-The commands themselves work today; as of Phase 0 they simply find **zero
-integration tests**, because none have been written yet (see the notice above).
-They are correct as written and will not need to change once tests exist.
 
 From the repo root, verbatim:
 
@@ -285,9 +293,10 @@ that they agree — check both.
 
 ## Rules for test authors
 
-- A test that touches a database creates its own via `bayou-testkit` (which the
-  first such test must build — see the notice above). It never connects to
-  `bayoudb`, and it never assumes an empty table it did not create.
+- A test that touches a database creates its own via `bayou-testkit`. It never
+  connects to `bayoudb`, and it never assumes an empty table it did not create.
+  `bayoudb.metrics` holds rows from earlier manual work; if a test's result
+  depends on that, the test is wrong.
 - A test that does not touch a database does not get `#[ignore]`, and lives in
   `src/` under `#[cfg(test)]`, not in `tests/`.
 - Assert against ClickHouse by reading back through the same query shape the

@@ -34,7 +34,7 @@ const READ_BACK: &str = "SELECT sumMerge(num_sum), countMerge(num_count), avgMer
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let (status, body) = engine
@@ -67,7 +67,7 @@ async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn many_events_in_one_bucket_aggregate_into_one_series() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let events: Vec<String> = (1..=100).map(|i| format!(r#"{{"value":{i}}}"#)).collect();
@@ -96,7 +96,7 @@ async fn many_events_in_one_bucket_aggregate_into_one_series() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
     engine.ingest(r#"{"value":1}"#).await;
 
@@ -120,7 +120,7 @@ async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_bare_object_and_an_array_are_both_accepted_over_http() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let (bare_status, bare) = engine.ingest(r#"{"value":1}"#).await;
@@ -140,7 +140,7 @@ async fn a_bare_object_and_an_array_are_both_accepted_over_http() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn an_unparseable_body_is_rejected_whole_with_a_400_and_writes_nothing() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let (status, body) = engine.ingest(r#"[{"value":1},{"value":"#).await;
@@ -156,7 +156,7 @@ async fn an_unparseable_body_is_rejected_whole_with_a_400_and_writes_nothing() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_top_level_scalar_is_rejected_whole_with_a_400() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     for body in ["42", r#""a string""#, "true", "null"] {
@@ -170,7 +170,7 @@ async fn a_top_level_scalar_is_rejected_whole_with_a_400() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_mix_of_valid_and_invalid_elements_reports_the_original_indices_and_writes_the_rest() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let (status, body) = engine
@@ -203,7 +203,7 @@ async fn a_mix_of_valid_and_invalid_elements_reports_the_original_indices_and_wr
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn an_over_cap_batch_is_rejected_rather_than_truncated_and_writes_nothing() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let over = MAX_EVENTS_PER_REQUEST + 1;
@@ -220,7 +220,7 @@ async fn an_over_cap_batch_is_rejected_rather_than_truncated_and_writes_nothing(
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let (status, body) = engine
@@ -238,7 +238,7 @@ async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_body_over_the_size_limit_is_refused_before_the_handler_sees_it() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
     let mut body = Vec::with_capacity(bayou_engine::MAX_BODY_BYTES + 1024);
@@ -310,7 +310,7 @@ async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
     // answers UNKNOWN_TABLE, which the write path classifies as permanent.
     // Advising a retry here would burn the producer's events on something that
     // can only fail again.
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     db.drop_ingest_table().await;
     let engine = support::TestEngine::start(db.config()).await;
 
@@ -344,7 +344,7 @@ async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_events() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
 
     // Two partitions, so the writer really does produce two groups.
@@ -431,7 +431,7 @@ fn row(bucket_ts: i64, value: f64) -> MetricRow {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn every_test_here_runs_against_its_own_ephemeral_database() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     assert!(db.name().starts_with("bayou_test_"), "{}", db.name());
     assert_ne!(db.name(), "bayoudb");
     // The stack default `STACK` message is the one docs/testing.md asks for.

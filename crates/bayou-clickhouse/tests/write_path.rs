@@ -1,13 +1,11 @@
 //! The write path against a real ClickHouse.
 //!
-//! Every test here creates and drops its own database (see `support`), so
+//! Every test here creates and drops its own database (see `bayou-testkit`), so
 //! nothing in this file ever touches the development `bayoudb.metrics`.
 //!
 //! All of them carry `#[ignore]`: a plain `cargo test` on a machine with no
 //! stack running reports them as ignored rather than passing vacuously or
 //! failing on a connection error. `--include-ignored` opts in.
-
-mod support;
 
 use bayou_clickhouse::{
     ClickHouseConfig, MetricWriter, Partition, QuantileAccuracy, RowRejection, SchemaCheckError,
@@ -39,7 +37,7 @@ fn us_east() -> LabelSet {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
 
     // 1..=1000 into one bucket, so every aggregate has a known exact answer
@@ -109,7 +107,7 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, us_east(), 1.0)];
     assert!(db.client().write(&rows).await.is_complete_success());
 
@@ -133,7 +131,7 @@ async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, LabelSet::new(), 7.0)];
     assert!(db.client().write(&rows).await.is_complete_success());
 
@@ -160,7 +158,7 @@ async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn write_groups_in_different_partitions_are_acknowledged_separately() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
 
     let rows = vec![
         row("m", JAN, us_east(), 1.0),
@@ -239,7 +237,7 @@ async fn write_groups_in_different_partitions_are_acknowledged_separately() {
 async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
     use std::collections::BTreeSet;
 
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     db.query("ALTER TABLE metrics ADD CONSTRAINT reject_feb CHECK toYYYYMM(bucket_ts) != 202602")
         .await;
 
@@ -334,7 +332,7 @@ async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let rows = vec![
         row("m", JAN, us_east(), 1.0),
         row("m", FEB, us_east(), 2.0),
@@ -352,7 +350,7 @@ async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn rust_partitioning_agrees_with_the_servers_toyyyymm() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
 
     let timestamps: Vec<i64> = vec![
         0,
@@ -399,7 +397,7 @@ async fn rust_partitioning_agrees_with_the_servers_toyyyymm() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn writes_go_through_the_asynchronous_insert_path() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
     assert!(db.client().write(&rows).await.is_complete_success());
 
@@ -428,7 +426,7 @@ async fn writes_go_through_the_asynchronous_insert_path() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_deployed_view_builds_sketches_at_the_pinned_accuracy() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     assert_eq!(
         db.client().verify_sketch_accuracy().await,
         Ok(QuantileAccuracy::PINNED)
@@ -445,7 +443,7 @@ async fn the_deployed_view_builds_sketches_at_the_pinned_accuracy() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
     assert!(writer.verify_sketch_accuracy().await.is_ok());
 
@@ -482,7 +480,7 @@ async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_missing_ingest_view_is_reported_as_a_schema_fault() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     db.query("DROP VIEW mv_metrics_ingest").await;
 
     assert!(matches!(
@@ -505,7 +503,7 @@ async fn a_missing_ingest_view_is_reported_as_a_schema_fault() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
 
     let label_sets = [
         LabelSet::new(),
@@ -569,7 +567,7 @@ async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
 
     let rows = vec![
         row("good", JAN, us_east(), 1.0),
@@ -636,7 +634,7 @@ async fn an_unreachable_server_commits_nothing_and_says_so() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn writing_without_the_ingest_table_is_a_permanent_error() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     db.query("DROP TABLE metrics_ingest").await;
 
     let rows = vec![row("m", JAN, us_east(), 1.0)];
@@ -661,7 +659,7 @@ async fn writing_without_the_ingest_table_is_a_permanent_error() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn bad_credentials_are_a_permanent_error() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let config = ClickHouseConfig {
         password: "definitely-not-the-password".to_owned(),
         ..db.config()
@@ -689,7 +687,7 @@ async fn bad_credentials_are_a_permanent_error() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn a_chunked_partition_writes_every_row_exactly_once() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let writer = MetricWriter::new(ClickHouseConfig {
         max_rows_per_group: 100,
         ..db.config()
@@ -734,7 +732,7 @@ async fn a_chunked_partition_writes_every_row_exactly_once() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
 
     for value in [10.0, 20.0, 30.0] {
@@ -758,7 +756,7 @@ async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn an_empty_batch_writes_nothing_and_succeeds() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     let outcome = db.client().write(&[]).await;
     assert!(outcome.is_complete_success());
     assert!(outcome.groups.is_empty());
@@ -769,7 +767,7 @@ async fn an_empty_batch_writes_nothing_and_succeeds() {
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
 async fn each_test_gets_its_own_migrated_database() {
-    let db = support::clickhouse().await;
+    let db = bayou_testkit::clickhouse().await;
     assert!(db.name().starts_with("bayou_test_"), "{}", db.name());
     assert!(
         db.http_url().starts_with("http"),
