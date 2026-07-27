@@ -192,6 +192,72 @@ fn golden_hash_three_labels() {
 }
 
 // ---------------------------------------------------------------------------
+// The migration README's golden-vector table, row for row
+// ---------------------------------------------------------------------------
+
+/// Every row of the table in `migrations/clickhouse/README.md`, which that
+/// document calls the acceptance test for this implementation. Kept as one
+/// test in table order so the two can be diffed by eye; if a row is added
+/// there, add it here.
+#[test]
+fn every_readme_golden_vector_row_is_asserted() {
+    // Row 1: {}
+    assert_eq!(set::<String, String>([]).canonical_bytes(), hex("00000000"),);
+    assert_eq!(
+        set::<String, String>([]).label_hash(),
+        295085157680424110555275159702207489621,
+    );
+
+    // Row 2: {'a':'x','b':'y'}
+    let row2 = set([("a", "x"), ("b", "y")]);
+    assert_eq!(
+        row2.canonical_bytes(),
+        hex("020000000100000061010000007801000000620100000079"),
+    );
+    assert_eq!(row2.label_hash(), 232765023580524407200334433242952867278);
+
+    // Row 3: {'b':'y','a':'x'} — same encoding and hash as row 2. The README
+    // requires rows 2 and 3 to be EQUAL: key order is not significant.
+    let row3 = set([("b", "y"), ("a", "x")]);
+    assert_eq!(row3.canonical_bytes(), row2.canonical_bytes());
+    assert_eq!(row3.label_hash(), 232765023580524407200334433242952867278);
+
+    // Row 4: {'a':'x\nb\0y'} — the collision case. The README requires rows 2
+    // and 4 to DIFFER; if they match, the encoding is broken.
+    let row4 = set([("a", NEWLINE_AND_NUL_VALUE)]);
+    assert_eq!(
+        row4.canonical_bytes(),
+        hex("01000000010000006105000000780A620079"),
+    );
+    assert_eq!(row4.label_hash(), 200590222571780734968631311739137893482);
+    assert_ne!(row2.label_hash(), row4.label_hash());
+
+    // Row 5: {'platform':'pc','region':'us-east'}
+    let row5 = set([("platform", "pc"), ("region", "us-east")]);
+    assert_eq!(
+        row5.canonical_bytes(),
+        hex(
+            "0200000008000000706C6174666F726D02000000706306000000726567696F6E0700000075732D65617374"
+        ),
+    );
+    assert_eq!(row5.label_hash(), 304348792106826308943842794479267727378);
+    // Digest 12C8450F324813D113A91A4FFA71F7E4, read little-endian.
+    assert_eq!(
+        row5.label_hash().to_le_bytes(),
+        hex("12C8450F324813D113A91A4FFA71F7E4").as_slice(),
+    );
+}
+
+/// Decode a hex literal copied verbatim from the README table.
+fn hex(s: &str) -> Vec<u8> {
+    assert!(s.len().is_multiple_of(2), "odd-length hex literal");
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("valid hex"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Non-collision properties
 // ---------------------------------------------------------------------------
 

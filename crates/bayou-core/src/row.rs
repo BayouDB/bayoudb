@@ -12,29 +12,59 @@ use crate::labels::LabelSet;
 /// encoding is `bayou-clickhouse`'s problem, and a `Serialize` impl added here
 /// for convenience would quietly become a format contract.
 ///
-/// `bucket_ts` is already rounded and `label_hash` is already derived from
-/// `labels`; both are invariants of construction. Build rows with
-/// [`MetricRow::new`] or [`extract_row`] rather than by struct literal, so
-/// `label_hash` cannot drift out of step with the labels it is supposed to
-/// identify.
+/// # The `label_hash` / `labels` invariant is enforced, not documented
+///
+/// `label_hash` is always `labels.label_hash()` for the `labels` on the same
+/// row. A row where those two disagree is precisely the silent-series-merge
+/// corruption this design exists to prevent: `AggregatingMergeTree` collapses
+/// on the sort key, so a wrong `label_hash` either merges two unrelated series
+/// or splits one, and the stored `labels` map still looks perfectly plausible
+/// afterwards.
+///
+/// So the fields are **private** and there is no way to set `label_hash`
+/// independently. [`MetricRow::new`] and [`extract_row`] compute it from the
+/// labels themselves; neither accepts it as an argument. Read the fields
+/// through the accessors, or take ownership of them with
+/// [`MetricRow::into_parts`].
+///
+/// This is private fields rather than `#[non_exhaustive]` on purpose:
+/// `#[non_exhaustive]` blocks struct-literal construction but still permits
+/// `row.label_hash = 0` on a row obtained legitimately, which leaves the
+/// invariant merely inconvenient to break instead of impossible.
+///
+/// `bucket_ts` is likewise already rounded — use [`extract_row`] to have the
+/// rounding done for you.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricRow {
-    /// Opaque metric-definition identity from the control plane.
+    metric_id: String,
+    bucket_ts: i64,
+    granularity: Granularity,
+    labels: LabelSet,
+    label_hash: u128,
+    value: f64,
+}
+
+/// The owned contents of a [`MetricRow`], from [`MetricRow::into_parts`].
+///
+/// Lets a writer take ownership of the `String` and `LabelSet` without
+/// cloning. There is deliberately no way back: rebuilding a row goes through
+/// [`MetricRow::new`], which recomputes `label_hash` rather than trusting the
+/// one in here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricRowParts {
     pub metric_id: String,
-    /// Bucket start, Unix seconds UTC, already rounded to `granularity`.
     pub bucket_ts: i64,
-    /// The bucket width this row was rounded to.
     pub granularity: Granularity,
-    /// The full label set.
     pub labels: LabelSet,
-    /// `labels.label_hash()`. Part of the table's sort key.
     pub label_hash: u128,
-    /// The extracted measurement.
     pub value: f64,
 }
 
 impl MetricRow {
     /// Build a row, deriving `label_hash` from `labels`.
+    ///
+    /// There is no variant of this that accepts a caller-supplied
+    /// `label_hash`; see the type documentation for why.
     ///
     /// `bucket_ts` is taken as given — use [`extract_row`] to have it rounded.
     #[must_use]
@@ -53,6 +83,57 @@ impl MetricRow {
             labels,
             label_hash,
             value,
+        }
+    }
+
+    /// Opaque metric-definition identity from the control plane.
+    #[must_use]
+    pub fn metric_id(&self) -> &str {
+        &self.metric_id
+    }
+
+    /// Bucket start, Unix seconds UTC, already rounded to `granularity`.
+    #[must_use]
+    pub fn bucket_ts(&self) -> i64 {
+        self.bucket_ts
+    }
+
+    /// The bucket width this row was rounded to.
+    #[must_use]
+    pub fn granularity(&self) -> Granularity {
+        self.granularity
+    }
+
+    /// The full label set.
+    #[must_use]
+    pub fn labels(&self) -> &LabelSet {
+        &self.labels
+    }
+
+    /// The label set's hash. Part of the table's sort key, and always
+    /// consistent with [`MetricRow::labels`].
+    #[must_use]
+    pub fn label_hash(&self) -> u128 {
+        self.label_hash
+    }
+
+    /// The extracted measurement.
+    #[must_use]
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// Consume the row for its owned parts, avoiding a clone on the write
+    /// path.
+    #[must_use]
+    pub fn into_parts(self) -> MetricRowParts {
+        MetricRowParts {
+            metric_id: self.metric_id,
+            bucket_ts: self.bucket_ts,
+            granularity: self.granularity,
+            labels: self.labels,
+            label_hash: self.label_hash,
+            value: self.value,
         }
     }
 }

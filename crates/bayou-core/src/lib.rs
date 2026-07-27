@@ -23,7 +23,7 @@ pub mod row;
 pub use bucket::{Granularity, bucket_start};
 pub use extract::{JsonKind, JsonPath, NumericExtraction, PathParseError, extract_numeric};
 pub use labels::LabelSet;
-pub use row::{ExtractionFailure, MetricRow, extract_row};
+pub use row::{ExtractionFailure, MetricRow, MetricRowParts, extract_row};
 
 /// Relative accuracy for every `quantilesDD` sketch BayouDB writes.
 ///

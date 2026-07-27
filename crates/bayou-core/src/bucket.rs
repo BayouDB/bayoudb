@@ -59,11 +59,22 @@ impl Default for Granularity {
 /// rounding one, and this function stays correct over the whole range so the
 /// arithmetic is never the thing in question.
 ///
-/// # Panics
+/// # Overflow
 ///
-/// In debug builds, for timestamps within one bucket width of `i64::MIN`
-/// (roughly 292 billion years before the epoch). No representable event time
-/// is anywhere near it.
+/// The lowest representable bucket boundary is the first multiple of
+/// `granularity` at or above `i64::MIN`. Below that the subtraction
+/// underflows, and the two build profiles disagree about what happens:
+/// **debug builds panic, release builds wrap silently** to a large positive
+/// bucket. Release wrapping is the dangerous half, since a wrapped bucket is
+/// indistinguishable from a real one downstream.
+///
+/// This is not defended against, because the affected inputs are timestamps
+/// within one bucket width of `i64::MIN` — roughly 292 billion years before
+/// the epoch. No clock and no representable event time reaches them, and
+/// `bucket_ts` is a 32-bit `DateTime('UTC')` in ClickHouse anyway, which
+/// bounds real inputs far more tightly (see the crate docs on where that
+/// validation belongs). Adding a branch on the hot path to handle an
+/// unreachable input would cost more than it buys.
 #[must_use]
 pub fn bucket_start(unix_seconds: i64, granularity: Granularity) -> i64 {
     let width = i64::from(granularity.seconds());

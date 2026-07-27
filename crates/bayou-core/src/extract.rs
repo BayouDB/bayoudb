@@ -9,6 +9,21 @@ use serde_json::Value;
 /// Phase 1's whole extraction feature is "one JSON path to one numeric value",
 /// so this is a parsed list of object keys and nothing more. Phase 2 replaces
 /// it with real metric definitions evaluated by Zen.
+///
+/// # Known limitation: keys containing a dot are unaddressable
+///
+/// `.` is the only separator and there is no quoting or escaping, so a JSON
+/// key that itself contains a dot cannot be named. `$.a.b` always means "key
+/// `a`, then key `b`", never the single key `"a.b"`, and an event whose data
+/// lives under a dotted key therefore yields
+/// [`NumericExtraction::PathAbsent`] rather than an error — the path is
+/// well-formed, it just does not resolve.
+///
+/// This is accepted for Phase 1 rather than fixed: dotted keys are rare, the
+/// miss is counted like any other absent path, and Zen replaces this parser
+/// wholesale in Phase 2, so a quoting syntax invented here would be thrown
+/// away. It is called out because it is the one case where a *correct-looking*
+/// definition silently extracts nothing forever.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonPath {
     original: String,

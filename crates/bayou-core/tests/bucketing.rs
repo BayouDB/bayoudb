@@ -113,4 +113,32 @@ fn far_future_timestamps_do_not_overflow() {
     let start = bucket_start(big, g);
     assert!(start <= big);
     assert_eq!(start % 30, 0);
+    assert_eq!(bucket_start(i64::MAX, g), i64::MAX - (i64::MAX % 30));
+}
+
+#[test]
+fn the_lowest_representable_bucket_boundary_is_handled_exactly() {
+    // The i64::MIN side, which the far-future test does not reach.
+    //
+    // i64::MIN is -2^63, and 2^63 % 30 == 8, so i64::MIN is congruent to 22
+    // (mod 30). Its bucket would therefore start at i64::MIN - 22, which is
+    // not representable. The lowest bucket boundary that IS representable is
+    // i64::MIN + 8, and it must be its own bucket start.
+    let g = Granularity::BAYOU;
+    let lowest_boundary = i64::MIN + 8;
+    assert_eq!(lowest_boundary.rem_euclid(30), 0, "not actually a boundary");
+    assert_eq!(bucket_start(lowest_boundary, g), lowest_boundary);
+
+    // Everything in the bucket starting there floors back onto it.
+    for offset in 0..30 {
+        assert_eq!(bucket_start(lowest_boundary + offset, g), lowest_boundary);
+    }
+
+    // Below it the subtraction underflows: debug builds panic, release builds
+    // wrap silently to a large POSITIVE bucket. That asymmetry is documented
+    // on `bucket_start` and is not defended against, because reaching it
+    // requires a timestamp ~292 billion years before the epoch. Assert the
+    // boundary rather than the overflow, so this test means the same thing in
+    // both profiles.
+    assert!(bucket_start(lowest_boundary, g) < 0);
 }

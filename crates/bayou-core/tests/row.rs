@@ -22,12 +22,12 @@ fn a_row_carries_the_bucketed_timestamp_and_a_hash_of_its_labels() {
     )
     .expect("extraction succeeds");
 
-    assert_eq!(row.metric_id, "metric-1");
-    assert_eq!(row.bucket_ts, 1_700_000_010);
-    assert_eq!(row.granularity, Granularity::BAYOU);
-    assert_eq!(row.value, 42.5);
-    assert_eq!(row.labels, labels);
-    assert_eq!(row.label_hash, labels.label_hash());
+    assert_eq!(row.metric_id(), "metric-1");
+    assert_eq!(row.bucket_ts(), 1_700_000_010);
+    assert_eq!(row.granularity(), Granularity::BAYOU);
+    assert_eq!(row.value(), 42.5);
+    assert_eq!(row.labels(), &labels);
+    assert_eq!(row.label_hash(), labels.label_hash());
 }
 
 #[test]
@@ -55,8 +55,8 @@ fn two_events_in_the_same_bucket_with_the_same_labels_produce_the_same_sort_key(
     .unwrap();
 
     assert_eq!(
-        (a.metric_id.as_str(), a.bucket_ts, a.label_hash),
-        (b.metric_id.as_str(), b.bucket_ts, b.label_hash),
+        (a.metric_id(), a.bucket_ts(), a.label_hash()),
+        (b.metric_id(), b.bucket_ts(), b.label_hash()),
     );
 }
 
@@ -67,7 +67,7 @@ fn a_different_label_set_produces_a_different_sort_key() {
         |labels| extract_row("m", &json!({"v": 1}), &path, labels, 0, Granularity::BAYOU).unwrap();
     let a = make(LabelSet::from_pairs([("x", "1"), ("y", "2")]));
     let b = make(LabelSet::from_pairs([("x", "1"), ("y", "3")]));
-    assert_ne!(a.label_hash, b.label_hash);
+    assert_ne!(a.label_hash(), b.label_hash());
 }
 
 #[test]
@@ -82,9 +82,9 @@ fn a_row_with_no_labels_is_valid_and_hashes_the_empty_set() {
         Granularity::BAYOU,
     )
     .unwrap();
-    assert!(row.labels.is_empty());
-    assert_eq!(row.label_hash, LabelSet::new().label_hash());
-    assert_eq!(row.bucket_ts, 0);
+    assert!(row.labels().is_empty());
+    assert_eq!(row.label_hash(), LabelSet::new().label_hash());
+    assert_eq!(row.bucket_ts(), 0);
 }
 
 #[test]
@@ -129,9 +129,71 @@ fn an_extraction_miss_names_the_path_and_the_reason() {
 
 #[test]
 fn constructing_a_row_directly_derives_the_hash_from_the_labels() {
+    // The constructor is the ONLY way to obtain a MetricRow — the fields are
+    // private, so no downstream crate can write `MetricRow { label_hash: 0, .. }`
+    // or reassign `row.label_hash` afterwards. A row whose hash disagrees with
+    // its labels is the silent-series-merge corruption this design guards
+    // against, so the guard must be the type system rather than a comment.
+    //
+    // This test asserts the constructor's half of that: it computes the hash
+    // itself rather than trusting an argument. The other half — that no
+    // caller-supplied hash is accepted — is enforced at compile time by
+    // `new`'s signature and by the fields being private.
+    for labels in [
+        LabelSet::new(),
+        LabelSet::from_pairs([("a", "1")]),
+        LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]),
+        LabelSet::from_pairs([("a", "x\nb\0y")]),
+    ] {
+        let row = MetricRow::new("m", 30, Granularity::BAYOU, labels.clone(), 1.0);
+        assert_eq!(row.label_hash(), labels.label_hash());
+        assert_eq!(row.labels(), &labels);
+    }
+}
+
+#[test]
+fn extract_row_also_derives_the_hash_from_the_labels() {
+    let path = JsonPath::parse("$.v").unwrap();
+    let labels = LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]);
+    let row = extract_row(
+        "m",
+        &json!({"v": 1}),
+        &path,
+        labels.clone(),
+        0,
+        Granularity::BAYOU,
+    )
+    .unwrap();
+    assert_eq!(row.label_hash(), labels.label_hash());
+    // README golden vector row 5, reached through the full pipeline.
+    assert_eq!(row.label_hash(), 304348792106826308943842794479267727378);
+}
+
+#[test]
+fn into_parts_hands_over_owned_fields_consistent_with_the_accessors() {
     let labels = LabelSet::from_pairs([("a", "1")]);
-    let row = MetricRow::new("m", 30, Granularity::BAYOU, labels.clone(), 1.0);
-    assert_eq!(row.label_hash, labels.label_hash());
+    let row = MetricRow::new("m", 30, Granularity::BAYOU, labels.clone(), 2.5);
+    let expected_hash = row.label_hash();
+
+    let parts = row.into_parts();
+    assert_eq!(parts.metric_id, "m");
+    assert_eq!(parts.bucket_ts, 30);
+    assert_eq!(parts.granularity, Granularity::BAYOU);
+    assert_eq!(parts.labels, labels);
+    assert_eq!(parts.label_hash, expected_hash);
+    assert_eq!(parts.label_hash, labels.label_hash());
+    assert_eq!(parts.value, 2.5);
+
+    // Rebuilding goes back through the constructor, which recomputes the hash
+    // rather than trusting the one carried in the parts.
+    let rebuilt = MetricRow::new(
+        parts.metric_id,
+        parts.bucket_ts,
+        parts.granularity,
+        parts.labels,
+        parts.value,
+    );
+    assert_eq!(rebuilt.label_hash(), expected_hash);
 }
 
 #[test]

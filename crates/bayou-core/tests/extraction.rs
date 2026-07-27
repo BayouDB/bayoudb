@@ -221,6 +221,26 @@ fn descending_through_a_non_object_is_absent_not_an_error() {
 }
 
 #[test]
+fn a_key_containing_a_dot_is_unaddressable_and_reads_as_absent() {
+    // Documented Phase 1 limitation: `.` is the only separator and there is no
+    // quoting, so `$.a.b` always means "key a, then key b" and can never name
+    // the single key "a.b". The miss is PathAbsent, not an error — the path is
+    // well-formed, it just does not resolve. Zen replaces this parser in Phase
+    // 2, so no quoting syntax is invented here.
+    let event = json!({"a.b": 1, "a": {"b": 2}});
+    assert_eq!(
+        extract_numeric(&event, &path("$.a.b")),
+        NumericExtraction::Numeric(2.0),
+    );
+
+    let only_dotted = json!({"a.b": 1});
+    assert_eq!(
+        extract_numeric(&only_dotted, &path("$.a.b")),
+        NumericExtraction::PathAbsent,
+    );
+}
+
+#[test]
 fn outcome_labels_are_stable_strings_for_observability_counters() {
     assert_eq!(NumericExtraction::Numeric(1.0).outcome_label(), "numeric");
     assert_eq!(NumericExtraction::PathAbsent.outcome_label(), "path_absent");
