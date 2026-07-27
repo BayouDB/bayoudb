@@ -1,0 +1,23 @@
+# Rust
+/target
+**/target
+
+# Node / Bun
+node_modules
+.next
+*.tsbuildinfo
+# bun.lock is committed intentionally — do not ignore it
+
+# OS junk
+.DS_Store
+
+# Env files
+.env
+.env.local
+!.env.example
+
+# Docker volume mounts
+docker/data/
+
+# Agent scratch
+.superpowers/
