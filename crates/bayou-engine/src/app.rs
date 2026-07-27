@@ -1,7 +1,7 @@
 //! The axum application: two routes, two layers, one handler that matters.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -16,6 +16,7 @@ use tower::limit::GlobalConcurrencyLimitLayer;
 use crate::batch::{Batch, BatchError};
 use crate::report::IngestReport;
 use crate::rule::ExtractionRule;
+use crate::telemetry;
 
 /// The largest request body accepted: 16 MiB.
 ///
@@ -96,8 +97,27 @@ async fn ingest(State(state): State<EngineState>, body: Bytes) -> Response {
         Err(error) => return request_rejection(&error),
     };
 
+    // Counted once for the whole batch, not once per event, and inert unless
+    // something is listening — see `telemetry`.
+    telemetry::record_batch(batch.accepted(), batch.rejected());
+
     let extracted = state.rule.apply_batch(batch.events(), now_unix_seconds());
+
+    // The clock brackets the write and nothing else, so the histogram measures
+    // ClickHouse rather than this crate's parsing. Two `Instant::now()` reads
+    // per request are unconditional — timing cannot be started conditionally
+    // and stopped otherwise — and are nothing beside the round trip they wrap.
+    let started = Instant::now();
     let outcome = state.writer.write(&extracted.rows).await;
+    let write_elapsed = started.elapsed();
+
+    // A batch with no rows makes no request. Recording its ~0 ms would pull the
+    // latency distribution toward zero in proportion to how many events miss
+    // the rule, which says nothing about ClickHouse.
+    if !extracted.rows.is_empty() {
+        telemetry::record_write(&outcome, write_elapsed);
+    }
+
     let report = IngestReport::build(
         batch.accepted(),
         batch.into_rejected(),
@@ -143,6 +163,9 @@ struct RequestError {
 
 fn request_rejection(error: &BatchError) -> Response {
     let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
+    // Counted as a rejected *request*, not as rejected events: a body that did
+    // not parse has no knowable element count. See `telemetry`.
+    telemetry::record_request_rejected(error.code());
     tracing::warn!(code = error.code(), error = %error, "request rejected");
     (
         status,

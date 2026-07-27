@@ -32,6 +32,13 @@
 //! unavailable the failure is reported to the producer, because under
 //! at-least-once retries are how events survive an outage and the producer is
 //! the only party still holding them.
+//!
+//! # Telemetry
+//!
+//! [`telemetry`] is the OTel seam plan.md § *Observability* asks for, kept to
+//! the six numbers Phase 1 can honestly report and emitted as `tracing` events
+//! on a target that is **off in the shipped default filter**. Running the
+//! engine and posting an event requires no collector and no endpoint.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +46,7 @@ pub mod app;
 pub mod batch;
 pub mod report;
 pub mod rule;
+pub mod telemetry;
 
 pub use app::{EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router};
 pub use batch::{
@@ -46,3 +54,4 @@ pub use batch::{
 };
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
 pub use rule::{Extracted, ExtractionRule, GRANULARITY, METRIC_ID, VALUE_PATH};
+pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};

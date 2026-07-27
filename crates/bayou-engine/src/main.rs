@@ -4,7 +4,9 @@ use std::net::SocketAddr;
 
 use anyhow::Context as _;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
-use bayou_engine::{EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router};
+use bayou_engine::{
+    DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router,
+};
 use tracing_subscriber::EnvFilter;
 
 /// Where the server listens. IPv4 by default — the same reasoning as
@@ -14,9 +16,15 @@ const ENV_ADDR: &str = "BAYOU_ENGINE_ADDR";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // `DEFAULT_LOG_FILTER` is `info` with the metrics target off, so an engine
+    // started with no `RUST_LOG` emits its own logs and no telemetry — no
+    // collector, no endpoint, and no per-request metric noise. Setting
+    // `RUST_LOG` replaces this wholesale, which is how metrics get turned on:
+    // `RUST_LOG=info,bayou::metrics=info`.
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER)),
         )
         .init();
 

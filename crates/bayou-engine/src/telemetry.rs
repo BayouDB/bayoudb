@@ -1,0 +1,784 @@
+//! The telemetry seam: what Phase 1 can honestly report about itself.
+//!
+//! plan.md § *Observability* commits to OpenTelemetry for emission. This module
+//! is the **seam** for that, not the implementation of it, and the distinction
+//! is the whole design.
+//!
+//! # Why this is `tracing` events and not the `opentelemetry` crate
+//!
+//! The engine already emits through `tracing`. Adding an OTel SDK, a meter
+//! provider and an exporter alongside it would mean two emission paths, two
+//! configuration surfaces, and a collector as a hard dependency of running the
+//! engine at all — for six numbers.
+//!
+//! So each counter is a `tracing` event carrying a specially named field.
+//! The names are `tracing-opentelemetry`'s `MetricsLayer` convention:
+//!
+//! | prefix | becomes |
+//! | --- | --- |
+//! | `monotonic_counter.` | an OTel `Counter` |
+//! | `histogram.` | an OTel `Histogram` |
+//!
+//! Any other field on the event — `code`, here — becomes an attribute on the
+//! instrument. So the day a deployment wants real OTel, it adds
+//! `tracing-opentelemetry`'s `MetricsLayer` to the subscriber in `main.rs` and
+//! every call site below becomes a real instrument **without being touched**.
+//! Until then the same events are ordinary structured log records. That is what
+//! makes this a seam rather than a second emission path.
+//!
+//! No registry, no exporter abstraction, no trait: there is one backend and
+//! `tracing` already is it.
+//!
+//! # Off by default, and inert when off
+//!
+//! Everything here is emitted on the dedicated target [`METRICS_TARGET`], and
+//! [`DEFAULT_LOG_FILTER`] — the filter `main.rs` installs when `RUST_LOG` is
+//! unset — turns that target **off**. A developer running `make bootstrap` and
+//! posting an event needs no collector, no endpoint, and sees no per-request
+//! metric noise.
+//!
+//! "Off" here means genuinely inert, not merely quiet. Every function below
+//! opens with [`enabled`], which is a `tracing` callsite check — after the
+//! first call, a relaxed atomic load against a cached interest. Nothing is
+//! counted, grouped, formatted or allocated when the target is disabled, so the
+//! cost of the instrumentation a developer is not using is a branch per
+//! request. This is asserted, not assumed: see
+//! `nothing_is_recorded_under_the_shipped_default_filter`.
+//!
+//! Note "per request" — not per event. Every counter here is aggregated over a
+//! whole batch and emitted once, so a 10,000-event request costs six field
+//! writes rather than 60,000.
+//!
+//! # What is deliberately not here
+//!
+//! plan.md § *Observability* also lists definitions evaluated per event, filter
+//! pass/skip ratio, extraction failures by definition, and index age. **Phase 1
+//! has no definitions, no descriptors and no index**, so every one of those
+//! would be a metric that is structurally always zero — which reads on a
+//! dashboard as "this is fine" rather than "this is not measured yet", and is
+//! therefore worse than emitting nothing. They arrive with the phases that give
+//! them a subject.
+//!
+//! Extraction misses are the near miss in that list, and they are left out for
+//! the same reason. Phase 1 counts them (`Extracted::missed`) and the response
+//! reports them via `rows` against `accepted`, but plan.md is specific that the
+//! signal worth alarming on is a miss *rate* **per definition** — and with one
+//! hardcoded rule there is no per-definition breakdown to give, only a single
+//! number whose only possible interpretation is "how many events lack
+//! `$.value`". That is a Phase 2 metric.
+
+use std::time::Duration;
+
+use bayou_clickhouse::WriteOutcome;
+use tracing::Level;
+
+use crate::batch::RejectedEvent;
+
+/// The target every metric event is emitted on.
+///
+/// Dedicated so that an operator can switch metrics on without also switching
+/// on debug logging, and so [`DEFAULT_LOG_FILTER`] can switch them off without
+/// silencing anything else.
+pub const METRICS_TARGET: &str = "bayou::metrics";
+
+/// The `EnvFilter` directive `main.rs` uses when `RUST_LOG` is unset.
+///
+/// `info` for the engine's own logs, [`METRICS_TARGET`] off. Metrics are opt-in
+/// because in Phase 1 nothing consumes them — with no `MetricsLayer` attached
+/// they would only be one more log line per request, which is noise on a
+/// developer's terminal and a cost on a hot path nobody is measuring.
+///
+/// To see them: `RUST_LOG=info,bayou::metrics=info`.
+pub const DEFAULT_LOG_FILTER: &str = "info,bayou::metrics=off";
+
+/// The level metric events are emitted at.
+const METRICS_LEVEL: Level = Level::INFO;
+
+/// Whether any subscriber is currently interested in metric events.
+///
+/// The guard every function here opens with. When this is `false` — which is
+/// the shipped default — no counting, grouping or formatting happens at all.
+#[must_use]
+pub fn enabled() -> bool {
+    tracing::enabled!(target: METRICS_TARGET, METRICS_LEVEL)
+}
+
+/// Record the validation outcome of one parsed request body.
+///
+/// `received` is `accepted + rejected.len()`: every element the producer sent,
+/// derived rather than passed so the three counters cannot disagree.
+///
+/// Rejections are counted **by reason code**, which plan.md § *Partial Failure*
+/// asks for specifically. The response body already reports them per index, but
+/// plan.md notes that producers often do not read it, so the operator needs the
+/// signal independently of whether anyone is listening on the other end.
+pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
+    if !enabled() {
+        return;
+    }
+
+    let accepted_count = accepted as u64;
+    let rejected_count = rejected.len() as u64;
+
+    tracing::event!(
+        target: METRICS_TARGET,
+        METRICS_LEVEL,
+        monotonic_counter.bayou.ingest.events.received = accepted_count + rejected_count,
+        monotonic_counter.bayou.ingest.events.accepted = accepted_count,
+        "batch validated",
+    );
+
+    // One event per distinct code, because the code is an attribute of the
+    // counter and a single event can only carry one value for it. Phase 1 has
+    // exactly one element-level code, so this loop runs at most once today —
+    // it is written over the set rather than against that constant so a Phase 2
+    // code does not need this file reopened.
+    for (code, count) in by_code(rejected) {
+        tracing::event!(
+            target: METRICS_TARGET,
+            METRICS_LEVEL,
+            monotonic_counter.bayou.ingest.events.rejected = count,
+            code,
+            "events rejected",
+        );
+    }
+}
+
+/// Record a whole-request rejection: a body that did not parse, was not an
+/// object or array, or carried more elements than the cap.
+///
+/// **A separate counter from [`record_batch`]'s rejections, on purpose.** The
+/// two count different things — events there, requests here — and adding them
+/// into one series would produce a number with no unit. It has to exist
+/// separately rather than not at all: when the body does not parse there are no
+/// element boundaries, so the events in it are unknowable and are deliberately
+/// *not* counted as received. Without this counter a producer flooding the
+/// engine with malformed bodies would be completely invisible, since it never
+/// reaches any of the event counters above.
+pub fn record_request_rejected(code: &'static str) {
+    if !enabled() {
+        return;
+    }
+
+    tracing::event!(
+        target: METRICS_TARGET,
+        METRICS_LEVEL,
+        monotonic_counter.bayou.ingest.requests.rejected = 1_u64,
+        code,
+        "request rejected",
+    );
+}
+
+/// Record what the ClickHouse write did.
+///
+/// `rows.written` counts rows in **committed** groups only — rows ClickHouse
+/// acknowledged as stored. Rows in a failed group are not written by any useful
+/// definition of the word, and counting them would make the metric agree with
+/// the engine's optimism rather than with the database.
+///
+/// `elapsed` must bracket [`bayou_clickhouse::MetricWriter::write`] and nothing
+/// else, so the histogram measures ClickHouse and the network rather than the
+/// engine's own parsing.
+///
+/// The caller must skip this when the batch produced no rows — see
+/// [`crate::app`]. A zero-row write makes no request, and letting its ~0 ms
+/// land in the histogram would drag the latency distribution toward zero in
+/// proportion to how many events miss the rule, which is not a fact about
+/// ClickHouse.
+pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
+    if !enabled() {
+        return;
+    }
+
+    let rows_written: usize = outcome.committed().map(|g| g.row_indices.len()).sum();
+
+    tracing::event!(
+        target: METRICS_TARGET,
+        METRICS_LEVEL,
+        monotonic_counter.bayou.clickhouse.rows.written = rows_written as u64,
+        histogram.bayou.clickhouse.write.duration_ms = elapsed.as_secs_f64() * 1_000.0,
+        "clickhouse write finished",
+    );
+}
+
+/// Count rejections per reason code.
+///
+/// A linear scan over a `Vec` rather than a map: the set of codes is fixed by
+/// the source and tiny — one in Phase 1, a handful ever — so a hash map would
+/// cost more than it saves and allocate for a set that usually has one element.
+/// Only reached when telemetry is enabled and something was rejected.
+fn by_code(rejected: &[RejectedEvent]) -> Vec<(&'static str, u64)> {
+    let mut counts: Vec<(&'static str, u64)> = Vec::new();
+    for event in rejected {
+        if let Some((_, count)) = counts.iter_mut().find(|(code, _)| *code == event.code) {
+            *count += 1;
+        } else {
+            counts.push((event.code, 1));
+        }
+    }
+    counts
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    use super::*;
+    use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
+
+    // The six instrument names, exactly as the macros write them onto the wire.
+    // Pinned here in one place: `tracing-opentelemetry`'s MetricsLayer keys off
+    // the prefix, so a field that loses it silently stops being a metric and
+    // becomes an ordinary log field — present in logs, absent from the
+    // collector, and impossible to notice from inside the engine.
+    const RECEIVED: &str = "monotonic_counter.bayou.ingest.events.received";
+    const ACCEPTED: &str = "monotonic_counter.bayou.ingest.events.accepted";
+    const REJECTED: &str = "monotonic_counter.bayou.ingest.events.rejected";
+    const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
+    const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
+    const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
+
+    const ALL_INSTRUMENTS: [&str; 6] = [
+        RECEIVED,
+        ACCEPTED,
+        REJECTED,
+        REQUESTS_REJECTED,
+        ROWS_WRITTEN,
+        WRITE_DURATION,
+    ];
+
+    // -----------------------------------------------------------------------
+    // A subscriber that captures metric events, so the assertions below are
+    // about the values that actually reach a collector rather than about the
+    // engine's own bookkeeping.
+    // -----------------------------------------------------------------------
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum FieldValue {
+        U64(u64),
+        F64(f64),
+        Str(String),
+    }
+
+    impl FieldValue {
+        fn as_u64(&self) -> Option<u64> {
+            match self {
+                Self::U64(v) => Some(*v),
+                _ => None,
+            }
+        }
+
+        fn as_f64(&self) -> Option<f64> {
+            match self {
+                Self::F64(v) => Some(*v),
+                _ => None,
+            }
+        }
+
+        fn as_str(&self) -> Option<&str> {
+            match self {
+                Self::Str(v) => Some(v),
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Captured {
+        fields: BTreeMap<String, FieldValue>,
+    }
+
+    impl Visit for Captured {
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.fields
+                .insert(field.name().to_owned(), FieldValue::U64(value));
+        }
+
+        fn record_i64(&mut self, field: &Field, value: i64) {
+            self.fields.insert(
+                field.name().to_owned(),
+                FieldValue::U64(u64::try_from(value).unwrap_or_default()),
+            );
+        }
+
+        fn record_f64(&mut self, field: &Field, value: f64) {
+            self.fields
+                .insert(field.name().to_owned(), FieldValue::F64(value));
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.fields
+                .insert(field.name().to_owned(), FieldValue::Str(value.to_owned()));
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.fields.insert(
+                field.name().to_owned(),
+                FieldValue::Str(format!("{value:?}")),
+            );
+        }
+    }
+
+    /// One captured event: the target it was emitted on, and every field on it.
+    type CapturedEvent = (String, BTreeMap<String, FieldValue>);
+
+    #[derive(Debug, Default, Clone)]
+    struct Recorder(Arc<Mutex<Vec<CapturedEvent>>>);
+
+    impl Recorder {
+        /// Every field of every captured event on the metrics target.
+        fn events(&self) -> Vec<BTreeMap<String, FieldValue>> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(target, _)| target == METRICS_TARGET)
+                .map(|(_, fields)| fields.clone())
+                .collect()
+        }
+
+        /// The single value recorded for `name` across every captured event.
+        ///
+        /// Panics if the field appears more than once, which would mean a
+        /// counter was double-counted across two events.
+        fn value(&self, name: &str) -> Option<FieldValue> {
+            let mut found: Vec<FieldValue> = self
+                .events()
+                .into_iter()
+                .filter_map(|fields| fields.get(name).cloned())
+                .collect();
+            assert!(
+                found.len() <= 1,
+                "{name} was recorded {} times",
+                found.len()
+            );
+            found.pop()
+        }
+
+        fn u64(&self, name: &str) -> Option<u64> {
+            self.value(name).and_then(|v| v.as_u64())
+        }
+
+        /// The value of a counter carrying a `code` attribute, for that code.
+        fn by_code(&self, name: &str, code: &str) -> Option<u64> {
+            self.events()
+                .into_iter()
+                .find(|fields| {
+                    fields.contains_key(name)
+                        && fields.get("code").and_then(FieldValue::as_str) == Some(code)
+                })
+                .and_then(|fields| fields.get(name).and_then(FieldValue::as_u64))
+        }
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for Recorder {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let mut captured = Captured::default();
+            event.record(&mut captured);
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.metadata().target().to_owned(), captured.fields));
+        }
+    }
+
+    /// Run `body` with metrics enabled, and return everything it emitted.
+    fn capture(body: impl FnOnce()) -> Recorder {
+        capture_with(EnvFilter::new("bayou::metrics=info"), body)
+    }
+
+    /// Run `body` under an explicit filter, and return everything it emitted.
+    fn capture_with(filter: EnvFilter, body: impl FnOnce()) -> Recorder {
+        let recorder = Recorder::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(recorder.clone())
+            .with(filter);
+        // Thread-scoped rather than global, so every test installs its own.
+        tracing::subscriber::with_default(subscriber, body);
+        recorder
+    }
+
+    fn batch(body: &str) -> Batch {
+        Batch::parse(body.as_bytes()).unwrap()
+    }
+
+    // -----------------------------------------------------------------------
+    // The counters move correctly for a known input
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn a_batch_with_one_invalid_element_counts_received_accepted_and_rejected() {
+        // The brief's worked example: N events in, one of them invalid.
+        let parsed = batch(r#"[{"value":1},{"value":2},7,{"value":4},{"value":5}]"#);
+        let recorded = capture(|| record_batch(parsed.accepted(), parsed.rejected()));
+
+        assert_eq!(recorded.u64(RECEIVED), Some(5));
+        assert_eq!(recorded.u64(ACCEPTED), Some(4));
+        assert_eq!(recorded.by_code(REJECTED, EVENT_MUST_BE_OBJECT), Some(1));
+    }
+
+    #[test]
+    fn received_always_equals_accepted_plus_rejected() {
+        // The property that makes the three counters usable together: derived
+        // from one source, so no input can make them disagree.
+        for body in [
+            "[]",
+            r#"{"value":1}"#,
+            "[1,2,3]",
+            r#"[{"a":1},"x",{"b":2},null,[],{"c":3}]"#,
+        ] {
+            let parsed = batch(body);
+            let recorded = capture(|| record_batch(parsed.accepted(), parsed.rejected()));
+
+            let received = recorded.u64(RECEIVED).unwrap();
+            let accepted = recorded.u64(ACCEPTED).unwrap();
+            let rejected: u64 = recorded
+                .events()
+                .iter()
+                .filter_map(|f| f.get(REJECTED).and_then(FieldValue::as_u64))
+                .sum();
+
+            assert_eq!(received, accepted + rejected, "body {body}");
+            assert_eq!(accepted, parsed.accepted() as u64, "body {body}");
+            assert_eq!(rejected, parsed.rejected().len() as u64, "body {body}");
+        }
+    }
+
+    #[test]
+    fn a_clean_batch_emits_no_rejection_counter_at_all() {
+        // Not a zero. An absent series and a series pinned at zero read
+        // differently on a dashboard, and only one of them is true here.
+        let parsed = batch(r#"[{"value":1},{"value":2}]"#);
+        let recorded = capture(|| record_batch(parsed.accepted(), parsed.rejected()));
+
+        assert_eq!(recorded.u64(RECEIVED), Some(2));
+        assert!(recorded.value(REJECTED).is_none());
+    }
+
+    #[test]
+    fn rejections_are_grouped_per_code_rather_than_summed_into_one_number() {
+        // Phase 1 has one element-level code, so this asserts the grouping over
+        // a synthetic second code — the behaviour Phase 2 depends on, verified
+        // before Phase 2 relies on it.
+        let rejected = [
+            RejectedEvent {
+                index: 0,
+                code: EVENT_MUST_BE_OBJECT,
+            },
+            RejectedEvent {
+                index: 1,
+                code: "numeric_out_of_range",
+            },
+            RejectedEvent {
+                index: 2,
+                code: EVENT_MUST_BE_OBJECT,
+            },
+        ];
+        let recorded = capture(|| record_batch(7, &rejected));
+
+        assert_eq!(recorded.by_code(REJECTED, EVENT_MUST_BE_OBJECT), Some(2));
+        assert_eq!(recorded.by_code(REJECTED, "numeric_out_of_range"), Some(1));
+        assert_eq!(recorded.u64(RECEIVED), Some(10));
+    }
+
+    #[test]
+    fn every_rejection_is_counted_exactly_once_across_codes() {
+        let rejected: Vec<RejectedEvent> = (0..50)
+            .map(|index| RejectedEvent {
+                index,
+                code: if index % 3 == 0 {
+                    "code_a"
+                } else {
+                    EVENT_MUST_BE_OBJECT
+                },
+            })
+            .collect();
+        let recorded = capture(|| record_batch(0, &rejected));
+
+        let total: u64 = recorded
+            .events()
+            .iter()
+            .filter_map(|f| f.get(REJECTED).and_then(FieldValue::as_u64))
+            .sum();
+        assert_eq!(total, 50);
+        assert_eq!(recorded.by_code(REJECTED, "code_a"), Some(17));
+    }
+
+    // -----------------------------------------------------------------------
+    // Whole-request rejection
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn a_whole_request_rejection_counts_a_request_and_no_events() {
+        // A body that did not parse has no knowable event count. Inventing one
+        // would put a fabricated number into `events.received`.
+        let recorded = capture(|| record_request_rejected("body_not_json"));
+
+        assert_eq!(
+            recorded.by_code(REQUESTS_REJECTED, "body_not_json"),
+            Some(1)
+        );
+        assert!(recorded.value(RECEIVED).is_none());
+        assert!(recorded.value(REJECTED).is_none());
+    }
+
+    #[test]
+    fn request_rejections_and_event_rejections_are_separate_series() {
+        // Different units — requests against events. One counter for both would
+        // produce a number that means nothing.
+        let rejected = [RejectedEvent {
+            index: 0,
+            code: EVENT_MUST_BE_OBJECT,
+        }];
+        let recorded = capture(|| {
+            record_batch(1, &rejected);
+            record_request_rejected("batch_too_large");
+        });
+
+        assert_eq!(
+            recorded.by_code(REQUESTS_REJECTED, "batch_too_large"),
+            Some(1)
+        );
+        assert_eq!(recorded.by_code(REJECTED, EVENT_MUST_BE_OBJECT), Some(1));
+    }
+
+    // -----------------------------------------------------------------------
+    // The write
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn a_write_with_no_groups_reports_no_rows_written() {
+        // `WriteOutcome` cannot be built with committed groups outside
+        // `bayou-clickhouse` — `GroupId` has no public constructor — so the
+        // non-empty case is covered by the write-path integration tests. What
+        // is assertable here is that the empty outcome does not invent rows.
+        let outcome = WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| record_write(&outcome, Duration::from_millis(12)));
+
+        assert_eq!(recorded.u64(ROWS_WRITTEN), Some(0));
+    }
+
+    #[test]
+    fn write_latency_is_recorded_in_milliseconds() {
+        let outcome = WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| record_write(&outcome, Duration::from_micros(1_500)));
+
+        let ms = recorded
+            .value(WRITE_DURATION)
+            .and_then(|v| v.as_f64())
+            .expect("the histogram field is recorded");
+        assert!((ms - 1.5).abs() < 1e-9, "recorded {ms} ms for 1500 µs");
+    }
+
+    // -----------------------------------------------------------------------
+    // Off by default, and inert when off
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn nothing_is_recorded_under_the_shipped_default_filter() {
+        // The claim that matters: a developer who runs the engine with no
+        // RUST_LOG set gets no metric events and pays for no metric work. This
+        // asserts it against the exact filter `main.rs` installs, so changing
+        // that constant to something that leaks metrics fails here.
+        let rejected = [RejectedEvent {
+            index: 0,
+            code: EVENT_MUST_BE_OBJECT,
+        }];
+        let outcome = WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let recorded = capture_with(EnvFilter::new(DEFAULT_LOG_FILTER), || {
+            assert!(
+                !enabled(),
+                "the guard must report disabled under the default filter"
+            );
+            record_batch(1, &rejected);
+            record_request_rejected("body_not_json");
+            record_write(&outcome, Duration::from_millis(5));
+        });
+
+        assert!(
+            recorded.events().is_empty(),
+            "the default filter emitted {:?}",
+            recorded.events()
+        );
+    }
+
+    #[test]
+    fn the_default_filter_still_passes_the_engines_own_info_logs() {
+        // Silencing metrics must not silence the warnings a failed write
+        // depends on. `bayou::metrics=off` is a target directive, not a global
+        // level, and this is what proves it.
+        let recorded = capture_with(EnvFilter::new(DEFAULT_LOG_FILTER), || {
+            tracing::info!(target: "bayou_engine::app", "write group did not commit");
+        });
+
+        assert_eq!(
+            recorded.0.lock().unwrap().len(),
+            1,
+            "the engine's own logs must survive the metrics-off default"
+        );
+    }
+
+    #[test]
+    fn the_guard_reports_enabled_only_when_a_subscriber_wants_the_target() {
+        assert!(
+            capture_with(EnvFilter::new("bayou::metrics=info"), || {
+                assert!(enabled());
+            })
+            .events()
+            .is_empty()
+        );
+
+        capture_with(EnvFilter::new("info"), || {
+            // `info` alone does not name the metrics target, and EnvFilter's
+            // bare-level directive applies to everything — so this one is on.
+            assert!(enabled());
+        });
+
+        capture_with(EnvFilter::new("off"), || {
+            assert!(!enabled());
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Names are an interface
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn every_instrument_carries_the_prefix_that_makes_it_an_otel_instrument() {
+        // `tracing-opentelemetry`'s MetricsLayer keys off these prefixes. A
+        // field that loses its prefix silently stops being a metric and becomes
+        // an ordinary log field — visible in logs, absent from the collector.
+        let rejected = [RejectedEvent {
+            index: 0,
+            code: EVENT_MUST_BE_OBJECT,
+        }];
+        let outcome = WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| {
+            record_batch(1, &rejected);
+            record_request_rejected("body_not_json");
+            record_write(&outcome, Duration::from_millis(1));
+        });
+
+        // `tracing` delivers field names whole, so these are the exact strings
+        // a MetricsLayer would see.
+        let names: Vec<String> = recorded
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, fields)| fields.keys().cloned())
+            .collect();
+
+        for expected in ALL_INSTRUMENTS {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "{expected} is not emitted; recorded {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase_one_emits_exactly_the_six_instruments_it_can_honestly_report() {
+        // The scope fence. plan.md lists index age, definitions evaluated per
+        // event, filter pass/skip ratio and extraction failures by definition —
+        // none of which Phase 1 has a subject for, and each of which would be
+        // structurally zero. If a later phase adds one, it updates this list
+        // deliberately rather than by accident.
+        let rejected = [RejectedEvent {
+            index: 0,
+            code: EVENT_MUST_BE_OBJECT,
+        }];
+        let outcome = WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| {
+            record_batch(1, &rejected);
+            record_request_rejected("body_not_json");
+            record_write(&outcome, Duration::from_millis(1));
+        });
+
+        let instruments: std::collections::BTreeSet<String> = recorded
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, fields)| fields.keys().cloned())
+            .filter(|name| {
+                name.starts_with("monotonic_counter.")
+                    || name.starts_with("counter.")
+                    || name.starts_with("histogram.")
+            })
+            .collect();
+
+        let expected: std::collections::BTreeSet<String> =
+            ALL_INSTRUMENTS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(instruments, expected);
+        for forbidden in ["index_age", "definitions", "filter", "extraction"] {
+            assert!(
+                !instruments.iter().any(|n| n.contains(forbidden)),
+                "{forbidden} has no subject in Phase 1"
+            );
+        }
+    }
+
+    #[test]
+    fn the_metrics_target_is_the_one_the_default_filter_silences() {
+        // The two constants are only useful together; a rename of one without
+        // the other silently turns metrics on for every deployment.
+        assert!(
+            DEFAULT_LOG_FILTER.contains(METRICS_TARGET),
+            "{DEFAULT_LOG_FILTER} does not mention {METRICS_TARGET}"
+        );
+        assert!(DEFAULT_LOG_FILTER.contains("off"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Grouping
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn by_code_counts_each_code_once_and_preserves_first_appearance_order() {
+        let rejected = [
+            RejectedEvent {
+                index: 0,
+                code: "b",
+            },
+            RejectedEvent {
+                index: 1,
+                code: "a",
+            },
+            RejectedEvent {
+                index: 2,
+                code: "b",
+            },
+            RejectedEvent {
+                index: 3,
+                code: "a",
+            },
+            RejectedEvent {
+                index: 4,
+                code: "b",
+            },
+        ];
+        assert_eq!(by_code(&rejected), vec![("b", 3), ("a", 2)]);
+        assert_eq!(by_code(&[]), vec![]);
+    }
+}

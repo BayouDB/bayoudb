@@ -9,9 +9,19 @@ rust-version.workspace = true
 name = "bayou_bench"
 path = "src/lib.rs"
 
+# The fixtures are library code, and they are only fixtures: building event
+# bodies needs a JSON writer and nothing else.
+[dependencies]
+serde_json.workspace = true
+
+# The engine is a dev-dependency rather than a dependency on purpose. The
+# fixtures do not depend on it — only the benchmarks that run them through it
+# and the tests that assert they still exercise the path they claim to.
 [dev-dependencies]
+bayou-core = { path = "../bayou-core" }
+bayou-engine = { path = "../bayou-engine" }
 criterion = "0.5"
 
 [[bench]]
-name = "placeholder"
+name = "ingest"
 harness = false
