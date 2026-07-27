@@ -93,23 +93,76 @@ granularity logic.
 ### `label_hash`
 
 `label_hash` is what makes two writes of the same series collapse into one row
-during a background merge. It must therefore be **stable across processes and
-across restarts**, and it must be computed over a **canonical** encoding of the
-label map so that key ordering cannot change the result.
+during a background merge. It must therefore be **stable across processes,
+across restarts, across platforms, and across releases**, and it must be
+computed over a **canonical, injective** encoding of the label map.
 
-The canonical form used in verification is: for each entry, `key \0 value`;
-sort those strings; join with `\n`; SipHash-128 the result. Expressed in
-ClickHouse (the engine computes the same thing in Rust):
+**ClickHouse never computes or recomputes this hash.** It only stores and
+compares the `UInt128` the engine wrote. So the hash needs to be self-consistent
+*within the Rust engine* and nothing more. Any SQL expression shown in this
+repo is **illustrative only — it is not a compatibility target**, and nobody
+should spend effort keeping a SQL implementation bit-compatible with the engine
+forever. The Rust implementation is the specification; the golden vectors below
+are the conformance test.
 
-```sql
-reinterpretAsUInt128(sipHash128(
-  arrayStringConcat(
-    arraySort(arrayMap((k, v) -> concat(k, '\0', v), mapKeys(labels), mapValues(labels))),
-    '\n')))
+#### Canonical encoding (authoritative)
+
+1. Take the label set as (key, value) pairs.
+2. Sort entries by key, comparing **raw UTF-8 bytes** — not chars, not locale
+   collation.
+3. Emit, in order:
+   - `u32` little-endian: number of entries
+   - for each entry: `u32` LE byte-length of key, the key's UTF-8 bytes,
+     `u32` LE byte-length of value, the value's UTF-8 bytes
+4. Hash the resulting byte string with **SipHash-2-4, 128-bit output, with an
+   all-zero 16-byte key** (`k0 = 0`, `k1 = 0`). Interpret the 16 output bytes
+   as a **little-endian `u128`** to get the `label_hash` value.
+
+The hash function, its parameters, and its key are pinned deliberately. Do not
+use a default-constructed hasher from a general-purpose crate — `std`'s
+`DefaultHasher`/`RandomState` is explicitly unsuitable, because its key is not
+guaranteed stable across releases and is randomly seeded per process. A hash
+that changes across a deploy silently forks every series in the database.
+
+**Why length-prefixing, and why it must not be "simplified" away.** An earlier
+version of this spec joined entries with delimiters (`key \0 value`, joined
+with `\n`). Delimiters are **not injective** when the delimiter bytes can also
+appear inside a key or value, and labels are extracted from raw user-supplied
+JSON, so they can. That encoding collides deterministically:
+
+```
+{'a':'x','b':'y'}    and    {'a':'x\nb\0y'}
 ```
 
-Two writes of the same label set in different key order must produce the same
-`label_hash` — that property is verified in the task report.
+serialize to identical bytes and therefore to an identical hash. Two unrelated
+series would merge into one plausible-looking number, silently and
+irreversibly — exactly the failure that motivated a 128-bit hash in the first
+place. **128 bits buys nothing against an encoding that collides by
+construction.** Length prefixes remove the delimiter entirely: the reader knows
+how many bytes to consume before it reads them, so no byte sequence inside a
+key or value can be mistaken for structure. That is what makes the encoding
+injective. Do not replace it with separators.
+
+Note also that a test which only checks *key-order stability* will pass with
+this bug present. Test injectivity explicitly, using the colliding pair above.
+
+#### Golden vectors
+
+Conformance tests for the Rust implementation. Each row is the canonical
+encoding of the label set, and the resulting `label_hash`. These were produced
+by two independent implementations that agree exactly (see the task report).
+
+| Label set | Canonical encoding (hex) | `label_hash` |
+| --- | --- | --- |
+| `{}` | `00000000` | `295085157680424110555275159702207489621` |
+| `{'a':'x','b':'y'}` | `020000000100000061010000007801000000620100000079` | `232765023580524407200334433242952867278` |
+| `{'b':'y','a':'x'}` | `020000000100000061010000007801000000620100000079` | `232765023580524407200334433242952867278` |
+| `{'a':'x\nb\0y'}` | `01000000010000006105000000780A620079` | `200590222571780734968631311739137893482` |
+| `{'platform':'pc','region':'us-east'}` | `0200000008000000706C6174666F726D02000000706306000000726567696F6E0700000075732D65617374` | `304348792106826308943842794479267727378` |
+
+Rows 2 and 3 must be **equal** (key order is not significant). Rows 2 and 4
+must **differ** (this is the collision case; if they match, the encoding is
+broken).
 
 Note that `label_hash` is *not* globally unique to a series: two different
 metrics with identical labels share a hash. That is fine and intended, because
@@ -127,10 +180,25 @@ takes its own levels at read time and honours them, so p50, p99 and p999 all
 come out of the one stored state in a single query. Only the first parameter —
 the relative accuracy — describes the stored sketch.
 
-**Writer discipline:** always build states with relative accuracy `0.01`. The
-server silently accepts a state built at a *different* relative accuracy into
-this column without raising an error, and mixing accuracies would corrupt the
-sketch's bucket mapping invisibly.
+**Writer discipline — always build states with relative accuracy `0.01`.**
+This is not a style preference. The relative accuracy is a property of the
+stored sketch's bucket mapping, and:
+
+- The server **silently accepts** a state built at a different relative
+  accuracy into this column. No error, no warning, no type mismatch.
+- The damage is **permanent**. The state is written with the wrong bucket
+  mapping; the original values are gone and cannot be recovered from it.
+- It **propagates through merges**, and the coarse mapping wins. Measured on
+  this schema: over a population whose true p50 is `4999.5`, a correct `0.01`
+  state reads `4965.3`, a `0.2` state reads `5985.5`, and the two states
+  **merged together** read `5985.5` — the bad state's mapping governs the
+  merged result entirely.
+- It is **undetectable server-side**. Nothing in ClickHouse can tell you it
+  happened, and the resulting number looks perfectly reasonable.
+
+So a single writer using the wrong accuracy permanently poisons every series it
+touches, and every future merge spreads it further. Pin `0.01` as a constant in
+one place in the engine, with a test on it — never assemble it per call site.
 
 ### Sparse columns
 

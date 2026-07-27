@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS metrics
     -- looks perfectly plausible, silently and irreversibly, with no artifact
     -- left to debug. At 64 bits that stops being negligible around 1e8
     -- distinct series. The extra 8 bytes are irrelevant next to the states.
+    --
+    -- The width is only half of it. The hash MUST be computed over a
+    -- canonical, INJECTIVE encoding of the label map — length-prefixed, never
+    -- delimiter-joined. Labels come from raw user-supplied JSON, so a
+    -- delimiter-based encoding collides on reachable input and 128 bits buys
+    -- nothing against it. The authoritative encoding and its golden vectors
+    -- are in README.md; the Rust engine is the sole implementation, since
+    -- ClickHouse never recomputes this value.
     label_hash    UInt128
                   COMMENT '128-bit hash of the full label set. Collision = silent series merge.',
 
@@ -112,8 +120,14 @@ CREATE TABLE IF NOT EXISTS metrics
     --
     -- WRITER DISCIPLINE: always build states as quantilesDDState(0.01, ...).
     -- The server silently ACCEPTS a state built with a different relative
-    -- accuracy into this column; mixing accuracies would corrupt the bucket
-    -- mapping with no error raised.
+    -- accuracy into this column -- no error, no type mismatch. The resulting
+    -- corruption is PERMANENT (the sketch is written with the wrong bucket
+    -- mapping and the original values are unrecoverable), it PROPAGATES
+    -- THROUGH MERGES with the coarse mapping winning, and it is UNDETECTABLE
+    -- SERVER-SIDE. Measured: true p50 4999.5 -> a correct 0.01 state reads
+    -- 4965.3, a 0.2 state reads 5985.5, and the two MERGED read 5985.5.
+    -- One bad writer permanently poisons every series it touches. Pin 0.01
+    -- as a single constant in the engine with a test on it.
     --
     -- READ:  quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)
     --        (first arg = relative accuracy, rest = arbitrary levels)
