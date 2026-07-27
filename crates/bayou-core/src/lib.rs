@@ -1,2 +1,43 @@
-//! Core domain logic for BayouDB: the index, metric descriptors, extraction
-//! from raw JSON events, and time-bucketed aggregation.
+//! Core domain logic for BayouDB: extraction from raw JSON events, time
+//! bucketing, and the label hashing that identifies a series.
+//!
+//! This crate is the pure logic between "we have a parsed JSON event" and "we
+//! have a row ready to write". No IO, no HTTP, no ClickHouse client — those
+//! live in `bayou-engine` and `bayou-clickhouse`.
+//!
+//! Phase 1's scope is one hardcoded JSON path to one numeric value, with a
+//! caller-supplied timestamp rounded to a fixed bucket. Phase 2 replaces the
+//! path with real metric definitions evaluated by Zen; Phase 3 adds
+//! descriptors and labels drawn from paths.
+//!
+//! The load-bearing part is [`LabelSet::label_hash`]. Read its documentation
+//! before changing anything in [`labels`].
+
+#![forbid(unsafe_code)]
+
+pub mod bucket;
+pub mod extract;
+pub mod labels;
+pub mod row;
+
+pub use bucket::{Granularity, bucket_start};
+pub use extract::{JsonKind, JsonPath, NumericExtraction, PathParseError, extract_numeric};
+pub use labels::LabelSet;
+pub use row::{ExtractionFailure, MetricRow, extract_row};
+
+/// Relative accuracy for every `quantilesDD` sketch BayouDB writes.
+///
+/// # Every writer must use this value. There is no second one.
+///
+/// The `num_quantiles` column is declared
+/// `AggregateFunction(quantilesDD(0.01, 0.5), Float64)`, but ClickHouse does
+/// **not** validate the relative accuracy of a state on insert. A state built
+/// at a different accuracy is silently accepted, and when it merges with
+/// correctly-built states the coarser state's bucket mapping governs the
+/// result permanently — measured at roughly 20% error, with no error raised
+/// anywhere and no way to tell from the data that it happened.
+///
+/// So the literal lives here once and is referenced, never retyped. Only the
+/// first `quantilesDD` parameter is a property of the stored sketch; the
+/// levels are chosen freely at read time by `quantilesDDMerge`.
+pub const QUANTILE_RELATIVE_ACCURACY: f64 = 0.01;

@@ -20,6 +20,14 @@ serde_json = "1"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
+# SipHash-2-4 (128-bit output) backs `label_hash`, pinned to match the
+# encoding and hash documented in migrations/clickhouse/README.md. SipHash is
+# a fixed specification with published test vectors, so its output does not
+# move across crate versions, platforms, or host endianness. Swapping this for
+# another hash — or for anything built on `RandomState`, whose output is not
+# even stable across runs — silently forks every stored series. See
+# `bayou_core::labels`.
+siphasher = "1"
 
 [profile.release]
 lto = "thin"
