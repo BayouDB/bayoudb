@@ -226,7 +226,7 @@ async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
 
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
-async fn a_body_over_the_size_limit_is_refused_before_the_handler_sees_it() {
+async fn a_body_over_the_size_limit_is_refused_with_its_own_reason_code() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
 
@@ -235,8 +235,15 @@ async fn a_body_over_the_size_limit_is_refused_before_the_handler_sees_it() {
     body.resize(bayou_engine::MAX_BODY_BYTES + 512, b'x');
     body.extend_from_slice(b"\",\"value\":1}]");
 
-    let (status, _) = engine.post("/ingest", body).await;
+    let (status, json) = engine.post("/ingest", body).await;
     assert_eq!(status, 413);
+    // Over a real socket, and in the same shape every other whole-request
+    // rejection uses: the size limit is not a special case a producer has to
+    // parse differently. `body_too_large` rather than `batch_too_large`, which
+    // is the other `413` and a different limit — see `app::body_rejection`.
+    assert_eq!(json["error"]["code"], bayou_engine::BODY_TOO_LARGE);
+    assert_eq!(json["accepted"], 0);
+    assert!(json.get("rejected").is_none(), "{json}");
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
 }
 

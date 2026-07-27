@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -37,6 +38,23 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// burst is slowed rather than dropped.
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 64;
 
+/// The reason code for a body that exceeded [`MAX_BODY_BYTES`].
+///
+/// Deliberately **not** `batch_too_large`, which [`BatchError::TooManyEvents`]
+/// already owns and which reports the same `413`. The two are different
+/// failures with different fixes — one is "your body has too many bytes", the
+/// other "your array has too many elements" — and a producer that folded them
+/// into one code could not tell which limit it hit. See [`body_rejection`].
+pub const BODY_TOO_LARGE: &str = "body_too_large";
+
+/// The reason code for a body that could not be read to its end at all: a
+/// producer that disconnected mid-upload, or a malformed transfer encoding.
+///
+/// Distinct from [`BODY_TOO_LARGE`] because nothing about it is the producer's
+/// batch size, and folding a broken connection into the size counter would make
+/// the size counter lie about how often the limit is hit.
+pub const BODY_UNREADABLE: &str = "body_unreadable";
+
 /// Everything a request handler needs. Cheap to clone.
 #[derive(Clone)]
 pub struct EngineState {
@@ -66,10 +84,22 @@ pub fn router(state: EngineState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ingest", post(ingest))
+        // Not a rejecting layer: it only marks the request with the limit, and
+        // the `Bytes` extractor in `ingest` is what enforces it. That is why
+        // the oversized-body counter lives in the handler — see
+        // [`body_rejection`].
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // `Global`, not `ConcurrencyLimitLayer`: the latter mints a fresh
         // semaphore per `layer()` call, which would give each route its own
         // independent limit and defeat the memory bound this exists for.
+        //
+        // This one refuses nothing either. `tower`'s `ConcurrencyLimit`
+        // acquires its permit in `poll_ready` and only then calls the inner
+        // service, so the 65th concurrent request **waits** for a permit and is
+        // then served — there is no rejection response on this path and so no
+        // rejection to count. Shedding instead of queueing would need
+        // `tower::load_shed` on top, which this engine does not use; the day it
+        // does is the day a `too_many_in_flight` code has a subject.
         .layer(GlobalConcurrencyLimitLayer::new(MAX_IN_FLIGHT_REQUESTS))
         .with_state(state)
 }
@@ -88,7 +118,19 @@ async fn health() -> &'static str {
 /// per plan.md § *Engine / Core*, deserialization is the largest per-event cost
 /// by a wide margin, and an extractor makes it neither benchmarkable in
 /// isolation nor swappable. That is a stated design decision.
-async fn ingest(State(state): State<EngineState>, body: Bytes) -> Response {
+///
+/// # Why the body is a `Result`
+///
+/// Taking `Bytes` directly means axum answers a body-limit failure itself,
+/// before this function is entered — with a plain-text `413` that no reason
+/// code and no counter ever sees. Taking `Result<Bytes, _>` hands that failure
+/// here instead, which is the whole of the fix: see [`body_rejection`].
+async fn ingest(State(state): State<EngineState>, body: Result<Bytes, BytesRejection>) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => return body_rejection(&rejection),
+    };
+
     let batch = match Batch::parse(&body) {
         Ok(batch) => batch,
         // The body did not parse, or it is not a shape events can be read out
@@ -180,6 +222,61 @@ fn request_rejection(error: &BatchError) -> Response {
         .into_response()
 }
 
+/// A request whose body never became bytes: over [`MAX_BODY_BYTES`], or
+/// unreadable.
+///
+/// # Why here, and not in a layer
+///
+/// The obvious reading of "the body limit rejects before the handler runs" is
+/// that a tower layer produces the `413`, and that counting it therefore needs
+/// a layer of our own — one mapping the outgoing response, or one wrapping the
+/// limiter. It does not. [`DefaultBodyLimit`] is a marker: its service inserts
+/// a limit into the request's extensions and calls the inner service, and the
+/// refusal is raised by the [`Bytes`] extractor when it buffers the body
+/// against that limit. The rejection is therefore already inside this route,
+/// and the narrowest place to observe it is the extractor's own `Result`.
+///
+/// Both layer-shaped alternatives were rejected for the same reason: at a
+/// response-mapping seam the only thing left to key off is the status, and a
+/// `413` there is ambiguous — [`BatchError::TooManyEvents`] answers `413` too,
+/// from this handler, for an entirely different failure. Distinguishing them
+/// would mean smuggling a marker through the response extensions to say "this
+/// one was already counted", which is a double-counting guard invented to
+/// undo a problem the seam itself introduced. Taking the rejection as a value
+/// has no such problem: this arm and [`request_rejection`] are different match
+/// arms on the same request, so exactly one of them can run.
+///
+/// The status is the rejection's own rather than a status this function
+/// chooses, so a body that is unreadable for some other reason keeps axum's
+/// `400` and does not present as a size problem.
+fn body_rejection(rejection: &BytesRejection) -> Response {
+    let (code, message) = match rejection {
+        BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_)) => (
+            BODY_TOO_LARGE,
+            // axum's own text for this rejection is "Failed to buffer the
+            // request body", which does not name a limit and leaves a producer
+            // guessing. The number it has to act on is the byte cap.
+            format!("request body is larger than the {MAX_BODY_BYTES} byte limit"),
+        ),
+        // `BytesRejection` is `#[non_exhaustive]`, so this arm is what keeps a
+        // future axum variant reported honestly instead of mislabelled as a
+        // size rejection.
+        _ => (BODY_UNREADABLE, rejection.body_text()),
+    };
+
+    telemetry::record_request_rejected(code);
+    tracing::warn!(code, error = %message, "request rejected");
+
+    (
+        rejection.status(),
+        Json(RequestRejection {
+            accepted: 0,
+            error: RequestError { code, message },
+        }),
+    )
+        .into_response()
+}
+
 /// Wall-clock seconds, read once per request.
 ///
 /// Phase 1's timestamp source. A clock before the epoch is not representable
@@ -194,7 +291,203 @@ fn now_unix_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use bayou_clickhouse::ClickHouseConfig;
+    use tower::Service as _;
+    use tracing_subscriber::EnvFilter;
+
     use super::*;
+    use crate::telemetry::capture::{RECEIVED, REQUESTS_REJECTED, Recorder, capture_with};
+
+    // -----------------------------------------------------------------------
+    // Requests through the real router, with the real layers on it
+    // -----------------------------------------------------------------------
+
+    /// `POST /ingest` against the whole stack — body limit, concurrency limit,
+    /// routing, extractor, handler — and everything it emitted.
+    ///
+    /// The router is driven as a `Service` rather than over TCP because the
+    /// metrics subscriber is thread-scoped: a server on its own task would emit
+    /// on a thread that never installed one. A current-thread runtime keeps the
+    /// request on the thread the subscriber is installed on, which is what lets
+    /// these assertions be about the events a collector would actually see.
+    ///
+    /// The writer points at a closed port, so a request that gets as far as the
+    /// write fails there quickly. Nothing here needs a live ClickHouse: the
+    /// counters under test are all emitted before or instead of the write.
+    fn post_ingest(body: Vec<u8>) -> (Recorder, StatusCode, serde_json::Value) {
+        post_ingest_under(EnvFilter::new("bayou::metrics=info"), body)
+    }
+
+    /// The same, under an explicit subscriber filter.
+    fn post_ingest_under(
+        filter: EnvFilter,
+        body: Vec<u8>,
+    ) -> (Recorder, StatusCode, serde_json::Value) {
+        let writer = bayou_clickhouse::MetricWriter::new(ClickHouseConfig {
+            // Refused immediately rather than hanging.
+            url: "http://127.0.0.1:1".to_owned(),
+            request_timeout: std::time::Duration::from_secs(5),
+            ..ClickHouseConfig::default()
+        })
+        .expect("build a writer");
+        let mut service = router(EngineState::new(writer)).into_service::<Body>();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build a current-thread runtime");
+
+        let (recorded, (status, json)) = capture_with(filter, || {
+            runtime.block_on(async {
+                let request = Request::post("/ingest")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("build the request");
+                let response = service
+                    .call(request)
+                    .await
+                    .expect("the router is infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("read the response body");
+                let json: serde_json::Value =
+                    serde_json::from_slice(&bytes).expect("a JSON response body");
+                (status, json)
+            })
+        });
+
+        (recorded, status, json)
+    }
+
+    /// Every `code` attribute recorded against `bayou.ingest.requests.rejected`.
+    ///
+    /// A `Vec` rather than a set, so a request counted twice is visible as a
+    /// duplicate rather than collapsing into the same answer as a request
+    /// counted once.
+    fn rejected_request_codes(recorded: &Recorder) -> Vec<String> {
+        recorded
+            .events()
+            .into_iter()
+            .filter(|fields| fields.contains_key(REQUESTS_REJECTED))
+            .filter_map(|fields| {
+                fields
+                    .get("code")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+            })
+            .collect()
+    }
+
+    /// A body one byte over [`MAX_BODY_BYTES`], still valid JSON, so that only
+    /// the size can be what refuses it.
+    fn oversized_body() -> Vec<u8> {
+        let prefix = br#"[{"pad":""#;
+        let suffix = br#"","value":1}]"#;
+        let mut body = vec![b'x'; MAX_BODY_BYTES + 1];
+        body[..prefix.len()].copy_from_slice(prefix);
+        let tail = body.len() - suffix.len();
+        body[tail..].copy_from_slice(suffix);
+        body
+    }
+
+    #[test]
+    fn an_oversized_body_is_counted_as_a_rejected_request_with_its_own_code() {
+        // The finding this test exists for: before the handler took the
+        // extractor's `Result`, axum answered this `413` on its own and the
+        // counter never moved — a producer with a misconfigured batch size was
+        // invisible to the operator, which is exactly the case
+        // `telemetry::record_request_rejected` documents itself as existing for.
+        let (recorded, status, body) = post_ingest(oversized_body());
+
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["error"]["code"], BODY_TOO_LARGE);
+        assert_eq!(body["accepted"], 0);
+        assert_eq!(
+            recorded.by_code(REQUESTS_REJECTED, BODY_TOO_LARGE),
+            Some(1),
+            "recorded {:?}",
+            recorded.events()
+        );
+        // No element boundaries existed, so nothing may claim to have counted
+        // the events inside the body.
+        assert!(recorded.value(RECEIVED).is_none());
+    }
+
+    #[test]
+    fn an_over_cap_batch_keeps_its_own_code_even_though_it_answers_the_same_413() {
+        // The misattribution guard. `batch_too_large` and `body_too_large` are
+        // both `413` and only one of them is a byte-size problem; a counter
+        // keyed off the status alone would report this request as a body-limit
+        // rejection and send an operator to lower the wrong limit.
+        let over = crate::batch::MAX_EVENTS_PER_REQUEST + 1;
+        let body = format!("[{}]", vec![r#"{"value":1}"#; over].join(","));
+        assert!(body.len() < MAX_BODY_BYTES, "this body must clear the cap");
+        let (recorded, status, json) = post_ingest(body.into_bytes());
+
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(json["error"]["code"], "batch_too_large");
+        assert_eq!(rejected_request_codes(&recorded), vec!["batch_too_large"]);
+    }
+
+    #[test]
+    fn a_rejection_is_counted_exactly_once_whichever_seam_produced_it() {
+        // Two paths into `record_request_rejected` now exist, and each must
+        // fire alone. `Recorder::by_code` reads one event; this reads the whole
+        // list, so a second count shows up as a second element rather than
+        // being masked by an equal value.
+        let (from_handler, ..) = post_ingest(br#"[{"value":1},{"value":"#.to_vec());
+        assert_eq!(rejected_request_codes(&from_handler), vec!["body_not_json"]);
+
+        let (from_extractor, ..) = post_ingest(oversized_body());
+        assert_eq!(
+            rejected_request_codes(&from_extractor),
+            vec![BODY_TOO_LARGE]
+        );
+    }
+
+    #[test]
+    fn a_request_the_engine_accepts_is_never_counted_as_a_rejected_request() {
+        // The other half of "do not double-count": the new arm must not fire on
+        // a request that was not refused. The write below fails — there is no
+        // ClickHouse on port 1 — and that is still not a rejected *request*.
+        let (recorded, status, _) = post_ingest(br#"[{"value":1},{"value":2}]"#.to_vec());
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(recorded.u64(RECEIVED), Some(2));
+        assert!(
+            rejected_request_codes(&recorded).is_empty(),
+            "recorded {:?}",
+            recorded.events()
+        );
+    }
+
+    #[test]
+    fn an_oversized_body_records_nothing_under_the_shipped_default_filter() {
+        // Inert by default has to hold for the new call site too, or a
+        // developer running the engine with no `RUST_LOG` starts paying for
+        // instrumentation nothing is reading. Asserted against the exact filter
+        // `main.rs` installs, over a real request rather than a direct call.
+        let (recorded, status, body) = post_ingest_under(
+            EnvFilter::new(crate::telemetry::DEFAULT_LOG_FILTER),
+            oversized_body(),
+        );
+
+        // The producer is still told exactly what happened; only the metric is
+        // silent.
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["error"]["code"], BODY_TOO_LARGE);
+        assert!(
+            recorded.events().is_empty(),
+            "the default filter emitted {:?}",
+            recorded.events()
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The limits themselves
+    // -----------------------------------------------------------------------
 
     #[test]
     fn the_body_limit_is_the_sixteen_mebibytes_the_plan_calls_for() {

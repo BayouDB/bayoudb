@@ -48,7 +48,9 @@ pub mod report;
 pub mod rule;
 pub mod telemetry;
 
-pub use app::{EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router};
+pub use app::{
+    BODY_TOO_LARGE, BODY_UNREADABLE, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router,
+};
 pub use batch::{
     Batch, BatchError, EVENT_MUST_BE_OBJECT, Event, MAX_EVENTS_PER_REQUEST, RejectedEvent,
 };

@@ -218,8 +218,8 @@ impl TestEngine {
     /// `POST` an arbitrary path and body.
     ///
     /// A non-JSON response body comes back as a JSON string rather than an
-    /// error, so a test asserting on a `413` from the body-limit layer — which
-    /// answers in plain text — still gets something to look at.
+    /// error, so a test that provokes a response from outside the handler —
+    /// which need not be JSON — still gets something to look at.
     ///
     /// # Panics
     ///

@@ -145,7 +145,20 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
 }
 
 /// Record a whole-request rejection: a body that did not parse, was not an
-/// object or array, or carried more elements than the cap.
+/// object or array, carried more elements than the cap, or never became bytes
+/// at all because it exceeded [`crate::app::MAX_BODY_BYTES`].
+///
+/// That last one is the reason this counter is called from two places rather
+/// than one. A producer with a misconfigured batch size is precisely the
+/// "producer flooding the engine" this exists to make visible, and taking the
+/// body as `Bytes` let axum answer its `413` before the handler ran — so the
+/// counter never moved for the one failure it was written for. See
+/// [`crate::app::body_rejection`] for why the fix is at the extractor rather
+/// than in a layer.
+///
+/// Each rejection reaches this function exactly once: the extractor's `Result`
+/// and [`crate::batch::BatchError`] are different arms of the same request, so
+/// there is no seam at which both could fire.
 ///
 /// **A separate counter from [`record_batch`]'s rejections, on purpose.** The
 /// two count different things — events there, requests here — and adding them
@@ -219,8 +232,21 @@ fn by_code(rejected: &[RejectedEvent]) -> Vec<(&'static str, u64)> {
     counts
 }
 
+/// A subscriber that captures metric events, so assertions are about the
+/// values that actually reach a collector rather than about the engine's own
+/// bookkeeping.
+///
+/// # Why this is not inside `mod tests`
+///
+/// [`crate::app`] has to assert that a request refused before this module's
+/// call sites are reached — an oversized body — still lands on
+/// [`record_request_rejected`] with the right code, and that a request the
+/// handler refuses is not then counted a second time. That assertion needs
+/// exactly this recorder and exactly these pinned instrument names. Copying
+/// them into `app`'s test module would be two statements of the same fact,
+/// free to drift, with a rename passing in one file and failing in the other.
 #[cfg(test)]
-mod tests {
+pub(crate) mod capture {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -228,22 +254,21 @@ mod tests {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-    use super::*;
-    use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
+    use super::METRICS_TARGET;
 
     // The six instrument names, exactly as the macros write them onto the wire.
     // Pinned here in one place: `tracing-opentelemetry`'s MetricsLayer keys off
     // the prefix, so a field that loses it silently stops being a metric and
     // becomes an ordinary log field — present in logs, absent from the
     // collector, and impossible to notice from inside the engine.
-    const RECEIVED: &str = "monotonic_counter.bayou.ingest.events.received";
-    const ACCEPTED: &str = "monotonic_counter.bayou.ingest.events.accepted";
-    const REJECTED: &str = "monotonic_counter.bayou.ingest.events.rejected";
-    const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
-    const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
-    const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
+    pub(crate) const RECEIVED: &str = "monotonic_counter.bayou.ingest.events.received";
+    pub(crate) const ACCEPTED: &str = "monotonic_counter.bayou.ingest.events.accepted";
+    pub(crate) const REJECTED: &str = "monotonic_counter.bayou.ingest.events.rejected";
+    pub(crate) const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
+    pub(crate) const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
+    pub(crate) const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
 
-    const ALL_INSTRUMENTS: [&str; 6] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 6] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -252,35 +277,29 @@ mod tests {
         WRITE_DURATION,
     ];
 
-    // -----------------------------------------------------------------------
-    // A subscriber that captures metric events, so the assertions below are
-    // about the values that actually reach a collector rather than about the
-    // engine's own bookkeeping.
-    // -----------------------------------------------------------------------
-
     #[derive(Debug, Clone, PartialEq)]
-    enum FieldValue {
+    pub(crate) enum FieldValue {
         U64(u64),
         F64(f64),
         Str(String),
     }
 
     impl FieldValue {
-        fn as_u64(&self) -> Option<u64> {
+        pub(crate) fn as_u64(&self) -> Option<u64> {
             match self {
                 Self::U64(v) => Some(*v),
                 _ => None,
             }
         }
 
-        fn as_f64(&self) -> Option<f64> {
+        pub(crate) fn as_f64(&self) -> Option<f64> {
             match self {
                 Self::F64(v) => Some(*v),
                 _ => None,
             }
         }
 
-        fn as_str(&self) -> Option<&str> {
+        pub(crate) fn as_str(&self) -> Option<&str> {
             match self {
                 Self::Str(v) => Some(v),
                 _ => None,
@@ -328,11 +347,11 @@ mod tests {
     type CapturedEvent = (String, BTreeMap<String, FieldValue>);
 
     #[derive(Debug, Default, Clone)]
-    struct Recorder(Arc<Mutex<Vec<CapturedEvent>>>);
+    pub(crate) struct Recorder(pub(crate) Arc<Mutex<Vec<CapturedEvent>>>);
 
     impl Recorder {
         /// Every field of every captured event on the metrics target.
-        fn events(&self) -> Vec<BTreeMap<String, FieldValue>> {
+        pub(crate) fn events(&self) -> Vec<BTreeMap<String, FieldValue>> {
             self.0
                 .lock()
                 .unwrap()
@@ -346,7 +365,7 @@ mod tests {
         ///
         /// Panics if the field appears more than once, which would mean a
         /// counter was double-counted across two events.
-        fn value(&self, name: &str) -> Option<FieldValue> {
+        pub(crate) fn value(&self, name: &str) -> Option<FieldValue> {
             let mut found: Vec<FieldValue> = self
                 .events()
                 .into_iter()
@@ -360,12 +379,12 @@ mod tests {
             found.pop()
         }
 
-        fn u64(&self, name: &str) -> Option<u64> {
+        pub(crate) fn u64(&self, name: &str) -> Option<u64> {
             self.value(name).and_then(|v| v.as_u64())
         }
 
         /// The value of a counter carrying a `code` attribute, for that code.
-        fn by_code(&self, name: &str, code: &str) -> Option<u64> {
+        pub(crate) fn by_code(&self, name: &str, code: &str) -> Option<u64> {
             self.events()
                 .into_iter()
                 .find(|fields| {
@@ -388,19 +407,46 @@ mod tests {
     }
 
     /// Run `body` with metrics enabled, and return everything it emitted.
-    fn capture(body: impl FnOnce()) -> Recorder {
+    pub(crate) fn capture<T>(body: impl FnOnce() -> T) -> (Recorder, T) {
         capture_with(EnvFilter::new("bayou::metrics=info"), body)
     }
 
     /// Run `body` under an explicit filter, and return everything it emitted.
-    fn capture_with(filter: EnvFilter, body: impl FnOnce()) -> Recorder {
+    ///
+    /// The closure's own value comes back beside the recorder because
+    /// [`crate::app`]'s tests need both the response a request produced and the
+    /// metrics it emitted, and the subscriber is only installed for the
+    /// duration of the closure.
+    pub(crate) fn capture_with<T>(filter: EnvFilter, body: impl FnOnce() -> T) -> (Recorder, T) {
         let recorder = Recorder::default();
         let subscriber = tracing_subscriber::registry()
             .with(recorder.clone())
             .with(filter);
         // Thread-scoped rather than global, so every test installs its own.
-        tracing::subscriber::with_default(subscriber, body);
-        recorder
+        let value = tracing::subscriber::with_default(subscriber, body);
+        (recorder, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing_subscriber::EnvFilter;
+
+    use super::capture::{
+        ACCEPTED, ALL_INSTRUMENTS, FieldValue, RECEIVED, REJECTED, REQUESTS_REJECTED, ROWS_WRITTEN,
+        Recorder, WRITE_DURATION,
+    };
+    use super::*;
+    use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
+
+    /// The metrics a closure emitted, discarding whatever it returned.
+    fn capture(body: impl FnOnce()) -> Recorder {
+        super::capture::capture(body).0
+    }
+
+    /// The same, under an explicit filter.
+    fn capture_with(filter: EnvFilter, body: impl FnOnce()) -> Recorder {
+        super::capture::capture_with(filter, body).0
     }
 
     fn batch(body: &str) -> Batch {
