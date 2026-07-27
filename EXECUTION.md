@@ -43,14 +43,14 @@ Stack decisions already made: **Rust** engine on **axum**, **Next.js** frontend,
 
 Scaffolding only. No behavior.
 
-- [ ] **Pin toolchain versions first** and record them here, so later sessions don't diverge: `rust-toolchain.toml`, Node version (`.nvmrc`), ClickHouse image tag, Postgres image tag. Any recent stable is fine — the point is that it is written down, not which one.
-- [ ] **Cargo workspace** — root `Cargo.toml` with the four crates stubbed and building.
-- [ ] **Next.js app** at `apps/web`, building and serving a placeholder page.
-- [ ] **Docker Compose** — ClickHouse + Postgres, pinned tags, persistent volumes.
-- [ ] **Dev bootstrap** — one documented command brings the whole stack up locally.
-- [ ] **Test strategy** — how integration tests get their ClickHouse and Postgres (shared compose stack vs. per-run containers), and how they are isolated from each other. Decide once; every later phase depends on it.
-- [ ] **CI** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`; `tsc --noEmit` and lint for the web app.
-- [ ] **README** — what BayouDB is, how to run it, where the plans live.
+- [x] **Pin toolchain versions first** and record them here, so later sessions don't diverge: `rust-toolchain.toml`, Node version (`.nvmrc`), ClickHouse image tag, Postgres image tag. Any recent stable is fine — the point is that it is written down, not which one.
+- [x] **Cargo workspace** — root `Cargo.toml` with the four crates stubbed and building.
+- [x] **Next.js app** at `apps/web`, building and serving a placeholder page.
+- [x] **Docker Compose** — ClickHouse + Postgres, pinned tags, persistent volumes.
+- [x] **Dev bootstrap** — one documented command brings the whole stack up locally.
+- [x] **Test strategy** — how integration tests get their ClickHouse and Postgres (shared compose stack vs. per-run containers), and how they are isolated from each other. Decide once; every later phase depends on it.
+- [x] **CI** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`; `tsc --noEmit` and lint for the web app.
+- [x] **README** — what BayouDB is, how to run it, where the plans live.
 
 **Done when:** a fresh clone reaches a running local stack by following the README, and CI is green.
 
@@ -62,19 +62,19 @@ The thinnest possible end-to-end path: `POST` an event, get a row into ClickHous
 
 This phase deliberately front-loads the **ClickHouse schema**, because it is the single most expensive thing to change later.
 
-- [ ] **ClickHouse metrics table migration.** `AggregatingMergeTree`, ordered by `(tenant_id, metric_id, bucket_ts, label_hash)`. `tenant_id` constant — see [Tenancy](./plan.md#tenancy). Labels as `Map(String,String)`. Numeric *and* string aggregate-state columns present per [Static Schema](./plan.md#static-schema-not-per-metric-ddl).
-- [ ] **Pick the percentile sketch** — `quantilesDD` or `quantilesTDigest`. Record the choice and reasoning in plan.md. See [Required Query Shapes](./plan.md#required-query-shapes).
-- [ ] **`label_hash` is 128-bit.** Collisions silently merge unrelated series — correctness, not performance. See [What label_hash Is Actually For](./plan.md#what-label_hash-is-actually-for).
-- [ ] **`bayou-clickhouse`** — partition-aware write path using `async_insert` with `wait_for_async_insert=1`. Chunk rows into single-partition groups below the configured single-block limits and retain each group's acknowledgement. Non-blocking IO.
-- [ ] **`bayou-engine`** — `axum` server exposing `POST /ingest`, accepting one JSON object or an array of JSON objects per [Event Model](./plan.md#event-model). Body taken as `Bytes` and parsed explicitly, **not** via the `Json<T>` extractor, so the parse stays benchmarkable and swappable.
-- [ ] **Validation response** — reject an unparseable body as a whole; filter non-object array elements and report them by index with stable reason codes. `event_must_be_object` is the only code this phase produces. See [Partial Failure](./plan.md#partial-failure).
-- [ ] **Write-group response** — report committed and retryable single-partition/single-block groups with originating event indices. Return `207 Multi-Status` after partial commit, never request-wide rollback; test a failure after an earlier group acknowledgement and document duplicate risk when one source event spans groups.
-- [ ] **Raise the request body limit** — axum defaults to 2MB and producers are advised to batch.
+- [x] **ClickHouse metrics table migration.** `AggregatingMergeTree`, ordered by `(tenant_id, metric_id, bucket_ts, label_hash)`. `tenant_id` constant — see [Tenancy](./plan.md#tenancy). Labels as `Map(String,String)`. Numeric *and* string aggregate-state columns present per [Static Schema](./plan.md#static-schema-not-per-metric-ddl).
+- [x] **Pick the percentile sketch** — `quantilesDD` or `quantilesTDigest`. Record the choice and reasoning in plan.md. See [Required Query Shapes](./plan.md#required-query-shapes).
+- [x] **`label_hash` is 128-bit.** Collisions silently merge unrelated series — correctness, not performance. See [What label_hash Is Actually For](./plan.md#what-label_hash-is-actually-for).
+- [x] **`bayou-clickhouse`** — partition-aware write path using `async_insert` with `wait_for_async_insert=1`. Chunk rows into single-partition groups below the configured single-block limits and retain each group's acknowledgement. Non-blocking IO.
+- [x] **`bayou-engine`** — `axum` server exposing `POST /ingest`, accepting one JSON object or an array of JSON objects per [Event Model](./plan.md#event-model). Body taken as `Bytes` and parsed explicitly, **not** via the `Json<T>` extractor, so the parse stays benchmarkable and swappable.
+- [x] **Validation response** — reject an unparseable body as a whole; filter non-object array elements and report them by index with stable reason codes. `event_must_be_object` is the only code this phase produces. See [Partial Failure](./plan.md#partial-failure).
+- [x] **Write-group response** — report committed and retryable single-partition/single-block groups with originating event indices. Return `207 Multi-Status` after partial commit, never request-wide rollback; test a failure after an earlier group acknowledgement and document duplicate risk when one source event spans groups.
+- [x] **Raise the request body limit** — axum defaults to 2MB and producers are advised to batch.
 - [x] **Zen's Rust API takes an owned `Variable`, not `serde_json::Value`.** When Zen arrives in Phase 2, deserialize elements straight into `Variable` — going via `serde_json::Value` measured 11.9% slower. A `sonic-rs`/`simd-json` swap measured +0.2% / −1.4%, so it is ruled out rather than deferred. This phase's hardcoded extraction needs `serde_json` only and takes **no Zen dependency**. See [Engine / Core](./plan.md#engine--core).
-- [ ] **`bayou-core`** — hardcoded extraction: one JSON path → numeric value. Timestamp from wall clock, rounded to a fixed 30s bucket.
-- [ ] **ClickHouse errors are explicit** — `5xx` when nothing committed, partial-write response when only some write groups committed. No buffering, no silent drops.
-- [ ] **End-to-end integration test** — POST an event, then `SELECT` and assert the aggregate state contains it. Shared fixtures and harness live in **`bayou-testkit`**, the standing test-support crate every later phase builds on rather than re-copying — see `docs/testing.md`.
-- [ ] **Baseline benchmark** in `bayou-bench` — single-event ingest→ack. Establishes the number everything later is measured against.
+- [x] **`bayou-core`** — hardcoded extraction: one JSON path → numeric value. Timestamp from wall clock, rounded to a fixed 30s bucket.
+- [x] **ClickHouse errors are explicit** — `5xx` when nothing committed, partial-write response when only some write groups committed. No buffering, no silent drops.
+- [x] **End-to-end integration test** — POST an event, then `SELECT` and assert the aggregate state contains it. Shared fixtures and harness live in **`bayou-testkit`**, the standing test-support crate every later phase builds on rather than re-copying — see `docs/testing.md`.
+- [x] **Baseline benchmark** in `bayou-bench` — single-event ingest→ack. Establishes the number everything later is measured against.
 
 **Done when:** `curl` a JSON event at the engine, then read the aggregated value back out of ClickHouse via SQL.
 
@@ -194,13 +194,13 @@ Not a phase. These run alongside everything.
 
 ### Observability
 
-- [ ] **OTel scaffolding** — start in Phase 1, minimally.
-- [ ] Events received / accepted / rejected.
-- [ ] Definitions evaluated per event; filter pass/skip ratio.
-- [ ] Extraction failures by definition — signals a rule gone stale against changing payloads.
-- [ ] ClickHouse write latency and `async_insert` batch behavior.
-- [ ] **Index age** — blocks the staleness-ceiling decision until it exists.
-- [ ] Sample write rate and unmatched-event rate.
+- [x] **OTel scaffolding** — start in Phase 1, minimally. A `tracing` seam in `bayou-engine/src/telemetry.rs` using `tracing-opentelemetry`'s `MetricsLayer` field naming, off by default; adding the layer turns the call sites into real instruments untouched.
+- [x] Events received / accepted / rejected. Rejections counted by reason code; whole-request rejections counted separately.
+- [ ] Definitions evaluated per event; filter pass/skip ratio. *(No subject before Phase 2 — there are no definitions or filters, so both would be structurally always zero. Left unbuilt deliberately, not overlooked.)*
+- [ ] Extraction failures by definition — signals a rule gone stale against changing payloads. *(Same: one hardcoded rule gives no per-definition breakdown. Phase 2.)*
+- [x] ClickHouse write latency and `async_insert` batch behavior.
+- [ ] **Index age** — blocks the staleness-ceiling decision until it exists. *(No index before Phase 3.)*
+- [ ] Sample write rate and unmatched-event rate. *(No sampling before Phase 5.)*
 - [ ] Evaluate ClickStack as the backend.
 - [ ] **Dogfood:** ingest BayouDB's own OTel output as events and define metrics over it.
 
@@ -209,15 +209,15 @@ Not a phase. These run alongside everything.
 Per [Performance & Benchmarking](./plan.md#performance--benchmarking), benchmarks are for catching regressions *and* testing assumptions. Every phase above ships its own; additionally:
 
 - [ ] **Benchmarks run in CI** with regression thresholds, once the baseline is meaningful.
-- [ ] **Set rough targets** — events/sec/node, definitions evaluated/sec, ingest→queryable lag. Currently unset, which makes "as fast as possible" untestable.
+- [ ] **Set rough targets** — events/sec/node, definitions evaluated/sec, ingest→queryable lag. Currently unset, which makes "as fast as possible" untestable. Phase 1's baseline now gives something to set them against: in-process parse+extract at ~1.7 µs/event (parse 1.72 µs vs extract 0.082 µs over 1,000 events, Apple M1), ~560 Kelem/s flat to batch size 1,000. The numbers exist; the targets still do not.
 
 ### Hazards knowingly shipped
 
 Call these out in the README so they aren't discovered in production:
 
-- [ ] **Cardinality is unenforced.** A label bound to `user_id` will hurt ClickHouse badly.
-- [ ] **Duplicates inflate `SUM`/`COUNT`/`AVG`** — at-least-once plus client retries.
-- [ ] **Late arrival is unbounded** — events may write into arbitrarily old buckets.
+- [x] **Cardinality is unenforced.** A label bound to `user_id` will hurt ClickHouse badly.
+- [x] **Duplicates inflate `SUM`/`COUNT`/`AVG`** — at-least-once plus client retries.
+- [x] **Late arrival is unbounded** — events may write into arbitrarily old buckets.
 
 ---
 
@@ -227,11 +227,11 @@ Each is forced by the phase listed. Deciding earlier is fine; later is not.
 
 | Decision | Forced by | Notes |
 | --- | --- | --- |
-| **Event Model sign-off** | Phase 1 | Wire format and partial-failure semantics are *proposed* in plan.md, not confirmed. Blocks `/ingest`. |
-| Batch size cap | Phase 1 | Interacts with the raised body limit. |
-| Percentile sketch — `quantilesDD` vs `quantilesTDigest` | Phase 1 | Table schema. Both merge correctly; DDSketch gives a uniform relative error bound. |
-| ClickHouse partitioning key and retention | Phase 1 | Interacts with unbounded late arrival. |
-| Invalid-input accounting | Phase 1 | Decide how whole-body parse failures and rejected array elements are counted and exposed. |
+| ~~**Event Model sign-off**~~ | Phase 1 | **Resolved** — signed off by shipping it. One object or an array of objects, per-element rejection by index with stable codes. `crates/bayou-engine/src/{batch,report}.rs`; plan.md [Event Model](./plan.md#event-model) and [Partial Failure](./plan.md#partial-failure), which now record the Phase 1 limitation rather than the intent. |
+| ~~Batch size cap~~ | Phase 1 | **Resolved** — 10,000 elements per request, `batch_too_large` at `413`. `bayou_engine::batch::MAX_EVENTS_PER_REQUEST`, sized against the 16 MiB body limit (`MAX_BODY_BYTES`) and the 64-request concurrency cap. |
+| ~~Percentile sketch — `quantilesDD` vs `quantilesTDigest`~~ | Phase 1 | **Resolved** — `quantilesDD` at relative accuracy `0.01`, for the uniform relative error bound. Reasoning and the writer-discipline hazard: `migrations/clickhouse/0001_create_metrics.sql` and `migrations/clickhouse/README.md` § Percentiles. The accuracy constant is guarded by `bayou_clickhouse::QuantileAccuracy`. |
+| ~~ClickHouse partitioning key and retention~~ | Phase 1 | **Resolved (key)** — `PARTITION BY toYYYYMM(bucket_ts)`; monthly bounds the partition count under unbounded late arrival and keeps a time-spanning batch from shattering into many write groups. `migrations/clickhouse/0001_create_metrics.sql`. Retention is still unset — no TTL on `metrics`. |
+| ~~Invalid-input accounting~~ | Phase 1 | **Resolved** — whole-body failures count on `bayou.ingest.requests.rejected` by code; rejected elements count on `bayou.ingest.events.rejected` by code, with `received = accepted + rejected` as an asserted invariant. Clean batches emit no rejection series at all. `crates/bayou-engine/src/telemetry.rs`. |
 | Postgres table layout and metric-definition versioning/history | Phase 2 | Global snapshot versioning is settled; per-definition history is not. |
 | Descriptor format and registration | Phase 3 | |
 | Index staleness ceiling | Phase 3 | Needs the index-age metric first. |
@@ -241,6 +241,8 @@ Each is forced by the phase listed. Deciding earlier is fine; later is not.
 | Label layout cost | Phase 6 | **Blocking.** Benchmark, not discussion. |
 | AI prompt/context strategy | Phase 7 | Samples per request, truncation of large payloads. |
 | AI privacy opt-in | Phase 7 | Payloads leave the system boundary. |
+
+Resolved rows stay in the table — what was settled, and when, is part of what it is for. Note that plan.md still carries `<!-- Open: … -->` markers for the batch size cap, the partitioning key, and the percentile sketch; the pointers above are authoritative, and those markers want clearing next time plan.md is touched.
 
 ## Decision Log
 
