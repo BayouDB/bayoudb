@@ -126,7 +126,7 @@ Rust. Stateless. Owns the **ingestion and extraction path**.
 
 The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, the optimization with room in it is a path-aware `DeserializeSeed` that walks the payload once and builds only the paths the definition index references — `zen-types` exposes `VariableDeserializer` as a starting point. That is an engineering project rather than a dependency swap, so it is a Phase 2 investigation, not Phase 1 work.
 
-<!-- Open: request body limit. axum defaults to 2MB; producers are advised to batch, so this needs raising deliberately. -->
+**The request body limit is 16 MiB**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](#partial-failure); a request has to clear both.
 
 - Receives events directly (`POST` today, Kafka later) — traffic does not pass through the frontend API.
 - Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.
@@ -217,6 +217,8 @@ Rows arrive pre-bucketed — the engine rounds the timestamp to the metric defin
 
 Ordered by `(tenant_id, metric_id, bucket_ts, label_hash)` — so ClickHouse's aggregation scan rolls rows up to the lowest defined granularity automatically, and the API layer rolls them up further from there. `tenant_id` leads and is constant in v1; see [Tenancy](#tenancy) for why it is reserved rather than omitted.
 
+**Partitioned by `toYYYYMM(bucket_ts)`** — monthly, for two reasons pulling the same way. [Late arrival is unbounded](#non-goals), so events may land in arbitrarily old buckets; monthly keeps the partition count bounded rather than letting it grow with how far back producers reach. And coarser partitions stop a batch spanning a time range from shattering into many single-partition write groups, which is the unit the write path chunks by.
+
 A second, much smaller table holds raw event samples for the authoring UI — see [Event Sampling](#event-sampling).
 
 #### Required Query Shapes
@@ -238,7 +240,11 @@ Two candidates, and the difference matters more than it looks:
 - `quantilesTDigest` — more established, most accurate at the extremes, less precise mid-distribution. Accuracy varies by quantile.
 - `quantilesDD` — ClickHouse's DDSketch implementation, which guarantees a **relative** error bound uniformly across all quantiles.
 
-For latency-shaped data, `quantilesDD` is arguably the better default precisely because the error statement stays simple: every percentile is within ε, so "p99 is 1000ms ±1%" is a claim we can actually make. With t-digest the honest statement depends on which quantile was asked for. Both merge correctly under `AggregatingMergeTree`, so this is a tuning choice rather than a structural one.
+**Decided: `quantilesDD` at relative accuracy `0.01`.** For latency-shaped data the error statement stays simple — every percentile is within ε, so "p99 is 1000ms ±1%" is a claim we can actually make, whereas with t-digest the honest statement depends on which quantile was asked for. Both merge correctly under `AggregatingMergeTree`, so this stayed a tuning choice rather than a structural one.
+
+The choice had to survive the obvious objection to it. An `AggregateFunction(quantilesDD(0.01, 0.5), Float64)` column looks like it bakes its percentile levels into the column type, which would defeat requirement 5 outright. It does not: the declared levels are **nominal**, and `quantilesDDMerge` honours the levels it is given at read time. Verified against a column declared with nominal level `0.5` — reading p99 alone returned 9801, not the ~5000 a genuinely pinned type would have forced — and eight arbitrary levels read from one stored state came back within 1.4%.
+
+**The sharp edge is the accuracy parameter, and it is a writer-discipline problem rather than a schema one.** ClickHouse does not validate relative accuracy on insert. A state built at a different accuracy is accepted silently, and on merge the coarser mapping governs — permanently, because the finer state's resolution is already gone. Measured: a `0.2` state merged with a correct `0.01` state yields the `0.2` answer, no error raised, and nothing server-side able to detect that it happened. Since there is no constraint to lean on, the engine carries the accuracy in a newtype rather than passing a bare float around. A comment would not have been enough.
 
 **Partial-label rollup, mechanically.** Rewrite the grouping key on scan, dropping keys not part of the requested rollup:
 
@@ -259,7 +265,7 @@ That makes hash width a **correctness** concern rather than a performance one. A
 
 ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom filter over `mapKeys(labels)`), which should cover requirement 4 without discrete columns.
 
-<!-- Open: partitioning key, retention. Cost of map projection + grouping on wide scans needs benchmarking. -->
+<!-- Open: retention — the metrics table carries no TTL yet. Cost of map projection + grouping on wide scans needs benchmarking. -->
 
 ## Schema Lifecycle
 
@@ -346,7 +352,7 @@ The tradeoff is that producers must read the response body to notice partial fai
 
 **Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are *reported*, not that groups fail independently — see [Delivery Semantics](#delivery-semantics).
 
-<!-- Open: cap on batch size. -->
+**Batches are capped at 10,000 events per request**, against a 16 MiB body limit. Both are enforced, and exceeding either is a rejection — `413` with the reason code `batch_too_large` — rather than a truncation. Silently dropping the tail of an oversized batch would be worse than refusing it outright, since the producer would have no way to learn which events it lost.
 
 ## Data Descriptors
 
@@ -618,7 +624,6 @@ What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-
 ### Specify before the relevant module is built
 
 - **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
-- **Percentile sketch** — `quantilesDD` or `quantilesTDigest`. Tuning choice, both merge correctly; pick once there is real data to measure error against.
 - **Postgres table layout** and metric-definition versioning/history beyond the settled global snapshot version.
 - **Descriptor format** and how descriptors get registered.
 - **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.

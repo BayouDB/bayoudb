@@ -74,7 +74,7 @@ This phase deliberately front-loads the **ClickHouse schema**, because it is the
 - [x] **`bayou-core`** — hardcoded extraction: one JSON path → numeric value. Timestamp from wall clock, rounded to a fixed 30s bucket.
 - [x] **ClickHouse errors are explicit** — `5xx` when nothing committed, partial-write response when only some write groups committed. No buffering, no silent drops.
 - [x] **End-to-end integration test** — POST an event, then `SELECT` and assert the aggregate state contains it. Shared fixtures and harness live in **`bayou-testkit`**, the standing test-support crate every later phase builds on rather than re-copying — see `docs/testing.md`.
-- [x] **Baseline benchmark** in `bayou-bench` — single-event ingest→ack. Establishes the number everything later is measured against.
+- [x] **Baseline benchmark** in `bayou-bench` — the in-process single-event path (parse → extract → row construction), **excluding** the ClickHouse write and its acknowledgement. Narrowed deliberately: a number whose variance is dominated by a database flush cannot gate a regression. Establishes the number everything later is measured against.
 
 **Done when:** `curl` a JSON event at the engine, then read the aggregated value back out of ClickHouse via SQL.
 
@@ -209,6 +209,7 @@ Not a phase. These run alongside everything.
 Per [Performance & Benchmarking](./plan.md#performance--benchmarking), benchmarks are for catching regressions *and* testing assumptions. Every phase above ships its own; additionally:
 
 - [ ] **Benchmarks run in CI** with regression thresholds, once the baseline is meaningful.
+- [ ] **End-to-end ingest→ack measurement.** The Phase 1 baseline stops before the ClickHouse write, so nothing measures the full `POST`→acknowledgement path today. Wanted as an operational number, **not** as a CI regression gate — for the same reason the baseline excludes it: flush variance would dominate. Feeds the ingest→queryable lag target below.
 - [ ] **Set rough targets** — events/sec/node, definitions evaluated/sec, ingest→queryable lag. Currently unset, which makes "as fast as possible" untestable. Phase 1's baseline now gives something to set them against: in-process parse+extract at ~1.7 µs/event (parse 1.72 µs vs extract 0.082 µs over 1,000 events, Apple M1), ~560 Kelem/s flat to batch size 1,000. The numbers exist; the targets still do not.
 
 ### Hazards knowingly shipped
@@ -242,7 +243,7 @@ Each is forced by the phase listed. Deciding earlier is fine; later is not.
 | AI prompt/context strategy | Phase 7 | Samples per request, truncation of large payloads. |
 | AI privacy opt-in | Phase 7 | Payloads leave the system boundary. |
 
-Resolved rows stay in the table — what was settled, and when, is part of what it is for. Note that plan.md still carries `<!-- Open: … -->` markers for the batch size cap, the partitioning key, and the percentile sketch; the pointers above are authoritative, and those markers want clearing next time plan.md is touched.
+Resolved rows stay in the table — what was settled, and when, is part of what it is for. plan.md now carries each of these decisions in the section that owns it, so the `<!-- Open: … -->` markers for the batch size cap, the partitioning key, the body limit, and the percentile sketch are cleared. Retention is the one half still genuinely open, and its marker was narrowed to say only that.
 
 ## Decision Log
 
