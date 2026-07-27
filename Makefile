@@ -175,6 +175,10 @@ typecheck: ## Typecheck the web app (CI check)
 lint: ## Lint the web app (CI check)
 	cd $(WEB_DIR) && bun run lint
 
+.PHONY: build-web
+build-web: ## Build the Next.js control plane (CI check)
+	cd $(WEB_DIR) && bun run build
+
 .PHONY: test
 test: ## Run unit tests (Rust + web). Does not need the stack.
 	cargo test --workspace --locked
@@ -184,8 +188,11 @@ test: ## Run unit tests (Rust + web). Does not need the stack.
 test-integration: ## Run integration tests against the running stack. See docs/testing.md.
 	cargo test --workspace --locked -- --include-ignored
 
+# build-web is last: it is the slowest, and typecheck/lint fail faster on the
+# same code. It is also the only check that exercises next.config.ts as it is
+# actually loaded — `tsc --noEmit` accepts things a real build rejects.
 .PHONY: ci
-ci: fmt-check clippy test typecheck lint ## Run every check CI runs, except integration tests
+ci: fmt-check clippy test typecheck lint build-web ## Run every check CI runs, except integration tests
 
 # ---------------------------------------------------------------------------
 # Test housekeeping — see docs/testing.md § Cleaning up

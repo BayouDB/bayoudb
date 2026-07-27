@@ -29,12 +29,20 @@
 //! Multi-Status` the plan specifies rather than implying that nothing was
 //! stored.
 //!
-//! A batch lands in exactly one of **four** dispositions. They are mutually
+//! A batch lands in exactly one of **four** [`Disposition`]s. They are mutually
 //! exclusive and they cover every outcome, so handle all four by name — none
 //! of them is a sensible trailing `else`. In particular
-//! [`WriteOutcome::all_rejected`] is invisible to the other three predicates:
+//! [`Disposition::AllRejected`] is invisible to the other three predicates:
 //! left to fall through, it would be answered as a `207` claiming part of the
 //! batch landed when none of it did.
+//!
+//! [`WriteOutcome::disposition`] is the one classifier; the four predicates
+//! shown below are that value asked a variant at a time, and
+//! [`Disposition::classify`] lets a caller that holds the same three counts in
+//! its own types — as `bayou-engine`'s `/ingest` report does — reach the same
+//! answer without writing a second copy of the boundaries. Matching on
+//! [`Disposition`] gets the coverage checked by the compiler; the predicate
+//! chain below does not.
 //!
 //! ```no_run
 //! use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
@@ -80,4 +88,4 @@ pub use config::{ClickHouseConfig, ConfigError};
 pub use error::WriteError;
 pub use group::{GroupId, RejectedRow, RowRejection};
 pub use partition::{BucketTimestampOutOfRange, Partition};
-pub use writer::{GroupResult, MetricWriter, SchemaCheckError, WriteOutcome};
+pub use writer::{Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome};

@@ -28,7 +28,7 @@
 //! giving up costs data. So [`RetryAdvice`] is advice, not a promise that a
 //! retry will succeed, and nothing here assumes otherwise.
 
-use bayou_clickhouse::{GroupResult, WriteOutcome};
+use bayou_clickhouse::{Disposition, GroupResult, WriteOutcome};
 use serde::Serialize;
 
 use crate::batch::RejectedEvent;
@@ -112,8 +112,16 @@ pub struct UnwritableRow {
 /// How a request ended, at the delivery layer.
 ///
 /// Five states, and they are exhaustive over what a write can produce. The
-/// enum exists so that adding a sixth is a compile error at every match rather
-/// than a silent new path through an `else`.
+/// enum exists so that every *consumer* of a delivery state — [`
+/// IngestReport::http_status`] above all — has to match all of them, and
+/// adding a sixth is a compile error at each such match rather than a silent
+/// new path through an `else`.
+///
+/// That guarantee is about consumers, not about [`IngestReport::delivery`]:
+/// the classifier maps `bayou-clickhouse`'s four [`Disposition`]s onto these
+/// five, so a sixth variant would simply never be produced until that mapping
+/// is taught to produce it. Nothing warns you there. What the compiler does
+/// enforce is that every variant this enum has is answered with a status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     /// No rows reached the write path at all.
@@ -201,40 +209,39 @@ impl IngestReport {
 
     /// Which delivery state this request ended in.
     ///
-    /// **Classified exhaustively over `(groups, committed count, unwritable
-    /// rows)`, on purpose.** `bayou_clickhouse::WriteOutcome` exposes
-    /// `is_complete_success`, `nothing_committed` and `is_partial`, and there is
-    /// a state in which **all three return `false`**: every row unwritable, so
-    /// no group was ever submitted. Chaining those three predicates with a
-    /// trailing `else` therefore lets that state fall silently into whichever
-    /// branch happens to be last — which is precisely how it stayed invisible
-    /// until a review found it. Every arm below is reached by a named condition
-    /// and there is no unlabelled fallthrough.
+    /// **Derived from `bayou-clickhouse`'s [`Disposition`], not re-derived
+    /// here.** [`Disposition::classify`] owns the boundaries between "every
+    /// group committed", "every row unwritable", "nothing committed" and
+    /// "partial"; this method calls it with the counts this report holds and
+    /// then makes exactly one judgement of its own, which is to split
+    /// [`Disposition::CompleteSuccess`] into [`Delivery::Committed`] and
+    /// [`Delivery::NothingToWrite`]. The write path has no reason to
+    /// distinguish a batch that stored everything from one that had nothing to
+    /// store; `/ingest` does, because "my events are 200-ing and nothing
+    /// appears in ClickHouse" is the question that state answers.
     ///
-    /// If `bayou-clickhouse` later grows an `all_rejected()` predicate,
-    /// [`Delivery::AllRowsUnwritable`] should be derived from it rather than
-    /// from the condition spelled out here.
+    /// That one split being the only engine-local judgement is the point. A
+    /// future change to `is_partial` or `all_rejected` reaches this status code
+    /// automatically instead of silently disagreeing with it — the duplication
+    /// that made [`Delivery::AllRowsUnwritable`] possible in the first place is
+    /// gone. That state is the one all three of the other predicates report
+    /// `false` for, so chaining them with a trailing `else` let it fall into
+    /// whichever branch happened to be last, which is precisely how it stayed
+    /// invisible until a review found it.
     #[must_use]
     pub fn delivery(&self) -> Delivery {
         let committed = self.groups.iter().filter(|g| g.committed).count();
 
-        match (self.groups.is_empty(), self.unwritable_rows.is_empty()) {
+        match Disposition::classify(self.groups.len(), committed, self.unwritable_rows.len()) {
             // Nothing reached the write path: an empty batch, a batch whose
             // elements were all invalid, or one where every event missed the
             // extraction rule. Distinct from AllRowsUnwritable, which means
             // rows existed and were judged unwritable.
-            (true, true) => Delivery::NothingToWrite,
-            // Rows existed, every one of them was rejected before any request
-            // was made, and no group was submitted.
-            (true, false) => Delivery::AllRowsUnwritable,
-            // Groups were submitted and none of them committed. This dominates
-            // any unwritable rows also present: the retryable part of the
-            // request is the part a caller must act on.
-            (false, _) if committed == 0 => Delivery::NothingCommitted,
-            // Every submitted group committed and nothing was unwritable.
-            (false, true) if committed == self.groups.len() => Delivery::Committed,
-            // Something committed and something did not.
-            (false, _) => Delivery::Partial,
+            Disposition::CompleteSuccess if self.groups.is_empty() => Delivery::NothingToWrite,
+            Disposition::CompleteSuccess => Delivery::Committed,
+            Disposition::AllRejected => Delivery::AllRowsUnwritable,
+            Disposition::NothingCommitted => Delivery::NothingCommitted,
+            Disposition::Partial => Delivery::Partial,
         }
     }
 
@@ -473,6 +480,61 @@ mod tests {
         ];
         for (report, expected) in cases {
             assert_eq!(report.delivery(), expected, "{report:?}");
+        }
+    }
+
+    /// The status code is a function of `bayou-clickhouse`'s disposition, and
+    /// this pins that function over the whole space of shapes. It is the guard
+    /// on the one thing this module still decides for itself: splitting
+    /// `CompleteSuccess` in two. If a future change to the write path's
+    /// boundaries — or to the split — moves a shape into a different
+    /// disposition, it fails here rather than shipping a wrong status.
+    #[test]
+    fn the_status_code_follows_the_write_paths_own_disposition() {
+        for groups_total in 0..3usize {
+            for committed_count in 0..=groups_total {
+                for unwritable_count in 0..3usize {
+                    let mut groups = Vec::new();
+                    for i in 0..committed_count {
+                        groups.push(committed(&format!("g{i}"), &[i]));
+                    }
+                    for i in committed_count..groups_total {
+                        groups.push(failed(&format!("g{i}"), &[i], true));
+                    }
+                    let r = report(groups, (0..unwritable_count).map(unwritable).collect());
+                    let shape = format!(
+                        "{groups_total} groups, {committed_count} committed, \
+                         {unwritable_count} unwritable"
+                    );
+
+                    match Disposition::classify(groups_total, committed_count, unwritable_count) {
+                        Disposition::CompleteSuccess => {
+                            // Nothing failed, so nothing is worth a non-200 —
+                            // whether or not there was anything to store.
+                            assert_eq!(r.http_status(), 200, "{shape}");
+                            assert_eq!(
+                                r.groups.is_empty(),
+                                r.delivery() == Delivery::NothingToWrite,
+                                "{shape}: NothingToWrite is exactly the empty-groups half \
+                                 of CompleteSuccess"
+                            );
+                        }
+                        Disposition::AllRejected => {
+                            assert_eq!(r.delivery(), Delivery::AllRowsUnwritable, "{shape}");
+                            assert_eq!(r.http_status(), 422, "{shape}");
+                        }
+                        Disposition::NothingCommitted => {
+                            assert_eq!(r.delivery(), Delivery::NothingCommitted, "{shape}");
+                            // Every failed group here was built retryable.
+                            assert_eq!(r.http_status(), 503, "{shape}");
+                        }
+                        Disposition::Partial => {
+                            assert_eq!(r.delivery(), Delivery::Partial, "{shape}");
+                            assert_eq!(r.http_status(), 207, "{shape}");
+                        }
+                    }
+                }
+            }
         }
     }
 

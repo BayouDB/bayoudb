@@ -53,7 +53,7 @@ jobs:
   # itself builds and serves on the Node runtime. Never `bun --bun`.
   # ---------------------------------------------------------------------------
   web:
-    name: Web (typecheck, lint, test)
+    name: Web (typecheck, lint, test, build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -84,6 +84,15 @@ jobs:
 
       - name: test
         run: bun run test
+
+      # Last, because it is the slowest and the three above fail faster. It is
+      # also the only step that exercises the app as it actually runs: config
+      # that typechecks can still fail to build (next.config.ts uses __dirname,
+      # which `tsc --noEmit` accepts unconditionally). `bun run build` and not
+      # `bun --bun run build` — Next.js builds on the Node runtime, which the
+      # runner provides.
+      - name: build
+        run: bun run build
 
   # ---------------------------------------------------------------------------
   # Integration tests. Per docs/testing.md the strategy is a shared, already-

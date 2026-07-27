@@ -53,6 +53,63 @@ impl GroupResult {
     }
 }
 
+/// The four dispositions a write can land in, as one value.
+///
+/// This is the **single definition** of that partition. [`WriteOutcome`]'s four
+/// predicates are thin wrappers over [`Self::classify`], and `bayou-engine`
+/// classifies its own delivery state by calling [`Self::classify`] with the
+/// counts it holds rather than re-deriving the boundaries over its own fields.
+/// So a change to where "partial" ends and "nothing committed" begins reaches
+/// the HTTP status code automatically, instead of leaving two copies to
+/// disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Every submitted group committed and no row was unwritable — including
+    /// the degenerate case of nothing having been submitted at all. A caller
+    /// that must tell an empty batch apart from a stored one checks the group
+    /// count itself; this crate has no reason to.
+    CompleteSuccess,
+    /// Every row was unwritable, so no group was ever submitted.
+    AllRejected,
+    /// Groups were submitted and none of them committed.
+    NothingCommitted,
+    /// Some of the batch is stored and some is not.
+    Partial,
+}
+
+impl Disposition {
+    /// Classify a write from the three numbers every disposition is a function
+    /// of: how many groups were submitted, how many of those committed, and
+    /// how many rows never reached a group at all.
+    ///
+    /// Taking counts rather than a `&WriteOutcome` is deliberate — it is what
+    /// lets the engine, which holds the same three numbers in its own reporting
+    /// types and never holds a `WriteOutcome` at classification time, reach the
+    /// same answer through this function instead of a parallel `match`.
+    #[must_use]
+    pub const fn classify(groups: usize, committed: usize, unwritable_rows: usize) -> Self {
+        if groups == 0 {
+            // No request was made. Either there was nothing to send, or every
+            // row was judged unwritable before sending.
+            if unwritable_rows == 0 {
+                Self::CompleteSuccess
+            } else {
+                Self::AllRejected
+            }
+        } else if committed == 0 {
+            // Groups were submitted and none landed. This dominates any
+            // unwritable rows also present: the retryable part is the part a
+            // caller must act on.
+            Self::NothingCommitted
+        } else if committed == groups && unwritable_rows == 0 {
+            Self::CompleteSuccess
+        } else {
+            // Something committed and something did not.
+            Self::Partial
+        }
+    }
+}
+
 /// The result of one [`MetricWriter::write`] call.
 ///
 /// Carries every group's fate separately, because a set of write groups is not
@@ -113,10 +170,25 @@ impl WriteOutcome {
         self.groups.iter().filter(|g| !g.committed())
     }
 
+    /// Which of the four dispositions this write landed in.
+    ///
+    /// The four predicates below are this value, asked one variant at a time.
+    /// Prefer matching on this when you must handle all four — the compiler
+    /// then checks the coverage that an `if / else if / else` chain over the
+    /// predicates cannot.
+    #[must_use]
+    pub fn disposition(&self) -> Disposition {
+        Disposition::classify(
+            self.groups.len(),
+            self.committed().count(),
+            self.rejected.len(),
+        )
+    }
+
     /// Every group committed and no row was rejected.
     #[must_use]
     pub fn is_complete_success(&self) -> bool {
-        self.rejected.is_empty() && self.groups.iter().all(GroupResult::committed)
+        self.disposition() == Disposition::CompleteSuccess
     }
 
     /// Nothing at all was stored.
@@ -128,7 +200,7 @@ impl WriteOutcome {
     /// [`Self::all_rejected`] instead.
     #[must_use]
     pub fn nothing_committed(&self) -> bool {
-        !self.groups.is_empty() && self.groups.iter().all(|g| !g.committed())
+        self.disposition() == Disposition::NothingCommitted
     }
 
     /// Every row was unwritable; no request was ever made.
@@ -147,7 +219,7 @@ impl WriteOutcome {
     /// final `else` happens to be.
     #[must_use]
     pub fn all_rejected(&self) -> bool {
-        self.groups.is_empty() && !self.rejected.is_empty()
+        self.disposition() == Disposition::AllRejected
     }
 
     /// Some of the batch is stored and some is not.
@@ -161,8 +233,7 @@ impl WriteOutcome {
     /// trailing `else`.
     #[must_use]
     pub fn is_partial(&self) -> bool {
-        let committed = self.committed().count();
-        committed > 0 && (committed < self.groups.len() || !self.rejected.is_empty())
+        self.disposition() == Disposition::Partial
     }
 }
 
@@ -499,11 +570,13 @@ mod tests {
         assert!(!o.is_partial());
     }
 
-    /// The engine branches on these four, so they must partition the space:
+    /// `bayou-engine` derives its delivery state — and therefore the HTTP
+    /// status — from [`Disposition`], so these must partition the space:
     /// exactly one true for every reachable shape of `WriteOutcome`. If a
-    /// future predicate change makes two overlap, or leaves a hole, the engine
-    /// silently answers with the wrong status code — so this enumerates the
-    /// shapes rather than trusting the definitions to stay disjoint.
+    /// future change makes two overlap, or leaves a hole, the engine silently
+    /// answers with the wrong status code — so this enumerates the shapes
+    /// rather than trusting the definitions to stay disjoint, and checks that
+    /// the predicate that holds is the one [`WriteOutcome::disposition`] names.
     #[test]
     fn exactly_one_disposition_holds_for_every_shape_of_outcome() {
         let shapes: Vec<(&str, WriteOutcome)> = vec![
@@ -559,6 +632,44 @@ mod tests {
                 1,
                 "`{name}` must match exactly one disposition, matched {names:?}"
             );
+            let expected = match o.disposition() {
+                Disposition::CompleteSuccess => "is_complete_success",
+                Disposition::AllRejected => "all_rejected",
+                Disposition::NothingCommitted => "nothing_committed",
+                Disposition::Partial => "is_partial",
+            };
+            assert_eq!(
+                names[0], expected,
+                "`{name}`: disposition() and the predicates disagree"
+            );
+        }
+    }
+
+    /// [`Disposition::classify`] is what the engine calls, with counts it
+    /// derives from its own reporting types rather than from a `WriteOutcome`.
+    /// That path must give the same answer as asking the outcome itself, or
+    /// the engine's status codes drift from what this crate reports.
+    #[test]
+    fn classifying_by_count_agrees_with_classifying_the_outcome_itself() {
+        for groups_total in 0..3usize {
+            for committed_count in 0..=groups_total {
+                for rejected_count in 0..3usize {
+                    let mut groups = Vec::new();
+                    for i in 0..committed_count {
+                        groups.push(group(i, Ok(())));
+                    }
+                    for i in committed_count..groups_total {
+                        groups.push(group(i, Err(boom())));
+                    }
+                    let o = outcome(groups, (0..rejected_count).map(rejection).collect());
+                    assert_eq!(
+                        o.disposition(),
+                        Disposition::classify(groups_total, committed_count, rejected_count),
+                        "{groups_total} groups, {committed_count} committed, \
+                         {rejected_count} rejected rows"
+                    );
+                }
+            }
         }
     }
 
