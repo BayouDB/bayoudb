@@ -118,16 +118,21 @@ Rust. Stateless. Owns the **ingestion and extraction path**.
 
 **HTTP via `axum`** — hyper + tower on the same tokio runtime as the ClickHouse client, so there is one runtime and no bridging. Plain `async fn` handlers keep the hot path legible under a profiler, and the tower layer stack covers API-key auth, timeouts, concurrency limits, and body caps. Chosen for ecosystem fit rather than throughput: per-request cost here is dominated by JSON deserialization, Zen evaluation, and the ClickHouse ack, none of which the framework touches.
 
-**Deserialization stays explicit, not hidden in an extractor.** Take the body as `Bytes` and parse it directly rather than using `Json<T>`. JSON parsing is likely the largest per-event cost, and an extractor makes it neither benchmarkable in isolation nor swappable. Start with `serde_json`; `sonic-rs` or `simd-json` are the upgrade path once measurement justifies it.
+**Deserialization stays explicit, not hidden in an extractor.** Take the body as `Bytes` and parse it directly rather than using `Json<T>`. Deserialization is the largest per-event cost by a wide margin — ~14.8 µs against ~0.1 µs for Zen evaluation, measured on a 1.5 KB nested event — and an extractor makes it neither benchmarkable in isolation nor separable from the cost it dominates.
 
-<!-- Open: verify what Zen's Rust API accepts (serde_json::Value?) — it constrains which parsers can help. simd-json also mutates its input buffer in place and needs padding. -->
+**Parse straight into Zen's `Variable`, with `serde_json`.** Zen's evaluation entry point takes an owned `Variable` (`zen_types::variable::Variable`), not a `serde_json::Value` — an `Rc`-based enum whose numbers are `rust_decimal::Decimal`. It implements `Deserialize`, so the request bytes go directly to it with no intermediate DOM. Building a `serde_json::Value` first and converting measured 11.9% slower, which is the one deserialization win actually on the table. (Zen's published README and docs.rs examples still show `evaluate(&json!({ … }))`; that signature does not compile on 0.55.1. Do not copy it.)
+
+**A faster JSON parser is not a performance lever here, and no parser swap is planned.** Deserializing the same event into `Variable`, `sonic-rs` measured **+0.2%** and `simd-json` **−1.4%** against `serde_json` — inside noise, despite `sonic-rs` being ~4× faster than `serde_json` when it parses into its own native value type. Two things cancel it out: roughly half of per-event cost is building the `Variable` tree — an `Rc` allocation per string and per container, a `Decimal` parse per number, `ahash` map inserts — and that half is parser-independent; and driving a foreign `Deserialize` impl through serde's visitor callbacks strips SIMD parsers of the tape representation they get their speed from. `simd-json` also needs an owned `&mut [u8]` that it mutates in place, plus trailing padding it will reallocate to add, so it costs a copy per event to buy nothing. This was measured, not reasoned about; it is closed, not deferred.
+
+The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, the optimization with room in it is a path-aware `DeserializeSeed` that walks the payload once and builds only the paths the definition index references — `zen-types` exposes `VariableDeserializer` as a starting point. That is an engineering project rather than a dependency swap, so it is a Phase 2 investigation, not Phase 1 work.
+
 <!-- Open: request body limit. axum defaults to 2MB; producers are advised to batch, so this needs raising deliberately. -->
 
 - Receives events directly (`POST` today, Kafka later) — traffic does not pass through the frontend API.
 - Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.
 - Resolves descriptors from an incoming event.
 - Looks up candidate metric definitions via that index.
-- Evaluates filters and runs extraction through [Zen](https://github.com/gorules/zen) (Rust + TypeScript bindings).
+- Evaluates filters and runs extraction through [Zen](https://github.com/gorules/zen)'s standalone expression language — `zen-expression` in Rust, the TypeScript bindings in the UI. Decision graphs (`zen-engine`) stay off the hot path; see [Metric Definitions](#metric-definitions).
 - Writes extracted values and labels to ClickHouse.
 
 #### Delivery Semantics
@@ -317,11 +322,17 @@ A bare object is accepted as a single-event batch, so trivial producers stay tri
 
 The request body is parsed once as JSON. If parsing fails, or the top level is neither an object nor an array, reject the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
 
-**Invalid individual elements are filtered, not fatal to an otherwise parseable array.** An array element is invalid when it is not a JSON object. Later phases may add per-event validation that is knowable before writing, such as a definition's explicit reject-on-bad-timestamp policy. Valid events are written; rejected elements are reported by their original array index and a stable reason code.
+**That single parse establishes element boundaries and nothing more. Each element is then converted individually**, and a per-element conversion failure rejects that element alone. This is a constraint on the implementation, not an incidental detail of one: deserializing the batch as a single `Vec<Variable>` — or any whole-array typed deserialization — is **incompatible with the partial-failure contract**, because one unrepresentable number anywhere in the array fails the whole body and takes every valid event in it along. Batching the conversion looks like an obvious optimization, which is exactly why it is written down here as a thing not to do.
+
+**Invalid individual elements are filtered, not fatal to an otherwise parseable array.** An array element is invalid when it is not a JSON object, or when it cannot be deserialized into the `Variable` Zen evaluates against. Later phases may add per-event validation that is knowable before writing, such as a definition's explicit reject-on-bad-timestamp policy. Valid events are written; rejected elements are reported by their original array index and a stable reason code.
 
 ```json
 { "accepted": 998, "rejected": [{ "index": 41, "code": "event_must_be_object" }] }
 ```
+
+Two stable reason codes are defined. `event_must_be_object` applies from the first `/ingest` handler. `numeric_out_of_range` arrives with `Variable` conversion, and covers a number the conversion cannot represent in **either** direction: magnitudes above `rust_decimal::Decimal`'s ceiling, and magnitudes too small for it to hold — see [Metric Definitions](#metric-definitions). One code for both, deliberately: underflow is as much out of range as overflow, and splitting them would tell a producer nothing it could act on differently.
+
+The second code is an extension of these semantics rather than a change to them: the element is reported by index, counted in the rejected-events counter, and the rest of the batch is written normally. One unrepresentable number never fails a batch.
 
 The reasoning matters more than the shape. All-or-nothing batching interacts badly with two decisions already made — [at-least-once with accepted duplicates](#delivery-semantics), and producers batching heavily. One invalid element in a batch of 1,000 should not force a retry of the 999 valid events. Partial acceptance keeps a producer bug from amplifying into metric corruption.
 
@@ -411,17 +422,25 @@ Example:
 
 > If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
 
-Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen). Two properties make it a good fit:
+Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked. Two properties make it a good fit, both verified against the crate rather than assumed:
 
-- It extracts values out of deserialized JSON directly from Rust `serde` — no separate traversal layer needed.
-- Rules can be **compiled ahead of time**, saving further CPU on the hot path. Compilation should happen when the index is built/refreshed, not per event.
+- It extracts values out of deserialized JSON directly — a rule is a dotted path (`payload.amount`) evaluated against the `Variable` the body was already parsed into, and arithmetic, string operations and comprehensions come from the same construct, so a value definition maps 1:1 onto one expression. No separate traversal layer.
+- Rules are **compiled ahead of time.** `Isolate::compile_standard` / `compile_unary` produce an `Expression<Kind>` holding `Arc<[Opcode]>`, evaluated through `&self` and **synchronously** — no runtime, no future. `Expression` is `Send + Sync`, confirmed under 8 threads × 10,000 concurrent evaluations against one shared `Arc`, so the whole compiled index is shared across axum request tasks without a lock. Compilation happens when the index is built or refreshed, never per event. A malformed rule fails at `compile_standard`, which puts bad-rule errors at index-build time rather than in the hot path.
+
+**`zen-expression` only — decision graphs stay off the hot path.** `zen-engine`'s `Decision::evaluate` is `async` and its future is **`!Send`**: `Rc`-based `Variable`s are held across await points and the graph owns an `Rc<RefCell<…>>` QuickJS module loader. Axum requires `Send` futures, so a graph evaluation can neither be awaited in a handler nor `tokio::spawn`ed — it would need a `LocalSet` on a current-thread runtime, a pool of single-threaded runtimes, or `block_on` inside `spawn_blocking`. It also measured **~65× more expensive per event** (~6.3 µs of graph machinery against ~95 ns for an expression evaluation) and pulls in QuickJS, `reqwest`, `jsonschema` and cloud request-signing crates. Nothing a metric definition expresses needs a graph, so this is a constraint worth stating rather than a tradeoff to weigh per feature.
+
+**One event, one parse.** `Variable` is reference-counted, so cloning it is a refcount bump rather than a deep copy. Parse the event once and clone it into each scheduled definition's expressions; with *k* definitions that is one parse rather than *k*.
 
 **Value types.** Either STRING or NUMERIC.
 
 - Numeric → ClickHouse numeric aggregations (MIN, MAX, SUM, AVG, percentile, …) as separate columns via AggregatingMergeTree.
 - String → aggregations such as COUNT DISTINCT via `uniq`.
 
-**Filters.** A definition may carry a boolean Zen condition. If it evaluates true, extraction proceeds; if not, the record is skipped entirely.
+**Extracted values are read out of `Variable` as typed values, never serde-serialized.** `Variable::Number` is a `rust_decimal::Decimal`, and with default features `serde_json::to_string(&variable)` renders `42.5` as `42` — a silently dropped fractional part, which in a metrics engine is data corruption that leaves no artifact to trace back from the wrong number. Pull the `Decimal` (or the string) out directly and hand it to the ClickHouse writer; that is both the correct path and the shortest one to a column. Enable the `arbitrary_precision` feature on the Zen crates and `serde_json` as defense in depth — with it, serialization round-trips correctly — but nothing on the extraction path may depend on that.
+
+**`Decimal` bounds what BayouDB can ingest, and the failure takes the whole event.** `Decimal::MAX` is ~7.9 × 10²⁸; a JSON number above it fails deserialization of the entire event, not just the offending field. Ordinary metrics data sits comfortably inside the range — nanosecond epochs, `u64::MAX`, currency — but BayouDB ingests arbitrary user JSON, so a scientific measurement, a sentinel like `1e99`, or a JS client's `Number.MAX_VALUE` reaches it in normal operation. Such an event is rejected as an individual array element with the reason code `numeric_out_of_range`; see [Partial Failure](#partial-failure). At the other end, magnitudes too small for `Decimal`'s scale round to zero under default features and error under `arbitrary_precision` — the same code covers that direction, since underflow is no less out of range than overflow. The upside of the same choice is exact decimal arithmetic with no floating-point drift, which is what billing-grade metrics want.
+
+**Filters.** A definition may carry a boolean Zen condition. If it evaluates true, extraction proceeds; if not, the record is skipped entirely. Use `Expression<Standard>` and read `.as_bool()`: it reads naturally over the whole event and takes arbitrary boolean logic. `Expression<Unary>` returns a `bool` directly but requires the context to be an object with a `$` key holding the value under test — a decision-table convention that earns its keep only when matching one field against a list of candidate values.
 
 **Wire format: JSON.** The contract between Postgres, the API, and the engine's index builder stays plain JSON — no schema registry, no binary encoding. Definitions are small and fetched on a 5–10s interval, so encoding efficiency is irrelevant here and legibility is worth more.
 
@@ -528,14 +547,14 @@ Performance is a **primary requirement**, not a phase that comes after correctne
 Which means the hot path needs **benchmark harnesses from the start**, not eventually:
 
 - Descriptor resolution and index lookup.
-- Zen evaluation, comparing AOT-compiled against interpreted to confirm the compilation step actually pays.
-- JSON deserialization — likely the single largest per-event cost, and the least obvious.
+- Zen evaluation, comparing AOT-compiled against interpreted to confirm the compilation step actually pays. The ceiling is low — evaluation measured ~95 ns against ~14.8 µs of deserialization, well under 1% of per-event cost — so this harness is for guarding the property, not for finding time.
+- JSON deserialization into `Variable` — **measured** as the single largest per-event cost by a wide margin (~14.8 µs on a 1.5 KB nested event, >99% of the total), and roughly half of that is `Variable` construction rather than parsing. See [Engine / Core](#engine--core) for why the remedy is not a faster parser.
 - Row construction and the ClickHouse write path.
 
 Two things the harnesses are for, in order of importance:
 
 1. **Catching regressions.** A refactor that quietly halves throughput should fail something, not get discovered in production six weeks later.
-2. **Testing assumptions.** This plan asserts that descriptor indexing avoids meaningful work, that AOT compilation is worth its complexity, and that sparse ClickHouse columns are ~free. Each is plausible and none is measured. Benchmarks are how they stop being assumptions.
+2. **Testing assumptions.** This plan asserts that descriptor indexing avoids meaningful work, that AOT compilation is worth its complexity, and that sparse ClickHouse columns are ~free. Each is plausible and none is measured — AOT compilation is confirmed to exist and to be lock-free shareable, but not yet measured against interpreting the same rule. Benchmarks are how they stop being assumptions.
 
 <!-- Open: concrete targets — events/sec/node, definitions evaluated/sec, end-to-end ingest→queryable lag. No numbers yet; set rough ones early so benchmarks have something to fail against. -->
 
@@ -549,7 +568,7 @@ What needs instrumenting, at minimum:
 
 - Events received, accepted, rejected.
 - Definitions evaluated per event; filter pass/skip ratio.
-- Extraction failures, by definition — the signal that a rule has gone stale against changing payloads.
+- Extraction failures, by definition — the signal that a rule has gone stale against changing payloads. **A miss *rate* is the only signal available here.** Zen returns `Ok(Null)` for a JSON path that does not resolve rather than an error, so a misspelled path and a legitimately absent field are indistinguishable at the call site — nothing distinguishes them per event. Count a `Null` extraction as a miss and expose the rate per definition; a rule that starts missing on nearly every event is as close to "this rule is broken" as the engine can get.
 - Rows written to ClickHouse; write latency; `async_insert` batch behavior.
 - **Index age** — how long since the last successful definition fetch. This is what the open staleness-ceiling question depends on; you cannot alarm on stale definitions without measuring it.
 - Sample write rate, and unmatched-event rate (the latter doubles as a product signal — see [Sampling Unmatched Events](#sampling-unmatched-events)).
