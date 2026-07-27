@@ -1,0 +1,773 @@
+//! The write path against a real ClickHouse.
+//!
+//! Every test here creates and drops its own database (see `support`), so
+//! nothing in this file ever touches the development `bayoudb.metrics`.
+//!
+//! All of them carry `#[ignore]`: a plain `cargo test` on a machine with no
+//! stack running reports them as ignored rather than passing vacuously or
+//! failing on a connection error. `--include-ignored` opts in.
+
+mod support;
+
+use bayou_clickhouse::{
+    ClickHouseConfig, MetricWriter, Partition, QuantileAccuracy, RowRejection, SchemaCheckError,
+    WriteError,
+};
+use bayou_core::{Granularity, LabelSet, MetricRow};
+
+/// 2026-01-15T00:00:00Z — partition 202601.
+const JAN: i64 = 1_768_435_200;
+/// 2026-02-15T00:00:00Z — partition 202602.
+const FEB: i64 = 1_771_113_600;
+/// 2026-03-15T00:00:00Z — partition 202603.
+const MAR: i64 = 1_773_532_800;
+
+fn row(metric: &str, bucket_ts: i64, labels: LabelSet, value: f64) -> MetricRow {
+    MetricRow::new(metric, bucket_ts, Granularity::BAYOU, labels, value)
+}
+
+fn us_east() -> LabelSet {
+    LabelSet::from_pairs([("region", "us-east"), ("platform", "pc")])
+}
+
+// ---------------------------------------------------------------------------
+// The round trip that decides the design: plain rows in, merged states out.
+// ---------------------------------------------------------------------------
+
+/// Write through the real path, read back every aggregate — including a
+/// percentile out of the sketch — and check the numbers.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
+    let db = support::clickhouse().await;
+    let writer = db.client();
+
+    // 1..=1000 into one bucket, so every aggregate has a known exact answer
+    // and the true p50 is 500.5.
+    let rows: Vec<_> = (1..=1000)
+        .map(|i| row("checkout_latency", JAN, us_east(), f64::from(i)))
+        .collect();
+
+    let outcome = writer.write(&rows).await;
+    assert!(
+        outcome.is_complete_success(),
+        "write failed: {:?}",
+        outcome.failed().collect::<Vec<_>>()
+    );
+
+    // Force the background merge so this asserts on genuinely merged states
+    // rather than on query-time grouping over one part.
+    db.optimize_metrics().await;
+
+    let read = db
+        .scalar(
+            "SELECT
+                 countMerge(num_count),
+                 sumMerge(num_sum),
+                 minMerge(num_min),
+                 maxMerge(num_max),
+                 avgMerge(num_avg),
+                 quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)
+             FROM metrics
+             WHERE metric_id = 'checkout_latency'",
+        )
+        .await;
+    let fields: Vec<&str> = read.split('\t').collect();
+
+    assert_eq!(fields[0], "1000", "countMerge");
+    assert_eq!(fields[1].parse::<f64>().unwrap(), 500_500.0, "sumMerge");
+    assert_eq!(fields[2].parse::<f64>().unwrap(), 1.0, "minMerge");
+    assert_eq!(fields[3].parse::<f64>().unwrap(), 1000.0, "maxMerge");
+    assert_eq!(fields[4].parse::<f64>().unwrap(), 500.5, "avgMerge");
+
+    // The sketch. This is the part that proves the states were built at all,
+    // and built at the right accuracy: a DDSketch at relative accuracy 0.01
+    // must land every quantile within 1% of the true value.
+    let quantiles: Vec<f64> = fields[5]
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    assert_eq!(quantiles.len(), 3, "p50, p99, p999 from one stored state");
+
+    for (label, got, truth) in [
+        ("p50", quantiles[0], 500.5),
+        ("p99", quantiles[1], 990.0),
+        ("p999", quantiles[2], 999.5),
+    ] {
+        let relative_error = (got - truth).abs() / truth;
+        assert!(
+            relative_error <= QuantileAccuracy::PINNED.as_f64(),
+            "{label} = {got}, true {truth}, relative error {relative_error} \
+             exceeds the pinned accuracy {}",
+            QuantileAccuracy::PINNED.as_f64()
+        );
+    }
+}
+
+/// The descriptive columns survive the trip, and the label map is intact.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
+    let db = support::clickhouse().await;
+    let rows = vec![row("m", JAN, us_east(), 1.0)];
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    let read = db
+        .scalar(
+            "SELECT tenant_id, granularity_s, toString(labels), toString(bucket_ts)
+             FROM metrics LIMIT 1",
+        )
+        .await;
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[0], "default", "tenant_id is supplied by the view");
+    assert_eq!(fields[1], "30", "granularity_s");
+    assert_eq!(fields[2], "{'platform':'pc','region':'us-east'}");
+    assert_eq!(fields[3], "2026-01-15 00:00:00");
+}
+
+/// A string metric writes no numerics — but Phase 1 has none, so what this
+/// asserts is that the numeric columns are genuinely populated and the string
+/// column is genuinely empty, which is the distinction
+/// `AggregateFunction`-over-`SimpleAggregateFunction` exists to preserve.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
+    let db = support::clickhouse().await;
+    let rows = vec![row("m", JAN, LabelSet::new(), 7.0)];
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    let read = db
+        .scalar("SELECT countMerge(num_count), uniqMerge(str_uniq) FROM metrics")
+        .await;
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[0], "1", "the numeric state was written");
+    assert_eq!(fields[1], "0", "the string state was left empty");
+}
+
+// ---------------------------------------------------------------------------
+// Write groups: partition-derived, independently acknowledged.
+// ---------------------------------------------------------------------------
+
+/// Two write groups in different partitions get separate acknowledgements.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn write_groups_in_different_partitions_are_acknowledged_independently() {
+    let db = support::clickhouse().await;
+
+    let rows = vec![
+        row("m", JAN, us_east(), 1.0),
+        row("m", FEB, us_east(), 2.0),
+        row("m", JAN + 60, us_east(), 3.0),
+        row("m", MAR, us_east(), 4.0),
+    ];
+
+    let outcome = db.client().write(&rows).await;
+
+    // Three partitions in the batch, so three groups — derived from the data,
+    // not from any assumption about how many partitions a batch spans.
+    assert_eq!(outcome.groups.len(), 3);
+    assert!(outcome.is_complete_success());
+
+    let partitions: Vec<u32> = outcome
+        .groups
+        .iter()
+        .map(|g| g.partition.as_u32())
+        .collect();
+    assert_eq!(partitions, vec![202601, 202602, 202603]);
+
+    // Each group carries its own acknowledgement and its own originating rows.
+    assert_eq!(outcome.groups[0].row_indices, vec![0, 2]);
+    assert_eq!(outcome.groups[1].row_indices, vec![1]);
+    assert_eq!(outcome.groups[2].row_indices, vec![3]);
+    for group in &outcome.groups {
+        assert!(group.committed(), "group {} did not commit", group.id);
+    }
+
+    // And the server really did put them in three separate partitions.
+    let stored = db
+        .scalar(
+            "SELECT groupArray(p) FROM (
+                 SELECT DISTINCT partition AS p FROM system.parts
+                 WHERE database = currentDatabase() AND table = 'metrics' AND active
+                 ORDER BY p)",
+        )
+        .await;
+    assert_eq!(stored, "['202601','202602','202603']");
+}
+
+/// Under a real server-side fault, every group's acknowledgement tells the
+/// truth about whether its rows are stored.
+///
+/// # What this pins down, and why it is not the test one might expect
+///
+/// `async_insert` merges entries from concurrently submitted requests into one
+/// flush block, and **whether two groups end up in the same block is a timing
+/// property, not a stable one** — it depends on where the busy-timeout window
+/// falls relative to the requests. All of the following was measured against
+/// 26.3.17.56 rather than assumed:
+///
+/// * **Per-entry faults isolate.** An entry whose bytes fail to parse is
+///   recorded `ParsingError` while entries flushed alongside it are recorded
+///   `Ok` and commit.
+/// * **Flush-time faults are shared.** A fault raised while the merged block
+///   is written to the destination — a `CHECK` constraint here, and by the
+///   same route a disk, quota, or too-many-parts fault — fails every entry in
+///   that flush, including groups whose own rows were unobjectionable.
+/// * **So the blast radius varies run to run.** The same batch, submitted
+///   twice, may fail all three groups or only the offending one.
+///
+/// No client-side lever narrows it: a distinguishing SQL comment is normalized
+/// out of the async-insert queue key and a differing `log_comment` does not
+/// change the key either. Both were tried; both still shared a flush.
+///
+/// Asserting a particular blast radius would therefore be asserting a race.
+/// What this asserts instead is the invariant that holds in every case and is
+/// the one the `207` response depends on: **no group is ever acknowledged as
+/// committed unless its rows really are stored, and none is reported failed
+/// while its rows are stored.** The claim is checked against the table in both
+/// directions.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
+    use std::collections::BTreeSet;
+
+    let db = support::clickhouse().await;
+    db.query("ALTER TABLE metrics ADD CONSTRAINT reject_feb CHECK toYYYYMM(bucket_ts) != 202602")
+        .await;
+
+    let rows = vec![
+        row("m", JAN, us_east(), 1.0),
+        row("m", FEB, us_east(), 2.0), // violates the constraint
+        row("m", MAR, us_east(), 3.0),
+    ];
+
+    let outcome = db.client().write(&rows).await;
+
+    // Three partitions, three groups, each with its own acknowledgement.
+    assert_eq!(outcome.groups.len(), 3);
+    assert!(!outcome.is_complete_success());
+
+    // The offending group always fails, and it fails with the server's own
+    // code — typed, not a string the engine would have to grep.
+    let feb = outcome
+        .groups
+        .iter()
+        .find(|g| g.partition == Partition::of(FEB).unwrap())
+        .expect("a group for the February partition");
+    assert!(!feb.committed(), "the constraint-violating group must fail");
+    assert_eq!(feb.row_indices, vec![1], "the retryable source rows");
+    match feb.outcome.as_ref().unwrap_err() {
+        WriteError::Server { code, message, .. } => {
+            assert_eq!(*code, Some(469), "VIOLATED_CONSTRAINT");
+            assert!(message.contains("reject_feb"), "{message}");
+        }
+        other => panic!("expected a typed server error, got {other:?}"),
+    }
+
+    // Now the invariant: every claim matches storage, in both directions.
+    let stored_raw = db
+        .scalar(
+            "SELECT groupArray(p) FROM (
+                 SELECT DISTINCT toYYYYMM(bucket_ts) AS p FROM metrics ORDER BY p)",
+        )
+        .await;
+    let stored: BTreeSet<u32> = stored_raw
+        .trim_matches(['[', ']'])
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+
+    for group in &outcome.groups {
+        assert_eq!(
+            group.committed(),
+            stored.contains(&group.partition.as_u32()),
+            "group {} (partition {}) reported committed={} but storage says {:?}",
+            group.id,
+            group.partition,
+            group.committed(),
+            stored
+        );
+    }
+
+    // And the rejected partition really is absent.
+    assert!(!stored.contains(&202602), "stored: {stored:?}");
+
+    // Whatever the blast radius turned out to be, the summary predicates agree
+    // with the per-group truth — that is what the engine branches on.
+    assert_eq!(
+        outcome.nothing_committed(),
+        outcome.committed().count() == 0
+    );
+    assert_eq!(
+        outcome.is_partial(),
+        outcome.committed().count() > 0 && outcome.failed().count() > 0
+    );
+}
+
+/// Removing the fault, the very same batch commits every group.
+///
+/// Without this, the test above would pass just as happily if the writer were
+/// broken in some way that failed everything unconditionally.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
+    let db = support::clickhouse().await;
+    let rows = vec![
+        row("m", JAN, us_east(), 1.0),
+        row("m", FEB, us_east(), 2.0),
+        row("m", MAR, us_east(), 3.0),
+    ];
+
+    let outcome = db.client().write(&rows).await;
+    assert!(outcome.is_complete_success());
+    assert_eq!(outcome.committed().count(), 3);
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "3");
+}
+
+/// The Rust reimplementation of `toYYYYMM` must agree with the server's, or
+/// rows would be grouped into a partition they do not land in.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn rust_partitioning_agrees_with_the_servers_toyyyymm() {
+    let db = support::clickhouse().await;
+
+    let timestamps: Vec<i64> = vec![
+        0,
+        1,
+        951_782_400,   // 2000-02-29
+        1_767_225_599, // last second of 2025
+        1_767_225_600, // first second of 2026
+        JAN,
+        FEB,
+        MAR,
+        2_147_483_647, // past the signed 32-bit boundary
+        4_102_444_800, // 2100-01-01
+        i64::from(u32::MAX),
+    ];
+
+    let list = timestamps
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let server = db
+        .scalar(&format!(
+            "SELECT groupArray(toYYYYMM(toDateTime(t, 'UTC'))) \
+             FROM (SELECT arrayJoin([{list}]) AS t)"
+        ))
+        .await;
+    let expected: Vec<u32> = server
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+
+    let ours: Vec<u32> = timestamps
+        .iter()
+        .map(|&t| Partition::of(t).unwrap().as_u32())
+        .collect();
+
+    assert_eq!(ours, expected);
+}
+
+/// The chosen write path must actually engage `async_insert`. This is the
+/// property that ruled out `INSERT ... SELECT`, which accepts the setting and
+/// silently ignores it — so it is worth asserting rather than assuming.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn writes_go_through_the_asynchronous_insert_path() {
+    let db = support::clickhouse().await;
+    let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    db.query("SYSTEM FLUSH LOGS").await;
+
+    let entries = db
+        .scalar(
+            "SELECT count() FROM system.asynchronous_insert_log
+             WHERE database = currentDatabase()
+               AND table = 'metrics_ingest'
+               AND status = 'Ok'
+               AND format = 'RowBinary'",
+        )
+        .await;
+    assert_eq!(
+        entries, "2",
+        "each write group should appear as its own acknowledged async insert"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The sketch-accuracy guard, against a real deployment.
+// ---------------------------------------------------------------------------
+
+/// A correctly migrated database passes the check.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_deployed_view_builds_sketches_at_the_pinned_accuracy() {
+    let db = support::clickhouse().await;
+    assert_eq!(
+        db.client().verify_sketch_accuracy().await,
+        Ok(QuantileAccuracy::PINNED)
+    );
+}
+
+/// A view rebuilt at another accuracy is caught.
+///
+/// This is the guard's whole point. ClickHouse accepts the wrong state
+/// silently, the coarser mapping wins every future merge, and the values are
+/// unrecoverable — so the only defence is noticing that the deployed DDL is
+/// not the DDL we ship. Here we deliberately deploy the corruption and assert
+/// it is detected.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
+    let db = support::clickhouse().await;
+    let writer = db.client();
+    assert!(writer.verify_sketch_accuracy().await.is_ok());
+
+    db.query("DROP VIEW mv_metrics_ingest").await;
+    db.query(
+        "CREATE MATERIALIZED VIEW mv_metrics_ingest TO metrics AS
+         SELECT 'default' AS tenant_id, metric_id, bucket_ts, label_hash,
+                max(granularity_s) AS granularity_s, any(labels) AS labels,
+                minState(value) AS num_min, maxState(value) AS num_max,
+                sumState(value) AS num_sum, countState() AS num_count,
+                avgState(value) AS num_avg,
+                quantilesDDState(0.2, 0.5)(value) AS num_quantiles,
+                uniqStateIf('', 1 = 0) AS str_uniq
+         FROM metrics_ingest
+         GROUP BY metric_id, bucket_ts, label_hash",
+    )
+    .await;
+
+    // The server takes the bad view without complaint — that is the hazard.
+    let rows = vec![row("m", JAN, us_east(), 1.0)];
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    // We do not.
+    let err = writer.verify_sketch_accuracy().await.unwrap_err();
+    let SchemaCheckError::Drift(drift) = err else {
+        panic!("expected accuracy drift, got {err:?}");
+    };
+    let rendered = drift.to_string();
+    assert!(rendered.contains("0.2"), "{rendered}");
+    assert!(rendered.contains("0.01"), "{rendered}");
+}
+
+/// A database without the write-path migrations names what is missing.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_missing_ingest_view_is_reported_as_a_schema_fault() {
+    let db = support::clickhouse().await;
+    db.query("DROP VIEW mv_metrics_ingest").await;
+
+    assert!(matches!(
+        db.client().verify_sketch_accuracy().await,
+        Err(SchemaCheckError::ViewMissing { .. })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// label_hash, across the two implementations.
+// ---------------------------------------------------------------------------
+
+/// The `label_hash` stored next to a label map must be the hash of that map.
+///
+/// ClickHouse never recomputes this value, so nothing in the schema enforces
+/// it — and `sipHash128Reference` versus the legacy `sipHash128` is a live
+/// footgun whose difference is invisible in the data. This recomputes the hash
+/// server-side from the *stored* `Map`, using the canonical length-prefixed
+/// encoding, and checks it against what Rust wrote.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
+    let db = support::clickhouse().await;
+
+    let label_sets = [
+        LabelSet::new(),
+        LabelSet::from_pairs([("a", "x")]),
+        LabelSet::from_pairs([("a", "x"), ("b", "y")]),
+        LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]),
+        LabelSet::from_pairs([("naïve", "café"), ("日本", "語")]),
+        LabelSet::from_pairs([("has\ttab", "has\nnewline")]),
+    ];
+
+    let rows: Vec<_> = label_sets
+        .iter()
+        .enumerate()
+        .map(|(i, labels)| {
+            row(
+                &format!("m{i}"),
+                JAN + i64::try_from(i).unwrap() * 60,
+                labels.clone(),
+                1.0,
+            )
+        })
+        .collect();
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    // Recompute from the stored map, per the authoritative encoding in
+    // migrations/clickhouse/README.md: u32 LE entry count, then per entry a
+    // u32 LE key length, the key, a u32 LE value length, the value — hashed
+    // with the REFERENCE 128-bit construction and read little-endian.
+    let mismatches = db
+        .scalar(
+            "SELECT count() FROM (
+                 SELECT
+                     label_hash,
+                     arraySort(mapKeys(labels)) AS ks,
+                     reinterpretAsUInt128(sipHash128Reference(
+                         reinterpretAsFixedString(toUInt32(length(ks)))
+                         || arrayStringConcat(arrayMap(k ->
+                              reinterpretAsFixedString(toUInt32(length(k))) || k ||
+                              reinterpretAsFixedString(toUInt32(length(labels[k]))) || labels[k],
+                            ks), '')
+                     )) AS recomputed
+                 FROM metrics
+             ) WHERE label_hash != recomputed",
+        )
+        .await;
+    assert_eq!(
+        mismatches, "0",
+        "a stored label_hash disagrees with its map"
+    );
+
+    let counted = db.scalar("SELECT count() FROM metrics").await;
+    assert_eq!(counted, label_sets.len().to_string());
+}
+
+// ---------------------------------------------------------------------------
+// Rows that must never reach the server.
+// ---------------------------------------------------------------------------
+
+/// A `bucket_ts` outside `DateTime('UTC')` is rejected here, not saturated
+/// there — and the rest of the batch still writes.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated() {
+    let db = support::clickhouse().await;
+
+    let rows = vec![
+        row("good", JAN, us_east(), 1.0),
+        row("pre_epoch", -1, us_east(), 2.0),
+        row("post_2106", i64::from(u32::MAX) + 1, us_east(), 3.0),
+    ];
+
+    let outcome = db.client().write(&rows).await;
+
+    assert_eq!(outcome.rejected.len(), 2);
+    assert_eq!(outcome.rejected[0].row_index, 1);
+    assert_eq!(outcome.rejected[1].row_index, 2);
+    for rejected in &outcome.rejected {
+        assert_eq!(rejected.reason.reason(), "bucket_ts_out_of_range");
+        assert!(matches!(
+            rejected.reason,
+            RowRejection::BucketTimestampOutOfRange(_)
+        ));
+    }
+
+    // Something was stored, so this is partial rather than a clean success.
+    assert!(outcome.is_partial());
+    assert_eq!(outcome.committed().count(), 1);
+
+    // And the unwritable rows left no trace: no clamped 1970 row, no clamped
+    // 2106 row, nothing but the one legitimate bucket.
+    let stored = db
+        .scalar("SELECT groupArray(toString(bucket_ts)) FROM (SELECT DISTINCT bucket_ts FROM metrics ORDER BY bucket_ts)")
+        .await;
+    assert_eq!(stored, "['2026-01-15 00:00:00']");
+}
+
+// ---------------------------------------------------------------------------
+// Failure surfaces, unretouched.
+// ---------------------------------------------------------------------------
+
+/// An unreachable server fails every group and commits nothing — the
+/// retryable `5xx` condition, reported as such rather than swallowed.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_unreachable_server_commits_nothing_and_says_so() {
+    // Port 1 is reserved and nothing listens there.
+    let config = ClickHouseConfig {
+        url: "http://127.0.0.1:1".to_owned(),
+        ..ClickHouseConfig::default()
+    };
+    let writer = MetricWriter::new(config).unwrap();
+
+    let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
+    let outcome = writer.write(&rows).await;
+
+    assert_eq!(outcome.groups.len(), 2);
+    assert!(outcome.nothing_committed());
+    assert!(!outcome.is_partial());
+    for group in &outcome.groups {
+        let err = group.outcome.as_ref().unwrap_err();
+        assert!(err.is_retryable(), "{err}");
+        assert_eq!(err.kind(), "transport");
+    }
+}
+
+/// Writing into a database with no ingest table is a permanent, non-retryable
+/// server error — the engine must not be told to retry a schema fault forever.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn writing_without_the_ingest_table_is_a_permanent_error() {
+    let db = support::clickhouse().await;
+    db.query("DROP TABLE metrics_ingest").await;
+
+    let rows = vec![row("m", JAN, us_east(), 1.0)];
+    let outcome = db.client().write(&rows).await;
+
+    assert!(outcome.nothing_committed());
+    let err = outcome
+        .failed()
+        .next()
+        .unwrap()
+        .outcome
+        .as_ref()
+        .unwrap_err();
+    assert_eq!(err.kind(), "server");
+    assert!(
+        !err.is_retryable(),
+        "UNKNOWN_TABLE cannot be fixed by resending: {err}"
+    );
+}
+
+/// Bad credentials fail loudly and permanently rather than looking transient.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn bad_credentials_are_a_permanent_error() {
+    let db = support::clickhouse().await;
+    let config = ClickHouseConfig {
+        password: "definitely-not-the-password".to_owned(),
+        ..db.config()
+    };
+    let writer = MetricWriter::new(config).unwrap();
+
+    let outcome = writer.write(&[row("m", JAN, us_east(), 1.0)]).await;
+    assert!(outcome.nothing_committed());
+    let err = outcome
+        .failed()
+        .next()
+        .unwrap()
+        .outcome
+        .as_ref()
+        .unwrap_err();
+    assert!(!err.is_retryable(), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// Chunking, end to end.
+// ---------------------------------------------------------------------------
+
+/// A partition that exceeds the block limits is split into several groups, and
+/// every row still lands exactly once.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_chunked_partition_writes_every_row_exactly_once() {
+    let db = support::clickhouse().await;
+    let writer = MetricWriter::new(ClickHouseConfig {
+        max_rows_per_group: 100,
+        ..db.config()
+    })
+    .unwrap();
+
+    // 750 distinct series in one partition, so nothing collapses on merge and
+    // the stored row count is exactly what was written.
+    let rows: Vec<_> = (0..750)
+        .map(|i| {
+            row(
+                "m",
+                JAN,
+                LabelSet::from_pairs([("series", i.to_string())]),
+                f64::from(i),
+            )
+        })
+        .collect();
+
+    let outcome = writer.write(&rows).await;
+    assert_eq!(outcome.groups.len(), 8, "750 rows at 100 per group");
+    assert!(outcome.is_complete_success());
+    for group in &outcome.groups {
+        assert_eq!(group.partition.as_u32(), 202601);
+    }
+
+    db.optimize_metrics().await;
+    let read = db
+        .scalar("SELECT count(), countMerge(num_count), sumMerge(num_sum) FROM metrics")
+        .await;
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[0], "750", "one stored row per series");
+    assert_eq!(fields[1], "750", "one observation per series");
+    assert_eq!(
+        fields[2].parse::<f64>().unwrap(),
+        (0..750).map(f64::from).sum::<f64>()
+    );
+}
+
+/// Two writes of the same series merge into one row, which is the entire
+/// reason `label_hash` is on the sort key.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
+    let db = support::clickhouse().await;
+    let writer = db.client();
+
+    for value in [10.0, 20.0, 30.0] {
+        let outcome = writer.write(&[row("m", JAN, us_east(), value)]).await;
+        assert!(outcome.is_complete_success());
+    }
+
+    db.optimize_metrics().await;
+
+    let read = db
+        .scalar("SELECT count(), countMerge(num_count), sumMerge(num_sum), maxMerge(num_max) FROM metrics")
+        .await;
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[0], "1", "three writes, one stored row after merge");
+    assert_eq!(fields[1], "3", "all three observations survived the merge");
+    assert_eq!(fields[2].parse::<f64>().unwrap(), 60.0);
+    assert_eq!(fields[3].parse::<f64>().unwrap(), 30.0);
+}
+
+/// An empty batch does nothing at all — no request, no error.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_empty_batch_writes_nothing_and_succeeds() {
+    let db = support::clickhouse().await;
+    let outcome = db.client().write(&[]).await;
+    assert!(outcome.is_complete_success());
+    assert!(outcome.groups.is_empty());
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+/// The harness itself must hold to its contract: a fresh database, migrated.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn each_test_gets_its_own_migrated_database() {
+    let db = support::clickhouse().await;
+    assert!(db.name().starts_with("bayou_test_"), "{}", db.name());
+    assert!(
+        db.http_url().starts_with("http"),
+        "the handle exposes the endpoint it is bound to: {}",
+        db.http_url()
+    );
+    assert_ne!(
+        db.name(),
+        "bayoudb",
+        "tests must never target the development database"
+    );
+
+    let tables = db
+        .scalar(
+            "SELECT groupArray(name) FROM (
+                 SELECT name FROM system.tables
+                 WHERE database = currentDatabase() ORDER BY name)",
+        )
+        .await;
+    assert_eq!(tables, "['metrics','metrics_ingest','mv_metrics_ingest']");
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}

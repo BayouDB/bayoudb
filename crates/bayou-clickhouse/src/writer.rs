@@ -1,0 +1,581 @@
+//! The writer: write groups out, per-group acknowledgements back.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bayou_core::MetricRow;
+
+use crate::accuracy::{AccuracyDrift, QuantileAccuracy};
+use crate::config::ClickHouseConfig;
+use crate::error::{WriteError, parse_error_code};
+use crate::group::{GroupId, RejectedRow, plan};
+use crate::partition::Partition;
+
+/// The ingest table the write path targets. Never `metrics` directly.
+pub(crate) const INGEST_TABLE: &str = "metrics_ingest";
+
+/// The materialized view that turns ingested rows into aggregate states.
+pub(crate) const INGEST_VIEW: &str = "mv_metrics_ingest";
+
+/// Columns named explicitly, in the order [`crate::encode`] writes them.
+///
+/// `RowBinary` is positional and carries no names, so this list — not the
+/// table's declaration order — is the contract the encoder is written against.
+/// An `ALTER TABLE ... ADD COLUMN` therefore cannot silently reinterpret the
+/// bytes.
+pub(crate) const INSERT_COLUMNS: &str =
+    "metric_id, bucket_ts, granularity_s, label_hash, labels, value";
+
+/// What became of one write group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupResult {
+    /// Identifies this group within the batch.
+    pub id: GroupId,
+    /// The `toYYYYMM(bucket_ts)` partition every row in the group landed in.
+    pub partition: Partition,
+    /// Indices into the slice passed to [`MetricWriter::write`], in order.
+    ///
+    /// These are *row* indices. The engine owns the row-to-event mapping,
+    /// because one event may produce several rows and this crate never sees
+    /// events — so translating these into the originating event indices for
+    /// the `207` body is the engine's step, and it is the only party holding
+    /// the information needed to do it.
+    pub row_indices: Vec<usize>,
+    /// `Ok` means ClickHouse acknowledged these rows as stored.
+    pub outcome: Result<(), WriteError>,
+}
+
+impl GroupResult {
+    /// Whether ClickHouse acknowledged this group.
+    #[must_use]
+    pub const fn committed(&self) -> bool {
+        self.outcome.is_ok()
+    }
+}
+
+/// The result of one [`MetricWriter::write`] call.
+///
+/// Carries every group's fate separately, because a set of write groups is not
+/// atomic: ClickHouse may commit each independently, and a caller told only
+/// "the batch failed" would have to choose between losing committed data and
+/// duplicating it.
+///
+/// # How independent groups really are — measured, not assumed
+///
+/// `async_insert` merges entries from concurrently submitted requests into one
+/// flush block, and **whether two groups share a block is a timing property,
+/// not a stable one**: it depends on where the busy-timeout window falls.
+/// Against 26.3.17.56:
+///
+/// * **Per-entry faults isolate.** An entry whose bytes fail to parse is
+///   recorded `ParsingError` while entries flushed with it are recorded `Ok`
+///   and commit.
+/// * **Flush-time faults are shared.** A fault raised while writing the merged
+///   block to the destination — a constraint violation, and by the same route
+///   a disk, quota, or too-many-parts fault — fails every entry in that flush,
+///   including groups whose own rows were fine.
+/// * **So the blast radius of one bad group varies run to run.** The same
+///   batch may fail every group once and only the offending group the next
+///   time.
+///
+/// Nothing on the client narrows it: a distinguishing SQL comment is
+/// normalized out of the async-insert queue key and a differing `log_comment`
+/// does not change the key either. Both were tried.
+///
+/// **What none of this compromises is safety.** A group reports committed only
+/// if ClickHouse acknowledged it, so [`Self::nothing_committed`] and
+/// [`Self::is_partial`] are always truthful about what is stored — that is
+/// asserted against the table, in both directions, in
+/// `tests/write_path.rs`. A shared flush failure degrades the batch to the
+/// honest retryable "nothing committed" case rather than inventing a partial
+/// success; it never invents a commit. Trading the variance away for strict
+/// per-group isolation would mean giving up `async_insert` for multi-partition
+/// batches, which is a delivery-semantics decision above this crate's pay
+/// grade.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteOutcome {
+    /// One entry per submitted group, in group-id order.
+    pub groups: Vec<GroupResult>,
+    /// Rows that never reached a group because they cannot be written.
+    ///
+    /// Never retryable — see [`crate::RowRejection`].
+    pub rejected: Vec<RejectedRow>,
+}
+
+impl WriteOutcome {
+    /// Groups ClickHouse acknowledged.
+    pub fn committed(&self) -> impl Iterator<Item = &GroupResult> {
+        self.groups.iter().filter(|g| g.committed())
+    }
+
+    /// Groups that did not commit.
+    pub fn failed(&self) -> impl Iterator<Item = &GroupResult> {
+        self.groups.iter().filter(|g| !g.committed())
+    }
+
+    /// Every group committed and no row was rejected.
+    #[must_use]
+    pub fn is_complete_success(&self) -> bool {
+        self.rejected.is_empty() && self.groups.iter().all(GroupResult::committed)
+    }
+
+    /// Nothing at all was stored.
+    ///
+    /// This is the condition plan.md ties to a retryable `5xx`: the caller may
+    /// resend the whole batch without risking a duplicate, because none of it
+    /// landed. A batch whose rows were *all* rejected is not this — nothing
+    /// was stored, but resending cannot help — so it reports `false`.
+    #[must_use]
+    pub fn nothing_committed(&self) -> bool {
+        !self.groups.is_empty() && self.groups.iter().all(|g| !g.committed())
+    }
+
+    /// Some of the batch is stored and some is not.
+    ///
+    /// This is the condition plan.md ties to `207 Multi-Status`: reporting a
+    /// plain `5xx` here would imply nothing was stored and invite a retry that
+    /// duplicates the part that was.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        let committed = self.committed().count();
+        committed > 0 && (committed < self.groups.len() || !self.rejected.is_empty())
+    }
+}
+
+/// Writes [`MetricRow`]s into ClickHouse.
+///
+/// Cheap to clone — the inner HTTP client is shared, and `reqwest::Client`
+/// already keeps its own connection pool. There is deliberately no pool
+/// abstraction layered over it.
+#[derive(Debug, Clone)]
+pub struct MetricWriter {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    http: reqwest::Client,
+    config: ClickHouseConfig,
+}
+
+impl MetricWriter {
+    /// Build a writer from configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Transport`] if the HTTP client cannot be built at
+    /// all (a broken TLS backend, typically) — that is a startup fault, not a
+    /// per-write one, and it is surfaced immediately rather than on the first
+    /// write.
+    pub fn new(config: ClickHouseConfig) -> Result<Self, WriteError> {
+        let http = reqwest::Client::builder()
+            .timeout(config.request_timeout)
+            .build()
+            .map_err(|e| WriteError::Transport {
+                url: config.url.clone(),
+                message: e.to_string(),
+            })?;
+        Ok(Self {
+            inner: Arc::new(Inner { http, config }),
+        })
+    }
+
+    /// The configuration this writer was built with.
+    #[must_use]
+    pub fn config(&self) -> &ClickHouseConfig {
+        &self.inner.config
+    }
+
+    /// Write rows, acknowledging each write group independently.
+    ///
+    /// Rows are grouped by ClickHouse partition and chunked below the
+    /// configured single-block limits; each resulting group is submitted on
+    /// its own request with `async_insert=1` and `wait_for_async_insert=1`, so
+    /// a group's `Ok` means ClickHouse has accepted those rows — not that it
+    /// intends to.
+    ///
+    /// Groups are submitted concurrently and awaited together. Waiting on
+    /// ClickHouse costs a task, not a thread: nothing here blocks, and the
+    /// engine's runtime keeps serving other requests while a batch is in
+    /// flight.
+    ///
+    /// This never returns `Err`. A failure belongs to a group, not to the
+    /// call, and hoisting one group's error into the return type would erase
+    /// exactly the information the caller needs.
+    pub async fn write(&self, rows: &[MetricRow]) -> WriteOutcome {
+        let planned = plan(rows, self.inner.config.limits());
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for group in planned.groups {
+            let inner = Arc::clone(&self.inner);
+            tasks.spawn(async move {
+                let outcome = inner.submit(&group.body).await;
+                GroupResult {
+                    id: group.id,
+                    partition: group.partition,
+                    row_indices: group.row_indices,
+                    outcome,
+                }
+            });
+        }
+
+        let mut groups = Vec::with_capacity(tasks.len());
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok(result) => groups.push(result),
+                // A panic in a submit task must not be reported as a commit.
+                // There is no group identity to attach to it, so it is raised
+                // rather than swallowed — this is a bug in this crate, not a
+                // data condition the engine can act on.
+                Err(e) => panic!("write group task failed: {e}"),
+            }
+        }
+        // JoinSet completes out of order; the caller is promised group-id order.
+        groups.sort_by_key(|g| g.id);
+
+        WriteOutcome {
+            groups,
+            rejected: planned.rejected,
+        }
+    }
+
+    /// Check that the deployed materialized view builds sketches at the pinned
+    /// relative accuracy.
+    ///
+    /// The `-State` combinators live in the view, so a client cannot express a
+    /// wrong accuracy — which leaves a hand-edited or hand-replaced view as
+    /// the only remaining way to get one into production. This reads the
+    /// view's DDL back out of `system.tables` and checks it, so that drift is
+    /// noisy instead of silently repointing every sketch's bucket mapping.
+    ///
+    /// Worth calling at engine startup. It is not called from
+    /// [`Self::write`]: a per-write schema query would be a needless round
+    /// trip on the hot path for a condition that changes only at deploy time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaCheckError`] if the view is missing, unreadable, or
+    /// built at any accuracy other than the pinned one.
+    pub async fn verify_sketch_accuracy(&self) -> Result<QuantileAccuracy, SchemaCheckError> {
+        let query = format!(
+            "SELECT create_table_query FROM system.tables \
+             WHERE database = currentDatabase() AND name = '{INGEST_VIEW}' FORMAT TabSeparatedRaw"
+        );
+        let ddl = self
+            .inner
+            .query(query)
+            .await
+            .map_err(SchemaCheckError::Query)?;
+
+        if ddl.trim().is_empty() {
+            return Err(SchemaCheckError::ViewMissing {
+                view: INGEST_VIEW,
+                database: self.inner.config.database.clone(),
+            });
+        }
+
+        QuantileAccuracy::verify_sql(&ddl).map_err(SchemaCheckError::Drift)
+    }
+}
+
+impl Inner {
+    /// One write group: one request, one acknowledgement.
+    async fn submit(&self, body: &[u8]) -> Result<(), WriteError> {
+        let statement = format!("INSERT INTO {INGEST_TABLE} ({INSERT_COLUMNS}) FORMAT RowBinary");
+
+        let request = self
+            .http
+            .post(&self.config.url)
+            .query(&[
+                ("database", self.config.database.as_str()),
+                ("query", statement.as_str()),
+                // The two settings the whole design rests on. `async_insert=1`
+                // hands batching to the server, so the engine buffers nothing.
+                // `wait_for_async_insert=1` is what makes the response mean
+                // "stored" rather than "queued" — without it this crate would
+                // be acknowledging data ClickHouse has not accepted, and the
+                // 207 would be a work of fiction.
+                ("async_insert", "1"),
+                ("wait_for_async_insert", "1"),
+            ])
+            .basic_auth(&self.config.user, Some(&self.config.password))
+            .header("Content-Type", "application/octet-stream")
+            .body(body.to_vec());
+
+        let response = request.send().await.map_err(|e| self.transport(e))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+
+        let message = response.text().await.unwrap_or_default();
+        Err(WriteError::Server {
+            status: status.as_u16(),
+            code: parse_error_code(&message),
+            message: message.trim().to_owned(),
+        })
+    }
+
+    /// A read, for schema checks. Not part of the write path.
+    async fn query(&self, sql: String) -> Result<String, WriteError> {
+        let response = self
+            .http
+            .post(&self.config.url)
+            .query(&[("database", self.config.database.as_str())])
+            .basic_auth(&self.config.user, Some(&self.config.password))
+            .body(sql)
+            .send()
+            .await
+            .map_err(|e| self.transport(e))?;
+
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if status.is_success() {
+            Ok(text)
+        } else {
+            Err(WriteError::Server {
+                status: status.as_u16(),
+                code: parse_error_code(&text),
+                message: text.trim().to_owned(),
+            })
+        }
+    }
+
+    fn transport(&self, e: reqwest::Error) -> WriteError {
+        if e.is_timeout() {
+            WriteError::Timeout {
+                timeout_ms: duration_ms(self.config.request_timeout),
+            }
+        } else {
+            WriteError::Transport {
+                url: self.config.url.clone(),
+                message: e.to_string(),
+            }
+        }
+    }
+}
+
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The deployed schema is not the one this crate writes against.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SchemaCheckError {
+    #[error("could not read the deployed schema: {0}")]
+    Query(#[from] WriteError),
+
+    #[error(
+        "materialized view `{view}` is not present in database `{database}`; \
+         apply migrations/clickhouse/0003_create_metrics_ingest_mv.sql"
+    )]
+    ViewMissing {
+        view: &'static str,
+        database: String,
+    },
+
+    #[error(transparent)]
+    Drift(#[from] AccuracyDrift),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::partition::Partition;
+
+    fn group(id: usize, outcome: Result<(), WriteError>) -> GroupResult {
+        GroupResult {
+            id: GroupId::from_index(id),
+            partition: Partition::of(1_767_225_600).unwrap(),
+            row_indices: vec![id],
+            outcome,
+        }
+    }
+
+    fn boom() -> WriteError {
+        WriteError::Transport {
+            url: "http://127.0.0.1:8123".to_owned(),
+            message: "connection refused".to_owned(),
+        }
+    }
+
+    fn outcome(groups: Vec<GroupResult>, rejected: Vec<RejectedRow>) -> WriteOutcome {
+        WriteOutcome { groups, rejected }
+    }
+
+    #[test]
+    fn all_groups_committed_is_a_complete_success() {
+        let o = outcome(vec![group(0, Ok(())), group(1, Ok(()))], vec![]);
+        assert!(o.is_complete_success());
+        assert!(!o.is_partial());
+        assert!(!o.nothing_committed());
+        assert_eq!(o.committed().count(), 2);
+        assert_eq!(o.failed().count(), 0);
+    }
+
+    #[test]
+    fn no_group_committed_is_the_retryable_5xx_condition() {
+        let o = outcome(vec![group(0, Err(boom())), group(1, Err(boom()))], vec![]);
+        assert!(o.nothing_committed());
+        assert!(!o.is_partial());
+        assert!(!o.is_complete_success());
+        assert_eq!(o.failed().count(), 2);
+    }
+
+    #[test]
+    fn some_committed_and_some_failed_is_the_207_condition() {
+        let o = outcome(vec![group(0, Ok(())), group(1, Err(boom()))], vec![]);
+        assert!(o.is_partial());
+        assert!(!o.nothing_committed());
+        assert!(!o.is_complete_success());
+        assert_eq!(o.committed().count(), 1);
+        assert_eq!(o.failed().count(), 1);
+    }
+
+    #[test]
+    fn a_rejected_row_alongside_a_committed_group_is_still_partial() {
+        // Something was stored, so a plain 5xx would be a lie.
+        let rejected = vec![RejectedRow {
+            row_index: 9,
+            reason: crate::partition::BucketTimestampOutOfRange { bucket_ts: -1 }.into(),
+        }];
+        let o = outcome(vec![group(0, Ok(()))], rejected);
+        assert!(!o.is_complete_success());
+        assert!(o.is_partial());
+        assert!(!o.nothing_committed());
+    }
+
+    #[test]
+    fn a_batch_of_only_rejected_rows_is_not_a_retryable_nothing_committed() {
+        // Nothing was stored, but resending identical rows cannot change that,
+        // so this must not be reported as the retryable condition.
+        let rejected = vec![RejectedRow {
+            row_index: 0,
+            reason: crate::partition::BucketTimestampOutOfRange { bucket_ts: -1 }.into(),
+        }];
+        let o = outcome(vec![], rejected);
+        assert!(!o.nothing_committed());
+        assert!(!o.is_partial());
+        assert!(!o.is_complete_success());
+    }
+
+    #[test]
+    fn an_empty_batch_is_a_complete_success() {
+        let o = outcome(vec![], vec![]);
+        assert!(o.is_complete_success());
+        assert!(!o.nothing_committed());
+        assert!(!o.is_partial());
+    }
+
+    #[test]
+    fn a_group_result_reports_whether_its_rows_are_stored() {
+        assert!(group(0, Ok(())).committed());
+        assert!(!group(0, Err(boom())).committed());
+    }
+
+    #[test]
+    fn the_insert_targets_the_ingest_table_and_never_metrics_directly() {
+        assert_eq!(INGEST_TABLE, "metrics_ingest");
+        assert!(!INSERT_COLUMNS.contains("num_"));
+        assert!(!INSERT_COLUMNS.contains("str_uniq"));
+        assert!(!INSERT_COLUMNS.contains("tenant_id"));
+    }
+
+    #[test]
+    fn the_insert_column_list_matches_the_encoders_field_order() {
+        let columns: Vec<&str> = INSERT_COLUMNS.split(',').map(str::trim).collect();
+        assert_eq!(
+            columns,
+            vec![
+                "metric_id",
+                "bucket_ts",
+                "granularity_s",
+                "label_hash",
+                "labels",
+                "value"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ingest_objects_named_here_are_the_ones_the_migrations_create() {
+        let table = include_str!("../../../migrations/clickhouse/0002_create_metrics_ingest.sql");
+        let view = include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql");
+        assert!(table.contains(&format!("CREATE TABLE IF NOT EXISTS {INGEST_TABLE}")));
+        assert!(view.contains(&format!(
+            "CREATE MATERIALIZED VIEW IF NOT EXISTS {INGEST_VIEW}"
+        )));
+        for column in INSERT_COLUMNS.split(',').map(str::trim) {
+            assert!(table.contains(column), "0002 is missing `{column}`");
+            assert!(view.contains(column), "0003 is missing `{column}`");
+        }
+    }
+
+    /// Each migration must be a single statement: the runner posts a whole
+    /// file as one query and ClickHouse's HTTP interface rejects
+    /// multi-statement bodies outright — `Code: 62, Multi-statements are not
+    /// allowed`. Splitting 0002 from 0003 is the whole reason there are two
+    /// files, so a later edit that recombines them must fail here rather than
+    /// at deploy time.
+    ///
+    /// Statements are counted by terminator position rather than by parsing:
+    /// a `;` may legitimately appear inside a `COMMENT '...'` string, but only
+    /// a statement terminator ends a line.
+    #[test]
+    fn each_write_path_migration_holds_exactly_one_statement() {
+        for (name, sql) in [
+            (
+                "0002",
+                include_str!("../../../migrations/clickhouse/0002_create_metrics_ingest.sql"),
+            ),
+            (
+                "0003",
+                include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql"),
+            ),
+        ] {
+            let terminators = sql
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim_start().starts_with("--"))
+                .filter(|line| line.ends_with(';'))
+                .count();
+            assert_eq!(terminators, 1, "{name} must contain exactly one statement");
+
+            let creates = sql
+                .lines()
+                .filter(|line| line.starts_with("CREATE"))
+                .count();
+            assert_eq!(creates, 1, "{name} must create exactly one object");
+        }
+    }
+
+    #[test]
+    fn the_missing_view_error_points_at_the_migration_that_creates_it() {
+        let err = SchemaCheckError::ViewMissing {
+            view: INGEST_VIEW,
+            database: "bayoudb".to_owned(),
+        };
+        assert!(
+            err.to_string()
+                .contains("0003_create_metrics_ingest_mv.sql")
+        );
+    }
+
+    #[test]
+    fn a_missing_view_names_the_view_and_the_database() {
+        let err = SchemaCheckError::ViewMissing {
+            view: INGEST_VIEW,
+            database: "bayoudb".to_owned(),
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains("mv_metrics_ingest"), "{rendered}");
+        assert!(rendered.contains("bayoudb"), "{rendered}");
+    }
+
+    #[test]
+    fn a_writer_keeps_the_configuration_it_was_given() {
+        let config = ClickHouseConfig::default().with_database("bayou_test_x");
+        let writer = MetricWriter::new(config.clone()).unwrap();
+        assert_eq!(writer.config(), &config);
+    }
+}

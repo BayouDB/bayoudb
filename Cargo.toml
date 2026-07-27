@@ -28,6 +28,17 @@ tracing = "0.1"
 # even stable across runs — silently forks every stored series. See
 # `bayou_core::labels`.
 siphasher = "1"
+# HTTP client for the ClickHouse write path. ClickHouse's HTTP interface is the
+# one that takes per-request `async_insert` / `wait_for_async_insert` settings
+# as query parameters, which is how a write group gets its own acknowledgement.
+# `default-features = false` drops the bundled native-tls/OpenSSL stack;
+# `rustls-tls` keeps HTTPS available for a non-local deployment without a C
+# toolchain dependency.
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "charset",
+    "http2",
+] }
 
 [profile.release]
 lto = "thin"

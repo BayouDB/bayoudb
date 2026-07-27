@@ -8,3 +8,13 @@ rust-version.workspace = true
 [lib]
 name = "bayou_clickhouse"
 path = "src/lib.rs"
+
+[dependencies]
+bayou-core = { path = "../bayou-core" }
+reqwest.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
