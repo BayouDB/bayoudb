@@ -16,14 +16,22 @@
 #![forbid(unsafe_code)]
 
 pub mod bucket;
+pub mod definition;
 pub mod extract;
 pub mod labels;
+pub mod metric_id;
 pub mod row;
 
 pub use bucket::{Granularity, bucket_start};
+pub use definition::{
+    CompiledDefinition, DefinitionCompileError, Evaluation, EvaluationFailure, ValueType,
+};
 pub use extract::{JsonKind, JsonPath, NumericExtraction, PathParseError, extract_numeric};
 pub use labels::LabelSet;
-pub use row::{ExtractionFailure, MetricRow, MetricRowParts, extract_row};
+pub use metric_id::MetricId;
+pub use row::{
+    ExtractionFailure, MetricRow, MetricRowParts, MetricValue, MetricValueKind, extract_row,
+};
 
 /// Relative accuracy for every `quantilesDD` sketch BayouDB writes.
 ///

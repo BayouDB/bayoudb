@@ -73,6 +73,7 @@ use bayou_clickhouse::WriteOutcome;
 use tracing::Level;
 
 use crate::batch::RejectedEvent;
+use crate::rule::DefinitionStats;
 
 /// The target every metric event is emitted on.
 ///
@@ -141,6 +142,47 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
             code,
             "events rejected",
         );
+    }
+}
+
+/// Record definition evaluation outcomes for one request.
+pub fn record_definitions(definitions: &[DefinitionStats]) {
+    if !enabled() {
+        return;
+    }
+
+    for stats in definitions {
+        let definition_id = stats.definition_id.to_string();
+        tracing::event!(
+            target: METRICS_TARGET,
+            METRICS_LEVEL,
+            monotonic_counter.bayou.definitions.evaluated = stats.evaluated as u64,
+            monotonic_counter.bayou.filters.passed = stats.filter_passed as u64,
+            monotonic_counter.bayou.filters.skipped = stats.filter_skipped as u64,
+            monotonic_counter.bayou.filters.failed = stats.filter_failed as u64,
+            definition_id,
+            "definitions evaluated",
+        );
+        if stats.extraction_missed > 0 {
+            tracing::event!(
+                target: METRICS_TARGET,
+                METRICS_LEVEL,
+                monotonic_counter.bayou.extraction.failures = stats.extraction_missed as u64,
+                definition_id,
+                reason = "value_missing",
+                "definition extraction missed",
+            );
+        }
+        for (reason, count) in &stats.extraction_failures {
+            tracing::event!(
+                target: METRICS_TARGET,
+                METRICS_LEVEL,
+                monotonic_counter.bayou.extraction.failures = *count as u64,
+                definition_id,
+                reason = *reason,
+                "definition extraction failed",
+            );
+        }
     }
 }
 
@@ -267,14 +309,24 @@ pub(crate) mod capture {
     pub(crate) const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
     pub(crate) const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
     pub(crate) const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
+    pub(crate) const DEFINITIONS_EVALUATED: &str = "monotonic_counter.bayou.definitions.evaluated";
+    pub(crate) const FILTERS_PASSED: &str = "monotonic_counter.bayou.filters.passed";
+    pub(crate) const FILTERS_SKIPPED: &str = "monotonic_counter.bayou.filters.skipped";
+    pub(crate) const FILTERS_FAILED: &str = "monotonic_counter.bayou.filters.failed";
+    pub(crate) const EXTRACTION_FAILURES: &str = "monotonic_counter.bayou.extraction.failures";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 6] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 11] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
         REQUESTS_REJECTED,
         ROWS_WRITTEN,
         WRITE_DURATION,
+        DEFINITIONS_EVALUATED,
+        FILTERS_PASSED,
+        FILTERS_SKIPPED,
+        FILTERS_FAILED,
+        EXTRACTION_FAILURES,
     ];
 
     #[derive(Debug, Clone, PartialEq)]
@@ -433,8 +485,9 @@ mod tests {
     use tracing_subscriber::EnvFilter;
 
     use super::capture::{
-        ACCEPTED, ALL_INSTRUMENTS, FieldValue, RECEIVED, REJECTED, REQUESTS_REJECTED, ROWS_WRITTEN,
-        Recorder, WRITE_DURATION,
+        ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
+        FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, RECEIVED, REJECTED, REQUESTS_REJECTED,
+        ROWS_WRITTEN, Recorder, WRITE_DURATION,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -451,6 +504,44 @@ mod tests {
 
     fn batch(body: &str) -> Batch {
         Batch::parse(body.as_bytes()).unwrap()
+    }
+
+    fn definition_stats() -> DefinitionStats {
+        DefinitionStats {
+            definition_id: uuid::Uuid::from_u128(1),
+            evaluated: 7,
+            filter_passed: 3,
+            filter_skipped: 2,
+            filter_failed: 1,
+            extraction_missed: 1,
+            extraction_failures: std::collections::BTreeMap::from([("value_not_numeric", 1)]),
+        }
+    }
+
+    #[test]
+    fn definition_filter_and_extraction_metrics_keep_definition_and_reason_dimensions() {
+        let recorded = capture(|| record_definitions(&[definition_stats()]));
+        assert_eq!(recorded.u64(DEFINITIONS_EVALUATED), Some(7));
+        assert_eq!(recorded.u64(FILTERS_PASSED), Some(3));
+        assert_eq!(recorded.u64(FILTERS_SKIPPED), Some(2));
+        assert_eq!(recorded.u64(FILTERS_FAILED), Some(1));
+        assert_eq!(recorded.by_code(EXTRACTION_FAILURES, "value_missing"), None);
+        let failures: u64 = recorded
+            .events()
+            .iter()
+            .filter_map(|fields| fields.get(EXTRACTION_FAILURES).and_then(FieldValue::as_u64))
+            .sum();
+        assert_eq!(failures, 2);
+        assert!(
+            recorded
+                .events()
+                .iter()
+                .filter(|fields| fields.contains_key(EXTRACTION_FAILURES))
+                .all(
+                    |fields| fields.get("definition_id").and_then(FieldValue::as_str)
+                        == Some("00000000-0000-0000-0000-000000000001")
+                )
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -653,6 +744,7 @@ mod tests {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(5));
+            record_definitions(&[definition_stats()]);
         });
 
         assert!(
@@ -720,6 +812,7 @@ mod tests {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(1));
+            record_definitions(&[definition_stats()]);
         });
 
         // `tracing` delivers field names whole, so these are the exact strings
@@ -741,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_one_emits_exactly_the_six_instruments_it_can_honestly_report() {
+    fn phase_two_emits_exactly_the_instruments_it_can_honestly_report() {
         // The scope fence. plan.md lists index age, definitions evaluated per
         // event, filter pass/skip ratio and extraction failures by definition —
         // none of which Phase 1 has a subject for, and each of which would be
@@ -759,6 +852,7 @@ mod tests {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
             record_write(&outcome, Duration::from_millis(1));
+            record_definitions(&[definition_stats()]);
         });
 
         let instruments: std::collections::BTreeSet<String> = recorded
@@ -777,12 +871,10 @@ mod tests {
         let expected: std::collections::BTreeSet<String> =
             ALL_INSTRUMENTS.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(instruments, expected);
-        for forbidden in ["index_age", "definitions", "filter", "extraction"] {
-            assert!(
-                !instruments.iter().any(|n| n.contains(forbidden)),
-                "{forbidden} has no subject in Phase 1"
-            );
-        }
+        assert!(!instruments.iter().any(|name| name.contains("index_age")));
+        assert!(instruments.iter().any(|name| name.contains("definitions")));
+        assert!(instruments.iter().any(|name| name.contains("filter")));
+        assert!(instruments.iter().any(|name| name.contains("extraction")));
     }
 
     #[test]

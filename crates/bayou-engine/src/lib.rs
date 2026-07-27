@@ -23,10 +23,9 @@
 //!
 //! # What this crate is not
 //!
-//! No Zen, no definition index, no snapshot polling, no API-key auth. All of
-//! those are Phase 2, and all of them would have to be designed from inside
-//! this handler if they were built now. Phase 1's job is to make the skeleton
-//! walk: `POST` an event, `SELECT` the aggregate back out.
+//! Definition snapshots, compiled extraction rules, and hashed ingestion API
+//! keys are replaced atomically. `/ingest` authenticates locally against one
+//! pinned snapshot before buffering the request body; `/health` stays public.
 //!
 //! It also has no disk buffer and no retry loop. When ClickHouse is
 //! unavailable the failure is reported to the producer, because under
@@ -43,17 +42,24 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod auth;
 pub mod batch;
+pub mod config;
+pub mod poller;
 pub mod report;
 pub mod rule;
+pub mod snapshot;
 pub mod telemetry;
 
 pub use app::{
     BODY_TOO_LARGE, BODY_UNREADABLE, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router,
 };
+pub use auth::{ApiKeyHashError, IngestionApiKeyHash, UNAUTHORIZED_CODE};
 pub use batch::{
     Batch, BatchError, EVENT_MUST_BE_OBJECT, Event, MAX_EVENTS_PER_REQUEST, RejectedEvent,
 };
+pub use config::{IngressConfigError, SyncConfig, SyncConfigError, validate_ingress_bind};
+pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
-pub use rule::{Extracted, ExtractionRule, GRANULARITY, METRIC_ID, VALUE_PATH};
+pub use rule::{DefinitionStats, Extracted, METRIC_ID, evaluate_batch};
 pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};

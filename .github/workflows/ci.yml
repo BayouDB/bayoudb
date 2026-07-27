@@ -163,6 +163,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: bun install --frozen-lockfile
+
       # GitHub already waited on the health checks above; this fails loudly and
       # early with an obvious message if the services are up but unreachable
       # from the job container's network namespace.
@@ -175,3 +183,7 @@ jobs:
 
       - name: cargo test --include-ignored
         run: cargo test --workspace --locked -- --include-ignored
+
+      - name: Phase 2 live control-plane acceptance
+        working-directory: apps/web
+        run: bun run test:integration

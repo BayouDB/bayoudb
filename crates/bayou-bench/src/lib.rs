@@ -88,8 +88,9 @@ fn body_of(events: impl Iterator<Item = Value>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use bayou_core::MetricRow;
-    use bayou_engine::{Batch, ExtractionRule};
+    use bayou_core::{CompiledDefinition, Granularity, MetricId, MetricValue, ValueType};
+    use bayou_engine::{Batch, evaluate_batch};
+    use uuid::Uuid;
 
     use super::*;
 
@@ -97,9 +98,22 @@ mod tests {
     const NOW: i64 = 1_785_067_207;
 
     /// Run a fixture through exactly the span the benchmark measures.
+    fn rule() -> CompiledDefinition {
+        CompiledDefinition::compile(
+            Uuid::from_u128(1),
+            MetricId::from_u128(2),
+            1,
+            "value",
+            None,
+            ValueType::Numeric,
+            Granularity::BAYOU,
+        )
+        .unwrap()
+    }
+
     fn ingest(body: &[u8]) -> (usize, usize, usize) {
         let batch = Batch::parse(body).expect("the fixture parses");
-        let extracted = ExtractionRule::phase_one().apply_batch(batch.events(), NOW);
+        let extracted = evaluate_batch(&[rule()], batch.events(), NOW);
         (
             batch.accepted(),
             batch.rejected().len(),
@@ -159,8 +173,15 @@ mod tests {
         // Guards against the rule finding some other number and the benchmark
         // measuring an accident.
         let batch = Batch::parse(&realistic_batch_body(4)).unwrap();
-        let extracted = ExtractionRule::phase_one().apply_batch(batch.events(), NOW);
-        let values: Vec<f64> = extracted.rows.iter().map(MetricRow::value).collect();
+        let extracted = evaluate_batch(&[rule()], batch.events(), NOW);
+        let values: Vec<f64> = extracted
+            .rows
+            .iter()
+            .map(|row| match row.value() {
+                MetricValue::Numeric(value) => *value,
+                MetricValue::String(_) => panic!("numeric fixture produced a string"),
+            })
+            .collect();
         assert_eq!(values, vec![40.0, 40.25, 40.5, 40.75]);
     }
 

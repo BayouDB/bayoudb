@@ -118,13 +118,15 @@ Rust. Stateless. Owns the **ingestion and extraction path**.
 
 **HTTP via `axum`** — hyper + tower on the same tokio runtime as the ClickHouse client, so there is one runtime and no bridging. Plain `async fn` handlers keep the hot path legible under a profiler, and the tower layer stack covers API-key auth, timeouts, concurrency limits, and body caps. Chosen for ecosystem fit rather than throughput: per-request cost here is dominated by JSON deserialization, Zen evaluation, and the ClickHouse ack, none of which the framework touches.
 
+**TLS termination is an explicit deployment boundary.** The engine currently serves HTTP rather than terminating TLS itself. It may bind only to loopback by default. A non-loopback bind requires an explicit trusted-TLS-proxy mode, meaning a deployment ingress terminates TLS and reaches the engine over a private network; exposing that listener directly is unsupported because producer bearer keys would cross plaintext HTTP. The startup check and deployment documentation enforce this contract rather than relying on convention.
+
 **Deserialization stays explicit, not hidden in an extractor.** Take the body as `Bytes` and parse it directly rather than using `Json<T>`. Deserialization is the largest per-event cost by a wide margin — ~14.8 µs against ~0.1 µs for Zen evaluation, measured on a 1.5 KB nested event — and an extractor makes it neither benchmarkable in isolation nor separable from the cost it dominates.
 
 **Parse straight into Zen's `Variable`, with `serde_json`.** Zen's evaluation entry point takes an owned `Variable` (`zen_types::variable::Variable`), not a `serde_json::Value` — an `Rc`-based enum whose numbers are `rust_decimal::Decimal`. It implements `Deserialize`, so the request bytes go directly to it with no intermediate DOM. Building a `serde_json::Value` first and converting measured 11.9% slower, which is the one deserialization win actually on the table. (Zen's published README and docs.rs examples still show `evaluate(&json!({ … }))`; that signature does not compile on 0.55.1. Do not copy it.)
 
 **A faster JSON parser is not a performance lever here, and no parser swap is planned.** Deserializing the same event into `Variable`, `sonic-rs` measured **+0.2%** and `simd-json` **−1.4%** against `serde_json` — inside noise, despite `sonic-rs` being ~4× faster than `serde_json` when it parses into its own native value type. Two things cancel it out: roughly half of per-event cost is building the `Variable` tree — an `Rc` allocation per string and per container, a `Decimal` parse per number, `ahash` map inserts — and that half is parser-independent; and driving a foreign `Deserialize` impl through serde's visitor callbacks strips SIMD parsers of the tape representation they get their speed from. `simd-json` also needs an owned `&mut [u8]` that it mutates in place, plus trailing padding it will reallocate to add, so it costs a copy per event to buy nothing. This was measured, not reasoned about; it is closed, not deferred.
 
-The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, the optimization with room in it is a path-aware `DeserializeSeed` that walks the payload once and builds only the paths the definition index references — `zen-types` exposes `VariableDeserializer` as a starting point. That is an engineering project rather than a dependency swap, so it is a Phase 2 investigation, not Phase 1 work.
+The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, a path-aware `DeserializeSeed` initially looked promising. The Phase 2 investigation found it is not sound with the current rule model: Zen expressions may inspect whole objects, dynamic keys, comprehensions, and functions, so the engine cannot derive a complete static path set without constraining the expression language or adding compiler-supported dependency analysis. Pruning fields speculatively would change filter/extraction semantics. Keep full `Variable` construction for correctness; revisit only if Zen exposes authoritative dependencies or BayouDB deliberately restricts rules, and benchmark that design before adoption.
 
 **The request body limit is 16 MiB**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](#partial-failure); a request has to clear both.
 
@@ -163,6 +165,8 @@ Note this differs deliberately from the frontend-API-down behavior, where the en
 
 **API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot.
 
+**Key and hash format.** An ingestion key is `byu_` followed by 32 cryptographically random bytes encoded as unpadded base64url (256 bits of entropy). The control plane shows the plaintext once, stores only its SHA-256 digest as 64 lowercase hexadecimal characters plus a short non-secret display prefix, and sends only the digest in snapshots. SHA-256 is deliberately a fast digest here, not a password KDF: these are uniformly random machine credentials with enough entropy to make an offline dictionary attack infeasible, while every ingest request must be checked on the hot path. The engine hashes the presented key locally and compares fixed-size digests in constant time. The key format and snapshot field name identify SHA-256 explicitly so a future algorithm can be introduced without silently reinterpreting existing validation material.
+
 This works out well against the alternatives:
 
 - No database lookup on the hot path — the engine validates against a set it already holds in memory, so the "engine never touches Postgres" rule survives.
@@ -178,6 +182,8 @@ The engine polls the frontend API for definitions and descriptors — it does **
 
 - Poll the engine-only snapshot endpoint (`GET /api/engine/snapshot`) every 5–10s, with jitter so N nodes don't wake together. Send the last global snapshot version as an ETag; return `304` only when that version is unchanged.
 - The snapshot carries definitions, descriptors (with their sampling settings), and **hashed ingestion API keys** — see [Ingestion Auth](#ingestion-auth).
+- Polling disables redirects so the service credential is never forwarded to an unvalidated target, and applies finite connect/request timeouts plus a strict response-size cap. A stalled or oversized control-plane response is a failed refresh: retain last-known-good and retry on the normal jittered schedule.
+- Replacement is monotonic at the atomic store boundary. Concurrent refresh attempts may compile concurrently, but an older version can never overwrite a newer installed snapshot.
 - The version covers **every serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor; changing sampling configuration; and adding or revoking an ingestion key all bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
 - On change, fetch the **full snapshot**, rebuild and AOT-compile the index, and swap it atomically.
 - Definitions are authored by humans in a UI, so seconds of propagation delay is acceptable.
@@ -204,7 +210,9 @@ Use a singleton monotonic `snapshot_version`. Every application transaction that
 
 Low volume and transactional: definitions number in the tens to thousands, change rarely, and benefit from real constraints and referential integrity between descriptors and the definitions that reference them.
 
-<!-- Open: schema, definition versioning/history -->
+**Definition identity is two UUIDs with different lifetimes.** `metric_definitions.id` is the stable logical identity used by the UI and by descriptor-index deduplication. Each row in `metric_definition_versions` has its own UUID `id`, which is the `metric_id` written to ClickHouse. Non-breaking edits update the current version row and retain that UUID. Data-incompatible edits mark it non-current and mint the next positive integer version with a fresh UUID. The integer version is audit/display metadata, never part of the ClickHouse key. This keeps the analytical identity fixed-width while preserving coherent history across breaking edits.
+
+The mutation boundary enforces that distinction rather than asking callers to remember it. Application code uses constrained create/non-breaking/breaking operations inside the snapshot transaction helper, and Postgres rejects in-place changes to breaking fields (`value_expression` and `value_type`) as defense against direct or future application updates. A breaking operation retires the current row and inserts the next version with a fresh UUID in one transaction and one snapshot-version bump.
 
 ### Database — Analytical Store (ClickHouse)
 
@@ -294,7 +302,7 @@ Labels live in a `Map` on that row — see [Required Query Shapes](#required-que
 
 **Update — non-breaking.** Filter tweaks, description and display-name edits, retiming a poll. Applied in place; the series continues uninterrupted.
 
-**Update — breaking.** Changing the value type, the extracted path, or the label set makes new data incomparable to old under the same `metric_id`. Proposal: these **mint a new metric version** rather than mutating in place, so history stays coherent and the UI can render a version boundary on the chart instead of a silent discontinuity.
+**Update — breaking.** Changing the value type, the extracted path, or the label set makes new data incomparable to old under the same `metric_id`. These **mint a new metric version UUID** rather than mutating in place, so history stays coherent and the UI can render a version boundary on the chart instead of a silent discontinuity. The stable logical definition UUID remains unchanged.
 
 Granularity changes are a special case worth calling out, because they are asymmetric:
 
@@ -458,7 +466,7 @@ Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) —
 
 **Bounded cost per definition.** Zen rules are declarative — "extract this path," "compare this value" — not arbitrary code. That keeps evaluation time predictable and means one pathological definition cannot stall ingestion the way an embedded scripting language could. Worth preserving as a property: if a future feature wants arbitrary user code on the hot path, this guarantee is what it would be spending.
 
-<!-- Open: definition versioning; label cardinality limits (see Non-Goals — deliberately unenforced for now) -->
+<!-- Open: label cardinality limits (see Non-Goals — deliberately unenforced for now) -->
 
 ### Granularity & Timestamps
 
@@ -624,7 +632,6 @@ What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-
 ### Specify before the relevant module is built
 
 - **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
-- **Postgres table layout** and metric-definition versioning/history beyond the settled global snapshot version.
 - **Descriptor format** and how descriptors get registered.
 - **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
 - **Granularity refinement** — new metric version, or a coarse-before/fine-after series with a marker?

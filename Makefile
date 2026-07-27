@@ -24,6 +24,11 @@ WEB_DIR       := apps/web
 # differs slightly from Compose's: here .env wins over an inherited shell
 # variable. Per-value defaults below match docker/compose.yaml and .env.example.
 LOAD_ENV := $(if $(wildcard .env),set -a; . ./.env; set +a;,)
+DEV_ENV := $(LOAD_ENV) \
+	: "$${DATABASE_URL:=postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/bayoudb}"; \
+	: "$${BAYOU_ENGINE_SYNC_TOKEN:=bayoudb-local-development-sync-token}"; \
+	: "$${BAYOU_CONTROL_PLANE_URL:=http://127.0.0.1:3000}"; \
+	export DATABASE_URL BAYOU_ENGINE_SYNC_TOKEN BAYOU_CONTROL_PLANE_URL;
 
 .DEFAULT_GOAL := help
 
@@ -98,6 +103,7 @@ bootstrap: check-tools ## Bring the whole local stack up (the one command a fres
 	$(COMPOSE) up -d --wait --wait-timeout 180
 	@echo "==> Installing web dependencies ($(WEB_DIR))"
 	cd $(WEB_DIR) && bun install --frozen-lockfile
+	@$(MAKE) --no-print-directory migrate
 	@echo ""
 	@$(MAKE) --no-print-directory status
 
@@ -143,13 +149,24 @@ logs: ## Tail stack logs
 install: ## Install web dependencies
 	cd $(WEB_DIR) && bun install --frozen-lockfile
 
+.PHONY: migrate
+migrate: ## Apply Postgres and ClickHouse migrations to the development databases
+	@set -e; $(DEV_ENV) cd $(WEB_DIR) && bun run db:migrate
+	@set -e; $(LOAD_ENV) \
+	ch_user=$${CLICKHOUSE_USER:-bayoudb}; ch_pass=$${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}; \
+	ch_db=$${CLICKHOUSE_DB:-bayoudb}; ch_port=$${CLICKHOUSE_HTTP_PORT:-8123}; \
+	for f in migrations/clickhouse/[0-9]*.sql; do \
+		curl -sS --fail-with-body -u "$$ch_user:$$ch_pass" \
+			"http://127.0.0.1:$$ch_port/?database=$$ch_db" --data-binary "@$$f" >/dev/null; \
+	done
+
 .PHONY: dev-web
 dev-web: ## Run the Next.js control plane in dev mode (http://localhost:3000)
-	cd $(WEB_DIR) && bun run dev
+	@$(DEV_ENV) cd $(WEB_DIR) && bun run dev
 
 .PHONY: dev-engine
 dev-engine: ## Run the Rust ingest engine
-	cargo run -p bayou-engine
+	@$(DEV_ENV) cargo run -p bayou-engine
 
 # ---------------------------------------------------------------------------
 # Checks — these mirror CI exactly
@@ -187,6 +204,7 @@ test: ## Run unit tests (Rust + web). Does not need the stack.
 .PHONY: test-integration
 test-integration: ## Run integration tests against the running stack. See docs/testing.md.
 	cargo test --workspace --locked -- --include-ignored
+	cd $(WEB_DIR) && bun run test:integration
 
 # build-web is last: it is the slowest, and typecheck/lint fail faster on the
 # same code. It is also the only check that exercises next.config.ts as it is

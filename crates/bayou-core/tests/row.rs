@@ -1,10 +1,12 @@
 //! The end-to-end Phase 1 shape: parsed JSON event in, writable row out.
 
 use bayou_core::{
-    ExtractionFailure, Granularity, JsonKind, JsonPath, LabelSet, MetricRow,
+    ExtractionFailure, Granularity, JsonKind, JsonPath, LabelSet, MetricId, MetricRow,
     QUANTILE_RELATIVE_ACCURACY, extract_row,
 };
 use serde_json::json;
+
+const METRIC_ID: MetricId = MetricId::from_u128(1);
 
 #[test]
 fn a_row_carries_the_bucketed_timestamp_and_a_hash_of_its_labels() {
@@ -13,7 +15,7 @@ fn a_row_carries_the_bucketed_timestamp_and_a_hash_of_its_labels() {
     let labels = LabelSet::from_pairs([("platform", "ios"), ("region", "us-east")]);
 
     let row = extract_row(
-        "metric-1",
+        METRIC_ID,
         &event,
         &path,
         labels.clone(),
@@ -22,10 +24,10 @@ fn a_row_carries_the_bucketed_timestamp_and_a_hash_of_its_labels() {
     )
     .expect("extraction succeeds");
 
-    assert_eq!(row.metric_id(), "metric-1");
+    assert_eq!(row.metric_id(), METRIC_ID);
     assert_eq!(row.bucket_ts(), 1_700_000_010);
     assert_eq!(row.granularity(), Granularity::BAYOU);
-    assert_eq!(row.value(), 42.5);
+    assert_eq!(row.value(), &bayou_core::MetricValue::Numeric(42.5));
     assert_eq!(row.labels(), &labels);
     assert_eq!(row.label_hash(), labels.label_hash());
 }
@@ -36,7 +38,7 @@ fn two_events_in_the_same_bucket_with_the_same_labels_produce_the_same_sort_key(
     // Label order differs between the two producers, as it will in practice.
     let path = JsonPath::parse("$.v").unwrap();
     let a = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"v": 1}),
         &path,
         LabelSet::from_pairs([("x", "1"), ("y", "2")]),
@@ -45,7 +47,7 @@ fn two_events_in_the_same_bucket_with_the_same_labels_produce_the_same_sort_key(
     )
     .unwrap();
     let b = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"v": 9}),
         &path,
         LabelSet::from_pairs([("y", "2"), ("x", "1")]),
@@ -63,8 +65,17 @@ fn two_events_in_the_same_bucket_with_the_same_labels_produce_the_same_sort_key(
 #[test]
 fn a_different_label_set_produces_a_different_sort_key() {
     let path = JsonPath::parse("$.v").unwrap();
-    let make =
-        |labels| extract_row("m", &json!({"v": 1}), &path, labels, 0, Granularity::BAYOU).unwrap();
+    let make = |labels| {
+        extract_row(
+            METRIC_ID,
+            &json!({"v": 1}),
+            &path,
+            labels,
+            0,
+            Granularity::BAYOU,
+        )
+        .unwrap()
+    };
     let a = make(LabelSet::from_pairs([("x", "1"), ("y", "2")]));
     let b = make(LabelSet::from_pairs([("x", "1"), ("y", "3")]));
     assert_ne!(a.label_hash(), b.label_hash());
@@ -74,7 +85,7 @@ fn a_different_label_set_produces_a_different_sort_key() {
 fn a_row_with_no_labels_is_valid_and_hashes_the_empty_set() {
     let path = JsonPath::parse("$.v").unwrap();
     let row = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"v": 1}),
         &path,
         LabelSet::new(),
@@ -92,7 +103,7 @@ fn an_extraction_miss_names_the_path_and_the_reason() {
     let path = JsonPath::parse("$.some.field").unwrap();
 
     let absent = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"other": 1}),
         &path,
         LabelSet::new(),
@@ -108,7 +119,7 @@ fn an_extraction_miss_names_the_path_and_the_reason() {
     );
 
     let wrong_type = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"some": {"field": "nope"}}),
         &path,
         LabelSet::new(),
@@ -145,7 +156,7 @@ fn constructing_a_row_directly_derives_the_hash_from_the_labels() {
         LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]),
         LabelSet::from_pairs([("a", "x\nb\0y")]),
     ] {
-        let row = MetricRow::new("m", 30, Granularity::BAYOU, labels.clone(), 1.0);
+        let row = MetricRow::new(METRIC_ID, 30, Granularity::BAYOU, labels.clone(), 1.0);
         assert_eq!(row.label_hash(), labels.label_hash());
         assert_eq!(row.labels(), &labels);
     }
@@ -156,7 +167,7 @@ fn extract_row_also_derives_the_hash_from_the_labels() {
     let path = JsonPath::parse("$.v").unwrap();
     let labels = LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]);
     let row = extract_row(
-        "m",
+        METRIC_ID,
         &json!({"v": 1}),
         &path,
         labels.clone(),
@@ -172,21 +183,21 @@ fn extract_row_also_derives_the_hash_from_the_labels() {
 #[test]
 fn into_parts_hands_over_owned_fields_consistent_with_the_accessors() {
     let labels = LabelSet::from_pairs([("a", "1")]);
-    let row = MetricRow::new("m", 30, Granularity::BAYOU, labels.clone(), 2.5);
+    let row = MetricRow::new(METRIC_ID, 30, Granularity::BAYOU, labels.clone(), 2.5);
     let expected_hash = row.label_hash();
 
     let parts = row.into_parts();
-    assert_eq!(parts.metric_id, "m");
+    assert_eq!(parts.metric_id, METRIC_ID);
     assert_eq!(parts.bucket_ts, 30);
     assert_eq!(parts.granularity, Granularity::BAYOU);
     assert_eq!(parts.labels, labels);
     assert_eq!(parts.label_hash, expected_hash);
     assert_eq!(parts.label_hash, labels.label_hash());
-    assert_eq!(parts.value, 2.5);
+    assert_eq!(parts.value, bayou_core::MetricValue::Numeric(2.5));
 
     // Rebuilding goes back through the constructor, which recomputes the hash
     // rather than trusting the one carried in the parts.
-    let rebuilt = MetricRow::new(
+    let rebuilt = MetricRow::new_typed(
         parts.metric_id,
         parts.bucket_ts,
         parts.granularity,

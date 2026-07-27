@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 use anyhow::Context as _;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
 use bayou_engine::{
-    DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router,
+    DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, SnapshotClient,
+    SyncConfig, router, validate_ingress_bind,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -28,6 +29,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let sync_config = SyncConfig::from_env().context("read engine sync configuration")?;
+    let snapshot_url = sync_config.snapshot_url.clone();
+    let snapshot_client = SnapshotClient::new(sync_config);
+
     let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
     let clickhouse_url = config.url.clone();
     let database = config.database.clone();
@@ -40,20 +45,27 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .with_context(|| format!("{ENV_ADDR} is not a socket address"))?;
 
+    validate_ingress_bind(addr).context("validate ingestion TLS boundary")?;
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
+
+    let state = EngineState::new(writer);
+    let snapshot_state = state.snapshot_state();
+    tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 
     tracing::info!(
         %addr,
         clickhouse = %clickhouse_url,
         %database,
+        snapshot = %snapshot_url,
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
         "bayou-engine listening"
     );
 
-    axum::serve(listener, router(EngineState::new(writer)))
+    axum::serve(listener, router(state))
         .await
         .context("serve")?;
     Ok(())

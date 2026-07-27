@@ -5,7 +5,10 @@ hand (or by whatever runner we eventually choose) in filename order.
 
 ```
 0001_create_metrics.sql
-0002_....sql
+0002_create_metrics_ingest.sql
+0003_create_metrics_ingest_mv.sql
+0004_create_metrics_ingest_strings.sql
+0005_create_metrics_ingest_strings_mv.sql
 ```
 
 ## Conventions
@@ -20,7 +23,7 @@ hand (or by whatever runner we eventually choose) in filename order.
   database, so a file with two statements in it fails **every** test in the
   workspace, with a syntax error pointing at the schema rather than at the file
   that broke it. Two objects that must be created together ship as two numbered
-  files — 0002 and 0003 are exactly that case, and 0003's header says so.
+  files — 0002/0003 and the typed string lane in 0004/0005 are exactly that case.
 - **Unqualified table names.** No file names a database. The database is chosen
   by the caller (`--database` / `?database=`), so the deployment's
   `CLICKHOUSE_DB` stays the single source of truth. The database itself is
@@ -33,6 +36,18 @@ hand (or by whatever runner we eventually choose) in filename order.
   `ALTER` statements**, never as an edit to an already-applied file.
 - **Forward only.** No down-migrations. Reversing a change means writing the
   next numbered file.
+
+### Phase 2 metric identity cutover
+
+Before any production data, Phase 2 settled `metric_id` as the UUID of a
+data-compatible definition version and corrected 0001/0002 from `String` to
+`UUID`. This is the one pre-production exception to the already-applied-file
+rule above. `metric_id` is in the sort key, so `IF NOT EXISTS` cannot retrofit
+an existing development table: drop `mv_metrics_ingest_strings`,
+`metrics_ingest_strings`, `mv_metrics_ingest`, `metrics_ingest`, and `metrics`
+(in that dependency order), then reapply 0001–0005. Do not do that after
+production writes; that case requires replacement tables and a deliberate
+history migration.
 
 ## Applying them
 

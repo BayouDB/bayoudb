@@ -11,7 +11,7 @@ use bayou_clickhouse::{
     ClickHouseConfig, MetricWriter, Partition, QuantileAccuracy, RowRejection, SchemaCheckError,
     WriteError,
 };
-use bayou_core::{Granularity, LabelSet, MetricRow};
+use bayou_core::{Granularity, LabelSet, MetricId, MetricRow};
 
 /// 2026-01-15T00:00:00Z — partition 202601.
 const JAN: i64 = 1_768_435_200;
@@ -21,7 +21,22 @@ const FEB: i64 = 1_771_113_600;
 const MAR: i64 = 1_773_532_800;
 
 fn row(metric: &str, bucket_ts: i64, labels: LabelSet, value: f64) -> MetricRow {
-    MetricRow::new(metric, bucket_ts, Granularity::BAYOU, labels, value)
+    let id = match metric {
+        "checkout_latency" => MetricId::from_u128(1),
+        "m" => MetricId::from_u128(2),
+        "good" => MetricId::from_u128(3),
+        "pre_epoch" => MetricId::from_u128(4),
+        "post_2106" => MetricId::from_u128(5),
+        other
+            if other
+                .strip_prefix('m')
+                .is_some_and(|suffix| !suffix.is_empty()) =>
+        {
+            MetricId::from_u128(1_000 + other[1..].parse::<u128>().expect("numeric test suffix"))
+        }
+        other => panic!("unregistered test metric {other}"),
+    };
+    MetricRow::new(id, bucket_ts, Granularity::BAYOU, labels, value)
 }
 
 fn us_east() -> LabelSet {
@@ -31,6 +46,44 @@ fn us_east() -> LabelSet {
 // ---------------------------------------------------------------------------
 // The round trip that decides the design: plain rows in, merged states out.
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
+    let db = bayou_testkit::clickhouse().await;
+    let writer = db.client();
+    let metric_id = MetricId::from_u128(99);
+    let rows = vec![
+        MetricRow::new_string(
+            metric_id,
+            JAN,
+            Granularity::SPILLWAY,
+            LabelSet::new(),
+            "east",
+        ),
+        MetricRow::new_string(
+            metric_id,
+            JAN,
+            Granularity::SPILLWAY,
+            LabelSet::new(),
+            "west",
+        ),
+        MetricRow::new_string(
+            metric_id,
+            JAN,
+            Granularity::SPILLWAY,
+            LabelSet::new(),
+            "east",
+        ),
+    ];
+    let outcome = writer.write(&rows).await;
+    assert!(outcome.is_complete_success(), "{outcome:?}");
+
+    let read = db.scalar(&format!(
+        "SELECT uniqMerge(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '{metric_id}'"
+    )).await;
+    assert_eq!(read, "2\t0");
+}
 
 /// Write through the real path, read back every aggregate — including a
 /// percentile out of the sketch — and check the numbers.
@@ -67,7 +120,7 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
                  avgMerge(num_avg),
                  quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)
              FROM metrics
-             WHERE metric_id = 'checkout_latency'",
+             WHERE metric_id = '00000000-0000-0000-0000-000000000001'",
         )
         .await;
     let fields: Vec<&str> = read.split('\t').collect();
@@ -787,6 +840,9 @@ async fn each_test_gets_its_own_migrated_database() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
-    assert_eq!(tables, "['metrics','metrics_ingest','mv_metrics_ingest']");
+    assert_eq!(
+        tables,
+        "['metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+    );
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
 }

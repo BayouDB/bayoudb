@@ -7,6 +7,7 @@ use bayou_core::MetricRow;
 
 use crate::accuracy::{AccuracyDrift, QuantileAccuracy};
 use crate::config::ClickHouseConfig;
+use crate::encode::IngestLane;
 use crate::error::{WriteError, parse_error_code};
 use crate::group::{GroupId, RejectedRow, plan};
 use crate::partition::Partition;
@@ -16,6 +17,7 @@ pub(crate) const INGEST_TABLE: &str = "metrics_ingest";
 
 /// The materialized view that turns ingested rows into aggregate states.
 pub(crate) const INGEST_VIEW: &str = "mv_metrics_ingest";
+pub(crate) const STRING_INGEST_TABLE: &str = "metrics_ingest_strings";
 
 /// Columns named explicitly, in the order [`crate::encode`] writes them.
 ///
@@ -304,7 +306,7 @@ impl MetricWriter {
         for group in planned.groups {
             let inner = Arc::clone(&self.inner);
             tasks.spawn(async move {
-                let outcome = inner.submit(&group.body).await;
+                let outcome = inner.submit(group.lane, &group.body).await;
                 GroupResult {
                     id: group.id,
                     partition: group.partition,
@@ -375,8 +377,12 @@ impl MetricWriter {
 
 impl Inner {
     /// One write group: one request, one acknowledgement.
-    async fn submit(&self, body: &[u8]) -> Result<(), WriteError> {
-        let statement = format!("INSERT INTO {INGEST_TABLE} ({INSERT_COLUMNS}) FORMAT RowBinary");
+    async fn submit(&self, lane: IngestLane, body: &[u8]) -> Result<(), WriteError> {
+        let table = match lane {
+            IngestLane::Numeric => INGEST_TABLE,
+            IngestLane::String => STRING_INGEST_TABLE,
+        };
+        let statement = format!("INSERT INTO {table} ({INSERT_COLUMNS}) FORMAT RowBinary");
 
         let request = self
             .http
@@ -715,6 +721,12 @@ mod tests {
             assert!(table.contains(column), "0002 is missing `{column}`");
             assert!(view.contains(column), "0003 is missing `{column}`");
         }
+        assert!(
+            table.contains("metric_id     UUID"),
+            "the RowBinary encoder writes a fixed-width ClickHouse UUID",
+        );
+        let metrics = include_str!("../../../migrations/clickhouse/0001_create_metrics.sql");
+        assert!(metrics.contains("metric_id     UUID"));
     }
 
     /// Each migration must be a single statement: the runner posts a whole

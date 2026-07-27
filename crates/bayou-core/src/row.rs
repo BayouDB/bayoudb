@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::bucket::{Granularity, bucket_start};
 use crate::extract::{JsonKind, JsonPath, NumericExtraction, extract_numeric};
 use crate::labels::LabelSet;
+use crate::metric_id::MetricId;
 
 /// One extracted row, ready for the `metrics` table.
 ///
@@ -36,12 +37,35 @@ use crate::labels::LabelSet;
 /// rounding done for you.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricRow {
-    metric_id: String,
+    metric_id: MetricId,
     bucket_ts: i64,
     granularity: Granularity,
     labels: LabelSet,
     label_hash: u128,
-    value: f64,
+    value: MetricValue,
+}
+
+/// The exact value lane a row is routed through.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetricValue {
+    Numeric(f64),
+    String(String),
+}
+
+impl MetricValue {
+    #[must_use]
+    pub const fn kind(&self) -> MetricValueKind {
+        match self {
+            Self::Numeric(_) => MetricValueKind::Numeric,
+            Self::String(_) => MetricValueKind::String,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MetricValueKind {
+    Numeric,
+    String,
 }
 
 /// The owned contents of a [`MetricRow`], from [`MetricRow::into_parts`].
@@ -52,12 +76,12 @@ pub struct MetricRow {
 /// one in here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricRowParts {
-    pub metric_id: String,
+    pub metric_id: MetricId,
     pub bucket_ts: i64,
     pub granularity: Granularity,
     pub labels: LabelSet,
     pub label_hash: u128,
-    pub value: f64,
+    pub value: MetricValue,
 }
 
 impl MetricRow {
@@ -69,15 +93,51 @@ impl MetricRow {
     /// `bucket_ts` is taken as given — use [`extract_row`] to have it rounded.
     #[must_use]
     pub fn new(
-        metric_id: impl Into<String>,
+        metric_id: MetricId,
         bucket_ts: i64,
         granularity: Granularity,
         labels: LabelSet,
         value: f64,
     ) -> Self {
+        Self::new_typed(
+            metric_id,
+            bucket_ts,
+            granularity,
+            labels,
+            MetricValue::Numeric(value),
+        )
+    }
+
+    /// Build a string-valued row, deriving `label_hash` from `labels`.
+    #[must_use]
+    pub fn new_string(
+        metric_id: MetricId,
+        bucket_ts: i64,
+        granularity: Granularity,
+        labels: LabelSet,
+        value: impl Into<String>,
+    ) -> Self {
+        Self::new_typed(
+            metric_id,
+            bucket_ts,
+            granularity,
+            labels,
+            MetricValue::String(value.into()),
+        )
+    }
+
+    /// Build either value lane while preserving the row invariants.
+    #[must_use]
+    pub fn new_typed(
+        metric_id: MetricId,
+        bucket_ts: i64,
+        granularity: Granularity,
+        labels: LabelSet,
+        value: MetricValue,
+    ) -> Self {
         let label_hash = labels.label_hash();
         Self {
-            metric_id: metric_id.into(),
+            metric_id,
             bucket_ts,
             granularity,
             labels,
@@ -88,8 +148,8 @@ impl MetricRow {
 
     /// Opaque metric-definition identity from the control plane.
     #[must_use]
-    pub fn metric_id(&self) -> &str {
-        &self.metric_id
+    pub const fn metric_id(&self) -> MetricId {
+        self.metric_id
     }
 
     /// Bucket start, Unix seconds UTC, already rounded to `granularity`.
@@ -117,10 +177,10 @@ impl MetricRow {
         self.label_hash
     }
 
-    /// The extracted measurement.
+    /// The extracted measurement, retaining its definition-declared type.
     #[must_use]
-    pub fn value(&self) -> f64 {
-        self.value
+    pub const fn value(&self) -> &MetricValue {
+        &self.value
     }
 
     /// Consume the row for its owned parts, avoiding a clone on the write
@@ -171,7 +231,7 @@ impl ExtractionFailure {
 ///
 /// Returns [`ExtractionFailure`] when the path holds no number.
 pub fn extract_row(
-    metric_id: impl Into<String>,
+    metric_id: MetricId,
     event: &Value,
     value_path: &JsonPath,
     labels: LabelSet,

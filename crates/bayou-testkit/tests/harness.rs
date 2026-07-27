@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use bayou_core::{Granularity, LabelSet, MetricRow};
+use bayou_core::{Granularity, LabelSet, MetricId, MetricRow};
 
 /// Ask the server directly, outside any handle, whether a database exists.
 ///
@@ -63,7 +63,10 @@ async fn a_handle_arrives_named_migrated_and_empty() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
-    assert_eq!(tables, "['metrics','metrics_ingest','mv_metrics_ingest']");
+    assert_eq!(
+        tables,
+        "['metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+    );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier
     // manual work, and nothing here may see them.
@@ -79,7 +82,7 @@ async fn two_handles_in_one_process_do_not_see_each_other() {
     assert_ne!(first.name(), second.name());
 
     let row = MetricRow::new(
-        "isolation",
+        MetricId::from_u128(1),
         1_768_435_200,
         Granularity::BAYOU,
         LabelSet::new(),
@@ -119,7 +122,7 @@ async fn drop_really_removes_the_database_from_the_server() {
         );
         // Write something, so this is not merely dropping an empty database.
         let row = MetricRow::new(
-            "teardown",
+            MetricId::from_u128(2),
             1_768_435_200,
             Granularity::BAYOU,
             LabelSet::new(),
@@ -133,6 +136,29 @@ async fn drop_really_removes_the_database_from_the_server() {
         !database_exists(&settings, &name).await,
         "{name} outlived its handle — every run would leak one"
     );
+}
+
+/// The Postgres fixture applies every migration, including non-schema guards.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
+    let db = bayou_testkit::postgres().await;
+    assert!(db.name().starts_with("bayou_test_"));
+    let state = db
+        .client()
+        .query_one("SELECT snapshot_version FROM snapshot_state", &[])
+        .await
+        .expect("query migrated snapshot state");
+    assert_eq!(state.get::<_, i64>(0), 0);
+    let trigger = db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM pg_trigger WHERE tgname = 'metric_definition_versions_breaking_update_guard'",
+            &[],
+        )
+        .await
+        .expect("query identity trigger");
+    assert_eq!(trigger.get::<_, i64>(0), 1);
 }
 
 /// Teardown survives the test failing, which is the case RAII exists for.

@@ -21,7 +21,13 @@ serde_json.workspace = true
 bayou-core = { path = "../bayou-core" }
 bayou-engine = { path = "../bayou-engine" }
 criterion = "0.5"
+uuid.workspace = true
+zen-expression.workspace = true
 
 [[bench]]
 name = "ingest"
+harness = false
+
+[[bench]]
+name = "zen"
 harness = false

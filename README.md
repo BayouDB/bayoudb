@@ -17,10 +17,11 @@ edited or removed without touching a producer.
 
 ## Status
 
-**Early.** This is Phase 0/1 of a phased build — scaffolding and the first
-walking skeleton. The crates are stubs, there is no ingest endpoint yet, and the
-web app serves a placeholder page. Read [`EXECUTION.md`](./EXECUTION.md) before
-assuming anything works.
+**Early, but end-to-end.** Phase 2 is implemented: the Rust `/ingest` endpoint
+authenticates producer keys, polls versioned definitions from the Next.js
+control plane, AOT-compiles Zen expressions, and writes numeric/string aggregate
+states to ClickHouse. The authoring UI and descriptor index arrive in later
+phases. Read [`EXECUTION.md`](./EXECUTION.md) for the exact boundary.
 
 ## Architecture
 
@@ -72,8 +73,8 @@ make bootstrap
 
 That checks your toolchains, starts ClickHouse and Postgres via
 `docker/compose.yaml`, waits on their Compose health checks (no sleeps), installs
-the web app's dependencies, and prints the endpoints. Run `make` on its own for
-the full target list.
+the web app's dependencies, applies both databases' ordered migrations, and
+prints the endpoints. Run `make` on its own for the full target list.
 
 Defaults: ClickHouse on `8123`/`9000`, Postgres on `5432`, user/password/db all
 `bayoudb` / `bayoudb_dev_password` / `bayoudb`. To change them, copy
@@ -82,7 +83,11 @@ pass it to Compose explicitly, since Compose otherwise looks for `.env` next to
 the compose file rather than at the repo root.
 
 Database files live in `docker/data/` (git-ignored). `make down` stops the stack
-and keeps them; `make reset` stops it and deletes them.
+and keeps them; `make reset` stops it and deletes them. Development databases
+created before the Phase 2 UUID/Postgres migration cutover are intentionally not
+upgradable in place; run `make reset && make bootstrap` (destructive to local
+development data). Fresh databases and deployed production migrations remain
+forward-only.
 
 > Extending `docker/compose.yaml` by hand? Postgres 18's image expects the data
 > bind mount at `/var/lib/postgresql`, **not** `/var/lib/postgresql/data` as in
@@ -93,7 +98,8 @@ and keeps them; `make reset` stops it and deletes them.
 
 ```sh
 make dev-web      # Next.js control plane → http://localhost:3000
-make dev-engine   # Rust ingest engine (a stub binary in Phase 0)
+make dev-engine   # Rust ingest engine → http://127.0.0.1:8080
+make migrate      # apply Postgres + ClickHouse migrations
 make up           # stack only
 make status       # what's running, and where
 make logs         # tail stack logs
@@ -108,9 +114,18 @@ make ci                # every check CI runs, except integration tests
 ```
 
 Integration tests run against the shared Compose stack and isolate themselves
-with a uniquely named ephemeral database per test. That decision, its reasoning,
-and the rules for writing tests are in [`docs/testing.md`](./docs/testing.md) —
-read it before adding a test that touches a database.
+with uniquely named ephemeral databases. The Phase 2 live suite exercises a
+transactional Postgres mutation through the real Next.js snapshot route, engine
+polling, ingestion, and ClickHouse read-back without restarting the engine. The
+strategy and test-author rules are in [`docs/testing.md`](./docs/testing.md).
+
+### Production ingress TLS
+
+The engine serves HTTP and defaults to a loopback listener. To bind
+`BAYOU_ENGINE_ADDR` to a non-loopback address, production deployments must put a
+TLS-terminating ingress in front of the engine on a private network and set
+`BAYOU_TRUSTED_TLS_PROXY=true`. Directly exposing the plaintext engine listener
+is unsupported because ingestion bearer keys would traverse plaintext HTTP.
 
 ## Where the plans live
 

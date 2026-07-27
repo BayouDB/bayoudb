@@ -26,7 +26,7 @@
 //! `0002_create_metrics_ingest.sql`. A later `ALTER TABLE ... ADD COLUMN`
 //! then cannot silently shift what these bytes mean.
 
-use bayou_core::MetricRow;
+use bayou_core::{MetricRow, MetricValue};
 
 use crate::partition::{BucketTimestampOutOfRange, Partition};
 
@@ -37,7 +37,14 @@ use crate::partition::{BucketTimestampOutOfRange, Partition};
 /// proven representable.
 pub(crate) struct EncodedRow {
     pub(crate) partition: Partition,
+    pub(crate) lane: IngestLane,
     pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IngestLane {
+    Numeric,
+    String,
 }
 
 /// Encode one row, or reject it as unrepresentable.
@@ -57,17 +64,37 @@ pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, BucketTimestampO
     // truncation.
     let seconds = u32::try_from(bucket_ts).map_err(|_| BucketTimestampOutOfRange { bucket_ts })?;
 
-    let mut bytes = Vec::with_capacity(64 + row.metric_id().len());
-    write_string(&mut bytes, row.metric_id());
+    let mut bytes = Vec::with_capacity(64);
+    write_uuid(&mut bytes, row.metric_id());
     bytes.extend_from_slice(&seconds.to_le_bytes());
     bytes.extend_from_slice(&row.granularity().seconds().to_le_bytes());
     // Read, never recomputed: `label_hash` is an invariant of the row's
     // construction and `bayou-core` is its sole implementation.
     bytes.extend_from_slice(&row.label_hash().to_le_bytes());
     write_map(&mut bytes, row);
-    bytes.extend_from_slice(&row.value().to_le_bytes());
+    let lane = match row.value() {
+        MetricValue::Numeric(value) => {
+            bytes.extend_from_slice(&value.to_le_bytes());
+            IngestLane::Numeric
+        }
+        MetricValue::String(value) => {
+            write_string(&mut bytes, value);
+            IngestLane::String
+        }
+    };
 
-    Ok(EncodedRow { partition, bytes })
+    Ok(EncodedRow {
+        partition,
+        lane,
+        bytes,
+    })
+}
+
+/// ClickHouse RowBinary UUID: each internal UInt64 half is little-endian.
+fn write_uuid(out: &mut Vec<u8>, value: bayou_core::MetricId) {
+    let bytes = value.as_uuid().as_bytes();
+    out.extend(bytes[..8].iter().rev());
+    out.extend(bytes[8..].iter().rev());
 }
 
 /// `RowBinary` `String`: LEB128 unsigned varint byte length, then UTF-8 bytes.
@@ -108,11 +135,13 @@ fn write_uvarint(out: &mut Vec<u8>, mut value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bayou_core::{Granularity, LabelSet};
+    use bayou_core::{Granularity, LabelSet, MetricId};
+
+    const METRIC_ID: MetricId = MetricId::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
 
     fn row(bucket_ts: i64) -> MetricRow {
         MetricRow::new(
-            "checkout_latency",
+            METRIC_ID,
             bucket_ts,
             Granularity::BAYOU,
             LabelSet::from_pairs([("region", "us-east")]),
@@ -160,10 +189,14 @@ mod tests {
         let b = &encoded.bytes;
 
         let mut i = 0;
-        // metric_id
-        assert_eq!(b[i], 16); // "checkout_latency"
-        i += 1;
-        assert_eq!(&b[i..i + 16], b"checkout_latency");
+        // metric_id: ClickHouse reverses each UInt64 half of a UUID.
+        assert_eq!(
+            &b[i..i + 16],
+            &[
+                0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00, 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa,
+                0x99, 0x88,
+            ],
+        );
         i += 16;
         // bucket_ts: DateTime('UTC') is u32 LE seconds
         assert_eq!(&b[i..i + 4], &1_774_483_200_u32.to_le_bytes());
@@ -201,20 +234,20 @@ mod tests {
         for i in 0..8 {
             labels.insert(format!("k{i}"), format!("v{i}"));
         }
-        let r = MetricRow::new("m", 0, Granularity::BAYOU, labels.clone(), 1.0);
+        let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, labels.clone(), 1.0);
         let encoded = encode_row(&r).unwrap();
-        let hash_bytes = &encoded.bytes[1 + 1 + 4 + 4..1 + 1 + 4 + 4 + 16];
+        let hash_bytes = &encoded.bytes[16 + 4 + 4..16 + 4 + 4 + 16];
         let decoded = u128::from_le_bytes(hash_bytes.try_into().unwrap());
         assert_eq!(decoded, labels.label_hash());
     }
 
     #[test]
     fn an_empty_label_set_encodes_as_a_zero_length_map() {
-        let r = MetricRow::new("m", 0, Granularity::BAYOU, LabelSet::new(), 1.0);
+        let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), 1.0);
         let encoded = encode_row(&r).unwrap();
-        // metric_id(1+1) + bucket_ts(4) + granularity(4) + hash(16) = 26
-        assert_eq!(encoded.bytes[26], 0, "map entry count");
-        assert_eq!(encoded.bytes.len(), 26 + 1 + 8);
+        // metric_id(16) + bucket_ts(4) + granularity(4) + hash(16) = 40
+        assert_eq!(encoded.bytes[40], 0, "map entry count");
+        assert_eq!(encoded.bytes.len(), 40 + 1 + 8);
     }
 
     #[test]
@@ -228,12 +261,28 @@ mod tests {
             1e308,
             -1.5e-300,
         ] {
-            let r = MetricRow::new("m", 0, Granularity::BAYOU, LabelSet::new(), value);
+            let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), value);
             let encoded = encode_row(&r).unwrap();
             let tail = &encoded.bytes[encoded.bytes.len() - 8..];
             let decoded = f64::from_le_bytes(tail.try_into().unwrap());
             assert_eq!(decoded.to_bits(), value.to_bits(), "value {value}");
         }
+    }
+
+    #[test]
+    fn string_rows_use_the_string_lane_and_rowbinary_string_encoding() {
+        let row = MetricRow::new_string(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), "héllo");
+        let encoded = encode_row(&row).unwrap();
+        assert_eq!(encoded.lane, IngestLane::String);
+        assert_eq!(
+            &encoded.bytes[41..],
+            &[6, b'h', 0xc3, 0xa9, b'l', b'l', b'o']
+        );
+    }
+
+    #[test]
+    fn numeric_rows_use_the_numeric_lane() {
+        assert_eq!(encode_row(&row(0)).unwrap().lane, IngestLane::Numeric);
     }
 
     #[test]
@@ -247,7 +296,13 @@ mod tests {
     #[test]
     fn an_unrepresentable_bucket_timestamp_is_rejected_before_any_bytes_exist() {
         for bucket_ts in [-1_i64, i64::from(u32::MAX) + 1] {
-            let r = MetricRow::new("m", bucket_ts, Granularity::BAYOU, LabelSet::new(), 1.0);
+            let r = MetricRow::new(
+                METRIC_ID,
+                bucket_ts,
+                Granularity::BAYOU,
+                LabelSet::new(),
+                1.0,
+            );
             assert_eq!(
                 encode_row(&r).err(),
                 Some(BucketTimestampOutOfRange { bucket_ts })

@@ -53,7 +53,8 @@ Three layers, three homes, three commands.
 | --- | --- | --- | --- |
 | Rust unit tests | `#[cfg(test)]` modules inside `crates/*/src/**` | No | `cargo test --workspace` |
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
-| Web tests | `apps/web/**/*.test.ts(x)` | No (Phase 0–1) | `cd apps/web && bun run test` |
+| Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
+| Phase 2 live acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
@@ -79,10 +80,12 @@ able to silently stop testing anything without turning red.
 
 **Web tests** run under `bun test`. Bun is the package manager and test runner;
 the Next.js app itself builds and serves on the Node runtime. Never `bun --bun`.
-Note that `apps/web`'s `test` script is `bun test --pass-with-no-tests` — plain
-`bun test` exits 1 on an empty suite. When web code grows a database dependency
-(Phase 2, Drizzle against Postgres), those tests adopt the same per-test
-database rule described below.
+Database-backed tests live under `apps/web/integration/*.live.ts`, outside Bun's
+unit-test discovery, and run explicitly with `bun run test:integration`. They
+create uniquely named Postgres and ClickHouse databases, apply the shipped
+migrations, and fail loudly when the shared stack is unavailable. The Phase 2
+acceptance starts Next.js on Node plus the Rust engine and verifies mutation →
+snapshot poll → ingest → ClickHouse read-back without a restart.
 
 ## How isolation works
 
@@ -171,25 +174,15 @@ Three rules the helper must hold to:
    panics with a message naming the endpoint it tried and telling the reader to
    run `make up`. It must never degrade into a no-op that lets the test pass.
 
-The equivalent entry point for Postgres is `bayou_testkit::postgres()`, same
-naming scheme, same three rules, `WITH (FORCE)` on the drop so a leaked
-connection cannot block teardown. **It is not built yet, and deliberately so:**
-Phase 1 has no Postgres in the product and no Postgres client in the workspace,
-so the function could only ship untested — and an untested harness is the one
-thing worse than a missing one, because every test that trusts it inherits its
-bugs. It arrives with Phase 2's first test that touches Postgres. The naming
-scheme it will use is already shared rather than ClickHouse-specific
-(`bayou_testkit::next_database_name`), which is why `[a-z0-9_]` is enforced on
-`BAYOU_TEST_RUN_ID` today.
+The equivalent entry point for Postgres is `bayou_testkit::postgres()`, with the
+same naming scheme and three rules and `WITH (FORCE)` cleanup so a leaked
+connection cannot block teardown. It applies every ordered
+`migrations/postgres/*.sql` file before returning a `tokio_postgres::Client`.
 
 ### Connection settings
 
 The helper reads these, with defaults that match `docker/compose.yaml` and
 `.env.example`, so a developer who has run `make bootstrap` needs to set nothing.
-
-**The `Status` column is not decoration — read it.** A row marked *Phase 2* is a
-reservation, not shipped behaviour: nothing in `crates/` reads it today
-(`grep -rn POSTGRES crates/` returns nothing), and setting it has no effect.
 
 | Variable | Default | Status |
 | --- | --- | --- |
@@ -197,7 +190,7 @@ reservation, not shipped behaviour: nothing in `crates/` reads it today
 | `BAYOU_TEST_CLICKHOUSE_USER` | `bayoudb` | **Read today** |
 | `BAYOU_TEST_CLICKHOUSE_PASSWORD` | `bayoudb_dev_password` | **Read today** |
 | `BAYOU_TEST_RUN_ID` | *(generated per process)* | **Read today** |
-| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres` | ⏳ **Phase 2 — not read by any code** |
+| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres` | **Read today** |
 
 `BAYOU_TEST_RUN_ID`, when set, must match `[a-z0-9_]+` and be at most 32
 characters. It is validated rather than sanitised: a hyphen or an upper-case
@@ -224,11 +217,9 @@ treated as unset.
 > platform-dependence the note is about. The default has to hold on Linux and
 > in CI too.
 
-**Phase 2, when `bayou_testkit::postgres()` is built:**
-`BAYOU_TEST_POSTGRES_URL` will point at the `postgres` maintenance database —
-the helper will connect there in order to `CREATE DATABASE`, then reconnect to
-the one it made. None of that happens today; see the Postgres note above for why
-the function is deferred rather than shipped untested.
+`BAYOU_TEST_POSTGRES_URL` points at the `postgres` maintenance database. The
+helper connects there to create an isolated database, then reconnects to that
+database before applying migrations.
 
 The application databases created by `docker/compose.yaml` (`bayoudb` on both
 servers) are the **development** databases. Integration tests never write to
@@ -297,10 +288,10 @@ also clears them.
 - The **`integration`** job attaches ClickHouse and Postgres as GitHub Actions
   **service containers**, pinned to the same tags as `docker/compose.yaml`
   (`clickhouse/clickhouse-server:26.3.17.56-alpine`, `postgres:18.4-alpine`),
-  published on the same ports, with the same credentials. It then runs
-  `cargo test --workspace -- --include-ignored`. Because the ports and
-  credentials match the local defaults, the test code needs no CI-specific
-  branch.
+  published on the same ports, with the same credentials. It runs both
+  `cargo test --workspace -- --include-ignored` and the web Phase 2 live
+  acceptance. Because ports and credentials match local defaults, test code
+  needs no CI-specific branch.
 
 Service containers are the CI expression of "a shared stack that already
 exists": GitHub starts them before the job and waits on their health checks,

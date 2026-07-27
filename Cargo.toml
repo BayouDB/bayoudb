@@ -17,10 +17,20 @@ rust-version = "1.97"
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
+zen-expression = { version = "=0.55.1", features = ["arbitrary_precision"] }
+zen-types = { version = "=0.55.1", features = ["arbitrary_precision"] }
+rust_decimal = "1"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
+uuid = { version = "1", features = ["serde", "v4"] }
+url = "2"
+arc-swap = "1"
+rand = "0.9"
+sha2 = "0.10"
+subtle = "2"
+tokio-postgres = "0.7"
 # SipHash-2-4 (128-bit output) backs `label_hash`, pinned to match the
 # encoding and hash documented in migrations/clickhouse/README.md. SipHash is
 # a fixed specification with published test vectors, so its output does not

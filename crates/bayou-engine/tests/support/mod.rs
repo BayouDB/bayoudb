@@ -26,8 +26,13 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
-use bayou_engine::{EngineState, METRIC_ID, router};
+use bayou_core::{CompiledDefinition, Granularity, ValueType};
+use bayou_engine::snapshot::RuntimeSnapshot;
+use bayou_engine::{EngineState, IngestionApiKeyHash, METRIC_ID, router};
 use bayou_testkit::TestDatabase;
+use uuid::Uuid;
+
+pub const TEST_API_KEY: &str = "byu_integration_test_key_000000000000000000";
 
 /// Every numeric aggregate the view builds, read through the `-Merge`
 /// functions — the only shape in which an `AggregateFunction` column means
@@ -190,12 +195,37 @@ impl TestEngine {
     ///
     /// If the writer cannot be built or the port cannot be bound.
     pub async fn start(config: ClickHouseConfig) -> Self {
+        let definition = CompiledDefinition::compile(
+            Uuid::from_u128(1),
+            METRIC_ID,
+            1,
+            "value",
+            None,
+            ValueType::Numeric,
+            Granularity::BAYOU,
+        )
+        .expect("compile fixture definition");
+        Self::start_with_definitions(config, vec![definition]).await
+    }
+
+    pub async fn start_with_definitions(
+        config: ClickHouseConfig,
+        definitions: Vec<CompiledDefinition>,
+    ) -> Self {
         let writer = MetricWriter::new(config).expect("build the engine's writer");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind an ephemeral port");
         let addr = listener.local_addr().expect("read the bound address");
-        let app = router(EngineState::new(writer));
+        let state = EngineState::new(writer);
+        state
+            .snapshot_state()
+            .swap(RuntimeSnapshot::new_with_api_keys(
+                1,
+                definitions,
+                vec![IngestionApiKeyHash::hash(TEST_API_KEY)],
+            ));
+        let app = router(state);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -226,11 +256,25 @@ impl TestEngine {
     /// If the engine cannot be reached. It is in this process; a failure here
     /// is a broken harness, not a condition worth reporting to a caller.
     pub async fn post(&self, path: &str, body: Vec<u8>) -> (u16, serde_json::Value) {
-        let response = self
+        self.post_with_authorization(path, body, Some(TEST_API_KEY))
+            .await
+    }
+
+    pub async fn post_with_authorization(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        api_key: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        let mut request = self
             .http
             .post(format!("http://{}{path}", self.addr))
             .header("content-type", "application/json")
-            .body(body)
+            .body(body);
+        if let Some(api_key) = api_key {
+            request = request.bearer_auth(api_key);
+        }
+        let response = request
             .send()
             .await
             .expect("reach the in-process test engine");

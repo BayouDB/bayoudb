@@ -20,7 +20,7 @@
 
 use bayou_core::MetricRow;
 
-use crate::encode::encode_row;
+use crate::encode::{IngestLane, encode_row};
 use crate::partition::{BucketTimestampOutOfRange, Partition};
 
 /// Identifies a write group within one call to
@@ -59,6 +59,7 @@ impl std::fmt::Display for GroupId {
 pub(crate) struct WriteGroup {
     pub(crate) id: GroupId,
     pub(crate) partition: Partition,
+    pub(crate) lane: IngestLane,
     /// Indices into the slice the caller passed to
     /// [`crate::MetricWriter::write`], in the order they appeared.
     pub(crate) row_indices: Vec<usize>,
@@ -120,6 +121,7 @@ pub(crate) struct GroupLimits {
 /// reproducible.
 struct PartitionBucket {
     partition: Partition,
+    lane: IngestLane,
     /// `(index into the caller's slice, that row's RowBinary encoding)`.
     rows: Vec<(usize, Vec<u8>)>,
 }
@@ -144,14 +146,14 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
     for (row_index, row) in rows.iter().enumerate() {
         match encode_row(row) {
             Ok(encoded) => {
-                let bucket = match buckets
-                    .iter_mut()
-                    .find(|bucket| bucket.partition == encoded.partition)
-                {
+                let bucket = match buckets.iter_mut().find(|bucket| {
+                    bucket.partition == encoded.partition && bucket.lane == encoded.lane
+                }) {
                     Some(bucket) => bucket,
                     None => {
                         buckets.push(PartitionBucket {
                             partition: encoded.partition,
+                            lane: encoded.lane,
                             rows: Vec::new(),
                         });
                         buckets.last_mut().expect("just pushed")
@@ -167,7 +169,12 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
     }
 
     let mut groups = Vec::new();
-    for PartitionBucket { partition, rows } in buckets {
+    for PartitionBucket {
+        partition,
+        lane,
+        rows,
+    } in buckets
+    {
         let mut row_indices = Vec::new();
         let mut body: Vec<u8> = Vec::new();
 
@@ -182,6 +189,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
                 groups.push(WriteGroup {
                     id: GroupId(groups.len()),
                     partition,
+                    lane,
                     row_indices: std::mem::take(&mut row_indices),
                     body: std::mem::take(&mut body),
                 });
@@ -194,6 +202,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
             groups.push(WriteGroup {
                 id: GroupId(groups.len()),
                 partition,
+                lane,
                 row_indices,
                 body,
             });
@@ -206,7 +215,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bayou_core::{Granularity, LabelSet};
+    use bayou_core::{Granularity, LabelSet, MetricId};
 
     const JAN_2026: i64 = 1_767_225_600;
     const FEB_2026: i64 = 1_769_904_000;
@@ -214,7 +223,7 @@ mod tests {
 
     fn row(bucket_ts: i64, value: f64) -> MetricRow {
         MetricRow::new(
-            "m",
+            MetricId::from_u128(1),
             bucket_ts,
             Granularity::BAYOU,
             LabelSet::from_pairs([("region", "us-east")]),

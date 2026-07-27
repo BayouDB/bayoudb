@@ -59,17 +59,15 @@
 //!
 //! # Postgres
 //!
-//! `docs/testing.md` also specifies `bayou_testkit::postgres()`. It is not here
-//! yet, and deliberately so: Phase 1 has no Postgres in the product and no
-//! Postgres client in the workspace, so the function could only ship untested.
-//! It arrives with Phase 2's first test that touches Postgres, using the naming
-//! scheme in [`name`] — which is why that module is written for both servers
-//! rather than for ClickHouse alone.
+//! [`postgres`] provides the matching Phase 2 fixture: a uniquely named
+//! database with every Postgres migration applied and forced cleanup on drop.
 
 #![forbid(unsafe_code)]
 
 mod clickhouse;
 mod name;
+mod postgres;
 
 pub use clickhouse::{ClickHouseSettings, TestDatabase, clickhouse, clickhouse_with};
 pub use name::next_database_name;
+pub use postgres::{PostgresTestDatabase, postgres};

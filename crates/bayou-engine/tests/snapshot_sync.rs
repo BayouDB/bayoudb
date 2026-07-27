@@ -1,0 +1,314 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
+use bayou_engine::snapshot::SnapshotState;
+use bayou_engine::{EngineState, PollOutcome, SnapshotClient, SyncConfig, router};
+use reqwest::Url;
+
+#[derive(Clone)]
+struct MockState {
+    response: Arc<Mutex<(StatusCode, String, String)>>,
+    headers: Arc<Mutex<Vec<HeaderMap>>>,
+}
+
+async fn snapshot(State(state): State<MockState>, headers: HeaderMap) -> Response {
+    state.headers.lock().unwrap().push(headers);
+    let (status, etag, body) = state.response.lock().unwrap().clone();
+    (status, [("etag", etag)], body).into_response()
+}
+
+async fn mock_server() -> (Url, MockState, tokio::task::JoinHandle<()>) {
+    let state = MockState {
+        response: Arc::new(Mutex::new((
+            StatusCode::OK,
+            "\"bayou-snapshot-1\"".to_owned(),
+            valid_snapshot(1),
+        ))),
+        headers: Arc::new(Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/api/engine/snapshot", get(snapshot))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (
+        Url::parse(&format!("http://{addr}/api/engine/snapshot")).unwrap(),
+        state,
+        task,
+    )
+}
+
+fn valid_snapshot(version: u64) -> String {
+    valid_snapshot_with_hash(
+        version,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+}
+
+fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
+    format!(
+        r#"{{"schemaVersion":1,"snapshotVersion":"{version}","definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"{sha256}"}}]}}"#
+    )
+}
+
+fn sha256(value: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "deployment-secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+
+    let outcome = client.poll_once(&state).await.unwrap();
+
+    assert_eq!(outcome, PollOutcome::Swapped { version: 1 });
+    let loaded = state.load();
+    assert_eq!(loaded.version.get(), 1);
+    assert_eq!(loaded.definitions.len(), 1);
+    assert_eq!(loaded.ingestion_api_keys.len(), 1);
+    let headers = mock.headers.lock().unwrap();
+    assert_eq!(headers[0]["authorization"], "Bearer deployment-secret");
+    assert_eq!(headers[0]["if-none-match"], "\"bayou-snapshot-0\"");
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_key_add_and_revoke_become_local_auth_changes_after_atomic_polls() {
+    let old_key = "byu_old_key";
+    let new_key = "byu_new_key";
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-1\"".to_owned(),
+        valid_snapshot_with_hash(1, &sha256(old_key)),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let writer = MetricWriter::new(ClickHouseConfig {
+        url: "http://127.0.0.1:1".to_owned(),
+        ..ClickHouseConfig::default()
+    })
+    .unwrap();
+    let engine = EngineState::new(writer);
+    let runtime_state = engine.snapshot_state();
+    client.poll_once(&runtime_state).await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let engine_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router(engine)).await;
+    });
+    let http = reqwest::Client::new();
+    let post = |key: &'static str| {
+        let http = http.clone();
+        async move {
+            http.post(format!("http://{addr}/ingest"))
+                .bearer_auth(key)
+                .body("not json")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+
+    assert_eq!(post(old_key).await, StatusCode::BAD_REQUEST);
+    assert_eq!(post(new_key).await, StatusCode::UNAUTHORIZED);
+
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        valid_snapshot_with_hash(2, &sha256(new_key)),
+    );
+    client.poll_once(&runtime_state).await.unwrap();
+
+    assert_eq!(post(old_key).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(new_key).await, StatusCode::BAD_REQUEST);
+    engine_task.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_304_retains_the_current_snapshot() {
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    *mock.response.lock().unwrap() = (
+        StatusCode::NOT_MODIFIED,
+        "\"bayou-snapshot-1\"".to_owned(),
+        String::new(),
+    );
+
+    assert_eq!(
+        client.poll_once(&state).await.unwrap(),
+        PollOutcome::NotModified
+    );
+    assert_eq!(state.load().version.get(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_held_request_snapshot_stays_whole_across_a_concurrent_swap() {
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    let held_by_request = state.load();
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        valid_snapshot(2),
+    );
+
+    client.poll_once(&state).await.unwrap();
+
+    assert_eq!(held_by_request.version.get(), 1);
+    assert_eq!(held_by_request.definitions.len(), 1);
+    assert_eq!(state.load().version.get(), 2);
+    assert_eq!(state.load().definitions.len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_unbuildable_refresh_preserves_last_known_good() {
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        valid_snapshot(2).replace("\"granularitySeconds\":30", "\"granularitySeconds\":0"),
+    );
+
+    assert!(client.poll_once(&state).await.is_err());
+    let retained = state.load();
+    assert_eq!(retained.version.get(), 1);
+    assert_eq!(retained.definitions.len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_expression_that_does_not_compile_preserves_last_known_good() {
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        valid_snapshot(2).replace("\"payload.value\"", "\"payload +\""),
+    );
+
+    assert!(client.poll_once(&state).await.is_err());
+    assert_eq!(state.load().version.get(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn oversized_snapshots_are_rejected_before_deserialization() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        "x".repeat(bayou_engine::poller::MAX_SNAPSHOT_BYTES + 1),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let error = client.poll_once(&SnapshotState::empty()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        bayou_engine::SnapshotPollError::ResponseTooLarge
+    ));
+    task.abort();
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_with_the_service_credential() {
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let hits = target_hits.clone();
+    let app = Router::new()
+        .route(
+            "/api/engine/snapshot",
+            get(|| async { Redirect::temporary("/credential-target") }),
+        )
+        .route(
+            "/credential-target",
+            get(move || {
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: Url::parse(&format!("http://{addr}/api/engine/snapshot")).unwrap(),
+        token: "must-not-be-forwarded".to_owned(),
+    });
+
+    let error = client.poll_once(&SnapshotState::empty()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        bayou_engine::SnapshotPollError::HttpStatus(StatusCode::TEMPORARY_REDIRECT)
+    ));
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_control_plane_outage_preserves_last_known_good() {
+    let (url, _mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    task.abort();
+    task.await.ok();
+
+    assert!(client.poll_once(&state).await.is_err());
+    assert_eq!(state.load().version.get(), 1);
+    assert_eq!(state.load().definitions.len(), 1);
+}

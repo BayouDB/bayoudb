@@ -1,12 +1,12 @@
 //! The axum application: two routes, two layers, one handler that matters.
 
-use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,9 +14,11 @@ use bayou_clickhouse::MetricWriter;
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 
+use crate::auth::require_ingestion_api_key;
 use crate::batch::{Batch, BatchError};
 use crate::report::IngestReport;
-use crate::rule::ExtractionRule;
+use crate::rule::evaluate_batch;
+use crate::snapshot::SnapshotState;
 use crate::telemetry;
 
 /// The largest request body accepted: 16 MiB.
@@ -59,7 +61,7 @@ pub const BODY_UNREADABLE: &str = "body_unreadable";
 #[derive(Clone)]
 pub struct EngineState {
     writer: MetricWriter,
-    rule: Arc<ExtractionRule>,
+    snapshot: SnapshotState,
 }
 
 impl EngineState {
@@ -68,22 +70,28 @@ impl EngineState {
     pub fn new(writer: MetricWriter) -> Self {
         Self {
             writer,
-            // Parsed once here, walked per event. `Arc` because the state is
-            // cloned per request and the rule is immutable.
-            rule: Arc::new(ExtractionRule::phase_one()),
+            snapshot: SnapshotState::empty(),
         }
+    }
+
+    /// The atomically replaced control-plane snapshot shared by the poller.
+    #[must_use]
+    pub fn snapshot_state(&self) -> SnapshotState {
+        self.snapshot.clone()
     }
 }
 
-/// The router.
-///
-/// Deliberately flat. plan.md's tower stack — API-key auth, timeouts — is
-/// Phase 2; adding the layers now would mean designing them against no
-/// requirements.
+/// The router. `/health` is public; `/ingest` authenticates before its body
+/// extractor runs, while the global body and concurrency bounds cover both
+/// routes.
 pub fn router(state: EngineState) -> Router {
+    let ingest = post(ingest).route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_ingestion_api_key,
+    ));
     Router::new()
         .route("/health", get(health))
-        .route("/ingest", post(ingest))
+        .route("/ingest", ingest)
         // Not a rejecting layer: it only marks the request with the limit, and
         // the `Bytes` extractor in `ingest` is what enforces it. That is why
         // the oversized-body counter lives in the handler — see
@@ -125,25 +133,30 @@ async fn health() -> &'static str {
 /// before this function is entered — with a plain-text `413` that no reason
 /// code and no counter ever sees. Taking `Result<Bytes, _>` hands that failure
 /// here instead, which is the whole of the fix: see [`body_rejection`].
-async fn ingest(State(state): State<EngineState>, body: Result<Bytes, BytesRejection>) -> Response {
+async fn ingest(
+    State(state): State<EngineState>,
+    Extension(snapshot): Extension<std::sync::Arc<crate::snapshot::RuntimeSnapshot>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     let body = match body {
         Ok(body) => body,
         Err(rejection) => return body_rejection(&rejection),
     };
 
-    let batch = match Batch::parse(&body) {
-        Ok(batch) => batch,
-        // The body did not parse, or it is not a shape events can be read out
-        // of. Element boundaries do not exist, so there is nothing to report
-        // per element and the whole request is refused.
-        Err(error) => return request_rejection(&error),
+    // `Variable` is Rc-backed and intentionally !Send. Keep it in this scope
+    // and drop it before the ClickHouse await so the axum future remains Send.
+    let (accepted, rejected, extracted) = {
+        let batch = match Batch::parse(&body) {
+            Ok(batch) => batch,
+            Err(error) => return request_rejection(&error),
+        };
+        telemetry::record_batch(batch.accepted(), batch.rejected());
+        let accepted = batch.accepted();
+        let extracted = evaluate_batch(&snapshot.definitions, batch.events(), now_unix_seconds());
+        let rejected = batch.into_rejected();
+        (accepted, rejected, extracted)
     };
-
-    // Counted once for the whole batch, not once per event, and inert unless
-    // something is listening — see `telemetry`.
-    telemetry::record_batch(batch.accepted(), batch.rejected());
-
-    let extracted = state.rule.apply_batch(batch.events(), now_unix_seconds());
+    telemetry::record_definitions(&extracted.definitions);
 
     // The clock brackets the write and nothing else, so the histogram measures
     // ClickHouse rather than this crate's parsing. Two `Instant::now()` reads
@@ -160,12 +173,7 @@ async fn ingest(State(state): State<EngineState>, body: Result<Bytes, BytesRejec
         telemetry::record_write(&outcome, write_elapsed);
     }
 
-    let report = IngestReport::build(
-        batch.accepted(),
-        batch.into_rejected(),
-        &extracted.row_events,
-        &outcome,
-    );
+    let report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
@@ -325,6 +333,14 @@ mod tests {
         filter: EnvFilter,
         body: Vec<u8>,
     ) -> (Recorder, StatusCode, serde_json::Value) {
+        post_ingest_under_with_auth(filter, body, Some("unit-test-api-key"))
+    }
+
+    fn post_ingest_under_with_auth(
+        filter: EnvFilter,
+        body: Vec<u8>,
+        api_key: Option<&str>,
+    ) -> (Recorder, StatusCode, serde_json::Value) {
         let writer = bayou_clickhouse::MetricWriter::new(ClickHouseConfig {
             // Refused immediately rather than hanging.
             url: "http://127.0.0.1:1".to_owned(),
@@ -332,7 +348,26 @@ mod tests {
             ..ClickHouseConfig::default()
         })
         .expect("build a writer");
-        let mut service = router(EngineState::new(writer)).into_service::<Body>();
+        let state = EngineState::new(writer);
+        state
+            .snapshot_state()
+            .swap(crate::snapshot::RuntimeSnapshot::new_with_api_keys(
+                1,
+                vec![
+                    bayou_core::CompiledDefinition::compile(
+                        uuid::Uuid::from_u128(1),
+                        crate::rule::METRIC_ID,
+                        1,
+                        "value",
+                        None,
+                        bayou_core::ValueType::Numeric,
+                        bayou_core::Granularity::BAYOU,
+                    )
+                    .expect("compile test definition"),
+                ],
+                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+            ));
+        let mut service = router(state).into_service::<Body>();
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -341,10 +376,12 @@ mod tests {
 
         let (recorded, (status, json)) = capture_with(filter, || {
             runtime.block_on(async {
-                let request = Request::post("/ingest")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .expect("build the request");
+                let mut request =
+                    Request::post("/ingest").header("content-type", "application/json");
+                if let Some(api_key) = api_key {
+                    request = request.header("authorization", format!("Bearer {api_key}"));
+                }
+                let request = request.body(Body::from(body)).expect("build the request");
                 let response = service
                     .call(request)
                     .await
@@ -360,6 +397,20 @@ mod tests {
         });
 
         (recorded, status, json)
+    }
+
+    #[test]
+    fn authentication_rejects_before_the_body_is_parsed() {
+        for api_key in [None, Some("wrong-key")] {
+            let (_recorded, status, body) = post_ingest_under_with_auth(
+                EnvFilter::new("bayou::metrics=info"),
+                br#"not json"#.to_vec(),
+                api_key,
+            );
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(body["error"]["code"], crate::auth::UNAUTHORIZED_CODE);
+            assert!(body.get("accepted").is_none(), "body was parsed: {body}");
+        }
     }
 
     /// Every `code` attribute recorded against `bayou.ingest.requests.rejected`.

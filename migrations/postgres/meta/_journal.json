@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1785182427265,
+      "tag": "0000_curly_jigsaw",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1785184272610,
+      "tag": "0001_busy_crystal",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1785186000000,
+      "tag": "0002_guard_metric_identity",
+      "breakpoints": true
+    }
+  ]
+}

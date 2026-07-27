@@ -69,8 +69,8 @@
 
 CREATE TABLE IF NOT EXISTS metrics_ingest
 (
-    metric_id     String
-                  COMMENT 'Opaque metric-definition identity from Postgres.',
+    metric_id     UUID
+                  COMMENT 'Data-compatible metric-version identity from Postgres.',
     bucket_ts     DateTime('UTC')
                   COMMENT 'Bucket start, ALREADY rounded by the engine. This table does no rounding.',
     granularity_s UInt32

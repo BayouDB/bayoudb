@@ -33,14 +33,12 @@ CREATE TABLE IF NOT EXISTS metrics
     tenant_id     LowCardinality(String) DEFAULT 'default'
                   COMMENT 'Reserved for multi-tenancy. Constant in v1.',
 
-    -- String rather than UUID: the Postgres control plane has not fixed its
-    -- identity scheme yet, and a breaking definition edit is expected to mint
-    -- a NEW metric version rather than mutate in place — so identity may end
-    -- up composite (definition id + version). String accommodates a UUID, an
-    -- integer, a slug, or a composite; a fixed-width type would not. It is a
-    -- sort-key column, so this is not cheaply reversible.
-    metric_id     String
-                  COMMENT 'Opaque metric-definition identity from Postgres.',
+    -- UUID of one data-compatible metric-definition version. The stable
+    -- logical definition has a separate Postgres UUID; a breaking edit mints
+    -- a new metric_id, while a non-breaking edit retains it. Keeping the
+    -- version identity fixed-width avoids a composite sort-key identifier.
+    metric_id     UUID
+                  COMMENT 'Data-compatible metric-version identity from Postgres.',
 
     -- Second resolution is sufficient: the finest granularity preset is 5s.
     bucket_ts     DateTime('UTC')

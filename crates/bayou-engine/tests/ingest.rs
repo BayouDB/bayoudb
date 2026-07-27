@@ -15,12 +15,38 @@
 mod support;
 
 use bayou_clickhouse::{ClickHouseConfig, WriteError};
-use bayou_core::{Granularity, LabelSet, MetricRow};
+use bayou_core::{CompiledDefinition, Granularity, LabelSet, MetricId, MetricRow, ValueType};
 use bayou_engine::{IngestReport, MAX_EVENTS_PER_REQUEST, METRIC_ID};
+use uuid::Uuid;
 
 use support::Aggregates;
 
 const STACK: &str = "requires the local stack: make up";
+
+// ---------------------------------------------------------------------------
+// Authentication boundary
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn missing_and_wrong_api_keys_are_rejected_before_parsing_or_writing() {
+    let db = bayou_testkit::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    for api_key in [None, Some("byu_wrong")] {
+        let (status, body) = engine
+            .post_with_authorization("/ingest", br#"not even json"#.to_vec(), api_key)
+            .await;
+        assert_eq!(status, 401, "{body}");
+        assert_eq!(body["error"]["code"], "invalid_api_key");
+        assert!(body.get("accepted").is_none(), "body was parsed: {body}");
+    }
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+
+    let (health_status, health_body) = engine.get_text("/health").await;
+    assert_eq!(health_status, 200);
+    assert_eq!(health_body, "ok");
+}
 
 // ---------------------------------------------------------------------------
 // The phase's stated goal
@@ -95,11 +121,71 @@ async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
         .scalar("SELECT metric_id, toUnixTimestamp(bucket_ts), max(granularity_s), length(any(labels)) FROM metrics GROUP BY metric_id, bucket_ts, label_hash")
         .await;
     let columns: Vec<&str> = row.split('\t').collect();
-    assert_eq!(columns[0], METRIC_ID);
+    assert_eq!(columns[0], METRIC_ID.to_string());
     let bucket: i64 = columns[1].parse().expect("bucket_ts");
     assert_eq!(bucket % 30, 0, "bucket {bucket} is not on a 30s boundary");
     assert_eq!(columns[2], "30", "granularity_s");
     assert_eq!(columns[3], "0", "phase 1 writes no labels");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 definition evaluation and partial conversion, over HTTP
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn definitions_route_typed_values_filters_granularities_and_numeric_rejections() {
+    let db = bayou_testkit::clickhouse().await;
+    let compile = |id: u128, expression: &str, filter: Option<&str>, kind, seconds| {
+        CompiledDefinition::compile(
+            Uuid::from_u128(id),
+            MetricId::from_u128(id + 100),
+            1,
+            expression,
+            filter,
+            kind,
+            Granularity::from_seconds(seconds).unwrap(),
+        )
+        .unwrap()
+    };
+    let engine = support::TestEngine::start_with_definitions(
+        db.config(),
+        vec![
+            compile(1, "n", None, ValueType::Numeric, 5),
+            compile(2, "n", Some("enabled"), ValueType::Numeric, 60),
+            compile(3, "s", None, ValueType::String, 30),
+        ],
+    )
+    .await;
+
+    let (status, body) = engine.ingest(
+        r#"[{"n":42.5,"s":"east","enabled":true},{"n":1e400,"s":"bad","enabled":true},{"n":7,"s":"west","enabled":false},9]"#
+    ).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 2);
+    assert_eq!(body["rows"], 5);
+    assert_eq!(
+        body["rejected"],
+        serde_json::json!([
+            {"index":1,"code":"numeric_out_of_range"},
+            {"index":3,"code":"event_must_be_object"}
+        ])
+    );
+
+    let numeric = db.scalar(
+        "SELECT metric_id, sumMerge(num_sum), max(granularity_s), toUnixTimestamp(bucket_ts) % max(granularity_s) FROM metrics GROUP BY metric_id, bucket_ts HAVING countMerge(num_count) > 0 ORDER BY metric_id"
+    ).await;
+    assert!(
+        numeric.contains("00000000-0000-0000-0000-000000000065\t49.5\t5\t0"),
+        "{numeric}"
+    );
+    assert!(
+        numeric.contains("00000000-0000-0000-0000-000000000066\t42.5\t60\t0"),
+        "{numeric}"
+    );
+    assert_eq!(db.scalar(
+        "SELECT uniqMerge(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '00000000-0000-0000-0000-000000000067'"
+    ).await, "2\t0");
 }
 
 // ---------------------------------------------------------------------------
@@ -289,6 +375,14 @@ async fn an_unreachable_clickhouse_is_reported_to_the_producer_as_a_retryable_50
     assert_eq!(body["groups"][0]["committed"], false);
     assert_eq!(body["groups"][0]["retryable"], true);
     assert_eq!(body["groups"][0]["error_kind"], "transport");
+    assert!(
+        body["groups"][0].get("error").is_none(),
+        "detail leaked: {body}"
+    );
+    assert!(
+        !body.to_string().contains("127.0.0.1:1"),
+        "endpoint leaked: {body}"
+    );
     // The actionable half: retry exactly these events, and know what it costs.
     assert_eq!(body["retry"]["event_indices"], serde_json::json!([0, 1]));
     assert!(
@@ -316,6 +410,10 @@ async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
     assert_eq!(body["groups"][0]["committed"], false);
     assert_eq!(body["groups"][0]["retryable"], false);
     assert_eq!(body["groups"][0]["error_kind"], "server");
+    assert!(
+        body["groups"][0].get("error").is_none(),
+        "detail leaked: {body}"
+    );
     assert!(body.get("retry").is_none(), "{body}");
 }
 

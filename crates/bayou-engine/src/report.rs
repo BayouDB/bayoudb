@@ -66,25 +66,16 @@ pub struct GroupReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retryable: Option<bool>,
     /// A stable, low-cardinality failure name: `transport`, `timeout`, `server`.
+    /// Detailed ClickHouse messages remain operator-side in logs only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<&'static str>,
-    /// The failure, rendered.
-    ///
-    /// Phase 1 returns it verbatim because the walking skeleton's whole point
-    /// is that a producer learns the truth about an unavailable ClickHouse, and
-    /// `/ingest` is not yet reachable from outside a trusted network. When
-    /// Phase 2 adds API-key auth and this endpoint faces real producers, the
-    /// server's own message should be logged and the response narrowed to
-    /// `error_kind` plus `retryable`, which are already sufficient to act on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 impl GroupReport {
     fn from_group(group: &GroupResult, row_events: &[usize]) -> Self {
-        let (retryable, error_kind, error) = match &group.outcome {
-            Ok(()) => (None, None, None),
-            Err(e) => (Some(e.is_retryable()), Some(e.kind()), Some(e.to_string())),
+        let (retryable, error_kind) = match &group.outcome {
+            Ok(()) => (None, None),
+            Err(e) => (Some(e.is_retryable()), Some(e.kind())),
         };
         Self {
             group: group.id.to_string(),
@@ -93,7 +84,6 @@ impl GroupReport {
             committed: group.committed(),
             retryable,
             error_kind,
-            error,
         }
     }
 }
@@ -351,7 +341,6 @@ mod tests {
             committed: true,
             retryable: None,
             error_kind: None,
-            error: None,
         }
     }
 
@@ -363,7 +352,6 @@ mod tests {
             committed: false,
             retryable: Some(retryable),
             error_kind: Some(if retryable { "transport" } else { "server" }),
-            error: Some("boom".to_owned()),
         }
     }
 
@@ -743,6 +731,6 @@ mod tests {
         assert_eq!(json["committed"], false);
         assert_eq!(json["retryable"], true);
         assert_eq!(json["error_kind"], "transport");
-        assert_eq!(json["error"], "boom");
+        assert!(json.get("error").is_none(), "server detail leaked: {json}");
     }
 }

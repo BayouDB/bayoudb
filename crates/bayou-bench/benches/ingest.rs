@@ -58,8 +58,10 @@
 use bayou_bench::{
     minimal_event_body, missing_value_batch_body, realistic_batch_body, realistic_event,
 };
-use bayou_engine::{Batch, ExtractionRule};
+use bayou_core::{CompiledDefinition, Granularity, MetricId, ValueType};
+use bayou_engine::{Batch, evaluate_batch};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use uuid::Uuid;
 
 /// 2026-07-26T12:00:07Z — deliberately not on a 30s boundary, and fixed so the
 /// measurement never includes a clock read the real handler does once per
@@ -67,15 +69,29 @@ use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, 
 const NOW: i64 = 1_785_067_207;
 
 /// The measured span, in full.
-fn parse_and_extract(rule: &ExtractionRule, body: &[u8]) -> usize {
+fn rule() -> CompiledDefinition {
+    CompiledDefinition::compile(
+        Uuid::from_u128(1),
+        MetricId::from_u128(2),
+        1,
+        "value",
+        None,
+        ValueType::Numeric,
+        Granularity::BAYOU,
+    )
+    .unwrap()
+}
+
+fn parse_and_extract(rule: &CompiledDefinition, body: &[u8]) -> usize {
     let batch = Batch::parse(body).expect("the fixture parses");
-    let extracted = rule.apply_batch(batch.events(), NOW);
-    extracted.rows.len()
+    evaluate_batch(std::slice::from_ref(rule), batch.events(), NOW)
+        .rows
+        .len()
 }
 
 /// The headline: a realistic batch, swept across sizes up to the engine's cap.
 fn parse_and_extract_by_batch_size(c: &mut Criterion) {
-    let rule = ExtractionRule::phase_one();
+    let rule = rule();
     let mut group = c.benchmark_group("ingest/parse_and_extract");
 
     for count in [1_usize, 10, 100, 1_000, 10_000] {
@@ -93,7 +109,7 @@ fn parse_and_extract_by_batch_size(c: &mut Criterion) {
 
 /// The floor and the miss: what bounds the realistic number on either side.
 fn parse_and_extract_by_event_shape(c: &mut Criterion) {
-    let rule = ExtractionRule::phase_one();
+    let rule = rule();
     let mut group = c.benchmark_group("ingest/shape");
 
     // The smallest event that produces a row. Everything between this and the
@@ -126,7 +142,7 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
 /// The two halves of the span, separately — plan.md's deserialization claim,
 /// measured rather than asserted.
 fn stages_of_one_batch(c: &mut Criterion) {
-    let rule = ExtractionRule::phase_one();
+    let rule = rule();
     let body = realistic_batch_body(1_000);
     let parsed = Batch::parse(&body).expect("the fixture parses");
 
@@ -141,7 +157,7 @@ fn stages_of_one_batch(c: &mut Criterion) {
     // Path walk, number read, bucket floor, label hash, row build — over a
     // batch parsed once, outside the loop.
     group.bench_function("extract", |b| {
-        b.iter(|| rule.apply_batch(black_box(parsed.events()), NOW));
+        b.iter(|| evaluate_batch(std::slice::from_ref(&rule), black_box(parsed.events()), NOW));
     });
 
     group.finish();
