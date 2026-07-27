@@ -314,29 +314,55 @@ mod tests {
     /// ever appears, layer one of the guard has been breached and the accuracy
     /// is expressible from client code again.
     ///
+    /// The source list is **read from the filesystem, not hardcoded**, so a
+    /// module added later is covered the day it is added rather than the day
+    /// someone remembers to extend a list here. Any `quantilesDD` spelling
+    /// counts, not just `quantilesDDState` — `quantilesDDMerge` in client code
+    /// would mean a read path had started naming the accuracy too.
+    ///
     /// `accuracy.rs` is excluded on purpose and is the only exclusion: it is
     /// the guard's own home, its occurrences are the test fixtures directly
     /// above, and none of them is reachable from the write path.
     #[test]
     fn no_rust_source_in_this_crate_emits_a_sketch_call() {
-        for (name, src) in [
-            ("config.rs", include_str!("config.rs")),
-            ("encode.rs", include_str!("encode.rs")),
-            ("error.rs", include_str!("error.rs")),
-            ("group.rs", include_str!("group.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            ("partition.rs", include_str!("partition.rs")),
-            ("writer.rs", include_str!("writer.rs")),
-        ] {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut scanned = 0;
+
+        let entries = std::fs::read_dir(&src_dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", src_dir.display()));
+
+        for entry in entries {
+            let path = entry.expect("read dir entry").path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("source file name")
+                .to_owned();
+            if name == "accuracy.rs" {
+                continue;
+            }
+
+            let src = std::fs::read_to_string(&path).expect("read source");
+            scanned += 1;
+
             for line in src.lines() {
                 let is_code = !line.trim_start().starts_with("//");
                 assert!(
-                    !(is_code && line.contains("quantilesDDState")),
-                    "{name} emits a quantilesDDState call site: `{}`. The -State \
+                    !(is_code && line.contains("quantilesDD")),
+                    "{name} emits a quantilesDD call site: `{}`. The -State \
                      combinators belong in mv_metrics_ingest, not in client code.",
                     line.trim()
                 );
             }
         }
+
+        // A scan that silently found nothing to scan is not a passing test.
+        assert!(
+            scanned >= 7,
+            "expected to scan the crate's modules, scanned only {scanned}"
+        );
     }
 }

@@ -150,9 +150,16 @@ async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
 // ---------------------------------------------------------------------------
 
 /// Two write groups in different partitions get separate acknowledgements.
+///
+/// "Separately", not "independently" — this injects no fault and asserts only
+/// that each group is submitted, acknowledged, and stored on its own. It is
+/// deliberately **not** a failure-isolation test: whether one group's failure
+/// spares another is timing-dependent under `async_insert`, and the test that
+/// covers that is
+/// [`every_group_acknowledgement_agrees_with_what_is_actually_stored`].
 #[tokio::test]
 #[ignore = "requires the local stack: make up"]
-async fn write_groups_in_different_partitions_are_acknowledged_independently() {
+async fn write_groups_in_different_partitions_are_acknowledged_separately() {
     let db = support::clickhouse().await;
 
     let rows = vec![
@@ -294,16 +301,30 @@ async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
     // And the rejected partition really is absent.
     assert!(!stored.contains(&202602), "stored: {stored:?}");
 
-    // Whatever the blast radius turned out to be, the summary predicates agree
-    // with the per-group truth — that is what the engine branches on.
-    assert_eq!(
+    // Whatever the blast radius turned out to be, the disposition the engine
+    // branches on must be one of the four, and it must be the one the stored
+    // data supports. Both are checked against `stored`, not against the
+    // predicates themselves.
+    let dispositions = [
+        outcome.is_complete_success(),
+        outcome.all_rejected(),
         outcome.nothing_committed(),
-        outcome.committed().count() == 0
-    );
-    assert_eq!(
         outcome.is_partial(),
-        outcome.committed().count() > 0 && outcome.failed().count() > 0
+    ];
+    assert_eq!(
+        dispositions.iter().filter(|d| **d).count(),
+        1,
+        "exactly one disposition must hold, got {dispositions:?}"
     );
+    assert!(
+        !outcome.is_complete_success() && !outcome.all_rejected(),
+        "a real group failed against a live server, and no row was unwritable"
+    );
+    if stored.is_empty() {
+        assert!(outcome.nothing_committed(), "nothing is stored");
+    } else {
+        assert!(outcome.is_partial(), "stored: {stored:?}");
+    }
 }
 
 /// Removing the fault, the very same batch commits every group.

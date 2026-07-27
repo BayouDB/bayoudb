@@ -55,6 +55,12 @@ pub enum WriteError {
 ///
 /// All of these describe the bytes we sent or the schema we sent them to.
 /// Resending identical bytes reproduces them exactly.
+///
+/// `VIOLATED_CONSTRAINT` (469) is knowingly **absent**, so it classifies as
+/// retryable under the unknown-is-retryable default even though a constraint
+/// violation is in fact permanent. That is harmless today because no migration
+/// ships a `CHECK` constraint — the only way to see a 469 is the fault
+/// injection in `tests/write_path.rs`. Add it here if a constraint ever ships.
 const PERMANENT_CODES: &[i32] = &[
     6,   // CANNOT_PARSE_TEXT
     26,  // CANNOT_PARSE_QUOTED_STRING

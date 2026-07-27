@@ -124,10 +124,30 @@ impl WriteOutcome {
     /// This is the condition plan.md ties to a retryable `5xx`: the caller may
     /// resend the whole batch without risking a duplicate, because none of it
     /// landed. A batch whose rows were *all* rejected is not this — nothing
-    /// was stored, but resending cannot help — so it reports `false`.
+    /// was stored, but resending cannot help — so that state is
+    /// [`Self::all_rejected`] instead.
     #[must_use]
     pub fn nothing_committed(&self) -> bool {
         !self.groups.is_empty() && self.groups.iter().all(|g| !g.committed())
+    }
+
+    /// Every row was unwritable; no request was ever made.
+    ///
+    /// Nothing was stored, and unlike [`Self::nothing_committed`] **nothing is
+    /// retryable** — the rows themselves cannot be written, so resending
+    /// identical bytes can only fail identically. Answering this with a `5xx`
+    /// would invite a retry loop that never terminates; answering it with a
+    /// `207` would claim part of the batch landed when none of it did. It is a
+    /// client error: every row is accounted for in
+    /// [`rejected`](Self::rejected), each with its reason.
+    ///
+    /// This state has a name because it is otherwise invisible at the call
+    /// site — all three of the other predicates report `false` for it, so an
+    /// `if / else if / else` chain would let it fall through to whatever the
+    /// final `else` happens to be.
+    #[must_use]
+    pub fn all_rejected(&self) -> bool {
+        self.groups.is_empty() && !self.rejected.is_empty()
     }
 
     /// Some of the batch is stored and some is not.
@@ -135,6 +155,10 @@ impl WriteOutcome {
     /// This is the condition plan.md ties to `207 Multi-Status`: reporting a
     /// plain `5xx` here would imply nothing was stored and invite a retry that
     /// duplicates the part that was.
+    ///
+    /// This is the **last** of the four dispositions to test, not a fallback.
+    /// See [`Self::all_rejected`] for the state that used to hide behind a
+    /// trailing `else`.
     #[must_use]
     pub fn is_partial(&self) -> bool {
         let committed = self.committed().count();
@@ -403,6 +427,13 @@ mod tests {
         WriteOutcome { groups, rejected }
     }
 
+    fn rejection(row_index: usize) -> RejectedRow {
+        RejectedRow {
+            row_index,
+            reason: crate::partition::BucketTimestampOutOfRange { bucket_ts: -1 }.into(),
+        }
+    }
+
     #[test]
     fn all_groups_committed_is_a_complete_success() {
         let o = outcome(vec![group(0, Ok(())), group(1, Ok(()))], vec![]);
@@ -446,14 +477,14 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_of_only_rejected_rows_is_not_a_retryable_nothing_committed() {
-        // Nothing was stored, but resending identical rows cannot change that,
-        // so this must not be reported as the retryable condition.
-        let rejected = vec![RejectedRow {
-            row_index: 0,
-            reason: crate::partition::BucketTimestampOutOfRange { bucket_ts: -1 }.into(),
-        }];
-        let o = outcome(vec![], rejected);
+    fn a_batch_of_only_rejected_rows_is_its_own_named_disposition() {
+        // Nothing was stored, but resending identical rows cannot change that.
+        // So it is neither the retryable condition nor a partial success — it
+        // is `all_rejected`, and it has a name precisely because the other
+        // three predicates are silent about it and it would otherwise reach
+        // the engine as whatever a trailing `else` happened to be.
+        let o = outcome(vec![], vec![rejection(0)]);
+        assert!(o.all_rejected());
         assert!(!o.nothing_committed());
         assert!(!o.is_partial());
         assert!(!o.is_complete_success());
@@ -463,8 +494,72 @@ mod tests {
     fn an_empty_batch_is_a_complete_success() {
         let o = outcome(vec![], vec![]);
         assert!(o.is_complete_success());
+        assert!(!o.all_rejected());
         assert!(!o.nothing_committed());
         assert!(!o.is_partial());
+    }
+
+    /// The engine branches on these four, so they must partition the space:
+    /// exactly one true for every reachable shape of `WriteOutcome`. If a
+    /// future predicate change makes two overlap, or leaves a hole, the engine
+    /// silently answers with the wrong status code — so this enumerates the
+    /// shapes rather than trusting the definitions to stay disjoint.
+    #[test]
+    fn exactly_one_disposition_holds_for_every_shape_of_outcome() {
+        let shapes: Vec<(&str, WriteOutcome)> = vec![
+            ("empty batch", outcome(vec![], vec![])),
+            ("all rejected", outcome(vec![], vec![rejection(0)])),
+            (
+                "all rejected, several rows",
+                outcome(vec![], vec![rejection(0), rejection(1)]),
+            ),
+            (
+                "one group committed",
+                outcome(vec![group(0, Ok(()))], vec![]),
+            ),
+            (
+                "all groups committed",
+                outcome(vec![group(0, Ok(())), group(1, Ok(()))], vec![]),
+            ),
+            (
+                "all groups failed",
+                outcome(vec![group(0, Err(boom())), group(1, Err(boom()))], vec![]),
+            ),
+            (
+                "all groups failed plus a rejection",
+                outcome(vec![group(0, Err(boom()))], vec![rejection(1)]),
+            ),
+            (
+                "mixed groups",
+                outcome(vec![group(0, Ok(())), group(1, Err(boom()))], vec![]),
+            ),
+            (
+                "committed group plus a rejection",
+                outcome(vec![group(0, Ok(()))], vec![rejection(1)]),
+            ),
+            (
+                "mixed groups plus a rejection",
+                outcome(
+                    vec![group(0, Ok(())), group(1, Err(boom()))],
+                    vec![rejection(2)],
+                ),
+            ),
+        ];
+
+        for (name, o) in shapes {
+            let held = [
+                ("is_complete_success", o.is_complete_success()),
+                ("all_rejected", o.all_rejected()),
+                ("nothing_committed", o.nothing_committed()),
+                ("is_partial", o.is_partial()),
+            ];
+            let names: Vec<&str> = held.iter().filter(|(_, v)| *v).map(|(n, _)| *n).collect();
+            assert_eq!(
+                names.len(),
+                1,
+                "`{name}` must match exactly one disposition, matched {names:?}"
+            );
+        }
     }
 
     #[test]

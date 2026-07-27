@@ -29,6 +29,13 @@
 //! Multi-Status` the plan specifies rather than implying that nothing was
 //! stored.
 //!
+//! A batch lands in exactly one of **four** dispositions. They are mutually
+//! exclusive and they cover every outcome, so handle all four by name — none
+//! of them is a sensible trailing `else`. In particular
+//! [`WriteOutcome::all_rejected`] is invisible to the other three predicates:
+//! left to fall through, it would be answered as a `207` claiming part of the
+//! batch landed when none of it did.
+//!
 //! ```no_run
 //! use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
 //! # async fn example(rows: &[bayou_core::MetricRow]) -> Result<(), Box<dyn std::error::Error>> {
@@ -36,11 +43,18 @@
 //! let outcome = writer.write(rows).await;
 //!
 //! if outcome.is_complete_success() {
-//!     // 200
+//!     // 200 — every row stored.
+//! } else if outcome.all_rejected() {
+//!     // 4xx — nothing was sent and nothing is retryable. Every row is in
+//!     // `outcome.rejected`, each with its reason; a 5xx here would invite a
+//!     // retry loop that can only fail the same way.
 //! } else if outcome.nothing_committed() {
-//!     // retryable 5xx — none of it landed
+//!     // Retryable 5xx — none of it landed, so resending duplicates nothing.
+//! } else if outcome.is_partial() {
+//!     // 207 — report outcome.committed(), outcome.failed() and
+//!     // outcome.rejected() per group; a 5xx would imply nothing was stored.
 //! } else {
-//!     // 207: report outcome.committed() and outcome.failed() by group
+//!     unreachable!("the four dispositions are exhaustive");
 //! }
 //! # Ok(())
 //! # }
