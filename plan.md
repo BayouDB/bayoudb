@@ -338,6 +338,8 @@ Two stable reason codes are defined. `event_must_be_object` applies from the fir
 
 The second code is an extension of these semantics rather than a change to them: the element is reported by index, counted in the rejected-events counter, and the rest of the batch is written normally. One unrepresentable number never fails a batch.
 
+**Not yet true as built.** The engine currently parses the body with `serde_json::Value`, which rejects numbers beyond `f64` at parse time, so an unrepresentable number today fails the *whole body* as an unparseable request rather than its own element — one bad value in a batch of 10,000 rejects all 10,000. That is the letter of the whole-body rule above and the opposite of its intent, which is precisely to keep one bad element from destroying a batch. Closing it means parsing the array shell into raw per-element slices so each element is converted on its own; that lands with `Variable` conversion, and until it does, this paragraph describes the contract rather than the behaviour.
+
 The reasoning matters more than the shape. All-or-nothing batching interacts badly with two decisions already made — [at-least-once with accepted duplicates](#delivery-semantics), and producers batching heavily. One invalid element in a batch of 1,000 should not force a retry of the 999 valid events. Partial acceptance keeps a producer bug from amplifying into metric corruption.
 
 The tradeoff is that producers must read the response body to notice partial failure, and many will not. Mitigated by exposing a rejected-event counter in [Observability](#observability) so the operator sees it even when the producer ignores it.
