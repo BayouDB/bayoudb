@@ -149,6 +149,10 @@ The remaining headroom is a different shape of change. Since ~50% of per-event c
 - Flush thresholds (how long ClickHouse waits to accumulate a batch) are tunable later.
 - **Producers are advised to batch.** Cheaper per event on both sides.
 
+**A write group being atomic does not make write groups independent of each other** — those are different claims, and only the first is true. ClickHouse merges *concurrent* async inserts into a single server-side flush block, and which groups share a block is the server's decision and varies between runs. The distinction worth holding is where a fault occurs: a **per-entry fault**, such as a malformed entry in one group, isolates cleanly to that group; a **flush-time fault**, a failure writing the shared block, fails every group that happened to land in that block. A group can therefore fail for reasons that have nothing to do with its own contents.
+
+None of which changes the contract above. Each group either committed or it did not, and `207 Multi-Status` reports which — accurately and per group, from the acknowledgements actually received. What it does not promise is fault isolation between groups: correlated failure is acceptable and expected, while inaccurate reporting would not be. A caller retries what the response says failed rather than reasoning about which groups ought to have been affected. This is also not tunable from the client — async-insert queue keys normalize away SQL comments and `log_comment`, so nothing the engine sends can force groups into separate blocks. Measured against a live server; there is no setting to go looking for.
+
 **When ClickHouse is unavailable, the failure is reported to the client** so it can retry. No disk buffering, no silent drops. This closes the loop with at-least-once: retries are exactly how events survive an outage, and duplicates from those retries are the accepted cost.
 
 Note this differs deliberately from the frontend-API-down behavior, where the engine serves a stale index and keeps ingesting. Definitions going stale degrades gracefully; metric writes vanishing does not.
@@ -338,7 +342,7 @@ The reasoning matters more than the shape. All-or-nothing batching interacts bad
 
 The tradeoff is that producers must read the response body to notice partial failure, and many will not. Mitigated by exposing a rejected-event counter in [Observability](#observability) so the operator sees it even when the producer ignores it.
 
-**Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above.
+**Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are *reported*, not that groups fail independently — see [Delivery Semantics](#delivery-semantics).
 
 <!-- Open: cap on batch size. -->
 
