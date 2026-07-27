@@ -1,0 +1,48 @@
+//! The BayouDB ingest server.
+//!
+//! Raw JSON events in over HTTP, pre-bucketed rows out to ClickHouse, and an
+//! honest answer to the producer about what landed. This crate is the axum
+//! half; `bayou-core` turns a parsed event into a row and `bayou-clickhouse`
+//! writes it.
+//!
+//! # The shape of a request
+//!
+//! ```text
+//!   POST /ingest, body as Bytes
+//!         |
+//!   batch::Batch::parse    one parse for element boundaries; per-element
+//!         |                conversion after it. A whole-request failure here
+//!         |                is a 4xx and reports no elements.
+//!   rule::ExtractionRule   one hardcoded path to one number, wall clock,
+//!         |                30s buckets. A miss is not a rejection.
+//!   MetricWriter::write    rows grouped by partition, each group acknowledged
+//!         |                on its own.
+//!   report::IngestReport   accepted/rejected elements, plus every write
+//!                          group's fate and the status that follows from it.
+//! ```
+//!
+//! # What this crate is not
+//!
+//! No Zen, no definition index, no snapshot polling, no API-key auth. All of
+//! those are Phase 2, and all of them would have to be designed from inside
+//! this handler if they were built now. Phase 1's job is to make the skeleton
+//! walk: `POST` an event, `SELECT` the aggregate back out.
+//!
+//! It also has no disk buffer and no retry loop. When ClickHouse is
+//! unavailable the failure is reported to the producer, because under
+//! at-least-once retries are how events survive an outage and the producer is
+//! the only party still holding them.
+
+#![forbid(unsafe_code)]
+
+pub mod app;
+pub mod batch;
+pub mod report;
+pub mod rule;
+
+pub use app::{EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router};
+pub use batch::{
+    Batch, BatchError, EVENT_MUST_BE_OBJECT, Event, MAX_EVENTS_PER_REQUEST, RejectedEvent,
+};
+pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
+pub use rule::{Extracted, ExtractionRule, GRANULARITY, METRIC_ID, VALUE_PATH};

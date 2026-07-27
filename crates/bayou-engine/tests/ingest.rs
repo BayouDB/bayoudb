@@ -1,0 +1,439 @@
+//! The walking skeleton, end to end: `POST` a JSON event, `SELECT` the
+//! aggregate back out of ClickHouse.
+//!
+//! Every test here needs the stack (`make up`) and therefore carries
+//! `#[ignore]`, per `docs/testing.md`. Each creates its own ephemeral database
+//! and drops it; none touches the development `bayoudb` database.
+//!
+//! The partial-failure and status-selection logic is unit-tested without a
+//! server or a database in `src/batch.rs` and `src/report.rs` — that is where
+//! the heart of this crate is exercised. These tests assert the parts that only
+//! a real server and a real ClickHouse can: that the handler is wired to that
+//! logic, and that a row written through `/ingest` really does come back out of
+//! an aggregate state.
+
+mod support;
+
+use bayou_clickhouse::{ClickHouseConfig, WriteError};
+use bayou_core::{Granularity, LabelSet, MetricRow};
+use bayou_engine::{IngestReport, MAX_EVENTS_PER_REQUEST, METRIC_ID};
+
+const STACK: &str = "requires the local stack: make up";
+
+/// The read shape the product uses: `-Merge` over the aggregate states, never a
+/// peek at raw parts.
+const READ_BACK: &str = "SELECT sumMerge(num_sum), countMerge(num_count), avgMerge(num_avg), \
+     minMerge(num_min), maxMerge(num_max), \
+     quantilesDDMerge(0.01, 0.5)(num_quantiles)[1] \
+     FROM metrics WHERE metric_id = 'phase1.value'";
+
+// ---------------------------------------------------------------------------
+// The phase's stated goal
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine
+        .ingest(r#"{"eventName":"checkout","value":42.5}"#)
+        .await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 1);
+    assert_eq!(body["rows"], 1);
+    assert_eq!(body["rejected"], serde_json::json!([]));
+    assert_eq!(body["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(body["groups"][0]["committed"], true);
+    assert_eq!(body["groups"][0]["event_indices"], serde_json::json!([0]));
+
+    // The acknowledgement means "stored", so there is nothing to wait for.
+    let row = db.scalar(READ_BACK).await;
+    let columns: Vec<&str> = row.split('\t').collect();
+    assert_eq!(columns[0], "42.5", "sum: {row}");
+    assert_eq!(columns[1], "1", "count: {row}");
+    assert_eq!(columns[2], "42.5", "avg: {row}");
+    assert_eq!(columns[3], "42.5", "min: {row}");
+    assert_eq!(columns[4], "42.5", "max: {row}");
+    let p50: f64 = columns[5].parse().expect("p50");
+    assert!(
+        (p50 - 42.5).abs() / 42.5 < 0.01,
+        "p50 {p50} outside DDSketch accuracy"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn many_events_in_one_bucket_aggregate_into_one_series() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let events: Vec<String> = (1..=100).map(|i| format!(r#"{{"value":{i}}}"#)).collect();
+    let (status, body) = engine.ingest(&format!("[{}]", events.join(","))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 100);
+    assert_eq!(body["rows"], 100);
+
+    // AggregatingMergeTree collapses on the sort key, and Phase 1 writes no
+    // labels — so one metric, one bucket, one series.
+    let series = db
+        .scalar(
+            "SELECT count() FROM (SELECT 1 FROM metrics GROUP BY metric_id, bucket_ts, label_hash)",
+        )
+        .await;
+    assert_eq!(series, "1", "100 events must be one series, not 100");
+
+    let row = db.scalar(READ_BACK).await;
+    let columns: Vec<&str> = row.split('\t').collect();
+    assert_eq!(columns[0], "5050", "sum of 1..=100: {row}");
+    assert_eq!(columns[1], "100", "count: {row}");
+    assert_eq!(columns[3], "1", "min: {row}");
+    assert_eq!(columns[4], "100", "max: {row}");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+    engine.ingest(r#"{"value":1}"#).await;
+
+    // `granularity_s` and `labels` are SimpleAggregateFunction columns, so they
+    // read with the plain aggregate rather than a `-Merge`.
+    let row = db
+        .scalar("SELECT metric_id, toUnixTimestamp(bucket_ts), max(granularity_s), length(any(labels)) FROM metrics GROUP BY metric_id, bucket_ts, label_hash")
+        .await;
+    let columns: Vec<&str> = row.split('\t').collect();
+    assert_eq!(columns[0], METRIC_ID);
+    let bucket: i64 = columns[1].parse().expect("bucket_ts");
+    assert_eq!(bucket % 30, 0, "bucket {bucket} is not on a 30s boundary");
+    assert_eq!(columns[2], "30", "granularity_s");
+    assert_eq!(columns[3], "0", "phase 1 writes no labels");
+}
+
+// ---------------------------------------------------------------------------
+// Partial failure, over HTTP
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_bare_object_and_an_array_are_both_accepted_over_http() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (bare_status, bare) = engine.ingest(r#"{"value":1}"#).await;
+    assert_eq!(bare_status, 200);
+    assert_eq!(bare["accepted"], 1);
+
+    let (array_status, array) = engine.ingest(r#"[{"value":2},{"value":3}]"#).await;
+    assert_eq!(array_status, 200);
+    assert_eq!(array["accepted"], 2);
+
+    assert_eq!(
+        db.scalar("SELECT sumMerge(num_sum) FROM metrics").await,
+        "6"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_unparseable_body_is_rejected_whole_with_a_400_and_writes_nothing() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine.ingest(r#"[{"value":1},{"value":"#).await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], "body_not_json");
+    assert_eq!(body["accepted"], 0);
+    // No per-element report: element boundaries do not exist.
+    assert!(body.get("rejected").is_none(), "{body}");
+
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_top_level_scalar_is_rejected_whole_with_a_400() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    for body in ["42", r#""a string""#, "true", "null"] {
+        let (status, json) = engine.ingest(body).await;
+        assert_eq!(status, 400, "body {body} -> {json}");
+        assert_eq!(json["error"]["code"], "body_must_be_object_or_array");
+    }
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_mix_of_valid_and_invalid_elements_reports_the_original_indices_and_writes_the_rest() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine
+        .ingest(r#"[{"value":10},7,{"value":20},"x",{"value":30}]"#)
+        .await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 3);
+    assert_eq!(body["rows"], 3);
+    assert_eq!(
+        body["rejected"],
+        serde_json::json!([
+            { "index": 1, "code": "event_must_be_object" },
+            { "index": 3, "code": "event_must_be_object" }
+        ])
+    );
+    // The committed group names the events that produced its rows, by their
+    // original array index — not by a position in the filtered list.
+    assert_eq!(
+        body["groups"][0]["event_indices"],
+        serde_json::json!([0, 2, 4])
+    );
+
+    assert_eq!(
+        db.scalar("SELECT sumMerge(num_sum) FROM metrics").await,
+        "60"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_over_cap_batch_is_rejected_rather_than_truncated_and_writes_nothing() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let over = MAX_EVENTS_PER_REQUEST + 1;
+    let body = format!("[{}]", vec![r#"{"value":1}"#; over].join(","));
+    let (status, json) = engine.ingest(&body).await;
+
+    assert_eq!(status, 413, "{json}");
+    assert_eq!(json["error"]["code"], "batch_too_large");
+    // Truncation would look like success to a producer that does not read the
+    // body, and 10,000 of its events would be silently gone.
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine
+        .ingest(r#"[{"other":1},{"value":"7"},{"value":null}]"#)
+        .await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["accepted"], 3, "a miss is not a rejection");
+    assert_eq!(body["rows"], 0);
+    assert_eq!(body["rejected"], serde_json::json!([]));
+    assert_eq!(body["groups"], serde_json::json!([]));
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_body_over_the_size_limit_is_refused_before_the_handler_sees_it() {
+    let db = support::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let mut body = Vec::with_capacity(bayou_engine::MAX_BODY_BYTES + 1024);
+    body.extend_from_slice(b"[{\"pad\":\"");
+    body.resize(bayou_engine::MAX_BODY_BYTES + 512, b'x');
+    body.extend_from_slice(b"\",\"value\":1}]");
+
+    let (status, _) = engine.post("/ingest", body).await;
+    assert_eq!(status, 413);
+    assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn the_health_endpoint_answers_without_consulting_clickhouse() {
+    // Pointed at a port with nothing on it: liveness must still be green.
+    let engine = support::TestEngine::start(ClickHouseConfig {
+        url: "http://127.0.0.1:1".to_owned(),
+        ..ClickHouseConfig::default()
+    })
+    .await;
+
+    let (status, body) = engine.get_text("/health").await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "ok");
+}
+
+// ---------------------------------------------------------------------------
+// Delivery failures, forced for real
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn an_unreachable_clickhouse_is_reported_to_the_producer_as_a_retryable_503() {
+    // No disk buffering, no silent drop, no retry-forever loop: the producer
+    // still holds the events and is the only party that can resend them.
+    let engine = support::TestEngine::start(ClickHouseConfig {
+        // Port 1: refused immediately rather than hanging.
+        url: "http://127.0.0.1:1".to_owned(),
+        request_timeout: std::time::Duration::from_secs(5),
+        ..ClickHouseConfig::default()
+    })
+    .await;
+
+    let (status, body) = engine.ingest(r#"[{"value":1},{"value":2}]"#).await;
+
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(
+        body["accepted"], 2,
+        "the events were valid; the write failed"
+    );
+    assert_eq!(body["groups"][0]["committed"], false);
+    assert_eq!(body["groups"][0]["retryable"], true);
+    assert_eq!(body["groups"][0]["error_kind"], "transport");
+    // The actionable half: retry exactly these events, and know what it costs.
+    assert_eq!(body["retry"]["event_indices"], serde_json::json!([0, 1]));
+    assert!(
+        body["retry"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("idempotent")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
+    // A real server-side refusal: the ingest table is gone, so ClickHouse
+    // answers UNKNOWN_TABLE, which the write path classifies as permanent.
+    // Advising a retry here would burn the producer's events on something that
+    // can only fail again.
+    let db = support::clickhouse().await;
+    db.drop_ingest_table().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine.ingest(r#"{"value":1}"#).await;
+
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["groups"][0]["committed"], false);
+    assert_eq!(body["groups"][0]["retryable"], false);
+    assert_eq!(body["groups"][0]["error_kind"], "server");
+    assert!(body.get("retry").is_none(), "{body}");
+}
+
+/// The `207` path, on a **real** `WriteOutcome` with a genuinely injected
+/// group failure.
+///
+/// How the failure was forced, since it is not obvious: a real two-partition
+/// write is performed against a real ClickHouse, which yields real `GroupId`s,
+/// real `Partition`s and real row-index lists. One group's `outcome` field —
+/// which `bayou-clickhouse` makes public precisely so the engine can read it —
+/// is then replaced with a `WriteError`. That is the only route available: a
+/// `207` needs one group to commit and another to fail *in the same request*,
+/// and nothing a client can send makes ClickHouse refuse exactly one of two
+/// otherwise identical groups. `bayou-clickhouse`'s own documentation says as
+/// much — which groups share a server-side flush block is a timing property,
+/// not a controllable one.
+///
+/// What this covers that the unit tests cannot: `GroupReport::from_group`
+/// against real `GroupId` and `Partition` values, and the row-index-to-event-
+/// index translation against row indices the writer itself produced. The status
+/// selection is exhaustively unit-tested in `src/report.rs` with no database.
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_events() {
+    let db = support::clickhouse().await;
+    let writer = db.client();
+
+    // Two partitions, so the writer really does produce two groups.
+    const JAN_2026: i64 = 1_767_225_600;
+    const FEB_2026: i64 = 1_769_904_000;
+    let rows = vec![
+        row(JAN_2026, 1.0),
+        row(FEB_2026, 2.0),
+        row(JAN_2026 + 60, 3.0),
+    ];
+    let mut outcome = writer.write(&rows).await;
+
+    assert_eq!(outcome.groups.len(), 2, "expected one group per partition");
+    assert!(
+        outcome
+            .groups
+            .iter()
+            .all(bayou_clickhouse::GroupResult::committed),
+        "the real write must succeed before a failure is injected into it"
+    );
+
+    // Rows 0 and 2 are the January group, row 1 is February. Events 5, 9, 11
+    // produced them, so the failed group must name event 9 and nothing else.
+    let row_events = [5_usize, 9, 11];
+    let february = outcome
+        .groups
+        .iter()
+        .position(|g| g.row_indices == vec![1])
+        .expect("a February group holding row 1");
+    outcome.groups[february].outcome = Err(WriteError::Transport {
+        url: db.http_url().to_owned(),
+        message: "injected: connection reset".to_owned(),
+    });
+
+    let report = IngestReport::build(3, Vec::new(), &row_events, &outcome);
+
+    assert_eq!(report.http_status(), 207);
+    assert_eq!(report.delivery(), bayou_engine::Delivery::Partial);
+
+    let committed: Vec<_> = report.groups.iter().filter(|g| g.committed).collect();
+    let failed: Vec<_> = report.groups.iter().filter(|g| !g.committed).collect();
+    assert_eq!(committed.len(), 1);
+    assert_eq!(failed.len(), 1);
+
+    assert_eq!(committed[0].event_indices, vec![5, 11]);
+    assert_eq!(failed[0].event_indices, vec![9]);
+    assert_eq!(failed[0].retryable, Some(true));
+    assert_eq!(failed[0].error_kind, Some("transport"));
+    assert_eq!(committed[0].partition, "202601");
+    assert_eq!(failed[0].partition, "202602");
+
+    // Retry only the failed group's events. Retrying the committed ones would
+    // duplicate rows ClickHouse already holds.
+    let advice = report
+        .retry
+        .as_ref()
+        .expect("retryable failure earns advice");
+    assert_eq!(advice.event_indices, vec![9]);
+    assert!(!advice.event_indices.contains(&5));
+    assert!(!advice.event_indices.contains(&11));
+
+    // The committed group really is stored, so the 207 is not a story.
+    assert_eq!(
+        db.scalar("SELECT countMerge(num_count) FROM metrics WHERE toYYYYMM(bucket_ts) = 202601")
+            .await,
+        "2"
+    );
+}
+
+fn row(bucket_ts: i64, value: f64) -> MetricRow {
+    MetricRow::new(
+        METRIC_ID,
+        bucket_ts,
+        Granularity::BAYOU,
+        LabelSet::new(),
+        value,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The development database is not touched
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires the local stack: make up"]
+async fn every_test_here_runs_against_its_own_ephemeral_database() {
+    let db = support::clickhouse().await;
+    assert!(db.name().starts_with("bayou_test_"), "{}", db.name());
+    assert_ne!(db.name(), "bayoudb");
+    // The stack default `STACK` message is the one docs/testing.md asks for.
+    assert!(STACK.contains("make up"));
+}

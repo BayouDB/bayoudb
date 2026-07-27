@@ -39,6 +39,22 @@ reqwest = { version = "0.12", default-features = false, features = [
     "charset",
     "http2",
 ] }
+# HTTP server for the ingest path. hyper + tower on the same tokio runtime as
+# the ClickHouse client, so there is one runtime and no bridging. See plan.md
+# § Engine / Core — chosen for ecosystem fit, not throughput, since per-request
+# cost is dominated by JSON deserialization and the ClickHouse acknowledgement.
+axum = "0.8"
+# `limit` only, for `GlobalConcurrencyLimitLayer`. The body cap and the
+# concurrency cap multiply into a memory bound, so neither is optional; see
+# `bayou_engine::app`.
+tower = { version = "0.5", default-features = false, features = ["limit"] }
+# So the engine's warnings — a batch that could not be written, a schema check
+# that could not run — reach an operator instead of being compiled into no-ops.
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "fmt",
+    "env-filter",
+    "std",
+] }
 
 [profile.release]
 lto = "thin"

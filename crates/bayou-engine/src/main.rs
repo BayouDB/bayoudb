@@ -1,3 +1,85 @@
-//! The BayouDB ingest server.
+//! The BayouDB ingest server binary.
 
-fn main() {}
+use std::net::SocketAddr;
+
+use anyhow::Context as _;
+use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
+use bayou_engine::{EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router};
+use tracing_subscriber::EnvFilter;
+
+/// Where the server listens. IPv4 by default — the same reasoning as
+/// `bayou-clickhouse`'s host default, from the other side.
+const DEFAULT_ADDR: &str = "127.0.0.1:8080";
+const ENV_ADDR: &str = "BAYOU_ENGINE_ADDR";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
+    let clickhouse_url = config.url.clone();
+    let database = config.database.clone();
+    let writer = MetricWriter::new(config).context("build the ClickHouse writer")?;
+
+    check_schema(&writer).await?;
+
+    let addr: SocketAddr = std::env::var(ENV_ADDR)
+        .unwrap_or_else(|_| DEFAULT_ADDR.to_owned())
+        .parse()
+        .with_context(|| format!("{ENV_ADDR} is not a socket address"))?;
+
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind {addr}"))?;
+
+    tracing::info!(
+        %addr,
+        clickhouse = %clickhouse_url,
+        %database,
+        body_limit_bytes = MAX_BODY_BYTES,
+        max_in_flight = MAX_IN_FLIGHT_REQUESTS,
+        "bayou-engine listening"
+    );
+
+    axum::serve(listener, router(EngineState::new(writer)))
+        .await
+        .context("serve")?;
+    Ok(())
+}
+
+/// Verify at startup that the deployed materialized view builds sketches at the
+/// pinned relative accuracy.
+///
+/// The two failures are treated differently on purpose.
+///
+/// * **Drift or a missing view is fatal.** A view built at another accuracy
+///   silently repoints every sketch it writes, the coarser mapping wins every
+///   future merge, and the original values are unrecoverable. Starting anyway
+///   would mean corrupting data for as long as the process runs. Refusing to
+///   start is the loud failure that condition deserves.
+/// * **An unreachable server is not.** "ClickHouse is down right now" is
+///   exactly the condition this engine is designed to report to producers
+///   rather than hide, and it cannot report anything if it refuses to boot.
+///   The check is logged and the engine serves.
+async fn check_schema(writer: &MetricWriter) -> anyhow::Result<()> {
+    match writer.verify_sketch_accuracy().await {
+        Ok(accuracy) => {
+            tracing::info!(relative_accuracy = accuracy.as_f64(), "schema verified");
+            Ok(())
+        }
+        Err(SchemaCheckError::Query(e)) => {
+            tracing::warn!(
+                error = %e,
+                "could not verify the deployed schema; starting anyway and reporting write \
+                 failures to producers"
+            );
+            Ok(())
+        }
+        Err(fatal) => Err(anyhow::Error::new(fatal)
+            .context("the deployed ClickHouse schema is not the one this engine writes against")),
+    }
+}
