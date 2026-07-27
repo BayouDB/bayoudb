@@ -114,15 +114,38 @@ are the conformance test.
    - `u32` little-endian: number of entries
    - for each entry: `u32` LE byte-length of key, the key's UTF-8 bytes,
      `u32` LE byte-length of value, the value's UTF-8 bytes
-4. Hash the resulting byte string with **SipHash-2-4, 128-bit output, with an
-   all-zero 16-byte key** (`k0 = 0`, `k1 = 0`). Interpret the 16 output bytes
-   as a **little-endian `u128`** to get the `label_hash` value.
+4. Hash the resulting byte string with **SipHash-2-4, 128-bit output, in the
+   *reference* construction, with an all-zero 16-byte key** (`k0 = 0`,
+   `k1 = 0`). Interpret the 16 output bytes as a **little-endian `u128`** to
+   get the `label_hash` value.
 
-The hash function, its parameters, and its key are pinned deliberately. Do not
+**Say "reference" and mean it — there are two incompatible 128-bit SipHash
+constructions in the wild.** The reference construction is the one from the
+upstream SipHash reference implementation (`siphash.c` with `outlen = 16`,
+which XORs `0xee` into `v1` at init and `v2` before the first finalization,
+then `0xdd` into `v1` for the second). Various projects ship an older,
+non-standard 128-bit variant alongside it — ClickHouse itself exposes both,
+as `sipHash128Reference` (matches these vectors) and `sipHash128` (does not).
+The wrong choice produces confident, plausible-looking, entirely different
+hashes:
+
+| Input | `sipHash128Reference` (correct) | `sipHash128` (wrong) |
+| --- | --- | --- |
+| canonical encoding of `{'a':'x','b':'y'}` | `CE9DC9D9…B3E91CAF` | `A487ED80…6A890738` |
+| canonical encoding of `{'platform':'pc','region':'us-east'}` | `12C8450F…FA71F7E4` | `7E175AEC…CE876F83` |
+
+In Rust, reach for **`siphasher::sip128::SipHasher24`** from the [`siphasher`]
+crate (its `Hasher128::hash128` output is the reference construction). Do not
 use a default-constructed hasher from a general-purpose crate — `std`'s
 `DefaultHasher`/`RandomState` is explicitly unsuitable, because its key is not
 guaranteed stable across releases and is randomly seeded per process. A hash
 that changes across a deploy silently forks every series in the database.
+
+Whatever you pick, the golden vectors below are the acceptance test. If they
+pass, the variant is right; if they fail, no amount of "but it's SipHash-2-4"
+matters.
+
+[`siphasher`]: https://crates.io/crates/siphasher
 
 **Why length-prefixing, and why it must not be "simplified" away.** An earlier
 version of this spec joined entries with delimiters (`key \0 value`, joined
@@ -148,17 +171,24 @@ this bug present. Test injectivity explicitly, using the colliding pair above.
 
 #### Golden vectors
 
-Conformance tests for the Rust implementation. Each row is the canonical
-encoding of the label set, and the resulting `label_hash`. These were produced
-by two independent implementations that agree exactly (see the task report).
+Conformance tests for the Rust implementation. Each row gives the canonical
+encoding of a label set and the resulting hash in **both radixes**: the raw
+16-byte digest as hex (convenient for a Rust unit test, which sees bytes) and
+the same value as the decimal `u128` (convenient for a ClickHouse cross-check,
+where `label_hash` prints as an integer). They are the same number — hex is the
+digest in output-byte order, decimal is that byte string read as a
+little-endian `u128`.
 
-| Label set | Canonical encoding (hex) | `label_hash` |
-| --- | --- | --- |
-| `{}` | `00000000` | `295085157680424110555275159702207489621` |
-| `{'a':'x','b':'y'}` | `020000000100000061010000007801000000620100000079` | `232765023580524407200334433242952867278` |
-| `{'b':'y','a':'x'}` | `020000000100000061010000007801000000620100000079` | `232765023580524407200334433242952867278` |
-| `{'a':'x\nb\0y'}` | `01000000010000006105000000780A620079` | `200590222571780734968631311739137893482` |
-| `{'platform':'pc','region':'us-east'}` | `0200000008000000706C6174666F726D02000000706306000000726567696F6E0700000075732D65617374` | `304348792106826308943842794479267727378` |
+These vectors have been reproduced by three independent implementations (see
+the task report).
+
+| Label set | Canonical encoding (hex) | Digest (hex) | `label_hash` (decimal `u128`) |
+| --- | --- | --- | --- |
+| `{}` | `00000000` | `5566204992CC0B718EF957AE8955FFDD` | `295085157680424110555275159702207489621` |
+| `{'a':'x','b':'y'}` | `020000000100000061010000007801000000620100000079` | `CE9DC9D903BB5ACA361CD249B3E91CAF` | `232765023580524407200334433242952867278` |
+| `{'b':'y','a':'x'}` | `020000000100000061010000007801000000620100000079` | `CE9DC9D903BB5ACA361CD249B3E91CAF` | `232765023580524407200334433242952867278` |
+| `{'a':'x\nb\0y'}` | `01000000010000006105000000780A620079` | `6A24B956E3C5F6E425BF41E78845E896` | `200590222571780734968631311739137893482` |
+| `{'platform':'pc','region':'us-east'}` | `0200000008000000706C6174666F726D02000000706306000000726567696F6E0700000075732D65617374` | `12C8450F324813D113A91A4FFA71F7E4` | `304348792106826308943842794479267727378` |
 
 Rows 2 and 3 must be **equal** (key order is not significant). Rows 2 and 4
 must **differ** (this is the collision case; if they match, the encoding is
