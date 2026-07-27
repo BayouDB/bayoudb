@@ -169,11 +169,29 @@ The helper reads these, with defaults that match `docker/compose.yaml` and
 
 | Variable | Default |
 | --- | --- |
-| `BAYOU_TEST_CLICKHOUSE_URL` | `http://localhost:8123` |
+| `BAYOU_TEST_CLICKHOUSE_URL` | `http://127.0.0.1:8123` |
 | `BAYOU_TEST_CLICKHOUSE_USER` | `bayoudb` |
 | `BAYOU_TEST_CLICKHOUSE_PASSWORD` | `bayoudb_dev_password` |
-| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@localhost:5432/postgres` |
+| `BAYOU_TEST_POSTGRES_URL` | `postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres` |
 | `BAYOU_TEST_RUN_ID` | *(generated per process)* |
+
+> **`127.0.0.1`, not `localhost` — do not "tidy" this back.** Compose publishes
+> both services on IPv4 only (`0.0.0.0:8123`, `0.0.0.0:5432`); neither is bound
+> on `::`. `localhost` is a dual-stack name, so whether it reaches the container
+> depends on the host resolver's address order and on whether the client falls
+> back from `::1` to `127.0.0.1` — a client that does not fall back stalls until
+> its connect timeout, with no error to read. `127.0.0.1` removes the variable
+> entirely and costs nothing. This is the same reason the healthcheck in
+> `docker/compose.yaml` uses `http://127.0.0.1:8123/ping` rather than
+> `localhost` (see the task-3 report), and the same value
+> `crates/bayou-clickhouse` uses for its own default.
+>
+> Worth knowing before you test this: on **macOS with Docker Desktop**,
+> `localhost` works fine for both services over both `::1` and `127.0.0.1` —
+> Docker Desktop's proxy accepts IPv6. Finding that `localhost` works on your
+> machine is therefore not evidence that this note is wrong; it is exactly the
+> platform-dependence the note is about. The default has to hold on Linux and
+> in CI too.
 
 `BAYOU_TEST_POSTGRES_URL` points at the `postgres` maintenance database — the
 helper connects there in order to `CREATE DATABASE`, then reconnects to the one

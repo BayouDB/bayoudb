@@ -132,12 +132,18 @@ jobs:
           --health-start-period 10s
 
     env:
-      # Defaults in bayou-testkit already match these; set explicitly so the
-      # job documents its own contract.
-      BAYOU_TEST_CLICKHOUSE_URL: http://localhost:8123
+      # Set explicitly so the job documents its own contract. These match the
+      # in-code defaults; keep them in sync with docs/testing.md.
+      #
+      # 127.0.0.1, not localhost: service container ports are published on IPv4
+      # only, and setting these variables OVERRIDES the crate's own correct
+      # default — so using `localhost` here would reintroduce the dual-stack
+      # ambiguity precisely where it is most likely to bite. See the note in
+      # docs/testing.md § Connection settings.
+      BAYOU_TEST_CLICKHOUSE_URL: http://127.0.0.1:8123
       BAYOU_TEST_CLICKHOUSE_USER: bayoudb
       BAYOU_TEST_CLICKHOUSE_PASSWORD: bayoudb_dev_password
-      BAYOU_TEST_POSTGRES_URL: postgres://bayoudb:bayoudb_dev_password@localhost:5432/postgres
+      BAYOU_TEST_POSTGRES_URL: postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres
       BAYOU_TEST_RUN_ID: ci${{ github.run_id }}_${{ github.run_attempt }}
 
     steps:
@@ -153,9 +159,9 @@ jobs:
       # from the job container's network namespace.
       - name: Verify databases are reachable
         run: |
-          curl -sf http://localhost:8123/ping
+          curl -sf http://127.0.0.1:8123/ping
           echo
-          timeout 10 bash -c 'until </dev/tcp/localhost/5432; do sleep 1; done'
+          timeout 10 bash -c 'until </dev/tcp/127.0.0.1/5432; do sleep 1; done'
           echo "postgres: accepting connections"
 
       - name: cargo test --include-ignored
