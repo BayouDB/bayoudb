@@ -113,7 +113,26 @@ ClickHouse and Postgres.
 
 ### How a test obtains one
 
-Through a helper crate, `bayou-testkit`, added to the workspace in Phase 1 as a
+> ### ⚠ `bayou-testkit` DOES NOT EXIST YET
+>
+> Everything below this line — the crate, its functions, the handle type, and
+> the `cargo test` invocations that reference them — is a **specification, not
+> shipped code**. As of Phase 0 the workspace has exactly four members
+> (`bayou-core`, `bayou-clickhouse`, `bayou-engine`, `bayou-bench`) and none of
+> them is a testkit. Nothing in this repository imports `bayou_testkit`, and
+> `cargo build` will fail if you try.
+>
+> **Building it is part of Phase 1's "End-to-end integration test" task** in
+> [`EXECUTION.md`](../EXECUTION.md#phase-1--walking-skeleton). That task must add
+> `crates/bayou-testkit` as a workspace member before it can write the test it
+> is actually about. Whoever picks it up owns implementing this section, not
+> just consuming it.
+>
+> Treat the API below as a contract to build to. If implementing it reveals that
+> some part is wrong, change this document in the same commit — a spec that
+> silently diverges from the code is worse than no spec.
+
+Through a helper crate, `bayou-testkit`, added to the workspace as a
 `dev-dependency` only. Its shape:
 
 ```rust
@@ -166,6 +185,10 @@ them.
 
 ## Running integration tests locally
 
+The commands themselves work today; as of Phase 0 they simply find **zero
+integration tests**, because none have been written yet (see the notice above).
+They are correct as written and will not need to change once tests exist.
+
 From the repo root, verbatim:
 
 ```sh
@@ -173,7 +196,7 @@ From the repo root, verbatim:
 make up
 
 # Everything: unit tests plus integration tests.
-cargo test --workspace -- --include-ignored
+cargo test --workspace --locked -- --include-ignored
 
 # Or, equivalently:
 make test-integration
@@ -244,8 +267,9 @@ that they agree — check both.
 
 ## Rules for test authors
 
-- A test that touches a database creates its own via `bayou-testkit`. It never
-  connects to `bayoudb`, and it never assumes an empty table it did not create.
+- A test that touches a database creates its own via `bayou-testkit` (which the
+  first such test must build — see the notice above). It never connects to
+  `bayoudb`, and it never assumes an empty table it did not create.
 - A test that does not touch a database does not get `#[ignore]`, and lives in
   `src/` under `#[cfg(test)]`, not in `tests/`.
 - Assert against ClickHouse by reading back through the same query shape the

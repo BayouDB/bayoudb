@@ -17,13 +17,13 @@ COMPOSE       := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE)
 
 WEB_DIR       := apps/web
 
-# Credentials used by the housekeeping targets below. Defaults match
-# docker/compose.yaml and .env.example.
-CLICKHOUSE_USER     ?= bayoudb
-CLICKHOUSE_PASSWORD ?= bayoudb_dev_password
-CLICKHOUSE_DB       ?= bayoudb
-POSTGRES_USER       ?= bayoudb
-POSTGRES_DB         ?= bayoudb
+# Targets that talk to the databases themselves (status, test-clean) need the
+# same credentials and ports Compose resolved. Source the repo-root .env so a
+# user who followed the README and changed a port or password gets correct
+# output instead of a wrong endpoint or an auth failure. Note the precedence
+# differs slightly from Compose's: here .env wins over an inherited shell
+# variable. Per-value defaults below match docker/compose.yaml and .env.example.
+LOAD_ENV := $(if $(wildcard .env),set -a; . ./.env; set +a;,)
 
 .DEFAULT_GOAL := help
 
@@ -67,12 +67,30 @@ check-tools: ## Verify required toolchains are installed (installs nothing)
 			echo "  WARN     bun $$have installed, .bun-version pins $$want — run: bun upgrade --to $$want"; \
 		fi; \
 	fi; \
+	if ! command -v node >/dev/null 2>&1; then \
+		echo "  MISSING  node          https://nodejs.org  (need v$$(cat .nvmrc); nvm/fnm/asdf read .nvmrc)"; \
+		echo ""; \
+		echo "           Why this is a hard failure and not a warning: Next.js must build and"; \
+		echo "           serve on the NODE runtime. When node is absent, Bun silently shims"; \
+		echo "           'node' to itself for package.json scripts, so 'bun run build' still"; \
+		echo "           exits 0 — while running 'next build' under the Bun runtime. Nothing"; \
+		echo "           anywhere reports that this happened. Checking here is the only place"; \
+		echo "           the substitution is visible."; \
+		echo ""; \
+		missing=1; \
+	else \
+		want=$$(cat .nvmrc); have=$$(node --version); \
+		case "$$have" in \
+			v$$want.*) ;; \
+			*) echo "  WARN     node $$have installed, .nvmrc pins v$$want" ;; \
+		esac; \
+	fi; \
 	if [ "$$missing" -ne 0 ]; then \
 		echo ""; \
 		echo "Install the tools listed above, then re-run 'make bootstrap'."; \
 		exit 1; \
 	fi; \
-	echo "==> Toolchains OK (docker, cargo, bun)"
+	echo "==> Toolchains OK (docker, cargo, bun, node)"
 
 .PHONY: bootstrap
 bootstrap: check-tools ## Bring the whole local stack up (the one command a fresh clone needs)
@@ -86,12 +104,14 @@ bootstrap: check-tools ## Bring the whole local stack up (the one command a fres
 .PHONY: status
 status: ## Show stack status and the endpoints it exposes
 	@$(COMPOSE) ps
-	@echo ""
-	@echo "  ClickHouse HTTP   http://localhost:$${CLICKHOUSE_HTTP_PORT:-8123}   (user $(CLICKHOUSE_USER), db $(CLICKHOUSE_DB))"
-	@echo "  ClickHouse native localhost:$${CLICKHOUSE_NATIVE_PORT:-9000}"
-	@echo "  Postgres          postgres://$(POSTGRES_USER)@localhost:$${POSTGRES_PORT:-5432}/$(POSTGRES_DB)"
-	@echo ""
-	@echo "  Next steps: 'make dev-web' (http://localhost:3000), 'make test'"
+	@set -e; \
+	$(LOAD_ENV) \
+	echo ""; \
+	echo "  ClickHouse HTTP   http://localhost:$${CLICKHOUSE_HTTP_PORT:-8123}   (user $${CLICKHOUSE_USER:-bayoudb}, db $${CLICKHOUSE_DB:-bayoudb})"; \
+	echo "  ClickHouse native localhost:$${CLICKHOUSE_NATIVE_PORT:-9000}"; \
+	echo "  Postgres          postgres://$${POSTGRES_USER:-bayoudb}@localhost:$${POSTGRES_PORT:-5432}/$${POSTGRES_DB:-bayoudb}"; \
+	echo ""; \
+	echo "  Next steps: 'make dev-web' (http://localhost:3000), 'make test'"
 
 # ---------------------------------------------------------------------------
 # Stack lifecycle
@@ -145,7 +165,7 @@ fmt-check: ## Check Rust formatting (CI check)
 
 .PHONY: clippy
 clippy: ## Lint Rust with warnings denied (CI check)
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 .PHONY: typecheck
 typecheck: ## Typecheck the web app (CI check)
@@ -157,12 +177,12 @@ lint: ## Lint the web app (CI check)
 
 .PHONY: test
 test: ## Run unit tests (Rust + web). Does not need the stack.
-	cargo test --workspace
+	cargo test --workspace --locked
 	cd $(WEB_DIR) && bun run test
 
 .PHONY: test-integration
 test-integration: ## Run integration tests against the running stack. See docs/testing.md.
-	cargo test --workspace -- --include-ignored
+	cargo test --workspace --locked -- --include-ignored
 
 .PHONY: ci
 ci: fmt-check clippy test typecheck lint ## Run every check CI runs, except integration tests
@@ -174,20 +194,25 @@ ci: fmt-check clippy test typecheck lint ## Run every check CI runs, except inte
 .PHONY: test-clean
 test-clean: ## Drop leaked bayou_test_* databases from the running stack
 	@set -e; \
+	$(LOAD_ENV) \
+	ch_user=$${CLICKHOUSE_USER:-bayoudb}; ch_pass=$${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}; \
+	pg_user=$${POSTGRES_USER:-bayoudb}; \
 	echo "==> ClickHouse"; \
-	for db in $$($(COMPOSE) exec -T clickhouse clickhouse-client \
-			--user $(CLICKHOUSE_USER) --password $(CLICKHOUSE_PASSWORD) \
-			--query "SELECT name FROM system.databases WHERE startsWith(name, 'bayou_test_')"); do \
+	ch_dbs=$$($(COMPOSE) exec -T clickhouse clickhouse-client \
+			--user "$$ch_user" --password "$$ch_pass" \
+			--query "SELECT name FROM system.databases WHERE startsWith(name, 'bayou_test_')"); \
+	for db in $$ch_dbs; do \
 		echo "    DROP DATABASE $$db"; \
 		$(COMPOSE) exec -T clickhouse clickhouse-client \
-			--user $(CLICKHOUSE_USER) --password $(CLICKHOUSE_PASSWORD) \
+			--user "$$ch_user" --password "$$ch_pass" \
 			--query "DROP DATABASE IF EXISTS \`$$db\`"; \
 	done; \
 	echo "==> Postgres"; \
-	for db in $$($(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d postgres -tAc \
-			"SELECT datname FROM pg_database WHERE datname LIKE 'bayou_test_%'"); do \
+	pg_dbs=$$($(COMPOSE) exec -T postgres psql -U "$$pg_user" -d postgres -tAc \
+			"SELECT datname FROM pg_database WHERE datname LIKE 'bayou_test_%'"); \
+	for db in $$pg_dbs; do \
 		echo "    DROP DATABASE $$db"; \
-		$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d postgres -c \
+		$(COMPOSE) exec -T postgres psql -U "$$pg_user" -d postgres -c \
 			"DROP DATABASE IF EXISTS \"$$db\" WITH (FORCE)"; \
 	done; \
 	echo "==> Done."

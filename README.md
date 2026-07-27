@@ -51,11 +51,18 @@ Install these yourself — the bootstrap checks for them but will not install th
 | Docker + Compose v2 | any recent | Daemon must be running |
 | Rust | pinned in [`rust-toolchain.toml`](./rust-toolchain.toml) (1.97.1) | Install via [rustup](https://rustup.rs); it reads the pin automatically |
 | Bun | pinned in [`.bun-version`](./.bun-version) (1.3.14) | [bun.sh](https://bun.sh); add `~/.bun/bin` to your `PATH` |
+| Node | pinned in [`.nvmrc`](./.nvmrc) (22) | `nvm use` / `fnm use` / `asdf install` read the pin. Next.js 16 requires ≥ 20.9 |
 | GNU Make | any | Preinstalled on macOS and most Linux |
 
-Node is not pinned and is not installed by the bootstrap, but the Next.js app
-builds and serves on the **Node runtime** — Bun is used only as the package
-manager and test runner. Never run the app with `bun --bun`.
+**Both Bun and Node are required, and they are not interchangeable here.** Bun is
+the package manager and test runner. The Next.js app builds and serves on the
+**Node runtime**. Never run the app with `bun --bun`.
+
+This is worth one extra sentence because getting it wrong is silent. If Node is
+not installed, Bun shims `node` to itself when running `package.json` scripts —
+so `bun run build` still exits 0, having run `next build` under the Bun runtime,
+and nothing anywhere reports the substitution. `make bootstrap` fails on a
+missing Node for exactly this reason; do not work around it.
 
 ### One command
 
