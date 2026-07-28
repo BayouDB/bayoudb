@@ -276,7 +276,9 @@ That makes hash width a **correctness** concern rather than a performance one. A
 
 ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom filter over `mapKeys(labels)`), which should cover requirement 4 without discrete columns.
 
-<!-- Open: retention — the metrics table carries no TTL yet. Cost of map projection + grouping on wide scans needs benchmarking. -->
+<!-- Open: retention — the metrics table carries no TTL yet. -->
+
+**Measured Phase 6 query key:** keep grouping directly by the dynamically projected `Map`. The production-shaped benchmark scanned 28.8 million migrated `metrics` rows (10,000 full series, eight labels, 256 projected `platform`/`region` series) and rolled 30-second states into 5-minute buckets. At 24 hours, direct Map grouping completed in a 2.861s median with 12.986s of server CPU and 101 MiB peak memory; hashing the same projection and retaining labels with `any(projected)` took 4.721s, 24.990s CPU, and 124 MiB. The hash path was 1.689× slower by paired median and had a worse p95. Exact ordered results, merged totals, group counts, canonical stored hashes, and equal scans were validated before timing. Dynamic projection is still required in either design, and adding a query-local collision domain bought negative performance, so the Query API will use exact `GROUP BY projected_map`. Neither path approached the 30-second/2-GiB experimental envelope, so this result does not justify a materialized view.
 
 ## Schema Lifecycle
 
@@ -651,11 +653,9 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 Decisions made have moved into the sections they belong to; deliberate deferrals are in [Non-Goals](#non-goals). What remains genuinely open:
 
-### Blocking
+### Resolved for Phase 6
 
-**Label layout cost, not shape.** The shape is settled — labels in a `Map`, projected with `mapFilter` at query time for partial rollup, data-skipping indices for label filters. Precomputed keys are ruled out on capability grounds, not performance: hashes don't compose, so no digest can serve arbitrary rollup.
-
-What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-`Map` costs on a wide scan.** The only variant worth measuring against it is hashing the projected map and grouping on that fixed-width value instead — identical flexibility, since the projection is still dynamic, and possibly no gain at all given ClickHouse already hashes internally to build the aggregation table. **Needs benchmarking, not discussion**, and the fallback if it is too slow is materialized views for known-hot rollups rather than a different base layout.
+**Label layout cost:** measured and settled in [Static Schema](#static-schema-not-per-metric-ddl). Keep query-time `mapFilter` and group directly by the exact projected `Map`; hashing that projection was slower, used more CPU and memory, worsened p95, and would add collision semantics. Materialized views remain a later option only for a defined hot-rollup latency target, not a response to this benchmark.
 
 ### Specify before the relevant module is built
 

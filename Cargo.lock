@@ -173,8 +173,10 @@ version = "0.1.0"
 dependencies = [
  "bayou-core",
  "bayou-engine",
+ "bayou-testkit",
  "criterion",
  "serde_json",
+ "tokio",
  "uuid",
  "zen-expression",
 ]

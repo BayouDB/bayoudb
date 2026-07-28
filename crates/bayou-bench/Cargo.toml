@@ -20,7 +20,9 @@ serde_json.workspace = true
 [dev-dependencies]
 bayou-core = { path = "../bayou-core" }
 bayou-engine = { path = "../bayou-engine" }
+bayou-testkit = { path = "../bayou-testkit" }
 criterion = "0.5"
+tokio.workspace = true
 uuid.workspace = true
 zen-expression.workspace = true
 
@@ -34,4 +36,8 @@ harness = false
 
 [[bench]]
 name = "descriptors"
+harness = false
+
+[[bench]]
+name = "query_projection"
 harness = false
