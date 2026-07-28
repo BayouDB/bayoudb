@@ -487,10 +487,10 @@ per-row expiry; it intentionally does not wait for background merges.
 
 `.github/workflows/ci.yml` mirrors the above exactly:
 
-- The **`rust`** job runs `cargo fmt --check`, `cargo clippy --workspace
-  --all-targets -- -D warnings`, and `cargo test --workspace` with no databases
-  attached. It must stay that way: if a unit test starts needing a database, it
-  was misfiled.
+- The **`rust`** job runs `cargo fmt --all -- --check`, `cargo clippy --workspace
+  --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`
+  with no databases attached. It must stay that way: if a unit test starts
+  needing a database, it was misfiled.
 - The **`web`** job runs `bun run typecheck`, `bun run lint`, and `bun run test`
   with no databases attached.
 - The **`integration`** job attaches ClickHouse and Postgres as GitHub Actions
