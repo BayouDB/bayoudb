@@ -1,11 +1,15 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
+import { ApplicationError, conflict, lifecycleConflict, notFound } from "../errors/application-error";
+import { normalizeStaticPath } from "../validation/static-path";
 import { getDb, type Database } from "./client";
 import type { DescriptorSelector } from "./metadata-types";
 import {
   descriptors,
   metricDefinitionDescriptors,
+  metricDefinitions,
 } from "./schema";
+import { lockSchedulingInvariant } from "./scheduling-invariant";
 import {
   type SnapshotMutationResult,
   withSnapshotMutationUsing,
@@ -13,6 +17,7 @@ import {
 
 export type DescriptorMutation = {
   descriptorId: string;
+  revision: number;
 };
 
 export type DescriptorAssociationMutation = {
@@ -42,18 +47,17 @@ function isCanonicalDecimal(value: string): boolean {
 }
 
 function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
-  const name = input.name.trim();
-  if (!name) throw new Error("descriptor name must not be empty");
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) throw new ApplicationError("validation", "descriptor name must not be empty", { name: ["must be a non-empty string"] });
   if (!Array.isArray(input.selectors) || input.selectors.length === 0) {
-    throw new Error("descriptor must have at least one selector");
+    throw new ApplicationError("validation", "descriptor must have at least one selector", { selectors: ["must be a non-empty array"] });
   }
 
   const selectors = input.selectors.map((selector) => {
-    const path = selector.path.trim();
-    if (!path) throw new Error("descriptor selector path must not be empty");
+    const path = normalizeStaticPath(selector.path, "selectors.path");
     const expected = selector.expected;
     if (!expected || typeof expected !== "object" || !("type" in expected)) {
-      throw new Error("descriptor selector must have a tagged scalar");
+      throw new ApplicationError("validation", "descriptor selector must have a tagged scalar", { "selectors.expected": ["must be a tagged scalar"] });
     }
     if (expected.type === "null") return { path, expected };
     if (expected.type === "string" && typeof expected.value === "string") {
@@ -69,7 +73,7 @@ function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
     ) {
       return { path, expected };
     }
-    throw new Error("descriptor selector expected value does not match its scalar tag");
+    throw new ApplicationError("validation", "descriptor selector expected value does not match its scalar tag", { "selectors.expected": ["value does not match its scalar tag"] });
   });
 
   return { name, selectors };
@@ -90,7 +94,7 @@ export async function createDescriptorUsing(
     const [row] = await tx
       .insert(descriptors)
       .values(validated)
-      .returning({ descriptorId: descriptors.id });
+      .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
     if (!row) throw new Error("failed to create descriptor");
     return row;
   });
@@ -107,15 +111,28 @@ export async function editDescriptorUsing(
   database: Database,
   descriptorId: string,
   input: EditDescriptor,
+  expectedRevision?: number,
 ): Promise<SnapshotMutationResult<DescriptorMutation>> {
   const validated = validateDescriptor(input);
   return withSnapshotMutationUsing(database, async (tx) => {
     const [row] = await tx
       .update(descriptors)
-      .set({ ...validated, updatedAt: new Date() })
-      .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)))
-      .returning({ descriptorId: descriptors.id });
-    if (!row) throw new Error("descriptor not found");
+      .set({ ...validated, revision: sql`${descriptors.revision} + 1`, updatedAt: new Date() })
+      .where(and(
+        eq(descriptors.id, descriptorId),
+        isNull(descriptors.deletedAt),
+        ...(expectedRevision === undefined ? [] : [eq(descriptors.revision, expectedRevision)]),
+      ))
+      .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
+    if (!row) {
+      if (expectedRevision === undefined) throw notFound("descriptor");
+      const [existing] = await tx
+        .select({ id: descriptors.id })
+        .from(descriptors)
+        .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)));
+      if (!existing) throw notFound("descriptor");
+      throw conflict("Descriptor was changed by another request");
+    }
     return row;
   });
 }
@@ -131,14 +148,50 @@ export async function setDescriptorEnabledUsing(
   database: Database,
   descriptorId: string,
   enabled: boolean,
+  expectedRevision?: number,
 ): Promise<SnapshotMutationResult<DescriptorMutation>> {
   return withSnapshotMutationUsing(database, async (tx) => {
+    await lockSchedulingInvariant(tx);
+    if (!enabled) {
+      const affected = await tx.select({ id: metricDefinitions.id, name: metricDefinitions.name })
+        .from(metricDefinitionDescriptors)
+        .innerJoin(metricDefinitions, and(
+          eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
+          eq(metricDefinitions.enabled, true),
+          isNull(metricDefinitions.deletedAt),
+        ))
+        .where(eq(metricDefinitionDescriptors.descriptorId, descriptorId));
+      if (affected.length) {
+        const alternatives = await tx.select({ definitionId: metricDefinitionDescriptors.definitionId })
+          .from(metricDefinitionDescriptors)
+          .innerJoin(descriptors, and(
+            eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+            eq(descriptors.enabled, true),
+            isNull(descriptors.deletedAt),
+            ne(descriptors.id, descriptorId),
+          ))
+          .where(inArray(metricDefinitionDescriptors.definitionId, affected.map((item) => item.id)));
+        const scheduled = new Set(alternatives.map((item) => item.definitionId));
+        const blocked = affected.filter((item) => !scheduled.has(item.id));
+        if (blocked.length) {
+          throw lifecycleConflict("Disabling this descriptor would unschedule enabled definitions", {
+            definitions: blocked,
+          });
+        }
+      }
+    }
     const [row] = await tx
       .update(descriptors)
-      .set({ enabled, updatedAt: new Date() })
-      .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)))
-      .returning({ descriptorId: descriptors.id });
-    if (!row) throw new Error("descriptor not found");
+      .set({ enabled, revision: sql`${descriptors.revision} + 1`, updatedAt: new Date() })
+      .where(and(
+        eq(descriptors.id, descriptorId),
+        isNull(descriptors.deletedAt),
+        ...(expectedRevision === undefined ? [] : [eq(descriptors.revision, expectedRevision)]),
+      ))
+      .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
+    if (!row) throw expectedRevision === undefined
+      ? notFound("descriptor")
+      : conflict("Descriptor was changed by another request");
     return row;
   });
 }
@@ -181,6 +234,35 @@ export async function unassignDefinitionDescriptorUsing(
   descriptorId: string,
 ): Promise<SnapshotMutationResult<DescriptorAssociationMutation>> {
   return withSnapshotMutationUsing(database, async (tx) => {
+    await lockSchedulingInvariant(tx);
+    const [definition] = await tx
+      .select({ enabled: metricDefinitions.enabled })
+      .from(metricDefinitions)
+      .where(and(
+        eq(metricDefinitions.id, definitionId),
+        isNull(metricDefinitions.deletedAt),
+      ));
+    if (!definition) throw notFound("Metric definition");
+
+    if (definition.enabled) {
+      const [alternative] = await tx
+        .select({ id: descriptors.id })
+        .from(metricDefinitionDescriptors)
+        .innerJoin(descriptors, and(
+          eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+          eq(descriptors.enabled, true),
+          isNull(descriptors.deletedAt),
+        ))
+        .where(and(
+          eq(metricDefinitionDescriptors.definitionId, definitionId),
+          ne(metricDefinitionDescriptors.descriptorId, descriptorId),
+        ))
+        .limit(1);
+      if (!alternative) {
+        throw lifecycleConflict("Enabled definitions require at least one active descriptor");
+      }
+    }
+
     const [row] = await tx
       .delete(metricDefinitionDescriptors)
       .where(

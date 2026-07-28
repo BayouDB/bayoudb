@@ -99,14 +99,14 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 
 **Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
 
-<!-- Open: UI auth (ingestion auth is decided — see Ingestion Auth) -->
+**UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Logout expires the cookie and invalid or expired sessions fail closed.
 
 #### Authoring Experience
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
 
 - **Real-time validation.** Zen's intellisense returns the specific sections of a rule that contain errors, so the UI can surface them inline as the user types rather than failing at save time.
-- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, and whether the filter passed. The user commits with confidence instead of guessing and checking against live data.
+- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, whether the filter passed, and timestamp resolution plus the resulting bucket. The user commits with confidence instead of guessing and checking against live data.
 
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
@@ -163,7 +163,7 @@ Note this differs deliberately from the frontend-API-down behavior, where the en
 
 #### Ingestion Auth
 
-**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot.
+**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot. Revocation is idempotent: the first revoke bumps the snapshot once, while repeats report the already-revoked state without another bump. Revoked keys remain visible to humans as safe audit metadata (ID, name, prefix, and timestamps); plaintext and digests are never listed.
 
 **Key and hash format.** An ingestion key is `byu_` followed by 32 cryptographically random bytes encoded as unpadded base64url (256 bits of entropy). The control plane shows the plaintext once, stores only its SHA-256 digest as 64 lowercase hexadecimal characters plus a short non-secret display prefix, and sends only the digest in snapshots. SHA-256 is deliberately a fast digest here, not a password KDF: these are uniformly random machine credentials with enough entropy to make an offline dictionary attack infeasible, while every ingest request must be checked on the hot path. The engine hashes the presented key locally and compares fixed-size digests in constant time. The key format and snapshot field name identify SHA-256 explicitly so a future algorithm can be introduced without silently reinterpreting existing validation material.
 
@@ -312,15 +312,15 @@ Granularity changes are a special case worth calling out, because they are asymm
 - **Coarsening** (5s → 60s) is safe. Old finer-grained rows roll up into the new buckets at query time; the series stays continuous.
 - **Refining** (60s → 5s) is not. Historical buckets cannot be subdivided after the fact — that detail was discarded at write time. The series can only be fine-grained from the change forward.
 
-<!-- Open: does refining force a new metric version, or do we show a coarse-before / fine-after series with a marker? -->
+**Phase 4 decision:** refinement is breaking and mints a new metric version UUID. Coarsening retains the current metric UUID. This keeps historical coarse rows from being presented as if they had detail that was discarded at ingest.
 
 **Disable.** Engine stops extracting; historical data untouched. Reversible.
 
-**Delete.** Soft-delete by default. Removing a definition should stop collection without destroying the history that was already collected — those are separate user intents, and conflating them makes deletion unnecessarily destructive. Purging history is an explicit, separate action.
+**Delete.** Soft-delete by default. Removing a definition should stop collection without destroying the history that was already collected — those are separate user intents, and conflating them makes deletion unnecessarily destructive. Phase 4 has no restore or history-purge operation: versions, descriptor associations, and ClickHouse rows remain intact while normal lists and snapshots omit the definition.
 
 **Orphaned data stays orphaned.** Deleting a definition leaves its ClickHouse rows in place; nothing chases them down. Simple and non-destructive, at the cost of rows nobody can reach through the UI. Acceptable now — revisit if orphaned volume becomes material.
 
-<!-- Open: whether deleting a descriptor cascades to the definitions that reference it -->
+**Phase 4 descriptor lifecycle:** deletion remains blocked and no descriptor `DELETE` API is exposed. The control plane lists associated definitions and guides the user to reassign or disable them instead of cascading configuration loss.
 
 ## Event Model
 
@@ -379,7 +379,7 @@ a descriptor would likely be `eventName` + `appName`, or even just `eventName`. 
 
 **Descriptor contract.** A descriptor has a stable UUID and a non-empty ordered conjunction of selectors. Each selector contains a static event path and one exact expected scalar: string, number, boolean, or null. Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine. Every selector must match for the descriptor to resolve. An event may resolve zero, one, or several descriptors.
 
-Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
+Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Legacy unassigned enabled rows remain readable but are surfaced as prominently unscheduled. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
 
 Selectors and associations are authored through the Postgres control plane. Descriptor deletion remains restricted while associations exist; deciding a user-facing delete/cascade policy belongs to Phase 4.
 
@@ -447,7 +447,13 @@ Example:
 
 > If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
 
-Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked. Two properties make it a good fit, both verified against the crate rather than assumed:
+Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked.
+
+**Phase 4 TypeScript compatibility is provided by the pinned Node binding.** `@gorules/zen-engine@0.55.0-beta.6` is pinned alongside Rust `zen-expression@0.55.1`; the published binding exposes the standalone synchronous evaluator and structured parser failures, although it still has no standalone compile function. The control plane forces the native parser/compiler by evaluating against an empty object, accepts only the expected `vmError` caused by absent runtime values, and normalizes parser/compiler failures into section and offset diagnostics. This distinction matters: valid arithmetic over a missing value produces a runtime `vmError` and must not be reported as invalid syntax. Shared fixtures run through both the Node binding and `bayou-core`, including decimal `42.5`, filter pass/skip, and string output.
+
+Validation and pasted-event preview run in authenticated Node route handlers, not in the browser bundle, so the production runtime is the same long-lived Node deployment already required by the control plane. The editor debounces those handlers and discards stale responses. Preview sends the original JSON text; it rejects numbers that cannot be represented exactly across JavaScript and `rust_decimal` before parsing, rather than silently previewing a rounded unsafe integer. Every definition mutation runs the same server validator before opening its snapshot transaction.
+
+Two properties make the Rust engine a good fit, both verified against the crate rather than assumed:
 
 - It extracts values out of deserialized JSON directly — a rule is a dotted path (`payload.amount`) evaluated against the `Variable` the body was already parsed into, and arithmetic, string operations and comprehensions come from the same construct, so a value definition maps 1:1 onto one expression. No separate traversal layer.
 - Rules are **compiled ahead of time.** `Isolate::compile_standard` / `compile_unary` produce an `Expression<Kind>` holding `Arc<[Opcode]>`, evaluated through `&self` and **synchronously** — no runtime, no future. `Expression` is `Send + Sync`, confirmed under 8 threads × 10,000 concurrent evaluations against one shared `Arc`, so the whole compiled index is shared across axum request tasks without a lock. Compilation happens when the index is built or refreshed, never per event. A malformed rule fails at `compile_standard`, which puts bad-rule errors at index-build time rather than in the hot path.
@@ -640,8 +646,6 @@ What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-
 
 - **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
 - **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
-- **Granularity refinement** — new metric version, or a coarse-before/fine-after series with a marker?
-- **Descriptor deletion** — cascade to dependent definitions, or block?
 - **AI prompt/context strategy** — samples per request, truncation of large payloads.
 
 ### Not yet sized

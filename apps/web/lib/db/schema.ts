@@ -92,8 +92,10 @@ export const descriptors = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    revision: integer("revision").notNull().default(1),
   },
   (table) => [
+    check("descriptors_revision_positive_check", sql`${table.revision} > 0`),
     check("descriptors_name_nonempty_check", sql`length(btrim(${table.name})) > 0`),
     check(
       "descriptors_selectors_nonempty_array_check",
@@ -107,19 +109,26 @@ export const descriptors = pgTable(
 );
 
 /** Stable logical identity shown and deduplicated by the control plane. */
-export const metricDefinitions = pgTable("metric_definitions", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  description: text("description"),
-  enabled: boolean("enabled").notNull().default(true),
-  deletedAt: timestamp("deleted_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const metricDefinitions = pgTable(
+  "metric_definitions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    description: text("description"),
+    enabled: boolean("enabled").notNull().default(true),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [
+    check("metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
+  ],
+);
 
 /**
  * Data-compatible series identity. `id` is the UUID written as `metric_id` to

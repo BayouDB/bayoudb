@@ -1,11 +1,23 @@
-export default function Home() {
-  return (
-    <main>
-      <h1>BayouDB</h1>
-      <p>
-        BayouDB is a database system that ingests raw JSON events and
-        extracts user-defined metrics from them.
-      </p>
-    </main>
-  );
+import { redirect } from "next/navigation";
+
+import { ControlPlane } from "@/components/control-plane/control-plane";
+import type { Definition, Descriptor, IngestionKey } from "@/components/control-plane/types";
+import { getSession } from "@/lib/auth/session";
+import { listDefinitionsUsing, listDescriptorsUsing, listIngestionApiKeysUsing } from "@/lib/db/control-queries";
+
+export default async function Home() {
+  if (!(await getSession())) redirect("/login");
+  const [descriptors, definitions, keys] = await Promise.all([
+    listDescriptorsUsing(), listDefinitionsUsing(), listIngestionApiKeysUsing(),
+  ]);
+  const serializedKeys = keys.map((key) => ({
+    ...key,
+    createdAt: key.createdAt.toISOString(),
+    revokedAt: key.revokedAt?.toISOString() ?? null,
+  }));
+  return <ControlPlane
+    initialDescriptors={descriptors as Descriptor[]}
+    initialDefinitions={definitions as Definition[]}
+    initialKeys={serializedKeys as IngestionKey[]}
+  />;
 }

@@ -1,0 +1,79 @@
+import "server-only";
+
+import { evaluateExpressionSync } from "@gorules/zen-engine";
+
+import { validationError } from "../errors/application-error";
+
+export type ZenSection = "value" | "filter";
+export type ZenDiagnostic = {
+  code: string;
+  section: ZenSection;
+  start: number;
+  end: number;
+  message: string;
+};
+
+type VendorFailure = { type?: string; source?: string };
+
+function vendorFailure(error: unknown): VendorFailure {
+  if (!(error instanceof Error)) return { source: "Expression is invalid" };
+  try {
+    return JSON.parse(error.message) as VendorFailure;
+  } catch {
+    return { source: error.message };
+  }
+}
+
+function diagnostic(error: unknown, source: string, section: ZenSection): ZenDiagnostic | null {
+  const failure = vendorFailure(error);
+  // Evaluation against an empty object is used only to force the native 0.55
+  // parser/compiler. Runtime type failures are expected without an event.
+  if (failure.type === "vmError") return null;
+  const range = failure.source?.match(/at \((\d+),\s*(\d+)\)/);
+  const start = Math.min(Number(range?.[1] ?? 0), source.length);
+  const rawEnd = Math.min(Number(range?.[2] ?? source.length), source.length);
+  return {
+    code: failure.type === "parserError" ? "zen_parse_error" : "zen_compile_error",
+    section,
+    start,
+    end: Math.max(start + (start < source.length ? 1 : 0), rawEnd),
+    message: (failure.source ?? "Expression does not compile").replace(/\s+at \(\d+,\s*\d+\)$/, ""),
+  };
+}
+
+export function validateZenExpression(source: string, section: ZenSection): ZenDiagnostic[] {
+  if (!source.trim()) {
+    return section === "filter" ? [] : [{
+      code: "zen_expression_required", section, start: 0, end: 0, message: "Enter a value expression.",
+    }];
+  }
+  try {
+    evaluateExpressionSync(source, {});
+    return [];
+  } catch (error) {
+    const result = diagnostic(error, source, section);
+    return result ? [result] : [];
+  }
+}
+
+export function validateZenExpressions(valueExpression: string, filterExpression?: string | null): ZenDiagnostic[] {
+  return [
+    ...validateZenExpression(valueExpression, "value"),
+    ...(filterExpression?.trim() ? validateZenExpression(filterExpression, "filter") : []),
+  ];
+}
+
+export function assertValidZenExpressions(valueExpression: string, filterExpression: string | null): void {
+  const diagnostics = validateZenExpressions(valueExpression, filterExpression);
+  if (!diagnostics.length) return;
+  const fields: Record<string, string[]> = {};
+  for (const item of diagnostics) {
+    const field = item.section === "value" ? "valueExpression" : "filterExpression";
+    (fields[field] ??= []).push(item.message);
+  }
+  throw validationError(fields);
+}
+
+export function evaluateZenExpression(source: string, event: Record<string, unknown>): unknown {
+  return evaluateExpressionSync(source, event);
+}

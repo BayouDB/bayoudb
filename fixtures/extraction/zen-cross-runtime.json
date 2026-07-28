@@ -1,0 +1,28 @@
+[
+  {
+    "name": "decimal filter pass",
+    "valueExpression": "payload.amount + 0.5",
+    "filterExpression": "payload.accepted == true",
+    "valueType": "numeric",
+    "event": { "payload": { "amount": 42, "accepted": true } },
+    "outcome": "numeric",
+    "value": "42.5"
+  },
+  {
+    "name": "filter skip",
+    "valueExpression": "payload.amount",
+    "filterExpression": "payload.accepted == true",
+    "valueType": "numeric",
+    "event": { "payload": { "amount": 42.5, "accepted": false } },
+    "outcome": "filtered"
+  },
+  {
+    "name": "string value",
+    "valueExpression": "payload.region",
+    "filterExpression": null,
+    "valueType": "string",
+    "event": { "payload": { "region": "us" } },
+    "outcome": "string",
+    "value": "us"
+  }
+]

@@ -88,7 +88,11 @@ Track A coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the
 schema-v2 migration bump, and the authenticated snapshot route. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
 snapshot schema v2 and proves descriptor scheduling through the full control-
-and data-plane path.
+and data-plane path. The Phase 4 extension logs in through the public auth route,
+authors a descriptor, enabled definition, and ingestion key through authenticated
+same-origin control routes, then proves snapshot polling, ingest, and ClickHouse
+propagation. It is route-level acceptance, not the still-open browser-level
+"entirely through the UI and sees data arrive" gate tracked in `EXECUTION.md`.
 
 ## How isolation works
 
