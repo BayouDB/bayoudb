@@ -7,7 +7,9 @@ import {
 } from "../full-stack-fixture";
 
 let fixture: FullStackFixture;
-const phase5 = process.env.BAYOU_ACCEPTANCE_PHASE !== "4";
+const acceptancePhase = process.env.BAYOU_ACCEPTANCE_PHASE;
+const phase5 = acceptancePhase === "5";
+test.skip(acceptancePhase !== "4" && acceptancePhase !== "5", "Authoring journey is covered by Phase 4 and 5 modes");
 
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();

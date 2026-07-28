@@ -2,12 +2,14 @@ import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import { ApplicationError, conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
-import { getDb, type Database } from "./client";
+import { getDb, type Database, type DatabaseTransaction } from "./client";
 import type { DescriptorSelector } from "./metadata-types";
 import {
+  aiRecommendationSettings,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitions,
+  recommendationJobs,
 } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
 import {
@@ -88,6 +90,7 @@ export function createDescriptor(
 export async function createDescriptorUsing(
   database: Database,
   input: CreateDescriptor,
+  afterCreate?: (tx: DatabaseTransaction, validated: CreateDescriptor, result: DescriptorMutation) => Promise<void>,
 ): Promise<SnapshotMutationResult<DescriptorMutation>> {
   const validated = validateDescriptor(input);
   return withSnapshotMutationUsing(database, async (tx) => {
@@ -96,6 +99,19 @@ export async function createDescriptorUsing(
       .values(validated)
       .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
     if (!row) throw new Error("failed to create descriptor");
+    await tx.insert(aiRecommendationSettings).values({
+      scopeKey: row.descriptorId,
+      scopeKind: "descriptor",
+      descriptorId: row.descriptorId,
+      enabled: false,
+    });
+    await tx.insert(recommendationJobs).values({
+      scopeKey: row.descriptorId,
+      descriptorId: row.descriptorId,
+      trigger: "descriptor_created",
+      triggerKey: `descriptor-created:${row.descriptorId}`,
+    });
+    await afterCreate?.(tx, validated, row);
     return row;
   });
 }

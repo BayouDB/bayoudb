@@ -5,7 +5,7 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1785182427265,
+      "when": 1785182396765,
       "tag": "0000_curly_jigsaw",
       "breakpoints": true
     },
@@ -49,6 +49,20 @@
       "version": "7",
       "when": 1785210211285,
       "tag": "0006_groovy_hobgoblin",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1785226195591,
+      "tag": "0007_phase7_recommendations",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1785228000000,
+      "tag": "0008_guard_suggestion_lifecycle",
       "breakpoints": true
     }
   ]

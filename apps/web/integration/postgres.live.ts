@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -43,6 +44,7 @@ import {
   snapshotState,
   unmatchedSamplingConfig,
 } from "../lib/db/schema";
+import { responseToFrames } from "../../grafana-datasource/src/mapping";
 import { FullStackFixture } from "./full-stack-fixture";
 
 const maintenanceUrl =
@@ -397,7 +399,10 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(unmatched.snapshotVersion));
   });
 
-  test("the shared stack propagates sampling policy and preserves metric, preview, quota, TTL, and access boundaries", async () => {
+  test("the shared stack propagates sampling policy and preserves metric, preview, quota, TTL, access, and aggregate-query boundaries", async () => {
+    const machineKey = `byq_${"A".repeat(43)}`;
+    const previousQueryKeys = process.env.BAYOU_QUERY_KEY_SHA256;
+    process.env.BAYOU_QUERY_KEY_SHA256 = createHash("sha256").update(machineKey).digest("hex");
     const fixture = await FullStackFixture.start();
     try {
       const cookie = await fixture.login();
@@ -416,20 +421,33 @@ describe("live Postgres metadata boundary", () => {
         filterExpression: "retain == true",
         valueType: "numeric" as const,
         granularitySeconds: 30,
-        labels: [{ name: "region", path: "payload.region" }],
+        labels: [
+          { name: "region", path: "payload.region" },
+          { name: "platform", path: "payload.platform" },
+        ],
         timestampSource: { kind: "field" as const, path: "payload.timestamp", encoding: "epochMillis" as const, onFailure: "rejectOutput" as const },
       };
       const definition = await fixture.mutate<{
         snapshotVersion: string;
-        value: { metricId: string };
+        value: { definitionId: string; metricId: string };
       }>(cookie, "/api/control/definitions", definitionDraft);
+      const stringDefinition = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { definitionId: string; metricId: string };
+      }>(cookie, "/api/control/definitions", {
+        ...definitionDraft,
+        name: "route-authored platform",
+        valueExpression: "payload.platform",
+        valueType: "string",
+        labels: [{ name: "region", path: "payload.region" }],
+      });
       const key = await fixture.mutate<{
         snapshotVersion: string;
         value: { apiKey: string };
       }>(cookie, "/api/control/ingestion-keys", { name: "route-authored producer" });
       await fixture.waitForEngineSnapshot(key.snapshotVersion);
 
-      const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
+      const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
       await fixture.ingest(key.value.apiKey, disabledEvent);
       expect(Number((await fixture.clickhouse(
         `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
@@ -446,7 +464,7 @@ describe("live Postgres metadata boundary", () => {
       });
       await fixture.waitForEngineSnapshot(enabled.snapshotVersion);
 
-      const retainedEvent = '{"acceptance":true,"retain":true,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
+      const retainedEvent = '{"acceptance":true,"retain":true,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
       await fixture.ingest(key.value.apiKey, retainedEvent);
       await fixture.ingest(key.value.apiKey, disabledEvent);
       await waitForValue(async () => Number((await fixture.clickhouse(
@@ -497,7 +515,10 @@ describe("live Postgres metadata boundary", () => {
       });
       expect(preview.filter.outcome).toBe("passed");
       expect(preview.extraction.value.value).toBe("49.5");
-      expect(preview.extraction.labels).toEqual([{ name: "region", value: "us" }]);
+      expect(preview.extraction.labels).toEqual([
+        { name: "region", value: "us" },
+        { name: "platform", value: "pc" },
+      ]);
 
       const unmatched = await fixture.request<{
         snapshotVersion: string;
@@ -537,6 +558,81 @@ describe("live Postgres metadata boundary", () => {
       );
       expect(Number(sum.trim())).toBe(49.5);
 
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:00:00', 30, 101, map('region','us','platform','pc'), 10),
+        ('${definition.value.metricId}', '2027-01-15 08:00:30', 30, 102, map('region','us','platform','mobile'), 20),
+        ('${definition.value.metricId}', '2027-01-15 08:04:00', 30, 103, map('region','eu'), 30),
+        ('${definition.value.metricId}', '2027-01-15 08:04:30', 30, 104, map('region','eu','platform',''), 40),
+        ('${definition.value.metricId}', '2027-01-15 08:05:00', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
+
+      const queryBody = (overrides: Record<string, unknown> = {}) => ({
+        definitionId: definition.value.metricId,
+        from: "2027-01-15T08:00:00Z",
+        to: "2027-01-15T08:05:00Z",
+        bucketSeconds: 300,
+        aggregation: { kind: "sum" },
+        groupBy: ["region"],
+        filters: [],
+        ...overrides,
+      });
+      // Query metadata resolves the stable logical definition, not the ClickHouse metric UUID.
+      const query = async (authorization: { cookie?: string; bearer?: string }, overrides: Record<string, unknown> = {}) => {
+        const body = {
+          ...queryBody(overrides),
+          definitionId: typeof overrides.definitionId === "string" ? overrides.definitionId : definition.value.definitionId,
+        };
+        return fetch(`${fixture.controlOrigin}/api/query/v1`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(authorization.cookie ? { cookie: authorization.cookie } : {}),
+            ...(authorization.bearer ? { authorization: `Bearer ${authorization.bearer}` } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+      };
+      const browserQuery = await query({ cookie });
+      if (!browserQuery.ok) throw new Error(`Query API failed (${browserQuery.status}): ${await browserQuery.text()}\n${fixture.logs()}`);
+      expect(browserQuery.status).toBe(200);
+      expect(browserQuery.headers.get("cache-control")).toBe("private, no-store");
+      const browserData = await browserQuery.json() as { series: Array<{ labels: Record<string, string>; points: Array<{ value: number }> }> };
+      expect(browserData.series.map((series) => [series.labels.region, series.points[0]!.value])).toEqual([["eu", 70], ["us", 79.5]]);
+
+      const global = await query({ cookie }, { groupBy: [] });
+      expect(((await global.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(149.5);
+      const filtered = await query({ cookie }, { filters: [{ label: "platform", op: "not_like", value: "p%" }] });
+      const filteredData = (await filtered.json()) as { series: Array<{ points: Array<{ value: number }> }> };
+      expect(filteredData.series.flatMap((series) => series.points.map((point) => point.value))).toEqual([70, 20]);
+      const emptyEquals = await query({ cookie }, { filters: [{ label: "platform", op: "equals", value: "" }] });
+      expect(((await emptyEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
+      const emptyNotEquals = await query({ cookie }, { filters: [{ label: "platform", op: "not_equals", value: "" }] });
+      expect(((await emptyNotEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series.flatMap((series) => series.points.map((point) => point.value))).toEqual([30, 79.5]);
+      const percentiles = await query({ cookie }, { aggregation: { kind: "percentiles", values: [0.5, 0.99, 0.999] }, groupBy: [] });
+      const percentileValue = ((await percentiles.json()) as { series: Array<{ points: Array<{ value: Record<string, number> }> }> }).series[0]!.points[0]!.value;
+      expect(Object.keys(percentileValue)).toEqual(["0.5", "0.99", "0.999"]);
+      expect(Object.values(percentileValue).every(Number.isFinite)).toBeTrue();
+      const machineQuery = await query({ bearer: machineKey });
+      expect(machineQuery.status).toBe(200);
+      const machineData = await machineQuery.json();
+      expect(machineData).toEqual(browserData);
+      const grafanaFrames = responseToFrames(machineData as Parameters<typeof responseToFrames>[0], "A");
+      expect(grafanaFrames).toHaveLength(2);
+      expect(grafanaFrames.map(({ name }) => name)).toEqual(["v1 region=eu", "v1 region=us"]);
+      expect(grafanaFrames.every(({ fields }) => fields[0]?.type === "time" && fields[1]?.type === "number")).toBeTrue();
+
+      await fixture.clickhouse(`INSERT INTO metrics_ingest_strings
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${stringDefinition.value.metricId}', '2027-01-15 08:00:30', 30, 201, map('region','us'), 'mobile'),
+        ('${stringDefinition.value.metricId}', '2027-01-15 08:01:00', 30, 202, map('region','us'), 'pc')`, fixture.clickhouseDatabase);
+      const distinct = await query({ cookie }, {
+        definitionId: stringDefinition.value.definitionId,
+        aggregation: { kind: "approx_distinct" },
+        groupBy: [],
+      });
+      expect(distinct.status).toBe(200);
+      expect(((await distinct.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(2);
+
       const activityResponse = await fetch(
         `${fixture.controlOrigin}/api/control/definitions/${definition.value.metricId}/activity`,
         { headers: { cookie } },
@@ -544,10 +640,12 @@ describe("live Postgres metadata boundary", () => {
       expect(activityResponse.status).toBe(200);
       expect(activityResponse.headers.get("cache-control")).toBe("private, no-store");
       const activity = await activityResponse.json();
-      expect(activity).toMatchObject({ hasRows: true, rowCount: 1 });
+      expect(activity).toMatchObject({ hasRows: true, rowCount: 6 });
       expect(activity.latestBucket).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     } finally {
       await fixture.stop();
+      if (previousQueryKeys === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
+      else process.env.BAYOU_QUERY_KEY_SHA256 = previousQueryKeys;
     }
   }, 210_000);
 

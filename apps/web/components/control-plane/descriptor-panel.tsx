@@ -5,6 +5,8 @@ import { FormEvent, useState } from "react";
 import type { DescriptorSelector, TaggedScalar } from "@/lib/db/metadata-types";
 import { emptyTaggedScalar, moveItem, validateDescriptorDraft, type DescriptorDraft } from "@/lib/ui/authoring-model";
 import { validateSampleTtlHours } from "@/lib/ui/sampling-model";
+import type { DescriptorSuggestionDraft } from "@/lib/ui/suggestion-model";
+import { AiConsentControl } from "./ai-consent-control";
 import { api, type Descriptor } from "./types";
 
 const blankSelector = (): DescriptorSelector => ({ path: "", expected: { type: "string", value: "" } });
@@ -19,7 +21,7 @@ function ScalarInput({ value, onChange }: { value: TaggedScalar; onChange: (valu
   return <input aria-label={`Expected ${value.type}`} value={value.value} onChange={(event) => onChange({ type: value.type, value: event.target.value })} placeholder={value.type === "number" ? "42.5" : "checkout"} />;
 }
 
-function DescriptorSamplingControls({ descriptor, canWrite, onChanged }: { descriptor: Descriptor; canWrite: boolean; onChanged: () => Promise<boolean> }) {
+function DescriptorSamplingControls({ descriptor, canWrite, canReadSuggestions, canWriteAi, onChanged }: { descriptor: Descriptor; canWrite: boolean; canReadSuggestions: boolean; canWriteAi: boolean; onChanged: () => Promise<boolean> }) {
   const [enabled, setEnabled] = useState(descriptor.samplingEnabled);
   const [ttlHours, setTtlHours] = useState(String(descriptor.samplingTtlHours));
   const [pending, setPending] = useState(false);
@@ -53,28 +55,31 @@ function DescriptorSamplingControls({ descriptor, canWrite, onChanged }: { descr
       <button type="button" className="secondary" disabled={pending || Boolean(ttlError) || (enabled === descriptor.samplingEnabled && Number(ttlHours) === descriptor.samplingTtlHours)} onClick={() => void save()}>{pending ? "Saving…" : "Save sampling"}</button>
     </> : <small>Sampling settings are read-only for this session.</small>}
     {message ? <p className="notice" role="status">{message}</p> : null}
+    <AiConsentControl scope={descriptor.id} scopeLabel={`descriptor “${descriptor.name}”`} samplingEnabled={descriptor.samplingEnabled} canRead={canReadSuggestions} canWrite={canWriteAi} />
   </div>;
 }
 
-export function DescriptorPanel({ descriptors, canWriteSampling, onChanged }: { descriptors: Descriptor[]; canWriteSampling: boolean; onChanged: () => Promise<boolean> }) {
+export function DescriptorPanel({ descriptors, canWriteSampling, canReadSuggestions, canWriteAi, suggestionDraft, onChanged, onSuggestionChanged }: { descriptors: Descriptor[]; canWriteSampling: boolean; canReadSuggestions: boolean; canWriteAi: boolean; suggestionDraft: DescriptorSuggestionDraft | null; onChanged: () => Promise<boolean>; onSuggestionChanged: () => void }) {
   const [editing, setEditing] = useState<Descriptor | null>(null);
-  const [draft, setDraft] = useState<DescriptorDraft>({ name: "", selectors: [blankSelector()] });
+  const [draft, setDraft] = useState<DescriptorDraft>(() => suggestionDraft ? structuredClone(suggestionDraft.draft) : { name: "", selectors: [blankSelector()] });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(suggestionDraft ? "Suggestion opened as an editable draft. Nothing has been applied." : null);
   const [pending, setPending] = useState(false);
+  const [suggestionId, setSuggestionId] = useState<string | null>(suggestionDraft?.suggestionId ?? null);
 
   function updateSelector(index: number, selector: DescriptorSelector) {
     setDraft((current) => ({ ...current, selectors: current.selectors.map((item, itemIndex) => itemIndex === index ? selector : item) }));
   }
 
   function beginEdit(descriptor: Descriptor) {
+    setSuggestionId(null);
     setEditing(descriptor);
     setDraft({ name: descriptor.name, selectors: structuredClone(descriptor.selectors) });
     setErrors({}); setMessage(null);
   }
 
   function reset() {
-    setEditing(null); setDraft({ name: "", selectors: [blankSelector()] }); setErrors({});
+    setSuggestionId(null); setEditing(null); setDraft({ name: "", selectors: [blankSelector()] }); setErrors({});
   }
 
   async function submit(event: FormEvent) {
@@ -84,13 +89,14 @@ export function DescriptorPanel({ descriptors, canWriteSampling, onChanged }: { 
     if (Object.keys(nextErrors).length) return;
     setPending(true);
     try {
-      await api(editing ? `/api/control/descriptors/${editing.id}` : "/api/control/descriptors", {
+      const result = await api<{ suggestionTransition?: "accepted" | "unchanged" }>(editing ? `/api/control/descriptors/${editing.id}` : "/api/control/descriptors", {
         method: editing ? "PATCH" : "POST",
-        body: JSON.stringify({ ...draft, ...(editing ? { revision: editing.revision } : {}) }),
+        body: JSON.stringify({ ...draft, ...(editing ? { revision: editing.revision } : {}), ...(suggestionId ? { suggestionId } : {}) }),
       });
-      setMessage(editing ? "Descriptor updated." : "Descriptor created.");
+      setMessage(editing ? "Descriptor updated." : suggestionId && result.suggestionTransition === "accepted" ? "Descriptor created and suggestion accepted." : suggestionId ? "Descriptor created, but the suggestion status was unchanged." : "Descriptor created.");
       reset();
       await onChanged();
+      onSuggestionChanged();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save descriptor."); }
     finally { setPending(false); }
   }
@@ -118,12 +124,13 @@ export function DescriptorPanel({ descriptors, canWriteSampling, onChanged }: { 
               <div className="card-title"><div><h3>{descriptor.name}</h3><span className={`status ${descriptor.enabled ? "active" : "inactive"}`}>{descriptor.enabled ? "Active" : "Disabled"}</span></div><div className="actions"><button className="secondary" onClick={() => beginEdit(descriptor)}>Edit</button><button className="secondary" disabled={pending} onClick={() => void toggle(descriptor)}>{descriptor.enabled ? "Disable" : "Enable"}</button></div></div>
               <ol className="rule-list">{descriptor.selectors.map((selector, index) => <li key={`${selector.path}-${index}`}><code>{selector.path}</code><span>=</span><code>{selector.expected.type === "null" ? "null" : String(selector.expected.value)}</code><small>{selector.expected.type}</small></li>)}</ol>
               <div className="associations"><strong>Affected definitions</strong>{descriptor.definitions.length ? <ul>{descriptor.definitions.map((definition) => <li key={definition.id}>{definition.name}{definition.enabled ? "" : " (disabled)"}</li>)}</ul> : <p>None</p>}<small>Descriptors cannot be deleted. Reassign or disable associated definitions first.</small></div>
-              <DescriptorSamplingControls key={`${descriptor.id}:${descriptor.revision}`} descriptor={descriptor} canWrite={canWriteSampling} onChanged={onChanged} />
+              <DescriptorSamplingControls key={`${descriptor.id}:${descriptor.revision}`} descriptor={descriptor} canWrite={canWriteSampling} canReadSuggestions={canReadSuggestions} canWriteAi={canWriteAi} onChanged={onChanged} />
             </article>
           ))}
         </div>
         <form className="editor" onSubmit={submit} noValidate>
-          <div className="editor-heading"><h3>{editing ? `Edit ${editing.name}` : "New descriptor"}</h3>{editing ? <button type="button" className="text-button" onClick={reset}>Cancel</button> : null}</div>
+          <div className="editor-heading"><h3>{editing ? `Edit ${editing.name}` : suggestionId ? "Suggested descriptor draft" : "New descriptor"}</h3>{editing || suggestionId ? <button type="button" className="text-button" onClick={reset}>Cancel</button> : null}</div>
+          {suggestionId ? <p className="draft-disclosure" role="note"><strong>Editable draft.</strong> Review every selector. This suggestion is accepted only after Create descriptor succeeds.</p> : null}
           <label htmlFor="descriptor-name">Name</label><input id="descriptor-name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? "descriptor-name-error" : undefined} />{errors.name ? <small className="field-error" id="descriptor-name-error">{errors.name}</small> : null}
           <fieldset><legend>Ordered selectors</legend>{draft.selectors.map((selector, index) => (
             <div className="repeat-row" key={index}>

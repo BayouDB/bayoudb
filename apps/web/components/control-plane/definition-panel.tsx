@@ -5,6 +5,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { definitionPayload, GRANULARITY_PRESETS, granularityPreset, isBreakingDefinitionEdit, moveItem, validateDefinitionDraft, type DefinitionDraftModel } from "@/lib/ui/authoring-model";
 import { RequestSequence } from "@/lib/ui/request-sequence";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
+import type { DefinitionSuggestionDraft } from "@/lib/ui/suggestion-model";
 import { api, samplePayload, type Definition, type DefinitionActivity, type Descriptor, type EventSample, type PreviewResult, type SamplePage, type ZenDiagnostic } from "./types";
 
 const ACTIVITY_POLL_MS = 1_000;
@@ -73,15 +74,15 @@ function Diagnostic({ item, source }: { item: ZenDiagnostic; source: string }) {
   return <small className="field-error zen-diagnostic"><strong>{item.message}</strong><span>{excerpt ? <> at <mark>{excerpt}</mark></> : null} · characters {item.start}–{item.end}</span></small>;
 }
 
-export function DefinitionPanel({ definitions, descriptors, canReadSamples, onChanged }: { definitions: Definition[]; descriptors: Descriptor[]; canReadSamples: boolean; onChanged: () => Promise<boolean> }) {
+export function DefinitionPanel({ definitions, descriptors, canReadSamples, suggestionDraft, onChanged, onSuggestionChanged }: { definitions: Definition[]; descriptors: Descriptor[]; canReadSamples: boolean; suggestionDraft: DefinitionSuggestionDraft | null; onChanged: () => Promise<boolean>; onSuggestionChanged: () => void }) {
   const [selected, setSelected] = useState<Definition | null>(null);
-  const [draft, setDraft] = useState<DefinitionDraftModel>(blankDraft);
+  const [draft, setDraft] = useState<DefinitionDraftModel>(() => suggestionDraft ? structuredClone(suggestionDraft.draft) : blankDraft());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [diagnostics, setDiagnostics] = useState<ZenDiagnostic[]>([]);
-  const [zenState, setZenState] = useState<"checking" | "valid" | "invalid">("invalid");
+  const [zenState, setZenState] = useState<"checking" | "valid" | "invalid">(suggestionDraft ? "checking" : "invalid");
   const [eventJson, setEventJson] = useState("{\n  \"payload\": { \"amount\": 42.5 }\n}");
   const [previewSource, setPreviewSource] = useState<"stored" | "pasted">("stored");
-  const [sampleDescriptorId, setSampleDescriptorId] = useState("");
+  const [sampleDescriptorId, setSampleDescriptorId] = useState(suggestionDraft?.draft.descriptorIds[0] ?? "");
   const [samples, setSamples] = useState<EventSample[]>([]);
   const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
   const [sampleCursor, setSampleCursor] = useState<string | null>(null);
@@ -90,8 +91,9 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [previewInput, setPreviewInput] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(suggestionDraft ? "Suggestion opened as an editable draft. Nothing has been applied." : null);
   const [pending, setPending] = useState(false);
+  const [suggestionId, setSuggestionId] = useState<string | null>(suggestionDraft?.suggestionId ?? null);
   const validationSequence = useRef(new RequestSequence());
   const previewSequence = useRef(new RequestSequence());
   const activeSampleDescriptorId = sampleDescriptorId || descriptors[0]?.id || "";
@@ -107,6 +109,7 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
       .then((page) => {
         if (controller.signal.aborted) return;
         setSamples(page.samples); setSampleCursor(page.nextCursor);
+        setSampleError(page.oversizedSample ? `Sample ${page.oversizedSample.sampleId} is too large to display (${page.oversizedSample.encodedBytes} encoded bytes). Pagination cannot pass it; reduce the retained sample size at the producer.` : null);
         const first = page.samples[0];
         setSelectedSampleId(first?.sampleId ?? null);
         if (first) setEventJson(samplePayload(first));
@@ -135,8 +138,8 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [draft.valueExpression, draft.filterExpression]);
 
-  function edit(definition: Definition) { validationSequence.current.begin(); setSelected(definition); setDraft(fromDefinition(definition)); setErrors({}); setPreview(null); setZenState("checking"); setMessage(null); }
-  function newDraft() { validationSequence.current.begin(); setSelected(null); setDraft(blankDraft()); setErrors({}); setPreview(null); setZenState("invalid"); setMessage(null); }
+  function edit(definition: Definition) { validationSequence.current.begin(); setSuggestionId(null); setSelected(definition); setDraft(fromDefinition(definition)); setErrors({}); setPreview(null); setZenState("checking"); setMessage(null); }
+  function newDraft() { validationSequence.current.begin(); setSuggestionId(null); setSelected(null); setDraft(blankDraft()); setErrors({}); setPreview(null); setZenState("invalid"); setMessage(null); }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -147,10 +150,10 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
     setPending(true); setMessage(null);
     try {
       const result = selected
-        ? await api<{ value: { breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${selected.id}`, { method: "PATCH", body: JSON.stringify({ ...definitionPayload(draft), revision: selected.revision }) })
-        : await api<{ value: { breaking: boolean; version: number; metricId: string } }>("/api/control/definitions", { method: "POST", body: JSON.stringify(definitionPayload(draft)) });
-      setMessage(result.value.breaking ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.` : `Definition saved as v${result.value.version}.`);
-      setSelected(null); setDraft(blankDraft()); setPreview(null); await onChanged();
+        ? await api<{ value: { breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>(`/api/control/definitions/${selected.id}`, { method: "PATCH", body: JSON.stringify({ ...definitionPayload(draft), revision: selected.revision }) })
+        : await api<{ value: { breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", { method: "POST", body: JSON.stringify({ ...definitionPayload(draft), ...(suggestionId ? { suggestionId } : {}) }) });
+      setMessage(result.value.breaking ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.` : suggestionId && result.suggestionTransition === "accepted" ? `Definition saved as v${result.value.version}; suggestion accepted.` : suggestionId ? `Definition saved as v${result.value.version}, but the suggestion status was unchanged.` : `Definition saved as v${result.value.version}.`);
+      setSuggestionId(null); setSelected(null); setDraft(blankDraft()); setPreview(null); await onChanged(); onSuggestionChanged();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save definition."); }
     finally { setPending(false); }
   }
@@ -203,6 +206,7 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
     try {
       const page = await api<SamplePage>(`/api/control/descriptors/${activeSampleDescriptorId}/samples?cursor=${encodeURIComponent(sampleCursor)}`);
       setSamples((current) => [...current, ...page.samples]); setSampleCursor(page.nextCursor);
+      if (page.oversizedSample) setSampleError(`Sample ${page.oversizedSample.sampleId} is too large to display (${page.oversizedSample.encodedBytes} encoded bytes). Pagination cannot pass it; reduce the retained sample size at the producer.`);
     } catch (error) { setSampleError(error instanceof Error ? error.message : "Could not load more samples."); }
     finally { setSampleLoading(false); }
   }
@@ -221,7 +225,8 @@ export function DefinitionPanel({ definitions, descriptors, canReadSamples, onCh
         <div className="danger-zone"><button disabled={pending} onClick={() => void remove(definition)}>Soft-delete…</button><small>Hidden from lists and snapshots; no Phase 4 restore.</small></div>
       </article>)}</div>
       <form className="editor" onSubmit={(event) => void save(event)} noValidate>
-        <div className="editor-heading"><h3>{selected ? `Edit definition · v${selected.version}` : "New definition"}</h3>{selected ? <button type="button" className="text-button" onClick={newDraft}>Start new</button> : null}</div>
+        <div className="editor-heading"><h3>{selected ? `Edit definition · v${selected.version}` : suggestionId ? "Suggested definition draft" : "New definition"}</h3>{selected || suggestionId ? <button type="button" className="text-button" onClick={newDraft}>Start new</button> : null}</div>
+        {suggestionId ? <p className="draft-disclosure" role="note"><strong>Editable draft.</strong> The model supplied paths, not executable filters. Review and preview against a retained real sample; acceptance occurs only after Create definition succeeds.</p> : null}
         <div className="form-grid"><div><label htmlFor="definition-name">Name</label><input id="definition-name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name)} />{errors.name ? <small className="field-error">{errors.name}</small> : null}</div><div><label htmlFor="value-type">Value type</label><select id="value-type" value={draft.valueType} onChange={(event) => setDraft({ ...draft, valueType: event.target.value as "numeric" | "string" })}><option value="numeric">Numeric</option><option value="string">String</option></select></div></div>
         <label htmlFor="definition-description">Description <span className="optional">optional</span></label><textarea id="definition-description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} rows={2} />
         <fieldset><legend>Scheduling</legend><div className="checkbox-list">{descriptors.map((descriptor) => <label key={descriptor.id} className={descriptor.enabled ? "" : "muted"}><input type="checkbox" disabled={!descriptor.enabled} checked={draft.descriptorIds.includes(descriptor.id)} onChange={(event) => setDraft({ ...draft, descriptorIds: event.target.checked ? [...draft.descriptorIds, descriptor.id] : draft.descriptorIds.filter((id) => id !== descriptor.id) })} />{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}</label>)}</div>{errors.descriptorIds ? <small className="field-error">{errors.descriptorIds}</small> : null}<label className="inline-check"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable immediately</label></fieldset>

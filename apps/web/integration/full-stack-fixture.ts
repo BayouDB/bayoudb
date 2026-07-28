@@ -71,6 +71,8 @@ export class FullStackFixture {
   private sql?: Sql;
   private web?: ProcessRecord;
   private engine?: ProcessRecord;
+  private processEnvironment?: NodeJS.ProcessEnv;
+  private fakeWorkerOutput = "";
 
   private constructor(token: string, controlPort: number, enginePort: number) {
     this.databaseName = `bayou_test_p4_${token}`;
@@ -133,6 +135,7 @@ export class FullStackFixture {
       CLICKHOUSE_USER: this.clickhouseUser,
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
     };
+    this.processEnvironment = common;
     const controlPort = new URL(this.controlOrigin).port;
     this.web = startProcess(
       "node",
@@ -140,8 +143,13 @@ export class FullStackFixture {
       webRoot,
       common,
     );
+    this.startEngine();
+  }
+
+  private startEngine(): void {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
     this.engine = startProcess("cargo", ["run", "-p", "bayou-engine", "--locked"], root, {
-      ...common,
+      ...this.processEnvironment,
       BAYOU_CONTROL_PLANE_URL: this.controlOrigin,
       BAYOU_ENGINE_ADDR: `127.0.0.1:${new URL(this.engineOrigin).port}`,
     });
@@ -220,6 +228,11 @@ export class FullStackFixture {
     return response;
   }
 
+  async restartEngine(): Promise<void> {
+    await stopProcess(this.engine);
+    this.startEngine();
+  }
+
   async ingestWhenReady(apiKey: string, eventJson = PHASE4_EVENT_JSON): Promise<Response> {
     const deadline = Date.now() + 90_000;
     let response: Response | undefined;
@@ -239,6 +252,86 @@ export class FullStackFixture {
     }
     if (!response?.ok) throw new Error(`Acceptance ingest failed (${response?.status ?? "no response"}): ${await response?.text()}\n${this.logs()}`);
     return response;
+  }
+
+  async waitForUnmatchedSamples(sampleScopeId: string, expected: number): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const count = Number((await this.clickhouse(
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${sampleScopeId}' FORMAT TabSeparatedRaw`,
+        this.clickhouseDatabase,
+      )).trim());
+      if (count === expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(`Expected ${expected} unmatched samples for ${sampleScopeId}`);
+  }
+
+  async currentSnapshotVersion(): Promise<string> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [row] = await this.sql<{ snapshot_version: string }[]>`SELECT snapshot_version::text FROM snapshot_state WHERE singleton = true`;
+    if (!row) throw new Error("Snapshot singleton is missing");
+    return row.snapshot_version;
+  }
+
+  async unmatchedScopeId(): Promise<string> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [row] = await this.sql<{ sample_scope_id: string }[]>`SELECT sample_scope_id::text FROM unmatched_sampling_config WHERE singleton = true`;
+    if (!row) throw new Error("Unmatched sampling singleton is missing");
+    return row.sample_scope_id;
+  }
+
+  async expireRecommendationLease(): Promise<void> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    await this.sql`UPDATE recommendation_jobs SET status = 'running', lease_owner = 'crashed-worker', lease_expires_at = now() - interval '1 second' WHERE status = 'queued'`;
+  }
+
+  async makeRecommendationRetriesAvailable(): Promise<void> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    await this.sql`UPDATE recommendation_jobs SET available_at = now() - interval '1 second' WHERE status = 'queued'`;
+  }
+
+  fakeRecommendationWorkerOutput(): string { return this.fakeWorkerOutput; }
+
+  async recommendationDiagnostics(): Promise<unknown[]> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    return [...await this.sql`SELECT 'setting' AS kind, scope_key AS key, enabled::text AS value FROM ai_recommendation_settings UNION ALL SELECT 'job', trigger_key, concat(status::text, ':', attempts::text, ':', coalesce(last_error_kind, '')) FROM recommendation_jobs ORDER BY kind, key`];
+  }
+
+  async recommendationCounts(): Promise<{ suggestions: number; dismissed: number; accepted: number; shapeDriftJobs: number }> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [row] = await this.sql<{ suggestions: string; dismissed: string; accepted: string; shape_drift_jobs: string }[]>`
+      SELECT
+        (SELECT count(*) FROM suggestions)::text AS suggestions,
+        (SELECT count(*) FROM suggestions WHERE status = 'dismissed')::text AS dismissed,
+        (SELECT count(*) FROM suggestions WHERE status = 'accepted')::text AS accepted,
+        (SELECT count(*) FROM recommendation_jobs WHERE trigger = 'shape_drift')::text AS shape_drift_jobs`;
+    return { suggestions: Number(row!.suggestions), dismissed: Number(row!.dismissed), accepted: Number(row!.accepted), shapeDriftJobs: Number(row!.shape_drift_jobs) };
+  }
+
+  async runFakeRecommendationWorker(proposals: unknown[], options: { fail?: boolean; schedule?: boolean; maxJobs?: number; now?: string } = {}): Promise<{ worked: number; calls: number }> {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
+    const secret = "deployment-secret-must-not-reach-provider";
+    const record = startProcess("node", ["--conditions", "react-server", "--import", "tsx", "./integration/fake-recommendation-worker.ts"], webRoot, {
+      ...this.processEnvironment,
+      OPENROUTER_API_KEY: secret,
+      BAYOU_FAKE_FORBIDDEN_SECRET: secret,
+      BAYOU_FAKE_PROPOSALS_BASE64: Buffer.from(JSON.stringify(proposals)).toString("base64"),
+      BAYOU_FAKE_PROVIDER_FAIL: String(options.fail ?? false),
+      BAYOU_FAKE_SCHEDULE: String(options.schedule ?? false),
+      BAYOU_FAKE_MAX_JOBS: String(options.maxJobs ?? 1),
+      ...(options.now ? { BAYOU_FAKE_NOW: options.now } : {}),
+    });
+    const exitCode = await Promise.race([
+      new Promise<number>((resolve) => record.process.once("exit", (code) => resolve(code ?? 1))),
+      new Promise<number>((resolve) => setTimeout(() => { record.process.kill("SIGKILL"); resolve(124); }, 60_000)),
+    ]);
+    const output = record.logs.join("");
+    this.fakeWorkerOutput = output;
+    if (exitCode !== 0) throw new Error(`Fake recommendation worker failed (${exitCode}):\n${output}`);
+    const line = output.trimEnd().split("\n").findLast((item) => item.startsWith("{"));
+    if (!line) throw new Error(`Fake recommendation worker returned no result:\n${output}`);
+    return JSON.parse(line) as { worked: number; calls: number };
   }
 
   async clickhouse(query: string, targetDatabase?: string): Promise<string> {

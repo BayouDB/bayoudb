@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { validateSampleTtlHours } from "@/lib/ui/sampling-model";
+import { AiConsentControl } from "./ai-consent-control";
 import { api, samplePayload, type EventSample, type SamplePage, type UnmatchedSamplingConfig } from "./types";
 
 function SampleList({ samples }: { samples: EventSample[] }) {
@@ -13,7 +14,7 @@ function SampleList({ samples }: { samples: EventSample[] }) {
   </article>)}</div>;
 }
 
-export function SamplingPanel({ canRead, canWrite }: { canRead: boolean; canWrite: boolean }) {
+export function SamplingPanel({ canRead, canWrite, canReadSuggestions, canWriteAi }: { canRead: boolean; canWrite: boolean; canReadSuggestions: boolean; canWriteAi: boolean }) {
   const [config, setConfig] = useState<UnmatchedSamplingConfig | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [ttlHours, setTtlHours] = useState("24");
@@ -31,6 +32,7 @@ export function SamplingPanel({ canRead, canWrite }: { canRead: boolean; canWrit
     ]);
     setConfig(nextConfig); setEnabled(nextConfig.enabled); setTtlHours(String(nextConfig.ttlHours));
     setSamples(page.samples); setNextCursor(page.nextCursor);
+    if (page.oversizedSample) setMessage(`Sample ${page.oversizedSample.sampleId} is too large to display (${page.oversizedSample.encodedBytes} encoded bytes). Pagination cannot pass it; reduce the retained sample size at the producer.`);
   }, [canRead]);
 
   useEffect(() => {
@@ -41,6 +43,7 @@ export function SamplingPanel({ canRead, canWrite }: { canRead: boolean; canWrit
     ]).then(([nextConfig, page]) => {
       setConfig(nextConfig); setEnabled(nextConfig.enabled); setTtlHours(String(nextConfig.ttlHours));
       setSamples(page.samples); setNextCursor(page.nextCursor);
+      if (page.oversizedSample) setMessage(`Sample ${page.oversizedSample.sampleId} is too large to display (${page.oversizedSample.encodedBytes} encoded bytes). Pagination cannot pass it; reduce the retained sample size at the producer.`);
     }).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load unmatched sampling."));
   }, [canRead]);
 
@@ -62,6 +65,7 @@ export function SamplingPanel({ canRead, canWrite }: { canRead: boolean; canWrit
     try {
       const page = await api<SamplePage>(`/api/control/sampling/unmatched/samples?cursor=${encodeURIComponent(nextCursor)}`);
       setSamples((current) => [...current, ...page.samples]); setNextCursor(page.nextCursor);
+      if (page.oversizedSample) setMessage(`Sample ${page.oversizedSample.sampleId} is too large to display (${page.oversizedSample.encodedBytes} encoded bytes). Pagination cannot pass it; reduce the retained sample size at the producer.`);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load more samples."); }
     finally { setPending(false); }
   }
@@ -81,6 +85,7 @@ export function SamplingPanel({ canRead, canWrite }: { canRead: boolean; canWrit
         {ttlError ? <small className="field-error">{ttlError}</small> : null}
         <small>TTL changes affect only future rows. Disabling stops new writes without purging retained samples.</small>
         {canWrite ? <button type="button" className="primary" disabled={pending || Boolean(ttlError) || (config !== null && enabled === config.enabled && Number(ttlHours) === config.ttlHours)} onClick={() => void save()}>{pending ? "Saving…" : "Save unmatched sampling"}</button> : <small>Settings are read-only for this session.</small>}
+        <AiConsentControl scope="unmatched" scopeLabel="unmatched events" samplingEnabled={config?.enabled ?? false} canRead={canReadSuggestions} canWrite={canWriteAi} />
       </div>
       <div className="card"><div className="card-title"><h3>Recent unmatched samples</h3><span className="muted">Retained rows, not event rate</span></div><SampleList samples={samples} />{nextCursor ? <button type="button" className="secondary" disabled={pending} onClick={() => void loadMore()}>Load more samples</button> : null}</div>
     </div>}

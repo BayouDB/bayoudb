@@ -1,7 +1,12 @@
 import "server-only";
 
 import { validationError } from "../errors/application-error";
-import type { ClickHouseConnection } from "./activity";
+import {
+  clickHouseConnectionFromEnvironment,
+  executeClickHouseQueryUsing,
+  type ClickHouseConnection,
+  type ClickHouseFetcher,
+} from "./client";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DEFAULT_SAMPLE_LIMIT = 20;
@@ -9,7 +14,6 @@ export const MAX_SAMPLE_LIMIT = 100;
 export const MAX_SAMPLE_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 type SampleKind = "descriptor" | "unmatched";
-type FetchSamples = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
 type SampleRow = {
   sampled_at: string;
   sample_id: string;
@@ -32,15 +36,6 @@ export type SamplePage = {
 
 type Cursor = { sampledAt: string; sampleId: string };
 
-function connection(): ClickHouseConnection {
-  return {
-    url: process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
-    database: process.env.CLICKHOUSE_DB ?? "bayoudb",
-    username: process.env.CLICKHOUSE_USER ?? "bayoudb",
-    password: process.env.CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password",
-  };
-}
-
 function decodeCursor(value: string | null): Cursor | null {
   if (!value) return null;
   try {
@@ -61,7 +56,7 @@ function serializedBytes(page: SamplePage): number {
 }
 
 export async function querySamplesUsing(
-  fetcher: FetchSamples,
+  fetcher: ClickHouseFetcher,
   clickhouse: ClickHouseConnection,
   kind: SampleKind,
   scopeId: string,
@@ -74,25 +69,19 @@ export async function querySamplesUsing(
     throw validationError({ limit: ["must be a whole number from 1 through 100"] });
   }
   const cursor = decodeCursor(cursorValue ?? null);
-  const endpoint = new URL(clickhouse.url);
-  endpoint.searchParams.set("database", clickhouse.database);
-  endpoint.searchParams.set("param_kind", kind);
-  endpoint.searchParams.set("param_scope_id", scopeId);
-  endpoint.searchParams.set("param_limit", String(limit + 1));
-  if (cursor) {
-    endpoint.searchParams.set("param_cursor_at", cursor.sampledAt.replace("T", " ").replace(/Z$/, ""));
-    endpoint.searchParams.set("param_cursor_id", cursor.sampleId);
-  }
   const cursorWhere = cursor
     ? "AND (sampled_at, sample_id) < ({cursor_at:DateTime64(3, 'UTC')}, {cursor_id:UUID})"
     : "";
-  const response = await fetcher(endpoint, {
-    method: "POST",
-    headers: {
-      authorization: `Basic ${Buffer.from(`${clickhouse.username}:${clickhouse.password}`).toString("base64")}`,
-      "content-type": "text/plain; charset=utf-8",
-    },
-    body: `SELECT sampled_at, sample_id, payload_base64, expires_at, toString(candidate_count) AS candidate_count
+  const parameters = {
+    kind: { type: "String", value: kind },
+    scope_id: { type: "UUID", value: scopeId },
+    limit: { type: "UInt16", value: String(limit + 1) },
+    ...(cursor ? {
+      cursor_at: { type: "DateTime64(3, 'UTC')", value: cursor.sampledAt.replace("T", " ").replace(/Z$/, "") },
+      cursor_id: { type: "UUID", value: cursor.sampleId },
+    } : {}),
+  };
+  const text = await executeClickHouseQueryUsing(fetcher, clickhouse, `SELECT sampled_at, sample_id, payload_base64, expires_at, toString(candidate_count) AS candidate_count
 FROM (
   SELECT *,
     sum(length(payload_base64) + 512) OVER (ORDER BY sampled_at_raw DESC, sample_id_raw DESC) AS running_bytes,
@@ -112,11 +101,7 @@ FROM (
 )
 WHERE running_bytes <= ${MAX_SAMPLE_RESPONSE_BYTES} OR row_number = 1
 ORDER BY sampled_at_raw DESC, sample_id_raw DESC
-FORMAT JSONEachRow`,
-    cache: "no-store",
-  });
-  if (!response.ok) throw new Error(`ClickHouse sample query failed (${response.status})`);
-  const text = await response.text();
+FORMAT JSONEachRow`, parameters, MAX_SAMPLE_RESPONSE_BYTES + 4096);
   const rows = text.trim() ? text.trimEnd().split("\n").map((line) => JSON.parse(line) as SampleRow) : [];
   const candidateCount = Number(rows[0]?.candidate_count ?? rows.length);
   const samples: SampleItem[] = [];
@@ -167,5 +152,5 @@ FORMAT JSONEachRow`,
 }
 
 export function querySamples(kind: SampleKind, scopeId: string, limit?: number, cursor?: string | null) {
-  return querySamplesUsing(fetch, connection(), kind, scopeId, limit, cursor);
+  return querySamplesUsing(fetch, clickHouseConnectionFromEnvironment(), kind, scopeId, limit, cursor);
 }

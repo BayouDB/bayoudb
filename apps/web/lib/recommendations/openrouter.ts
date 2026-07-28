@@ -1,0 +1,96 @@
+import "server-only";
+
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { generateText, Output } from "ai";
+import { z } from "zod";
+
+import type { RecommendationContext, RecommendationProvider } from "./types";
+
+export const OPENROUTER_MODEL = "openai/gpt-4.1-mini";
+const TIMEOUT_MS = 30_000;
+
+const taggedScalar = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("string"), value: z.string() }),
+  z.object({ type: z.literal("number"), value: z.string() }),
+  z.object({ type: z.literal("boolean"), value: z.boolean() }),
+  z.object({ type: z.literal("null") }),
+]);
+const descriptorOutput = z.object({
+  proposals: z.array(z.object({
+    kind: z.literal("descriptor"),
+    name: z.string(),
+    selectors: z.array(z.object({ path: z.string(), expected: taggedScalar })).min(1).max(4),
+  })).max(5),
+});
+const definitionOutput = z.object({
+  proposals: z.array(z.object({
+    kind: z.literal("definition"),
+    name: z.string(),
+    valuePath: z.string(),
+    valueType: z.enum(["numeric", "string"]),
+    labels: z.array(z.object({ name: z.string(), path: z.string() })).max(6),
+    timestamp: z.object({ path: z.string(), encoding: z.enum(["epochSeconds", "epochMillis", "iso8601"]) }).optional(),
+  })).max(8),
+});
+
+function prompt(kind: "descriptor" | "definition", context: RecommendationContext): string {
+  const task = kind === "descriptor"
+    ? "Propose stable identity selectors shared by these unmatched event objects. Use exact tagged scalar values."
+    : "Propose useful numeric or string metrics for this descriptor. Use static paths, low-cardinality scalar labels, and no filter expression.";
+  return `${task}\nOnly use object-only dotted paths that occur in the samples. Do not use arrays, wildcards, bracket notation, or keys containing dots. Return no proposal when evidence is weak. ${context.samples.length} of ${context.availableCount} retained samples were selected.\nSAMPLES_JSONL:\n${context.samples.map((sample) => sample.payloadText).join("\n")}`;
+}
+
+export class OpenRouterRecommendationProvider implements RecommendationProvider {
+  async generate(kind: "descriptor" | "definition", context: RecommendationContext, signal: AbortSignal) {
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    if (!apiKey) throw new Error("recommendation_provider_unconfigured");
+    const openrouter = createOpenAICompatible({
+      name: "openrouter",
+      baseURL: "https://openrouter.ai/api/v1",
+      apiKey,
+      supportsStructuredOutputs: true,
+      headers: { "X-Title": "BayouDB recommendations" },
+      transformRequestBody: (body) => ({
+        ...body,
+        provider: { data_collection: "deny", zdr: true, allow_fallbacks: true },
+      }),
+    });
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const combined = AbortSignal.any([signal, timeout]);
+    const common = {
+      model: openrouter.chatModel(OPENROUTER_MODEL),
+      prompt: prompt(kind, context),
+      temperature: 0,
+      maxOutputTokens: 4096,
+      // Durable worker retries reserve budget per provider request. Hidden SDK
+      // retries would bypass that deployment-wide ceiling.
+      maxRetries: 0,
+      abortSignal: combined,
+    };
+    try {
+      if (kind === "descriptor") {
+        const result = await generateText({ ...common, output: Output.object({ schema: descriptorOutput }) });
+        return {
+          proposals: result.output.proposals,
+          provider: "openrouter",
+          model: OPENROUTER_MODEL,
+          requestId: result.response.headers?.["x-request-id"],
+        };
+      }
+      const result = await generateText({ ...common, output: Output.object({ schema: definitionOutput }) });
+      return {
+        proposals: result.output.proposals,
+        provider: "openrouter",
+        model: OPENROUTER_MODEL,
+        requestId: result.response.headers?.["x-request-id"],
+      };
+    } catch (error) {
+      const status = typeof error === "object" && error && "statusCode" in error ? Number(error.statusCode) : 0;
+      if (signal.aborted) throw new Error("recommendation_job_lease_lost");
+      if (timeout.aborted) throw new Error("recommendation_provider_timeout");
+      if (status === 429) throw new Error("recommendation_provider_rate_limited");
+      if (status >= 500) throw new Error("recommendation_provider_unavailable");
+      throw new Error("recommendation_provider_failure");
+    }
+  }
+}

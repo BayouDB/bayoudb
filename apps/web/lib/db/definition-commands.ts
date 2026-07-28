@@ -4,7 +4,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { conflict, lifecycleConflict, notFound, validationError } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
-import type { Database } from "./client";
+import type { Database, DatabaseTransaction } from "./client";
 import type { LabelDeclaration, TimestampSource } from "./metadata-types";
 import {
   descriptors,
@@ -145,6 +145,7 @@ export async function createDefinitionAggregateUsing(
   database: Database,
   input: DefinitionDraft,
   validateExpressions: ExpressionValidator,
+  afterCreate?: (tx: DatabaseTransaction, draft: DefinitionDraft, result: DefinitionSaveResult) => Promise<void>,
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
@@ -169,7 +170,9 @@ export async function createDefinitionAggregateUsing(
     }).returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });
     if (!version) throw new Error("failed to create metric definition version");
     await replaceAssociations(tx, definition.id, draft.descriptorIds);
-    return { definitionId: definition.id, metricId: version.id, version: 1, revision: definition.revision, breaking: false };
+    const result = { definitionId: definition.id, metricId: version.id, version: 1, revision: definition.revision, breaking: false };
+    await afterCreate?.(tx, draft, result);
+    return result;
   });
 }
 
