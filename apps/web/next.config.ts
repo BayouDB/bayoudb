@@ -11,6 +11,14 @@ const nextConfig: NextConfig = {
   // The Zen 0.55 Node binding loads its platform-specific native binary at
   // runtime; bundling it into a Turbopack ESM chunk is unsupported.
   serverExternalPackages: ["@gorules/zen-engine"],
+  // Development only, and it has teeth: the dev server serves /_next resources
+  // to the origin it printed and blocks the rest, so reaching the same server
+  // at 127.0.0.1 instead of localhost silently costs you every client chunk.
+  // Nothing errors — the page renders server-side, never hydrates, and forms
+  // fall back to native GET submits, which sends the login form's password
+  // through the URL. Both loopback spellings are the same host here, and the
+  // rest of the repository (.env.example, the engine, the demo) says 127.0.0.1.
+  allowedDevOrigins: ["localhost", "127.0.0.1"],
 };
 
 export default nextConfig;
