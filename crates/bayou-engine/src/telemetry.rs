@@ -51,7 +51,8 @@
 //!
 //! Phase 3 records candidate-only definition/filter/extraction outcomes and
 //! observes index age from the last successful immutable snapshot install.
-//! Sampling metrics remain absent until Phase 5 gives them a subject.
+//! Phase 5 adds sampling write, failure, quota, oversize, and unmatched-event
+//! counters without putting payloads into metric fields.
 
 use std::time::Duration;
 
@@ -132,6 +133,46 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
 }
 
 /// Observe age from the last successfully installed complete snapshot.
+pub fn record_samples_written(count: usize) {
+    if enabled() {
+        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+            monotonic_counter.bayou.samples.written = count as u64,
+            "event samples written");
+    }
+}
+
+pub fn record_sample_write_failure(count: usize) {
+    if enabled() {
+        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+            monotonic_counter.bayou.samples.write_failures = count as u64,
+            "event sample write failed");
+    }
+}
+
+pub fn record_sample_quota_skip() {
+    if enabled() {
+        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+            monotonic_counter.bayou.samples.quota_skips = 1_u64,
+            "event sample skipped by quota");
+    }
+}
+
+pub fn record_sample_oversize_skip() {
+    if enabled() {
+        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+            monotonic_counter.bayou.samples.oversize_skips = 1_u64,
+            "oversize event ineligible for sampling");
+    }
+}
+
+pub fn record_unmatched_events(count: usize) {
+    if enabled() {
+        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+            monotonic_counter.bayou.ingest.events.unmatched = count as u64,
+            "accepted events resolved no descriptor");
+    }
+}
+
 pub fn record_index_age(age: Duration) {
     if !enabled() {
         return;
@@ -315,8 +356,13 @@ pub(crate) mod capture {
     pub(crate) const FILTERS_FAILED: &str = "monotonic_counter.bayou.filters.failed";
     pub(crate) const EXTRACTION_FAILURES: &str = "monotonic_counter.bayou.extraction.failures";
     pub(crate) const INDEX_AGE: &str = "histogram.bayou.index.age_seconds";
+    pub(crate) const SAMPLES_WRITTEN: &str = "monotonic_counter.bayou.samples.written";
+    pub(crate) const SAMPLE_WRITE_FAILURES: &str = "monotonic_counter.bayou.samples.write_failures";
+    pub(crate) const SAMPLE_QUOTA_SKIPS: &str = "monotonic_counter.bayou.samples.quota_skips";
+    pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
+    pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 12] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 17] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -329,6 +375,11 @@ pub(crate) mod capture {
         FILTERS_FAILED,
         EXTRACTION_FAILURES,
         INDEX_AGE,
+        SAMPLES_WRITTEN,
+        SAMPLE_WRITE_FAILURES,
+        SAMPLE_QUOTA_SKIPS,
+        SAMPLE_OVERSIZE_SKIPS,
+        UNMATCHED_EVENTS,
     ];
 
     #[derive(Debug, Clone, PartialEq)]
@@ -489,7 +540,8 @@ mod tests {
     use super::capture::{
         ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
         FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
-        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, WRITE_DURATION,
+        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS,
+        SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN, UNMATCHED_EVENTS, WRITE_DURATION,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -748,6 +800,11 @@ mod tests {
             record_write(&outcome, Duration::from_millis(5));
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
+            record_samples_written(2);
+            record_sample_write_failure(3);
+            record_sample_quota_skip();
+            record_sample_oversize_skip();
+            record_unmatched_events(4);
         });
 
         assert!(
@@ -817,6 +874,11 @@ mod tests {
             record_write(&outcome, Duration::from_millis(1));
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
+            record_samples_written(2);
+            record_sample_write_failure(3);
+            record_sample_quota_skip();
+            record_sample_oversize_skip();
+            record_unmatched_events(4);
         });
 
         // `tracing` delivers field names whole, so these are the exact strings
@@ -838,10 +900,9 @@ mod tests {
     }
 
     #[test]
-    fn phase_three_emits_exactly_the_instruments_it_can_honestly_report() {
-        // The Phase 3 scope fence: index age, candidate definition outcomes,
-        // filter outcomes and extraction failures are all real subjects now.
-        // Later phases update this list deliberately rather than by accident.
+    fn phase_five_emits_exactly_the_instruments_it_can_honestly_report() {
+        // The Phase 5 scope fence: index age, candidate definition outcomes,
+        // extraction outcomes, and sampling outcomes are all real subjects.
         let rejected = [RejectedEvent {
             index: 0,
             code: EVENT_MUST_BE_OBJECT,
@@ -856,6 +917,11 @@ mod tests {
             record_write(&outcome, Duration::from_millis(1));
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
+            record_samples_written(2);
+            record_sample_write_failure(3);
+            record_sample_quota_skip();
+            record_sample_oversize_skip();
+            record_unmatched_events(4);
         });
 
         let instruments: std::collections::BTreeSet<String> = recorded
@@ -878,6 +944,13 @@ mod tests {
         assert!(instruments.iter().any(|name| name.contains("definitions")));
         assert!(instruments.iter().any(|name| name.contains("filter")));
         assert!(instruments.iter().any(|name| name.contains("extraction")));
+        assert!(instruments.iter().any(|name| name.contains("samples")));
+        assert!(instruments.contains(UNMATCHED_EVENTS));
+        assert_eq!(recorded.u64(SAMPLES_WRITTEN), Some(2));
+        assert_eq!(recorded.u64(SAMPLE_WRITE_FAILURES), Some(3));
+        assert_eq!(recorded.u64(SAMPLE_QUOTA_SKIPS), Some(1));
+        assert_eq!(recorded.u64(SAMPLE_OVERSIZE_SKIPS), Some(1));
+        assert_eq!(recorded.u64(UNMATCHED_EVENTS), Some(4));
     }
 
     #[test]

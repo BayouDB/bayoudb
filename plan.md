@@ -99,18 +99,20 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 
 **Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
 
-<!-- Open: UI auth (ingestion auth is decided — see Ingestion Auth) -->
+**UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Login attempts are serialized through a deployment-wide Postgres singleton shared by every Next.js replica. Repeated failures trigger a progressive temporary administrator lockout with `429` and `Retry-After`; a successful login after the lockout resets the failure state. Logout expires the cookie and invalid or expired sessions fail closed.
 
 #### Authoring Experience
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
 
 - **Real-time validation.** Zen's intellisense returns the specific sections of a rule that contain errors, so the UI can surface them inline as the user types rather than failing at save time.
-- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, and whether the filter passed. The user commits with confidence instead of guessing and checking against live data.
+- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, whether the filter passed, and timestamp resolution plus the resulting bucket. The user commits with confidence instead of guessing and checking against live data.
 
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
-Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON.
+Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON. Phase 4 temporarily accepts pasted JSON so authoring can ship before sampling; Phase 5 replaces that input with authorized stored samples.
+
+**Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
 
 ### Engine / Core
 
@@ -163,7 +165,7 @@ Note this differs deliberately from the frontend-API-down behavior, where the en
 
 #### Ingestion Auth
 
-**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot.
+**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot. Revocation is idempotent: the first revoke bumps the snapshot once, while repeats report the already-revoked state without another bump. Revoked keys remain visible to humans as safe audit metadata (ID, name, prefix, and timestamps); plaintext and digests are never listed.
 
 **Key and hash format.** An ingestion key is `byu_` followed by 32 cryptographically random bytes encoded as unpadded base64url (256 bits of entropy). The control plane shows the plaintext once, stores only its SHA-256 digest as 64 lowercase hexadecimal characters plus a short non-secret display prefix, and sends only the digest in snapshots. SHA-256 is deliberately a fast digest here, not a password KDF: these are uniformly random machine credentials with enough entropy to make an offline dictionary attack infeasible, while every ingest request must be checked on the hot path. The engine hashes the presented key locally and compares fixed-size digests in constant time. The key format and snapshot field name identify SHA-256 explicitly so a future algorithm can be introduced without silently reinterpreting existing validation material.
 
@@ -312,15 +314,15 @@ Granularity changes are a special case worth calling out, because they are asymm
 - **Coarsening** (5s → 60s) is safe. Old finer-grained rows roll up into the new buckets at query time; the series stays continuous.
 - **Refining** (60s → 5s) is not. Historical buckets cannot be subdivided after the fact — that detail was discarded at write time. The series can only be fine-grained from the change forward.
 
-<!-- Open: does refining force a new metric version, or do we show a coarse-before / fine-after series with a marker? -->
+**Phase 4 decision:** refinement is breaking and mints a new metric version UUID. Coarsening retains the current metric UUID. This keeps historical coarse rows from being presented as if they had detail that was discarded at ingest.
 
 **Disable.** Engine stops extracting; historical data untouched. Reversible.
 
-**Delete.** Soft-delete by default. Removing a definition should stop collection without destroying the history that was already collected — those are separate user intents, and conflating them makes deletion unnecessarily destructive. Purging history is an explicit, separate action.
+**Delete.** Soft-delete by default. Removing a definition should stop collection without destroying the history that was already collected — those are separate user intents, and conflating them makes deletion unnecessarily destructive. Phase 4 has no restore or history-purge operation: versions, descriptor associations, and ClickHouse rows remain intact while normal lists and snapshots omit the definition.
 
 **Orphaned data stays orphaned.** Deleting a definition leaves its ClickHouse rows in place; nothing chases them down. Simple and non-destructive, at the cost of rows nobody can reach through the UI. Acceptable now — revisit if orphaned volume becomes material.
 
-<!-- Open: whether deleting a descriptor cascades to the definitions that reference it -->
+**Phase 4 descriptor lifecycle:** deletion remains blocked and no descriptor `DELETE` API is exposed. The control plane lists associated definitions and guides the user to reassign or disable them instead of cascading configuration loss.
 
 ## Event Model
 
@@ -379,7 +381,7 @@ a descriptor would likely be `eventName` + `appName`, or even just `eventName`. 
 
 **Descriptor contract.** A descriptor has a stable UUID and a non-empty ordered conjunction of selectors. Each selector contains a static event path and one exact expected scalar: string, number, boolean, or null. Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine. Every selector must match for the descriptor to resolve. An event may resolve zero, one, or several descriptors.
 
-Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
+Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Legacy unassigned enabled rows remain readable but are surfaced as prominently unscheduled. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
 
 Selectors and associations are authored through the Postgres control plane. Descriptor deletion remains restricted while associations exist; deciding a user-facing delete/cascade policy belongs to Phase 4.
 
@@ -391,15 +393,23 @@ Timestamp behavior is deliberately **not descriptor context**. A metric definiti
 
 To make the authoring preview work against *real* payloads, the engine trickles a small sample of raw events into ClickHouse, keyed by descriptor. We explicitly do **not** store every event — that would defeat the point of the system. The design goal is: enough coverage to author against, at a footprint that is effectively noise.
 
-**Sample by per-descriptor quota, not by percentage of traffic.** A global sample rate is the wrong instrument here — it drowns in samples from hot descriptors while rare descriptors, the ones a user most needs an example of, may never get captured. Each engine replica keeps *at most one sample per descriptor per interval*. The consequence is the important part:
+**Sample by per-descriptor quota, not by percentage of traffic.** A global sample rate is the wrong instrument here — it drowns in samples from hot descriptors while rare descriptors, the ones a user most needs an example of, may never get captured. Each engine replica keeps **at most one sample per descriptor per five-minute interval**. The consequence is the important part:
 
 > Storage scales with **descriptor cardinality × active engine replicas**, both small and known, not with **event volume**, which is unbounded.
 
 Rough footprint at 1,000 descriptors, one sample per descriptor per 5 minutes, 72h retention, ~1 KB/event: **under 1 GB per continuously running replica** — regardless of whether ingest is 1k/s or 1M/s. Fleet estimates multiply by the maximum active replica count and allow up to one extra sample per descriptor after each replica restart.
 
-**Engine-side mechanism.** Each replica has a small in-memory map of `descriptor → last_sampled_at`; if the interval has elapsed, write the raw payload alongside the normal metric write. O(1), sized by descriptor count. This is deliberately a per-replica rate limiter, not durable or globally coordinated state. Losing it on restart permits one early sample for each descriptor on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest.
+**Engine-side mechanism.** Each replica has a small shared in-memory limiter keyed by descriptor UUID; if the interval has elapsed, it atomically reserves the scope before writing the raw payload alongside the normal metric write. This is O(1), sized by descriptor count, process-local, and safe across concurrent requests. Losing it on restart permits one early sample for each descriptor on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest. A failed sample write conditionally releases its own reservation so a later request may retry without allowing concurrent oversampling. Removed descriptors are pruned lazily.
 
-**Storage.** A separate ClickHouse table from the metrics — different schema, different retention, different access pattern. Roughly `(sample_scope_kind, sample_scope_id, sampled_at, payload String, expires_at)` ordered by `(sample_scope_kind, sample_scope_id, sampled_at)`, with expiry driven per-row (see [Retention & Opt-In](#retention--opt-in)). Descriptor samples use `sample_scope_kind = 'descriptor'` and the descriptor ID; unmatched samples use a deployment-wide scope ID. The frontend reads the most recent N for an authorized scope when populating the authoring preview.
+Sampling reuses the descriptor-resolution result that schedules definitions; the engine must not resolve descriptors a second time. An event matching several sampling-enabled descriptors is independently eligible for each descriptor. An accepted event matching none is eligible only for unmatched sampling. Rejected elements are never sampled.
+
+The sample payload is the original per-element JSON text retained from the `RawValue` boundary, never a serialization of Zen `Variable`. This preserves decimal and lexical representation and avoids the known `Variable` serde truncation trap. Events larger than **1 MiB** are not sample-eligible: metric extraction continues, the skip is instrumented, and no partial/truncated payload is retained.
+
+**Sample writes are best-effort and independently acknowledged from metric writes.** After the metric acknowledgement, planned samples and their quota reservations transfer to a bounded background worker; the producer response never waits for sample storage. The worker conditionally releases reservations and emits failure telemetry when ClickHouse rejects a write. A full or unavailable queue releases reservations immediately and is reported as a sample-write failure. Metrics and samples are separate ClickHouse writes and cannot commit atomically; delaying or failing ingestion after a metric commit would encourage a retry that duplicates metrics. Raw payloads never appear in logs, telemetry attributes, or client errors.
+
+**Storage.** A separate ClickHouse table from the metrics — different schema, retention, and access pattern. It stores `(sample_scope_kind Enum8, sample_scope_id UUID, sampled_at DateTime64(3), sample_id UUID, payload String, expires_at DateTime64(3))`, partitioned monthly by `sampled_at` and ordered by `(sample_scope_kind, sample_scope_id, sampled_at, sample_id)`. `sample_id` makes cursor pagination deterministic when replicas sample at the same timestamp. Descriptor samples use `sample_scope_kind = 'descriptor'` and the descriptor ID; unmatched samples use a deployment-wide scope ID. Expiry is driven per row (see [Retention & Opt-In](#retention--opt-in)).
+
+Server-side reads are newest-first and cursor-based, default to 20 rows, accept at most 100, and stop before a **2 MiB fully serialized response**, including envelope and cursor. Payloads cross this API as base64 so JSON escaping has bounded expansion and authorized clients decode them locally. A row that cannot fit is reported explicitly without advancing the cursor. Inputs are strictly validated and queries parameterized. Responses are `private, no-store`; ClickHouse credentials and payloads remain server-only except for the authorized response.
 
 ### Sampling Unmatched Events
 
@@ -407,17 +417,21 @@ Descriptor-keyed sampling has a bootstrapping gap: it can only show you events f
 
 Optionally sample a hard-capped trickle of events that resolved to **zero** descriptors. That set is precisely "traffic BayouDB is currently blind to," which makes it useful for two things at once: authoring new descriptors, and as an operational signal that something is arriving unclaimed.
 
-Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, and a stable `sample_scope_id`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica applies the hard cap locally, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
+Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, and a stable `sample_scope_id`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica captures at most **one unmatched sample per minute**, independently of descriptor limiters, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
+
+The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained as samples. Phase 5 surfaces unmatched sampling configuration and recent authorized samples in the UI, but does **not** label sample count as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](#observability).
 
 ### Retention & Opt-In
 
 Sampling is the only thing in BayouDB that writes raw payloads down — the aggregation path persists extracted values and nothing else. Because the system is deliberately unopinionated about incoming data, we cannot know what those payloads contain: emails, tokens, user identifiers, whatever a producer included. Retention is therefore an explicit decision on the relevant sample scope, never an implicit side effect of receiving traffic.
 
-**Sampling is opt-in per descriptor, off by default, with a user-configurable TTL defaulting to 7 days.**
+**Sampling is opt-in per descriptor, off by default, with a user-configurable TTL defaulting to 7 days.** Descriptor and unmatched TTLs are whole hours in the inclusive range **1–720** (30 days).
 
 Both settings live on the descriptor in Postgres and ride along with the engine snapshot.
 
-**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Only users authorized to create descriptors may view unmatched samples. Descriptor-author access does not implicitly grant access to the unmatched scope.
+**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Sample operations use explicit capabilities rather than inheriting broad authoring access: `descriptor_samples:read`, `unmatched_samples:read`, and `sampling:write`. The deployment administrator receives all three in v1. A descriptor sample route also verifies that the descriptor exists; unmatched access never follows implicitly from descriptor access.
+
+Sampling fields are an additive extension to snapshot schema v2. Roll out engine-first: a new engine treats missing fields as disabled, an old engine ignores additive fields, and the Postgres migration bumps `snapshot_version` once so an old ETag cannot hide the new payload. Sampling configuration is read and installed atomically with descriptors, definitions, and ingestion keys; malformed TTL or scope data preserves the last-known-good snapshot.
 
 ClickHouse can drive row expiry from a **column expression** rather than a fixed interval. The engine computes `expires_at` from the authorized scope's configured retention when it writes each row:
 
@@ -427,15 +441,14 @@ TTL expires_at
 
 Also decided:
 
-- **Access control** — descriptor samples are visible only to users who can author against that descriptor; unmatched samples are visible only to users who can create descriptors for the deployment.
+- **Access control** — descriptor and unmatched reads require their explicit sample capabilities and a valid scope; sampling mutations require `sampling:write`.
 - **No field-level redaction.** Tempting, but self-defeating: the entire value of a sample is seeing fields the user has *not* yet written a rule for.
 
-Two behaviors of row-driven TTL to design around, both stemming from the expiry being baked into each row at write time:
+Three behaviors of row-driven TTL follow from expiry being baked into each row:
 
-- **Changing a scope's TTL only affects rows written afterward.** Existing samples keep the `expires_at` they were written with. Shortening a TTL to reduce exposure will not retroactively expire what is already stored — that needs an explicit purge/update operation, or an accepted lag until the old rows age out on their own.
-- **TTL expiry happens during merges, so `expires_at` marks eligibility, not a deletion deadline.** Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout` plus monitoring to meet the product's deletion objective. Do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times: it waits until the whole part is expired and can retain short-TTL rows behind long-TTL rows. It is valid only if partitioning and part construction deliberately align every row in a part to the same expiry window. A compliance-grade deadline additionally requires a measured deletion SLA and an explicit purge path rather than relying on background TTL alone.
-
-<!-- Open: whether disabling sampling should also purge existing samples, or just stop writing new ones -->
+- **Changing a scope's TTL affects only rows written afterward.** Existing samples keep their original `expires_at`.
+- **Disabling sampling stops future writes; it does not purge retained rows.** The UI states this before confirmation and continues to show authorized retained samples until they expire. Phase 5 adds no purge operation; immediate erasure is a distinct future capability.
+- **TTL expiry happens during merges, so `expires_at` marks eligibility, not an exact deletion deadline.** Phase 5's operational objective is removal within 24 hours after `expires_at`, measured by a bounded health query and alerted. Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout`; do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times. CI asserts the TTL expression and stored expiry, not wall-clock deletion. A compliance-grade deadline still requires an explicit purge path and independently verified SLA.
 
 ## Metric Definitions
 
@@ -447,7 +460,13 @@ Example:
 
 > If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
 
-Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked. Two properties make it a good fit, both verified against the crate rather than assumed:
+Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked.
+
+**Phase 4 TypeScript compatibility is provided by the pinned Node binding.** `@gorules/zen-engine@0.55.0-beta.6` is pinned alongside Rust `zen-expression@0.55.1`; the published binding exposes the standalone synchronous evaluator and structured parser failures, although it still has no standalone compile function. The control plane forces the native parser/compiler by evaluating against an empty object, accepts only the expected `vmError` caused by absent runtime values, and normalizes parser/compiler failures into section and offset diagnostics. This distinction matters: valid arithmetic over a missing value produces a runtime `vmError` and must not be reported as invalid syntax. Shared fixtures run through both the Node binding and `bayou-core`, including decimal `42.5`, filter pass/skip, and string output.
+
+Validation and pasted-event preview run in authenticated Node route handlers, not in the browser bundle, so the production runtime is the same long-lived Node deployment already required by the control plane. The editor debounces those handlers and discards stale responses. Preview sends the original JSON text; it rejects numbers that cannot be represented exactly across JavaScript and `rust_decimal` before parsing, rather than silently previewing a rounded unsafe integer. Every definition mutation runs the same server validator before opening its snapshot transaction.
+
+Two properties make the Rust engine a good fit, both verified against the crate rather than assumed:
 
 - It extracts values out of deserialized JSON directly — a rule is a dotted path (`payload.amount`) evaluated against the `Variable` the body was already parsed into, and arithmetic, string operations and comprehensions come from the same construct, so a value definition maps 1:1 onto one expression. No separate traversal layer.
 - Rules are **compiled ahead of time.** `Isolate::compile_standard` / `compile_unary` produce an `Expression<Kind>` holding `Arc<[Opcode]>`, evaluated through `&self` and **synchronously** — no runtime, no future. `Expression` is `Send + Sync`, confirmed under 8 threads × 10,000 concurrent evaluations against one shared `Arc`, so the whole compiled index is shared across axum request tasks without a lock. Compilation happens when the index is built or refreshed, never per event. A malformed rule fails at `compile_standard`, which puts bad-rule errors at index-build time rather than in the hot path.
@@ -598,7 +617,8 @@ What needs instrumenting, at minimum:
 - Extraction failures, by definition — the signal that a rule has gone stale against changing payloads. **A miss *rate* is the only signal available here.** Zen returns `Ok(Null)` for a JSON path that does not resolve rather than an error, so a misspelled path and a legitimately absent field are indistinguishable at the call site — nothing distinguishes them per event. Count a `Null` extraction as a miss and expose the rate per definition; a rule that starts missing on nearly every event is as close to "this rule is broken" as the engine can get.
 - Rows written to ClickHouse; write latency; `async_insert` batch behavior.
 - **Index age** — how long since the last successful definition fetch. This is what the open staleness-ceiling question depends on; you cannot alarm on stale definitions without measuring it.
-- Sample write rate, and unmatched-event rate (the latter doubles as a product signal — see [Sampling Unmatched Events](#sampling-unmatched-events)).
+- Sample write rate, failures, quota/oversize skips, and unmatched-event rate. The unmatched counter covers every accepted zero-descriptor event, not only retained samples. It doubles as a product signal, but a fleet-wide UI rate requires a selected telemetry backend and query contract; capped ClickHouse sample counts must never be presented as that rate.
+- Sample TTL health: rows remaining more than 24 hours after `expires_at`, with an alert against the Phase 5 operational objective.
 
 There is a pleasant symmetry available here: BayouDB emitting OTel means BayouDB can ingest its own telemetry as events and define metrics over them. Good dogfooding, and a genuinely useful early test case.
 
@@ -618,13 +638,14 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 0. Engine has fetched metric definitions and descriptors from the frontend API and built its in-memory index.
 1. Event arrives directly at the Rust core (`POST` today, Kafka later) — bypassing the frontend API.
-2. Engine resolves descriptors from the payload.
+2. Engine resolves descriptors from the payload once; that result supplies both definition candidates and sampling scopes.
 3. Index lookup yields candidate metric definitions; the same definition may be reached through several descriptors.
 4. Candidate definitions are deduped by ID. Timestamp and parse-failure policy live on the definition, so no behavior-bearing descriptor context is discarded.
 5. Filters evaluated (Zen); non-matching records skipped.
 6. Value + labels extracted (Zen); timestamp resolved and rounded to the definition's granularity.
-7. Rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.
-8. Queried via the frontend API / Grafana plugin.
+7. Metric rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.
+8. Independently eligible samples reserve their process-local quota and best-effort write the original raw element; sample outcomes never rewrite the metric acknowledgement.
+9. Aggregates and authorized samples are queried through separate frontend server APIs; Grafana consumes only the aggregate query surface.
 
 ## Open Questions
 
@@ -640,8 +661,6 @@ What remains is purely measurement: **what per-row `mapFilter` plus grouping-by-
 
 - **Query API shape.** Deferred by design; the [required query shapes](#required-query-shapes) already constrain the storage layout, which was the urgent part.
 - **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
-- **Granularity refinement** — new metric version, or a coarse-before/fine-after series with a marker?
-- **Descriptor deletion** — cascade to dependent definitions, or block?
 - **AI prompt/context strategy** — samples per request, truncation of large payloads.
 
 ### Not yet sized

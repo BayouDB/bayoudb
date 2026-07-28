@@ -10,15 +10,17 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bayou_clickhouse::MetricWriter;
+use bayou_clickhouse::{MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 
 use crate::auth::require_ingestion_api_key;
 use crate::batch::{Batch, BatchError};
 use crate::report::IngestReport;
-use crate::rule::evaluate_batch;
-use crate::snapshot::SnapshotState;
+use crate::rule::{Extracted, evaluate_batch};
+use crate::sample_queue::SampleQueue;
+use crate::sampling::{MAX_SAMPLE_PAYLOAD_BYTES, QuotaScope, Reservation, SamplingLimiter};
+use crate::snapshot::{RuntimeSnapshot, SnapshotState};
 use crate::telemetry;
 
 /// The largest request body accepted: 16 MiB.
@@ -61,6 +63,8 @@ pub const BODY_UNREADABLE: &str = "body_unreadable";
 #[derive(Clone)]
 pub struct EngineState {
     writer: MetricWriter,
+    sample_queue: SampleQueue,
+    sample_limiter: SamplingLimiter,
     snapshot: SnapshotState,
 }
 
@@ -68,8 +72,14 @@ impl EngineState {
     /// Build the state around a configured writer.
     #[must_use]
     pub fn new(writer: MetricWriter) -> Self {
+        let sample_writer = SampleWriter::new(writer.config().clone())
+            .expect("metric writer configuration must also build the sample writer");
+        let sample_limiter = SamplingLimiter::default();
+        let sample_queue = SampleQueue::new(sample_writer, sample_limiter.clone());
         Self {
             writer,
+            sample_queue,
+            sample_limiter,
             snapshot: SnapshotState::empty(),
         }
     }
@@ -78,6 +88,20 @@ impl EngineState {
     #[must_use]
     pub fn snapshot_state(&self) -> SnapshotState {
         self.snapshot.clone()
+    }
+
+    #[cfg(test)]
+    fn with_sample_queue(
+        writer: MetricWriter,
+        sample_limiter: SamplingLimiter,
+        sample_queue: SampleQueue,
+    ) -> Self {
+        Self {
+            writer,
+            sample_queue,
+            sample_limiter,
+            snapshot: SnapshotState::empty(),
+        }
     }
 }
 
@@ -145,16 +169,24 @@ async fn ingest(
 
     // `Variable` is Rc-backed and intentionally !Send. Keep it in this scope
     // and drop it before the ClickHouse await so the axum future remains Send.
-    let (accepted, rejected, extracted) = {
+    let request_millis = now_unix_millis();
+    let (accepted, rejected, extracted, samples) = {
         let batch = match Batch::parse(&body) {
             Ok(batch) => batch,
             Err(error) => return request_rejection(&error),
         };
         telemetry::record_batch(batch.accepted(), batch.rejected());
         let accepted = batch.accepted();
-        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), now_unix_seconds());
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000);
+        let samples = plan_samples(
+            &snapshot,
+            &state.sample_limiter,
+            batch.events(),
+            &extracted,
+            request_millis,
+        );
         let rejected = batch.into_rejected();
-        (accepted, rejected, extracted)
+        (accepted, rejected, extracted, samples)
     };
     telemetry::record_definitions(&extracted.definitions);
     telemetry::record_index_age(snapshot.index_age());
@@ -173,6 +205,11 @@ async fn ingest(
     if !extracted.rows.is_empty() {
         telemetry::record_write(&outcome, write_elapsed);
     }
+
+    // Sample storage is independent of producer acknowledgement. The bounded
+    // worker owns both rows and reservations; this call never waits for its
+    // ClickHouse request and releases immediately if the queue is saturated.
+    state.sample_queue.enqueue(samples);
 
     let report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
 
@@ -292,10 +329,91 @@ fn body_rejection(rejection: &BytesRejection) -> Response {
 /// and cannot arise on any real host, so it saturates to `0` rather than
 /// wrapping — and `bayou-clickhouse` would reject the resulting row honestly
 /// either way.
-fn now_unix_seconds() -> i64 {
+fn now_unix_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+#[cfg(test)]
+fn now_unix_seconds() -> i64 {
+    now_unix_millis() / 1000
+}
+
+fn plan_samples(
+    snapshot: &RuntimeSnapshot,
+    limiter: &SamplingLimiter,
+    events: &[crate::batch::Event],
+    extracted: &Extracted,
+    now_millis: i64,
+) -> Vec<(SampleRow, Reservation)> {
+    let active = snapshot.sampling.descriptors.keys().copied().collect();
+    limiter.prune_descriptors(&active);
+    let mut rows = Vec::new();
+    for (event, resolution) in events.iter().zip(&extracted.resolutions) {
+        if resolution.descriptor_ids.is_empty() {
+            telemetry::record_unmatched_events(1);
+        }
+        let scopes: Vec<_> = if resolution.descriptor_ids.is_empty() {
+            snapshot
+                .sampling
+                .unmatched
+                .iter()
+                .map(|(id, scope)| {
+                    (
+                        QuotaScope::Unmatched(*id),
+                        SampleScopeKind::Unmatched,
+                        *id,
+                        *scope,
+                    )
+                })
+                .collect()
+        } else {
+            resolution
+                .descriptor_ids
+                .iter()
+                .filter_map(|id| {
+                    snapshot.sampling.descriptors.get(id).map(|scope| {
+                        (
+                            QuotaScope::Descriptor(*id),
+                            SampleScopeKind::Descriptor,
+                            id.as_uuid(),
+                            *scope,
+                        )
+                    })
+                })
+                .collect()
+        };
+        if scopes.is_empty() {
+            continue;
+        }
+        if event.raw().len() > MAX_SAMPLE_PAYLOAD_BYTES {
+            telemetry::record_sample_oversize_skip();
+            continue;
+        }
+        for (quota, kind, scope_id, scope) in scopes {
+            let Some(reservation) = limiter.reserve_at(quota, now_millis) else {
+                telemetry::record_sample_quota_skip();
+                continue;
+            };
+            let expires_at_millis =
+                now_millis.saturating_add(i64::from(scope.ttl_hours) * 3_600_000);
+            rows.push((
+                SampleRow {
+                    scope_kind: kind,
+                    scope_id,
+                    sampled_at_millis: now_millis,
+                    sample_id: uuid::Uuid::new_v4(),
+                    payload: event.raw().to_owned(),
+                    expires_at_millis,
+                },
+                reservation,
+            ));
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -307,7 +425,9 @@ mod tests {
     use tracing_subscriber::EnvFilter;
 
     use super::*;
-    use crate::telemetry::capture::{RECEIVED, REQUESTS_REJECTED, Recorder, capture_with};
+    use crate::telemetry::capture::{
+        RECEIVED, REQUESTS_REJECTED, Recorder, SAMPLE_OVERSIZE_SKIPS, capture_with,
+    };
 
     // -----------------------------------------------------------------------
     // Requests through the real router, with the real layers on it
@@ -398,6 +518,214 @@ mod tests {
         });
 
         (recorded, status, json)
+    }
+
+    #[test]
+    fn sampling_planning_covers_rejections_oversize_multi_scope_and_metric_invariance() {
+        use bayou_core::{
+            CompiledDescriptor, DescriptorId, DescriptorResolver, DescriptorScalar,
+            DescriptorSelector, RuntimeIndex,
+        };
+
+        let descriptor_ids = [DescriptorId::from_u128(11), DescriptorId::from_u128(12)];
+        let descriptors: Vec<_> = descriptor_ids
+            .iter()
+            .map(|id| {
+                CompiledDescriptor::compile(
+                    *id,
+                    vec![
+                        DescriptorSelector::compile(
+                            "$.kind",
+                            DescriptorScalar::String("shared".to_owned()),
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap()
+            })
+            .collect();
+        let snapshot = RuntimeSnapshot::new_indexed_with_sampling(
+            1,
+            DescriptorResolver::compile(&descriptors).unwrap(),
+            RuntimeIndex::build(descriptor_ids, Vec::new()).unwrap(),
+            Vec::new(),
+            crate::snapshot::SamplingConfiguration {
+                descriptors: descriptor_ids
+                    .into_iter()
+                    .map(|id| (id, crate::snapshot::SamplingScope { ttl_hours: 24 }))
+                    .collect(),
+                unmatched: None,
+            },
+        );
+        let batch = Batch::parse(br#"[null,{"kind":"shared"}]"#).unwrap();
+        assert_eq!(batch.rejected().len(), 1);
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1);
+        let planned = plan_samples(
+            &snapshot,
+            &SamplingLimiter::default(),
+            batch.events(),
+            &extracted,
+            1_000,
+        );
+        assert_eq!(
+            planned.len(),
+            2,
+            "each matching descriptor samples independently"
+        );
+        assert!(
+            planned
+                .iter()
+                .all(|(row, _)| row.payload == r#"{"kind":"shared"}"#)
+        );
+
+        let definition = bayou_core::CompiledDefinition::compile(
+            uuid::Uuid::from_u128(21),
+            crate::rule::METRIC_ID,
+            1,
+            "value",
+            None,
+            bayou_core::ValueType::Numeric,
+            bayou_core::Granularity::BAYOU,
+        )
+        .unwrap();
+        let unmatched_snapshot = RuntimeSnapshot::new_flat_with_sampling(
+            2,
+            vec![definition],
+            Vec::new(),
+            crate::snapshot::SamplingConfiguration {
+                descriptors: std::collections::HashMap::new(),
+                unmatched: Some((
+                    uuid::Uuid::from_u128(22),
+                    crate::snapshot::SamplingScope { ttl_hours: 24 },
+                )),
+            },
+        );
+        let oversized_body = format!(
+            r#"{{"value":49.5,"pad":"{}"}}"#,
+            "x".repeat(MAX_SAMPLE_PAYLOAD_BYTES)
+        );
+        let oversized = Batch::parse(oversized_body.as_bytes()).unwrap();
+        let before_sampling = evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1);
+        assert_eq!(
+            before_sampling.rows.len(),
+            1,
+            "oversize payload still extracts metrics"
+        );
+        assert!(
+            plan_samples(
+                &unmatched_snapshot,
+                &SamplingLimiter::default(),
+                oversized.events(),
+                &before_sampling,
+                2_000,
+            )
+            .is_empty()
+        );
+        let after_sampling = evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1);
+        assert_eq!(
+            before_sampling.rows, after_sampling.rows,
+            "sampling cannot alter metric rows or label_hash"
+        );
+
+        let disabled_snapshot = RuntimeSnapshot::new_flat_with_sampling(
+            3,
+            Vec::new(),
+            Vec::new(),
+            crate::snapshot::SamplingConfiguration::default(),
+        );
+        let disabled_extracted = evaluate_batch(&disabled_snapshot.schedule, oversized.events(), 1);
+        let (recorded, disabled_samples) =
+            capture_with(EnvFilter::new("bayou::metrics=info"), || {
+                plan_samples(
+                    &disabled_snapshot,
+                    &SamplingLimiter::default(),
+                    oversized.events(),
+                    &disabled_extracted,
+                    2_000,
+                )
+            });
+        assert!(disabled_samples.is_empty());
+        assert!(
+            recorded.value(SAMPLE_OVERSIZE_SKIPS).is_none(),
+            "disabled sampling emitted oversize telemetry"
+        );
+
+        let stale = DescriptorId::from_u128(99);
+        let limiter = SamplingLimiter::default();
+        assert!(
+            limiter
+                .reserve_at(QuotaScope::Descriptor(stale), 0)
+                .is_some()
+        );
+        let _ = plan_samples(&snapshot, &limiter, batch.events(), &extracted, 2_000);
+        assert!(
+            limiter
+                .reserve_at(QuotaScope::Descriptor(stale), 2_001)
+                .is_some(),
+            "application planning prunes removed descriptor scopes"
+        );
+    }
+
+    #[tokio::test]
+    async fn blocking_sample_storage_does_not_delay_a_committed_metric_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let clickhouse = axum::Router::new().route("/", post(|| async { StatusCode::OK }));
+        let server = tokio::spawn(async move { axum::serve(listener, clickhouse).await.unwrap() });
+
+        let writer = MetricWriter::new(ClickHouseConfig {
+            url: format!("http://{address}"),
+            request_timeout: std::time::Duration::from_secs(2),
+            ..ClickHouseConfig::default()
+        })
+        .unwrap();
+        let limiter = SamplingLimiter::default();
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let queue = SampleQueue::blocking_for_test(limiter.clone(), started_tx, release_rx);
+        let state = EngineState::with_sample_queue(writer, limiter, queue);
+        state
+            .snapshot_state()
+            .swap(RuntimeSnapshot::new_flat_with_sampling(
+                1,
+                vec![
+                    bayou_core::CompiledDefinition::compile(
+                        uuid::Uuid::from_u128(1),
+                        crate::rule::METRIC_ID,
+                        1,
+                        "value",
+                        None,
+                        bayou_core::ValueType::Numeric,
+                        bayou_core::Granularity::BAYOU,
+                    )
+                    .unwrap(),
+                ],
+                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+                crate::snapshot::SamplingConfiguration {
+                    descriptors: std::collections::HashMap::new(),
+                    unmatched: Some((
+                        uuid::Uuid::from_u128(2),
+                        crate::snapshot::SamplingScope { ttl_hours: 24 },
+                    )),
+                },
+            ));
+        let mut service = router(state).into_service::<Body>();
+        let request = Request::post("/ingest")
+            .header("authorization", "Bearer unit-test-api-key")
+            .body(Body::from(r#"{"value":49.5}"#))
+            .unwrap();
+
+        let response =
+            tokio::time::timeout(std::time::Duration::from_millis(500), service.call(request))
+                .await
+                .expect("ingest waited for blocked sample storage")
+                .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("sample worker did not receive the planned row");
+        release_tx.send(()).unwrap();
+        server.abort();
     }
 
     #[test]

@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(__dirname),
   },
+  // The Zen 0.55 Node binding loads its platform-specific native binary at
+  // runtime; bundling it into a Turbopack ESM chunk is unsupported.
+  serverExternalPackages: ["@gorules/zen-engine"],
 };
 
 export default nextConfig;

@@ -376,4 +376,53 @@ mod tests {
             assert_eq!(row.granularity().seconds(), seconds);
         }
     }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CrossRuntimeFixture {
+        value_expression: String,
+        filter_expression: Option<String>,
+        value_type: String,
+        event: serde_json::Value,
+        outcome: String,
+        value: Option<String>,
+    }
+
+    #[test]
+    fn shared_typescript_fixtures_match_rust_zen_semantics() {
+        let fixtures: Vec<CrossRuntimeFixture> = serde_json::from_str(include_str!(
+            "../../../fixtures/extraction/zen-cross-runtime.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            let value_type = match fixture.value_type.as_str() {
+                "numeric" => ValueType::Numeric,
+                "string" => ValueType::String,
+                other => panic!("unknown fixture value type {other}"),
+            };
+            let compiled = definition(
+                &fixture.value_expression,
+                fixture.filter_expression.as_deref(),
+                value_type,
+                30,
+            );
+            let event = serde_json::from_value(fixture.event).unwrap();
+            match (fixture.outcome.as_str(), compiled.evaluate(&event, 60)) {
+                ("filtered", Evaluation::Filtered) => {}
+                ("numeric", Evaluation::Row(row)) => {
+                    let MetricValue::Numeric(value) = row.value() else {
+                        panic!()
+                    };
+                    assert_eq!(value.to_string(), fixture.value.unwrap());
+                }
+                ("string", Evaluation::Row(row)) => {
+                    let MetricValue::String(value) = row.value() else {
+                        panic!()
+                    };
+                    assert_eq!(value, &fixture.value.unwrap());
+                }
+                (expected, actual) => panic!("expected {expected}, got {actual:?}"),
+            }
+        }
+    }
 }

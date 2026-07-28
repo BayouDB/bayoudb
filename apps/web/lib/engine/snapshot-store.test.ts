@@ -54,6 +54,8 @@ describe("PostgresSnapshotStore", () => {
           expected: { type: "number" as const, value: "9007199254740993" },
         },
       ],
+      samplingEnabled: true,
+      samplingTtlHours: 168,
     };
     const definitionRow = {
       definitionId: "11111111-1111-1111-1111-111111111111",
@@ -73,6 +75,11 @@ describe("PostgresSnapshotStore", () => {
       definitionId: definitionRow.definitionId,
       descriptorId: descriptor.descriptorId,
     };
+    const unmatchedSampling = {
+      enabled: false,
+      ttlHours: 24,
+      sampleScopeId: "44444444-4444-4444-4444-444444444444",
+    };
     const apiKey = {
       id: "33333333-3333-3333-3333-333333333333",
       sha256: "a".repeat(64),
@@ -85,6 +92,7 @@ describe("PostgresSnapshotStore", () => {
         if (selects === 2) return query([descriptor]);
         if (selects === 3) return query([definitionRow]);
         if (selects === 4) return query([association]);
+        if (selects === 5) return query([unmatchedSampling]);
         return query([apiKey]);
       },
     } as unknown as DatabaseTransaction;
@@ -100,7 +108,11 @@ describe("PostgresSnapshotStore", () => {
       snapshot: {
         schemaVersion: 2,
         snapshotVersion: "13",
-        descriptors: [descriptor],
+        descriptors: [{
+          descriptorId: descriptor.descriptorId,
+          selectors: descriptor.selectors,
+          sampling: { enabled: true, ttlHours: 168 },
+        }],
         definitions: [
           {
             definitionId: definitionRow.definitionId,
@@ -121,8 +133,9 @@ describe("PostgresSnapshotStore", () => {
           },
         ],
         ingestionApiKeys: [apiKey],
+        unmatchedSampling,
       },
     });
-    expect(selects).toBe(5);
+    expect(selects).toBe(6);
   });
 });

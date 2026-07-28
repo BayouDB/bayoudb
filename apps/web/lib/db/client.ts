@@ -1,3 +1,5 @@
+import "server-only";
+
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -19,9 +21,7 @@ export function getDb() {
     globalForPostgres.bayouPostgres ??
     postgres(databaseUrl, { max: process.env.NODE_ENV === "development" ? 10 : 20 });
 
-  if (process.env.NODE_ENV === "development") {
-    globalForPostgres.bayouPostgres = sql;
-  }
+  globalForPostgres.bayouPostgres = sql;
 
   return drizzle(sql, { schema });
 }

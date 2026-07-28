@@ -67,6 +67,12 @@ function fakeDatabase(trace: string[], descriptorExists = true): Database {
       };
     },
     delete: (table: unknown) => mutationBuilder(table, "association-delete"),
+    execute: async () => { trace.push("scheduling-lock"); },
+    select: () => ({
+      from: () => ({
+        where: async () => [{ enabled: false }],
+      }),
+    }),
   } as unknown as DatabaseTransaction;
   return {
     transaction: async (callback: (tx: DatabaseTransaction) => Promise<unknown>) => {
@@ -88,7 +94,7 @@ describe("descriptor snapshot mutations", () => {
           name: "checkout edited",
           selectors: [selector],
         }),
-      (database: Database) => setDescriptorEnabledUsing(database, descriptorId, false),
+      (database: Database) => setDescriptorEnabledUsing(database, descriptorId, true),
       (database: Database) =>
         assignDefinitionDescriptorUsing(database, definitionId, descriptorId),
       (database: Database) =>

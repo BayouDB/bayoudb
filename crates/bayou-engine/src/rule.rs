@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use bayou_core::{CandidateScratch, CompiledDefinition, DescriptorScratch, Evaluation, MetricRow};
+use bayou_core::{
+    CandidateScratch, CompiledDefinition, DescriptorId, DescriptorScratch, Evaluation, MetricRow,
+};
 use uuid::Uuid;
 
 use crate::batch::Event;
@@ -18,6 +20,14 @@ pub struct Extracted {
     pub row_events: Vec<usize>,
     /// Created lazily: definitions that were not candidates do not appear.
     pub definitions: Vec<DefinitionStats>,
+    /// Descriptor resolution reused by sampling; one entry per accepted event.
+    pub resolutions: Vec<EventResolution>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventResolution {
+    pub event_index: usize,
+    pub descriptor_ids: Vec<DescriptorId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +65,17 @@ pub fn evaluate_batch(
         rows: Vec::with_capacity(events.len()),
         row_events: Vec::with_capacity(events.len()),
         definitions: Vec::new(),
+        resolutions: Vec::with_capacity(events.len()),
     };
     let mut stats_by_definition = HashMap::new();
 
     match schedule {
         RuntimeSchedule::Flat(definitions) => {
             for event in events {
+                extracted.resolutions.push(EventResolution {
+                    event_index: event.index(),
+                    descriptor_ids: Vec::new(),
+                });
                 for definition in definitions.iter() {
                     evaluate_definition(
                         definition,
@@ -77,6 +92,10 @@ pub fn evaluate_batch(
             let mut candidate_scratch = CandidateScratch::new();
             for event in events {
                 let descriptor_ids = resolver.resolve(event.value(), &mut descriptor_scratch);
+                extracted.resolutions.push(EventResolution {
+                    event_index: event.index(),
+                    descriptor_ids: descriptor_ids.to_vec(),
+                });
                 for definition in index.candidates(descriptor_ids, &mut candidate_scratch) {
                     evaluate_definition(
                         definition,

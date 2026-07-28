@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+
+import { ApplicationError, notFound } from "../errors/application-error";
 
 import { getDb, type Database } from "./client";
-import { ingestionApiKeys } from "./schema";
+import { ingestionApiKeys, snapshotState } from "./schema";
 import {
   withSnapshotMutationUsing,
   type SnapshotMutationResult,
@@ -24,6 +26,7 @@ export type CreatedIngestionApiKey = {
 export type RevokedIngestionApiKey = {
   id: string;
   revokedAt: Date;
+  alreadyRevoked: boolean;
 };
 
 export function hashIngestionApiKey(apiKey: string): string {
@@ -42,8 +45,8 @@ export async function addIngestionApiKeyUsing(
   name: string,
   random: (size: number) => Uint8Array = randomBytes,
 ): Promise<SnapshotMutationResult<CreatedIngestionApiKey>> {
-  const normalizedName = name.trim();
-  if (!normalizedName) throw new Error("API key name must not be empty");
+  const normalizedName = typeof name === "string" ? name.trim() : "";
+  if (!normalizedName) throw new ApplicationError("validation", "API key name must not be empty", { name: ["must be a non-empty string"] });
 
   const material = Buffer.from(random(INGESTION_API_KEY_RANDOM_BYTES));
   if (material.length !== INGESTION_API_KEY_RANDOM_BYTES) {
@@ -70,19 +73,45 @@ export async function revokeIngestionApiKey(
   return revokeIngestionApiKeyUsing(getDb(), id);
 }
 
-/** Revoking an absent/already-revoked key rolls back and does not bump. */
+/** First revocation bumps once; repeats return audit state without another bump. */
 export async function revokeIngestionApiKeyUsing(
   database: Database,
   id: string,
 ): Promise<SnapshotMutationResult<RevokedIngestionApiKey>> {
-  return withSnapshotMutationUsing(database, async (tx) => {
+  return database.transaction(async (tx) => {
     const revokedAt = new Date();
     const [row] = await tx
       .update(ingestionApiKeys)
       .set({ revokedAt })
       .where(and(eq(ingestionApiKeys.id, id), isNull(ingestionApiKeys.revokedAt)))
       .returning({ id: ingestionApiKeys.id, revokedAt: ingestionApiKeys.revokedAt });
-    if (!row?.revokedAt) throw new Error("ingestion API key is absent or already revoked");
-    return { id: row.id, revokedAt: row.revokedAt };
+
+    if (row?.revokedAt) {
+      const [state] = await tx
+        .update(snapshotState)
+        .set({ snapshotVersion: sql`${snapshotState.snapshotVersion} + 1` })
+        .where(eq(snapshotState.singleton, true))
+        .returning({ snapshotVersion: snapshotState.snapshotVersion });
+      if (!state) throw new Error("snapshot_state singleton is missing");
+      return {
+        value: { id: row.id, revokedAt: row.revokedAt, alreadyRevoked: false },
+        snapshotVersion: state.snapshotVersion.toString(),
+      };
+    }
+
+    const [existing] = await tx
+      .select({ id: ingestionApiKeys.id, revokedAt: ingestionApiKeys.revokedAt })
+      .from(ingestionApiKeys)
+      .where(eq(ingestionApiKeys.id, id));
+    if (!existing?.revokedAt) throw notFound("Ingestion API key");
+    const [state] = await tx
+      .select({ snapshotVersion: snapshotState.snapshotVersion })
+      .from(snapshotState)
+      .where(eq(snapshotState.singleton, true));
+    if (!state) throw new Error("snapshot_state singleton is missing");
+    return {
+      value: { id: existing.id, revokedAt: existing.revokedAt, alreadyRevoked: true },
+      snapshotVersion: state.snapshotVersion.toString(),
+    };
   });
 }

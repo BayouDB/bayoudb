@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -12,19 +13,37 @@ import {
   createDescriptorUsing,
   editDescriptorUsing,
   setDescriptorEnabledUsing,
+  unassignDefinitionDescriptorUsing,
 } from "../lib/db/descriptors";
-import { addIngestionApiKeyUsing } from "../lib/db/ingestion-api-keys";
+import {
+  createDefinitionAggregateUsing,
+  editDefinitionAggregateUsing,
+  softDeleteDefinitionUsing,
+} from "../lib/db/definition-commands";
+import { setDefinitionEnabledUsing } from "../lib/db/definition-lifecycle";
+import { listDescriptorsUsing, listIngestionApiKeysUsing } from "../lib/db/control-queries";
+import {
+  addIngestionApiKeyUsing,
+  revokeIngestionApiKeyUsing,
+} from "../lib/db/ingestion-api-keys";
 import {
   createMetricDefinitionUsing,
   editMetricDefinitionBreakingUsing,
   editMetricDefinitionNonBreakingUsing,
 } from "../lib/db/metric-definitions";
+import { applyLoginAttemptUsing, LOGIN_FAILURES_BEFORE_LOCKOUT } from "../lib/auth/login-throttle";
+import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../lib/db/sampling";
+import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
+  adminLoginThrottle,
   descriptors,
+  metricDefinitionDescriptors,
   metricDefinitionVersions,
   metricDefinitions,
   snapshotState,
+  unmatchedSamplingConfig,
 } from "../lib/db/schema";
+import { FullStackFixture } from "./full-stack-fixture";
 
 const maintenanceUrl =
   process.env.BAYOU_TEST_POSTGRES_URL ??
@@ -38,7 +57,15 @@ databaseUrl.pathname = `/${databaseName}`;
 const admin = postgres(maintenanceUrl, { max: 1 });
 const sql = postgres(databaseUrl.toString(), { max: 4 });
 const database = drizzle(sql, { schema });
-let currentMetricId = "";
+
+async function waitForValue(read: () => Promise<number>, expected: number, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await read() === expected) return;
+    await Bun.sleep(50);
+  }
+  expect(await read()).toBe(expected);
+}
 
 async function applyMigrations() {
   const directory = path.resolve(import.meta.dir, "../../../migrations/postgres");
@@ -65,9 +92,71 @@ afterAll(async () => {
 });
 
 describe("live Postgres metadata boundary", () => {
-  test("the schema v2 migration invalidates a v1 version before metadata changes", async () => {
+  test("Drizzle applies every registered migration on a fresh database", async () => {
+    const drizzleDatabaseName = `${databaseName}_drizzle`;
+    const drizzleUrl = new URL(maintenanceUrl);
+    drizzleUrl.pathname = `/${drizzleDatabaseName}`;
+    await admin.unsafe(`CREATE DATABASE "${drizzleDatabaseName}"`);
+    const migrationSql = postgres(drizzleUrl.toString(), { max: 1 });
+    try {
+      await migrate(drizzle(migrationSql, { schema }), {
+        migrationsFolder: path.resolve(import.meta.dir, "../../../migrations/postgres"),
+      });
+      const columns = await migrationSql<{ table_name: string; column_name: string }[]>`
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND column_name = 'revision'
+          AND table_name IN ('descriptors', 'metric_definitions')
+        ORDER BY table_name
+      `;
+      expect(columns.map(({ table_name }) => table_name)).toEqual(["descriptors", "metric_definitions"]);
+    } finally {
+      await migrationSql.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${drizzleDatabaseName}" WITH (FORCE)`);
+    }
+  });
+
+  test("deployment-wide login failures throttle and a later success resets shared state", async () => {
+    const now = new Date("2027-01-01T00:00:00.000Z");
+    for (let attempt = 1; attempt < LOGIN_FAILURES_BEFORE_LOCKOUT; attempt += 1) {
+      expect(await applyLoginAttemptUsing(database, false, now)).toEqual({ outcome: "invalid" });
+    }
+    const limited = await applyLoginAttemptUsing(database, false, now);
+    expect(limited).toEqual({ outcome: "limited", retryAfterSeconds: 1 });
+    expect(await applyLoginAttemptUsing(database, true, now)).toEqual({ outcome: "limited", retryAfterSeconds: 1 });
+
+    const afterLockout = new Date(now.getTime() + 1_000);
+    expect(await applyLoginAttemptUsing(database, true, afterLockout)).toEqual({ outcome: "allowed" });
+    expect(await applyLoginAttemptUsing(database, false, afterLockout)).toEqual({ outcome: "invalid" });
+    const [state] = await database.select().from(adminLoginThrottle);
+    expect(state?.failedAttempts).toBe(1);
+    expect(state?.lockedUntil).toBeNull();
+
+    await applyLoginAttemptUsing(database, true, new Date());
+    process.env.BAYOU_ADMIN_USERNAME = "admin";
+    process.env.BAYOU_ADMIN_PASSWORD = "correct-password";
+    process.env.BAYOU_SESSION_SECRET = "integration-session-secret-at-least-32-bytes";
+    const { POST: login } = await import("../app/api/auth/login/route");
+    const attempt = (password: string) => login(new Request("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: { origin: "http://localhost", "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password }),
+    }));
+    for (let failure = 1; failure < LOGIN_FAILURES_BEFORE_LOCKOUT; failure += 1) {
+      expect((await attempt("wrong-password")).status).toBe(401);
+    }
+    const throttled = await attempt("wrong-password");
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("1");
+    await Bun.sleep(1_050);
+    expect((await attempt("correct-password")).status).toBe(200);
+    expect((await database.select().from(adminLoginThrottle))[0]?.failedAttempts).toBe(0);
+  });
+
+  test("schema-contract migrations invalidate prior snapshots before metadata changes", async () => {
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(1));
+    expect(state?.snapshotVersion).toBe(BigInt(2));
   });
 
   test("breaking edits mint an identity and direct identity reuse is rejected", async () => {
@@ -79,7 +168,7 @@ describe("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("2");
+    expect(created.snapshotVersion).toBe("3");
 
     const nonBreaking = await editMetricDefinitionNonBreakingUsing(
       database,
@@ -92,7 +181,7 @@ describe("live Postgres metadata boundary", () => {
       },
     );
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
-    expect(nonBreaking.snapshotVersion).toBe("3");
+    expect(nonBreaking.snapshotVersion).toBe("4");
 
     const breaking = await editMetricDefinitionBreakingUsing(database, created.value.definitionId, {
       name: "checkout amount",
@@ -109,10 +198,9 @@ describe("live Postgres metadata boundary", () => {
         onFailure: "wallClockFallback",
       },
     });
-    currentMetricId = breaking.value.metricId;
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("4");
+    expect(breaking.snapshotVersion).toBe("5");
 
     const policyOnly = await editMetricDefinitionNonBreakingUsing(
       database,
@@ -126,7 +214,7 @@ describe("live Postgres metadata boundary", () => {
       },
     );
     expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
-    expect(policyOnly.snapshotVersion).toBe("5");
+    expect(policyOnly.snapshotVersion).toBe("6");
 
     let directUpdateError: unknown;
     try {
@@ -144,7 +232,7 @@ describe("live Postgres metadata boundary", () => {
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(5));
+    expect(state?.snapshotVersion).toBe(BigInt(6));
   });
 
   test("descriptor changes and associations bump once and serialize deterministically", async () => {
@@ -155,7 +243,7 @@ describe("live Postgres metadata boundary", () => {
         { path: "production", expected: { type: "boolean", value: true } },
       ],
     });
-    expect(created.snapshotVersion).toBe("6");
+    expect(created.snapshotVersion).toBe("7");
 
     const [definition] = await database.select({ id: metricDefinitions.id }).from(metricDefinitions);
     if (!definition) throw new Error("test definition is missing");
@@ -164,7 +252,7 @@ describe("live Postgres metadata boundary", () => {
       definition.id,
       created.value.descriptorId,
     );
-    expect(assigned.snapshotVersion).toBe("7");
+    expect(assigned.snapshotVersion).toBe("8");
 
     expect((await editDescriptorUsing(database, created.value.descriptorId, {
       name: "checkout event",
@@ -172,27 +260,29 @@ describe("live Postgres metadata boundary", () => {
         { path: "eventName", expected: { type: "string", value: "checkout" } },
         { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
       ],
-    })).snapshotVersion).toBe("8");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("9");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("10");
-
-    await expect(
-      assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
-    ).rejects.toThrow();
+    })).snapshotVersion).toBe("9");
+    await expect(setDescriptorEnabledUsing(database, created.value.descriptorId, false))
+      .rejects.toThrow("unschedule enabled definitions");
 
     const second = await createDescriptorUsing(database, {
       name: "nullable source",
       selectors: [{ path: "source", expected: { type: "null" } }],
     });
-    expect(second.snapshotVersion).toBe("11");
+    expect(second.snapshotVersion).toBe("10");
     expect((await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       second.value.descriptorId,
-    )).snapshotVersion).toBe("12");
+    )).snapshotVersion).toBe("11");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("12");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("13");
+
+    await expect(
+      assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
+    ).rejects.toThrow();
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(12));
+    expect(state?.snapshotVersion).toBe(BigInt(13));
 
     await expect(
       createDescriptorUsing(database, {
@@ -204,7 +294,7 @@ describe("live Postgres metadata boundary", () => {
       }),
     ).rejects.toThrow("does not match its scalar tag");
     const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
-    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(12));
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(13));
 
     let restrictedDeleteError: unknown;
     try {
@@ -221,15 +311,15 @@ describe("live Postgres metadata boundary", () => {
       new Request("http://localhost/api/engine/snapshot", {
         headers: {
           authorization: "Bearer live-test-sync-token",
-          "if-none-match": '"bayou-snapshot-11"',
+          "if-none-match": '"bayou-snapshot-12"',
         },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe('"bayou-snapshot-12"');
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-13"');
     const body = await response.json();
     expect(body.schemaVersion).toBe(2);
-    expect(body.snapshotVersion).toBe("12");
+    expect(body.snapshotVersion).toBe("13");
     expect(body.descriptors).toHaveLength(2);
     const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
     expect(descriptorIds).toEqual(descriptorIds.toSorted());
@@ -253,101 +343,392 @@ describe("live Postgres metadata boundary", () => {
     });
   });
 
-  test("definition mutation propagates through Next.js and indexed engine polling into ClickHouse", async () => {
-    const key = await addIngestionApiKeyUsing(database, "acceptance producer", () =>
-      Uint8Array.from({ length: 32 }, (_, index) => index),
-    );
-    const clickhouseBase = process.env.BAYOU_TEST_CLICKHOUSE_URL ?? "http://127.0.0.1:8123";
-    const clickhouseUser = process.env.BAYOU_TEST_CLICKHOUSE_USER ?? "bayoudb";
-    const clickhousePassword = process.env.BAYOU_TEST_CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password";
-    const clickhouseDatabase = `${databaseName}_ch`;
-    const clickhouse = async (query: string, targetDatabase?: string) => {
-      const endpoint = new URL(clickhouseBase);
-      if (targetDatabase) endpoint.searchParams.set("database", targetDatabase);
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          authorization: `Basic ${Buffer.from(`${clickhouseUser}:${clickhousePassword}`).toString("base64")}`,
-        },
-        body: query,
-      });
-      if (!response.ok) throw new Error(`ClickHouse ${response.status}: ${await response.text()}`);
-      return response.text();
-    };
-
-    await clickhouse(`CREATE DATABASE ${clickhouseDatabase}`);
-    const migrationDirectory = path.resolve(import.meta.dir, "../../../migrations/clickhouse");
-    for (const file of (await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort()) {
-      await clickhouse(await readFile(path.join(migrationDirectory, file), "utf8"), clickhouseDatabase);
-    }
-
-    const root = path.resolve(import.meta.dir, "../../..");
-    const web = Bun.spawn(
-      ["node", "node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", "3100"],
-      {
-        cwd: path.resolve(root, "apps/web"),
-        env: {
-          ...process.env,
-          DATABASE_URL: databaseUrl.toString(),
-          BAYOU_ENGINE_SYNC_TOKEN: "live-test-sync-token",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const engine = Bun.spawn(["cargo", "run", "-p", "bayou-engine", "--locked"], {
-      cwd: root,
-      env: {
-        ...process.env,
-        BAYOU_CONTROL_PLANE_URL: "http://127.0.0.1:3100",
-        BAYOU_ENGINE_SYNC_TOKEN: "live-test-sync-token",
-        BAYOU_ENGINE_ADDR: "127.0.0.1:18080",
-        CLICKHOUSE_URL: clickhouseBase,
-        CLICKHOUSE_DB: clickhouseDatabase,
-        CLICKHOUSE_USER: clickhouseUser,
-        CLICKHOUSE_PASSWORD: clickhousePassword,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
+  test("sampling mutations bump exactly once and rejected changes preserve metadata", async () => {
+    const descriptor = await createDescriptorUsing(database, {
+      name: "sampling metadata guarantees",
+      selectors: [{ path: "kind", expected: { type: "string", value: "sampling-metadata" } }],
     });
+    const beforeInvalid = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    for (const ttlHours of [0, 721, 1.5]) {
+      expect(() => setDescriptorSamplingUsing(
+        database,
+        descriptor.value.descriptorId,
+        { enabled: true, ttlHours },
+        descriptor.value.revision,
+      )).toThrow("Request validation failed");
+    }
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(beforeInvalid);
 
+    const enabled = await setDescriptorSamplingUsing(
+      database,
+      descriptor.value.descriptorId,
+      { enabled: true, ttlHours: 48 },
+      descriptor.value.revision,
+    );
+    expect(BigInt(enabled.snapshotVersion)).toBe(beforeInvalid + BigInt(1));
+    await expect(setDescriptorSamplingUsing(
+      database,
+      descriptor.value.descriptorId,
+      { enabled: false, ttlHours: 24 },
+      descriptor.value.revision,
+    )).rejects.toThrow("changed by another request");
+    const [afterConflict] = await database.select().from(descriptors)
+      .where(eq(descriptors.id, descriptor.value.descriptorId));
+    expect(afterConflict).toMatchObject({ samplingEnabled: true, samplingTtlHours: 48 });
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(enabled.snapshotVersion));
+
+    let directConstraintError: unknown;
     try {
-      const deadline = Date.now() + 90_000;
-      let response: Response | undefined;
-      while (Date.now() < deadline) {
-        try {
-          response = await fetch("http://127.0.0.1:18080/ingest", {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${key.value.apiKey}`,
-              "content-type": "application/json",
-            },
-            body: `{"eventName":"checkout","payload":{"orderId":9007199254740993,"total":49.5,"region":"us","timestamp":1800000000000}}`,
-          });
-          if (response.status !== 401) break;
-        } catch {
-          // Processes are still compiling or the first snapshot has not landed.
-        }
-        await Bun.sleep(250);
-      }
-      if (!response || !response.ok) {
-        const webError = await new Response(web.stderr).text();
-        const engineError = await new Response(engine.stderr).text();
-        throw new Error(
-          `acceptance ingest failed (${response?.status ?? "no response"})\nweb: ${webError}\nengine: ${engineError}`,
-        );
-      }
+      await database.update(descriptors).set({ samplingTtlHours: 0 })
+        .where(eq(descriptors.id, descriptor.value.descriptorId));
+    } catch (error) {
+      directConstraintError = error;
+    }
+    expect(directConstraintError).toBeDefined();
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(enabled.snapshotVersion));
 
-      const sum = await clickhouse(
-        `SELECT sumMerge(num_sum) FROM metrics WHERE metric_id = '${currentMetricId}' FORMAT TabSeparatedRaw`,
-        clickhouseDatabase,
+    const unmatchedBefore = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const unmatched = await setUnmatchedSamplingUsing(database, { enabled: true, ttlHours: 36 });
+    expect(BigInt(unmatched.snapshotVersion)).toBe(unmatchedBefore + BigInt(1));
+    expect(() => setUnmatchedSamplingUsing(database, { enabled: true, ttlHours: 1.5 }))
+      .toThrow("Request validation failed");
+    const [unmatchedRow] = await database.select().from(unmatchedSamplingConfig);
+    expect(unmatchedRow).toMatchObject({ enabled: true, ttlHours: 36 });
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(unmatched.snapshotVersion));
+  });
+
+  test("the shared stack propagates sampling policy and preserves metric, preview, quota, TTL, and access boundaries", async () => {
+    const fixture = await FullStackFixture.start();
+    try {
+      const cookie = await fixture.login();
+      const descriptor = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { descriptorId: string; revision: number };
+      }>(cookie, "/api/control/descriptors", {
+        name: "route-authored acceptance",
+        selectors: [{ path: "acceptance", expected: { type: "boolean", value: true } }],
+      });
+      const definitionDraft = {
+        name: "route-authored amount",
+        enabled: true,
+        descriptorIds: [descriptor.value.descriptorId],
+        valueExpression: "payload.amount",
+        filterExpression: "retain == true",
+        valueType: "numeric" as const,
+        granularitySeconds: 30,
+        labels: [{ name: "region", path: "payload.region" }],
+        timestampSource: { kind: "field" as const, path: "payload.timestamp", encoding: "epochMillis" as const, onFailure: "rejectOutput" as const },
+      };
+      const definition = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { metricId: string };
+      }>(cookie, "/api/control/definitions", definitionDraft);
+      const key = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { apiKey: string };
+      }>(cookie, "/api/control/ingestion-keys", { name: "route-authored producer" });
+      await fixture.waitForEngineSnapshot(key.snapshotVersion);
+
+      const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
+      await fixture.ingest(key.value.apiKey, disabledEvent);
+      expect(Number((await fixture.clickhouse(
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
+      )).trim())).toBe(0);
+
+      const enabled = await fixture.request<{
+        snapshotVersion: string;
+        value: { revision: number };
+      }>(cookie, "PATCH", `/api/control/descriptors/${descriptor.value.descriptorId}/sampling`, {
+        enabled: true,
+        ttlHours: 48,
+        revision: descriptor.value.revision,
+      });
+      await fixture.waitForEngineSnapshot(enabled.snapshotVersion);
+
+      const retainedEvent = '{"acceptance":true,"retain":true,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
+      await fixture.ingest(key.value.apiKey, retainedEvent);
+      await fixture.ingest(key.value.apiKey, disabledEvent);
+      await waitForValue(async () => Number((await fixture.clickhouse(
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
+      )).trim()), 1);
+
+      const stored = JSON.parse((await fixture.clickhouse(
+        `SELECT payload, dateDiff('hour', sampled_at, expires_at) AS ttl_hours
+         FROM event_samples
+         WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}'
+         FORMAT JSONEachRow`,
+        fixture.clickhouseDatabase,
+      )).trim()) as { payload: string; ttl_hours: string };
+      expect(stored.payload).toBe(retainedEvent);
+      expect(Number(stored.ttl_hours)).toBe(48);
+      expect(Number((await fixture.clickhouse(
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
+      )).trim())).toBe(1);
+
+      const unauthorizedDescriptor = await fetch(`${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`);
+      expect(unauthorizedDescriptor.status).toBe(401);
+      expect(unauthorizedDescriptor.headers.get("cache-control")).toBe("private, no-store");
+      const unmatchedOnlyCookie = await fixture.restrictedSessionCookie(["unmatched_samples:read"]);
+      const forbiddenDescriptor = await fetch(
+        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`,
+        { headers: { cookie: unmatchedOnlyCookie } },
+      );
+      expect(forbiddenDescriptor.status).toBe(403);
+      const samplesResponse = await fetch(
+        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`,
+        { headers: { cookie } },
+      );
+      expect(samplesResponse.status).toBe(200);
+      expect(samplesResponse.headers.get("cache-control")).toBe("private, no-store");
+      const samplePage = await samplesResponse.json() as { samples: Array<{ payloadBase64: string; expiresAt: string }> };
+      expect(samplePage.samples).toHaveLength(1);
+      const retainedPayload = Buffer.from(samplePage.samples[0]!.payloadBase64, "base64").toString("utf8");
+      expect(retainedPayload).toBe(retainedEvent);
+
+      const preview = await fixture.mutate<{
+        filter: { outcome: string };
+        extraction: { value: { value: string }; labels: Array<{ name: string; value: string }> };
+      }>(cookie, "/api/control/definitions/preview", {
+        draft: definitionDraft,
+        eventJson: retainedPayload,
+      });
+      expect(preview.filter.outcome).toBe("passed");
+      expect(preview.extraction.value.value).toBe("49.5");
+      expect(preview.extraction.labels).toEqual([{ name: "region", value: "us" }]);
+
+      const unmatched = await fixture.request<{
+        snapshotVersion: string;
+        value: { sampleScopeId: string };
+      }>(cookie, "PATCH", "/api/control/sampling/unmatched", { enabled: true, ttlHours: 24 });
+      await fixture.waitForEngineSnapshot(unmatched.snapshotVersion);
+      await fixture.ingest(key.value.apiKey, '{"unclaimed":"first"}');
+      await fixture.ingest(key.value.apiKey, '{"unclaimed":"quota-skipped"}');
+      await waitForValue(async () => Number((await fixture.clickhouse(
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${unmatched.value.sampleScopeId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
+      )).trim()), 1);
+      const unauthorizedUnmatched = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`);
+      expect(unauthorizedUnmatched.status).toBe(401);
+      const descriptorOnlyCookie = await fixture.restrictedSessionCookie(["descriptor_samples:read"]);
+      const forbiddenUnmatched = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`, {
+        headers: { cookie: descriptorOnlyCookie },
+      });
+      expect(forbiddenUnmatched.status).toBe(403);
+      const forbiddenSamplingMutation = await fetch(
+        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/sampling`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json", cookie: descriptorOnlyCookie, origin: fixture.controlOrigin },
+          body: JSON.stringify({ enabled: false, ttlHours: 48, revision: enabled.value.revision }),
+        },
+      );
+      expect(forbiddenSamplingMutation.status).toBe(403);
+      const unmatchedResponse = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`, { headers: { cookie } });
+      expect(unmatchedResponse.status).toBe(200);
+      expect(unmatchedResponse.headers.get("cache-control")).toBe("private, no-store");
+      expect((await unmatchedResponse.json() as { samples: unknown[] }).samples).toHaveLength(1);
+
+      const sum = await fixture.clickhouse(
+        `SELECT sumMerge(num_sum) FROM metrics WHERE metric_id = '${definition.value.metricId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
       );
       expect(Number(sum.trim())).toBe(49.5);
+
+      const activityResponse = await fetch(
+        `${fixture.controlOrigin}/api/control/definitions/${definition.value.metricId}/activity`,
+        { headers: { cookie } },
+      );
+      expect(activityResponse.status).toBe(200);
+      expect(activityResponse.headers.get("cache-control")).toBe("private, no-store");
+      const activity = await activityResponse.json();
+      expect(activity).toMatchObject({ hasRows: true, rowCount: 1 });
+      expect(activity.latestBucket).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     } finally {
-      web.kill();
-      engine.kill();
-      await Promise.all([web.exited, engine.exited]);
-      await clickhouse(`DROP DATABASE IF EXISTS ${clickhouseDatabase}`);
+      await fixture.stop();
     }
-  }, 120_000);
+  }, 210_000);
+
+  test("aggregate definition saves keep associations atomic and classify granularity", async () => {
+    const [descriptor] = await database.select({ id: descriptors.id }).from(descriptors)
+      .where(eq(descriptors.enabled, true)).limit(1);
+    if (!descriptor) throw new Error("active descriptor fixture is missing");
+    const before = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const validator = () => {};
+    const created = await createDefinitionAggregateUsing(database, {
+      name: "aggregate lifecycle",
+      enabled: true,
+      descriptorIds: [descriptor.id],
+      valueExpression: "payload.total",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, validator);
+    expect(BigInt(created.snapshotVersion)).toBe(before + BigInt(1));
+
+    const coarsened = await editDefinitionAggregateUsing(database, created.value.definitionId, 1, {
+      name: "aggregate lifecycle",
+      enabled: true,
+      descriptorIds: [descriptor.id],
+      valueExpression: "payload.total",
+      valueType: "numeric",
+      granularitySeconds: 60,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, validator);
+    expect(coarsened.value.breaking).toBeFalse();
+    expect(coarsened.value.metricId).toBe(created.value.metricId);
+    expect(coarsened.value.revision).toBe(2);
+    let directRefinementError: unknown;
+    try {
+      await database.update(metricDefinitionVersions)
+        .set({ granularitySeconds: 5 })
+        .where(eq(metricDefinitionVersions.id, coarsened.value.metricId));
+    } catch (error) {
+      directRefinementError = error;
+    }
+    expect(String((directRefinementError as { cause?: unknown })?.cause)).toContain(
+      "breaking metric fields require a new metric_definition_versions row",
+    );
+
+    const refined = await editDefinitionAggregateUsing(database, created.value.definitionId, 2, {
+      name: "aggregate lifecycle",
+      enabled: true,
+      descriptorIds: [descriptor.id],
+      valueExpression: "payload.total",
+      valueType: "numeric",
+      granularitySeconds: 5,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, validator);
+    expect(refined.value.breaking).toBeTrue();
+    expect(refined.value.metricId).not.toBe(created.value.metricId);
+    expect(refined.value.version).toBe(2);
+
+    const relabeled = await editDefinitionAggregateUsing(database, created.value.definitionId, refined.value.revision, {
+      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.total",
+      valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }], timestampSource: { kind: "wallClock" },
+    }, validator);
+    expect(relabeled.value.breaking).toBeTrue();
+    expect(relabeled.value.metricId).not.toBe(refined.value.metricId);
+
+    const retimestamped = await editDefinitionAggregateUsing(database, created.value.definitionId, relabeled.value.revision, {
+      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.total",
+      valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
+    }, validator);
+    expect(retimestamped.value.breaking).toBeTrue();
+    expect(retimestamped.value.metricId).not.toBe(relabeled.value.metricId);
+
+    const retyped = await editDefinitionAggregateUsing(database, created.value.definitionId, retimestamped.value.revision, {
+      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.region",
+      valueType: "string", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
+    }, validator);
+    expect(retyped.value.breaking).toBeTrue();
+    expect(retyped.value.metricId).not.toBe(retimestamped.value.metricId);
+
+    const disabled = await setDefinitionEnabledUsing(database, created.value.definitionId, false, retyped.value.revision);
+    expect(disabled.value.enabled).toBeFalse();
+    const enabled = await setDefinitionEnabledUsing(database, created.value.definitionId, true, disabled.value.revision);
+    expect(enabled.value.enabled).toBeTrue();
+    const beforeDelete = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const deleted = await softDeleteDefinitionUsing(database, created.value.definitionId, enabled.value.revision);
+    expect(BigInt(deleted.snapshotVersion)).toBe(beforeDelete + BigInt(1));
+    expect(await database.select().from(metricDefinitionVersions).where(eq(metricDefinitionVersions.definitionId, created.value.definitionId))).toHaveLength(5);
+    expect(await database.select().from(metricDefinitionDescriptors).where(eq(metricDefinitionDescriptors.definitionId, created.value.definitionId))).toHaveLength(1);
+    expect((await database.select().from(metricDefinitions).where(eq(metricDefinitions.id, created.value.definitionId)))[0]?.deletedAt).not.toBeNull();
+    const descriptorLists = await listDescriptorsUsing(database);
+    expect(descriptorLists.flatMap((item) => item.definitions).some((item) => item.id === created.value.definitionId)).toBeFalse();
+
+    const versionBeforeFailedDraft = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    await expect(createDefinitionAggregateUsing(database, {
+      name: "invalid scheduled draft",
+      enabled: true,
+      descriptorIds: [],
+      valueExpression: "payload.total",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, validator)).rejects.toThrow("active descriptor");
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
+
+    await expect(createDefinitionAggregateUsing(database, {
+      name: "invalid Zen draft", enabled: false, descriptorIds: [], valueExpression: "payload.",
+      valueType: "numeric", granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" },
+    }, assertValidZenExpressions)).rejects.toThrow("Request validation failed");
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
+  });
+
+  test("scheduling mutations preserve an active descriptor under direct and concurrent changes", async () => {
+    const onlyDescriptor = await createDescriptorUsing(database, {
+      name: "scheduling invariant direct",
+      selectors: [{ path: "kind", expected: { type: "string", value: "direct" } }],
+    });
+    const directDefinition = await createDefinitionAggregateUsing(database, {
+      name: "direct invariant",
+      enabled: true,
+      descriptorIds: [onlyDescriptor.value.descriptorId],
+      valueExpression: "payload.value",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, () => {});
+
+    await expect(setDescriptorEnabledUsing(database, onlyDescriptor.value.descriptorId, false))
+      .rejects.toThrow("unschedule enabled definitions");
+    await expect(unassignDefinitionDescriptorUsing(
+      database,
+      directDefinition.value.definitionId,
+      onlyDescriptor.value.descriptorId,
+    )).rejects.toThrow("active descriptor");
+
+    const raceDescriptor = await createDescriptorUsing(database, {
+      name: "scheduling invariant race",
+      selectors: [{ path: "kind", expected: { type: "string", value: "race" } }],
+    });
+    const raceDefinition = await createDefinitionAggregateUsing(database, {
+      name: "race invariant",
+      enabled: false,
+      descriptorIds: [raceDescriptor.value.descriptorId],
+      valueExpression: "payload.value",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, () => {});
+
+    const outcomes = await Promise.allSettled([
+      setDefinitionEnabledUsing(database, raceDefinition.value.definitionId, true, 1),
+      setDescriptorEnabledUsing(database, raceDescriptor.value.descriptorId, false, 1),
+    ]);
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+
+    const [definitionState] = await database.select({ enabled: metricDefinitions.enabled })
+      .from(metricDefinitions)
+      .where(eq(metricDefinitions.id, raceDefinition.value.definitionId));
+    const [descriptorState] = await database.select({ enabled: descriptors.enabled })
+      .from(descriptors)
+      .where(eq(descriptors.id, raceDescriptor.value.descriptorId));
+    expect(definitionState?.enabled && !descriptorState?.enabled).toBeFalse();
+  });
+
+  test("key revocation is idempotent and list metadata is safe", async () => {
+    const key = await addIngestionApiKeyUsing(database, "audit key", () => new Uint8Array(32).fill(9));
+    const first = await revokeIngestionApiKeyUsing(database, key.value.id);
+    expect(first.value.alreadyRevoked).toBeFalse();
+    const second = await revokeIngestionApiKeyUsing(database, key.value.id);
+    expect(second.value.alreadyRevoked).toBeTrue();
+    expect(second.snapshotVersion).toBe(first.snapshotVersion);
+    const listed = await listIngestionApiKeysUsing(database);
+    const audit = listed.find((item) => item.id === key.value.id);
+    expect(audit?.revokedAt).not.toBeNull();
+    expect(JSON.stringify(audit)).not.toContain(key.value.apiKey);
+    expect(JSON.stringify(audit)).not.toMatch(/[0-9a-f]{64}/);
+  });
 });

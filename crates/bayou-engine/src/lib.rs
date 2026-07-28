@@ -48,6 +48,8 @@ pub mod config;
 pub mod poller;
 pub mod report;
 pub mod rule;
+mod sample_queue;
+pub mod sampling;
 pub mod snapshot;
 pub mod telemetry;
 

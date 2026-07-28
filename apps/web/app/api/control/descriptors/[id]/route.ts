@@ -1,0 +1,29 @@
+import { authorizeControlRequest } from "@/lib/auth/request";
+import { getDb } from "@/lib/db/client";
+import { editDescriptorUsing, setDescriptorEnabledUsing } from "@/lib/db/descriptors";
+import type { DescriptorSelector } from "@/lib/db/metadata-types";
+import { validationError } from "@/lib/errors/application-error";
+import { controlHandler } from "@/lib/errors/http";
+import { parseJsonObject, requiredRevision, requiredString } from "@/lib/validation/request";
+
+type Context = { params: Promise<{ id: string }> };
+
+export async function PATCH(request: Request, context: Context): Promise<Response> {
+  return controlHandler(async () => {
+    await authorizeControlRequest(request, "descriptors:write", true);
+    const body = await parseJsonObject(request);
+    const { id } = await context.params;
+    const revision = requiredRevision(body.revision);
+    if (typeof body.enabled === "boolean" && body.name === undefined && body.selectors === undefined) {
+      return setDescriptorEnabledUsing(getDb(), id, body.enabled, revision);
+    }
+    if (body.enabled !== undefined) {
+      throw validationError({ enabled: ["enable or disable in a separate request"] });
+    }
+    if (!Array.isArray(body.selectors)) throw validationError({ selectors: ["must be a non-empty array"] });
+    return editDescriptorUsing(getDb(), id, {
+      name: requiredString(body.name, "name"),
+      selectors: body.selectors as DescriptorSelector[],
+    }, revision);
+  });
+}

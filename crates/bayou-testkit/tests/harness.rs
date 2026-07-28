@@ -65,7 +65,7 @@ async fn a_handle_arrives_named_migrated_and_empty() {
         .await;
     assert_eq!(
         tables,
-        "['metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier
@@ -149,7 +149,7 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
         .query_one("SELECT snapshot_version FROM snapshot_state", &[])
         .await
         .expect("query migrated snapshot state");
-    assert_eq!(state.get::<_, i64>(0), 1);
+    assert_eq!(state.get::<_, i64>(0), 2);
     let trigger = db
         .client()
         .query_one(

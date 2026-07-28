@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
+use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SampleWriter};
 
 use crate::name::next_database_name;
 
@@ -168,6 +168,12 @@ impl TestDatabase {
     #[must_use]
     pub fn client(&self) -> MetricWriter {
         MetricWriter::new(self.config()).expect("build a writer for the test database")
+    }
+
+    /// Production sample writer bound to this isolated database.
+    #[must_use]
+    pub fn sample_client(&self) -> SampleWriter {
+        SampleWriter::new(self.config()).expect("build a sample writer for the test database")
     }
 
     /// Run one statement against this database and return the response body.

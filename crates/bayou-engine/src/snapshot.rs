@@ -1,6 +1,6 @@
 //! Wire snapshot validation and atomic runtime replacement.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,19 @@ pub struct RuntimeSnapshot {
     pub version: SnapshotVersion,
     pub schedule: Arc<RuntimeSchedule>,
     pub ingestion_api_keys: Arc<[IngestionApiKeyHash]>,
+    pub sampling: Arc<SamplingConfiguration>,
     installed_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplingScope {
+    pub ttl_hours: u16,
+}
+
+#[derive(Debug, Default)]
+pub struct SamplingConfiguration {
+    pub descriptors: HashMap<DescriptorId, SamplingScope>,
+    pub unmatched: Option<(Uuid, SamplingScope)>,
 }
 
 impl RuntimeSnapshot {
@@ -71,6 +83,7 @@ impl RuntimeSnapshot {
             version: SnapshotVersion::ZERO,
             schedule: Arc::new(RuntimeSchedule::Flat(Arc::from([]))),
             ingestion_api_keys: Arc::from([]),
+            sampling: Arc::new(SamplingConfiguration::default()),
             installed_at: Instant::now(),
         }
     }
@@ -88,10 +101,26 @@ impl RuntimeSnapshot {
         definitions: Vec<CompiledDefinition>,
         ingestion_api_keys: Vec<IngestionApiKeyHash>,
     ) -> Self {
+        Self::new_flat_with_sampling(
+            version,
+            definitions,
+            ingestion_api_keys,
+            SamplingConfiguration::default(),
+        )
+    }
+
+    #[must_use]
+    pub fn new_flat_with_sampling(
+        version: u64,
+        definitions: Vec<CompiledDefinition>,
+        ingestion_api_keys: Vec<IngestionApiKeyHash>,
+        sampling: SamplingConfiguration,
+    ) -> Self {
         Self {
             version: SnapshotVersion(version),
             schedule: Arc::new(RuntimeSchedule::Flat(definitions.into())),
             ingestion_api_keys: ingestion_api_keys.into(),
+            sampling: Arc::new(sampling),
             installed_at: Instant::now(),
         }
     }
@@ -103,10 +132,28 @@ impl RuntimeSnapshot {
         index: RuntimeIndex,
         ingestion_api_keys: Vec<IngestionApiKeyHash>,
     ) -> Self {
+        Self::new_indexed_with_sampling(
+            version,
+            resolver,
+            index,
+            ingestion_api_keys,
+            SamplingConfiguration::default(),
+        )
+    }
+
+    #[must_use]
+    pub fn new_indexed_with_sampling(
+        version: u64,
+        resolver: DescriptorResolver,
+        index: RuntimeIndex,
+        ingestion_api_keys: Vec<IngestionApiKeyHash>,
+        sampling: SamplingConfiguration,
+    ) -> Self {
         Self {
             version: SnapshotVersion(version),
             schedule: Arc::new(RuntimeSchedule::Indexed { resolver, index }),
             ingestion_api_keys: ingestion_api_keys.into(),
+            sampling: Arc::new(sampling),
             installed_at: Instant::now(),
         }
     }
@@ -175,6 +222,8 @@ pub(crate) struct WireSnapshot {
     descriptors: Option<Vec<WireDescriptor>>,
     definitions: Vec<WireDefinition>,
     ingestion_api_keys: Vec<WireIngestionApiKey>,
+    #[serde(default)]
+    unmatched_sampling: Option<WireUnmatchedSampling>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +237,23 @@ struct WireIngestionApiKey {
 struct WireDescriptor {
     descriptor_id: Uuid,
     selectors: Vec<WireDescriptorSelector>,
+    #[serde(default)]
+    sampling: Option<WireSampling>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSampling {
+    enabled: bool,
+    ttl_hours: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireUnmatchedSampling {
+    enabled: bool,
+    ttl_hours: u16,
+    sample_scope_id: Uuid,
 }
 
 #[derive(Debug, Deserialize)]
@@ -306,6 +372,8 @@ pub enum SnapshotBuildError {
     },
     #[error("runtime index is invalid: {0}")]
     Index(String),
+    #[error("sampling scope {0} has TTL outside 1..=720 hours")]
+    SamplingTtl(Uuid),
 }
 
 impl TryFrom<WireSnapshot> for RuntimeSnapshot {
@@ -341,9 +409,32 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
         let wire_descriptors = wire
             .descriptors
             .ok_or(SnapshotBuildError::MissingDescriptors)?;
+        let mut sampling = SamplingConfiguration::default();
+        if let Some(unmatched) = wire.unmatched_sampling {
+            validate_sampling_ttl(unmatched.sample_scope_id, unmatched.ttl_hours)?;
+            if unmatched.enabled {
+                sampling.unmatched = Some((
+                    unmatched.sample_scope_id,
+                    SamplingScope {
+                        ttl_hours: unmatched.ttl_hours,
+                    },
+                ));
+            }
+        }
         let mut descriptors = Vec::with_capacity(wire_descriptors.len());
         for descriptor in wire_descriptors {
             let id = DescriptorId::from_uuid(descriptor.descriptor_id);
+            if let Some(scope) = descriptor.sampling {
+                validate_sampling_ttl(descriptor.descriptor_id, scope.ttl_hours)?;
+                if scope.enabled {
+                    sampling.descriptors.insert(
+                        id,
+                        SamplingScope {
+                            ttl_hours: scope.ttl_hours,
+                        },
+                    );
+                }
+            }
             let selectors = descriptor
                 .selectors
                 .into_iter()
@@ -387,12 +478,21 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
         let index = RuntimeIndex::build(descriptor_ids, registrations)
             .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
 
-        Ok(Self::new_indexed(
+        Ok(Self::new_indexed_with_sampling(
             version,
             resolver,
             index,
             ingestion_api_keys,
+            sampling,
         ))
+    }
+}
+
+fn validate_sampling_ttl(scope_id: Uuid, ttl_hours: u16) -> Result<(), SnapshotBuildError> {
+    if (1..=720).contains(&ttl_hours) {
+        Ok(())
+    } else {
+        Err(SnapshotBuildError::SamplingTtl(scope_id))
     }
 }
 
@@ -643,6 +743,38 @@ mod tests {
                 .is_err(),
             "numeric selectors must use the decimal string wire representation"
         );
+    }
+
+    #[test]
+    fn additive_sampling_fields_install_and_missing_fields_remain_disabled() {
+        let absent: WireSnapshot = serde_json::from_str(
+            r#"{"schemaVersion":2,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
+        ).unwrap();
+        let absent = RuntimeSnapshot::try_from(absent).unwrap();
+        assert!(absent.sampling.descriptors.is_empty());
+        assert!(absent.sampling.unmatched.is_none());
+
+        let wire: WireSnapshot = serde_json::from_str(
+            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+        ).unwrap();
+        let installed = RuntimeSnapshot::try_from(wire).unwrap();
+        assert_eq!(installed.sampling.descriptors.len(), 1);
+        assert_eq!(installed.sampling.unmatched.unwrap().1.ttl_hours, 24);
+    }
+
+    #[test]
+    fn malformed_sampling_ttl_rejects_the_whole_refresh() {
+        for json in [
+            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+        ] {
+            let wire: WireSnapshot = serde_json::from_str(json).unwrap();
+            assert!(matches!(
+                RuntimeSnapshot::try_from(wire),
+                Err(SnapshotBuildError::SamplingTtl(_))
+            ));
+        }
     }
 
     #[test]
