@@ -5,8 +5,10 @@ import {
   check,
   foreignKey,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -14,10 +16,28 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import type { DescriptorSelector, LabelDeclaration } from "./metadata-types";
+
 export const metricValueType = pgEnum("metric_value_type", [
   "numeric",
   "string",
 ]);
+
+export const metricTimestampSource = pgEnum("metric_timestamp_source", [
+  "wall_clock",
+  "field",
+]);
+
+export const metricTimestampEncoding = pgEnum("metric_timestamp_encoding", [
+  "epoch_seconds",
+  "epoch_millis",
+  "iso8601",
+]);
+
+export const metricTimestampFailurePolicy = pgEnum(
+  "metric_timestamp_failure_policy",
+  ["wall_clock_fallback", "reject_output"],
+);
 
 /** One row, locked by UPDATE whenever snapshot-bearing metadata changes. */
 export const snapshotState = pgTable(
@@ -37,7 +57,6 @@ export const snapshotState = pgTable(
   ],
 );
 
-/** Stable logical identity shown and deduplicated by the control plane. */
 /** Hashed producer credentials. Plaintext keys are never persisted. */
 export const ingestionApiKeys = pgTable(
   "ingestion_api_keys",
@@ -58,6 +77,36 @@ export const ingestionApiKeys = pgTable(
   ],
 );
 
+/** Stable event identity used to schedule associated metric definitions. */
+export const descriptors = pgTable(
+  "descriptors",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    selectors: jsonb("selectors").$type<DescriptorSelector[]>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check("descriptors_name_nonempty_check", sql`length(btrim(${table.name})) > 0`),
+    check(
+      "descriptors_selectors_nonempty_array_check",
+      sql`jsonb_typeof(${table.selectors}) = 'array' AND jsonb_array_length(${table.selectors}) > 0`,
+    ),
+    check(
+      "descriptors_numeric_selectors_canonical_check",
+      sql`descriptor_numeric_selectors_are_canonical(${table.selectors})`,
+    ),
+  ],
+);
+
+/** Stable logical identity shown and deduplicated by the control plane. */
 export const metricDefinitions = pgTable("metric_definitions", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
@@ -86,6 +135,18 @@ export const metricDefinitionVersions = pgTable(
     filterExpression: text("filter_expression"),
     valueType: metricValueType("value_type").notNull(),
     granularitySeconds: integer("granularity_seconds").notNull(),
+    labels: jsonb("labels")
+      .$type<LabelDeclaration[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    timestampSource: metricTimestampSource("timestamp_source")
+      .notNull()
+      .default("wall_clock"),
+    timestampPath: text("timestamp_path"),
+    timestampEncoding: metricTimestampEncoding("timestamp_encoding"),
+    timestampFailurePolicy: metricTimestampFailurePolicy(
+      "timestamp_failure_policy",
+    ),
     isCurrent: boolean("is_current").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -105,6 +166,24 @@ export const metricDefinitionVersions = pgTable(
       "metric_definition_versions_granularity_positive_check",
       sql`${table.granularitySeconds} > 0`,
     ),
+    check(
+      "metric_definition_versions_labels_array_check",
+      sql`jsonb_typeof(${table.labels}) = 'array'`,
+    ),
+    check(
+      "metric_definition_versions_timestamp_configuration_check",
+      sql`(
+        ${table.timestampSource} = 'wall_clock'
+        AND ${table.timestampPath} IS NULL
+        AND ${table.timestampEncoding} IS NULL
+        AND ${table.timestampFailurePolicy} IS NULL
+      ) OR (
+        ${table.timestampSource} = 'field'
+        AND length(btrim(${table.timestampPath})) > 0
+        AND ${table.timestampEncoding} IS NOT NULL
+        AND ${table.timestampFailurePolicy} IS NOT NULL
+      )`,
+    ),
     unique("metric_definition_versions_definition_version_key").on(
       table.definitionId,
       table.version,
@@ -112,5 +191,33 @@ export const metricDefinitionVersions = pgTable(
     uniqueIndex("metric_definition_versions_one_current_idx")
       .on(table.definitionId)
       .where(sql`${table.isCurrent}`),
+  ],
+);
+
+/** Scheduling association; both identities are stable across metric versions. */
+export const metricDefinitionDescriptors = pgTable(
+  "metric_definition_descriptors",
+  {
+    definitionId: uuid("definition_id").notNull(),
+    descriptorId: uuid("descriptor_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "metric_definition_descriptors_pk",
+      columns: [table.definitionId, table.descriptorId],
+    }),
+    foreignKey({
+      name: "metric_definition_descriptors_definition_fk",
+      columns: [table.definitionId],
+      foreignColumns: [metricDefinitions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "metric_definition_descriptors_descriptor_fk",
+      columns: [table.descriptorId],
+      foreignColumns: [descriptors.id],
+    }).onDelete("restrict"),
   ],
 );

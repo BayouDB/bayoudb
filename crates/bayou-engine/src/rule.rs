@@ -1,11 +1,12 @@
-//! Definition fan-out for Phase 2 (every loaded definition runs per event).
+//! Descriptor-indexed definition scheduling and per-definition extraction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use bayou_core::{CompiledDefinition, Evaluation, MetricRow};
+use bayou_core::{CandidateScratch, CompiledDefinition, DescriptorScratch, Evaluation, MetricRow};
 use uuid::Uuid;
 
 use crate::batch::Event;
+use crate::snapshot::RuntimeSchedule;
 
 /// Retained as a fixture identity for Phase 1 compatibility tests.
 pub const METRIC_ID: bayou_core::MetricId =
@@ -15,6 +16,7 @@ pub const METRIC_ID: bayou_core::MetricId =
 pub struct Extracted {
     pub rows: Vec<MetricRow>,
     pub row_events: Vec<usize>,
+    /// Created lazily: definitions that were not candidates do not appear.
     pub definitions: Vec<DefinitionStats>,
 }
 
@@ -45,59 +47,105 @@ impl DefinitionStats {
 
 #[must_use]
 pub fn evaluate_batch(
-    definitions: &[CompiledDefinition],
+    schedule: &RuntimeSchedule,
     events: &[Event],
-    event_unix_seconds: i64,
+    wall_clock_unix_seconds: i64,
 ) -> Extracted {
-    let mut rows = Vec::with_capacity(events.len());
-    let mut row_events = Vec::with_capacity(events.len());
-    let mut stats: Vec<_> = definitions
-        .iter()
-        .map(|definition| DefinitionStats::new(definition.definition_id()))
-        .collect();
+    let mut extracted = Extracted {
+        rows: Vec::with_capacity(events.len()),
+        row_events: Vec::with_capacity(events.len()),
+        definitions: Vec::new(),
+    };
+    let mut stats_by_definition = HashMap::new();
 
-    for event in events {
-        for (definition, stat) in definitions.iter().zip(&mut stats) {
-            stat.evaluated += 1;
-            match definition.evaluate(event.value(), event_unix_seconds) {
-                Evaluation::Row(row) => {
-                    if definition.has_filter() {
-                        stat.filter_passed += 1;
-                    }
-                    rows.push(row);
-                    row_events.push(event.index());
+    match schedule {
+        RuntimeSchedule::Flat(definitions) => {
+            for event in events {
+                for definition in definitions.iter() {
+                    evaluate_definition(
+                        definition,
+                        event,
+                        wall_clock_unix_seconds,
+                        &mut extracted,
+                        &mut stats_by_definition,
+                    );
                 }
-                Evaluation::Filtered => stat.filter_skipped += 1,
-                Evaluation::Missed => {
-                    if definition.has_filter() {
-                        stat.filter_passed += 1;
-                    }
-                    stat.extraction_missed += 1;
-                }
-                Evaluation::Failed(failure) if failure.is_filter() => stat.filter_failed += 1,
-                Evaluation::Failed(failure) => {
-                    if definition.has_filter() {
-                        stat.filter_passed += 1;
-                    }
-                    *stat
-                        .extraction_failures
-                        .entry(failure.reason())
-                        .or_default() += 1;
+            }
+        }
+        RuntimeSchedule::Indexed { resolver, index } => {
+            let mut descriptor_scratch = DescriptorScratch::new();
+            let mut candidate_scratch = CandidateScratch::new();
+            for event in events {
+                let descriptor_ids = resolver.resolve(event.value(), &mut descriptor_scratch);
+                for definition in index.candidates(descriptor_ids, &mut candidate_scratch) {
+                    evaluate_definition(
+                        definition,
+                        event,
+                        wall_clock_unix_seconds,
+                        &mut extracted,
+                        &mut stats_by_definition,
+                    );
                 }
             }
         }
     }
 
-    Extracted {
-        rows,
-        row_events,
-        definitions: stats,
+    extracted
+}
+
+fn evaluate_definition(
+    definition: &CompiledDefinition,
+    event: &Event,
+    wall_clock_unix_seconds: i64,
+    extracted: &mut Extracted,
+    stats_by_definition: &mut HashMap<Uuid, usize>,
+) {
+    let stats_slot = *stats_by_definition
+        .entry(definition.definition_id())
+        .or_insert_with(|| {
+            let slot = extracted.definitions.len();
+            extracted
+                .definitions
+                .push(DefinitionStats::new(definition.definition_id()));
+            slot
+        });
+    let stat = &mut extracted.definitions[stats_slot];
+    stat.evaluated += 1;
+    match definition.evaluate(event.value(), wall_clock_unix_seconds) {
+        Evaluation::Row(row) => {
+            if definition.has_filter() {
+                stat.filter_passed += 1;
+            }
+            extracted.rows.push(row);
+            extracted.row_events.push(event.index());
+        }
+        Evaluation::Filtered => stat.filter_skipped += 1,
+        Evaluation::Missed => {
+            if definition.has_filter() {
+                stat.filter_passed += 1;
+            }
+            stat.extraction_missed += 1;
+        }
+        Evaluation::Failed(failure) if failure.is_filter() => stat.filter_failed += 1,
+        Evaluation::Failed(failure) => {
+            if definition.has_filter() {
+                stat.filter_passed += 1;
+            }
+            *stat
+                .extraction_failures
+                .entry(failure.reason())
+                .or_default() += 1;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use bayou_core::{Granularity, MetricId, MetricValue, ValueType};
+    use bayou_core::{
+        CompiledDescriptor, DefinitionRegistration, DescriptorId, DescriptorResolver,
+        DescriptorScalar, DescriptorSelector, Granularity, MetricId, MetricValue, RuntimeIndex,
+        ValueType,
+    };
 
     use super::*;
     use crate::batch::Batch;
@@ -105,7 +153,7 @@ mod tests {
     fn definition(id: u128, expression: &str, kind: ValueType, seconds: u32) -> CompiledDefinition {
         CompiledDefinition::compile(
             Uuid::from_u128(id),
-            MetricId::from_u128(id + 100),
+            MetricId::from_u128(id + 10_000),
             1,
             expression,
             None,
@@ -116,13 +164,16 @@ mod tests {
     }
 
     #[test]
-    fn multiple_definitions_fan_out_and_retain_source_indices() {
+    fn legacy_flat_definitions_fan_out_and_retain_source_indices() {
         let batch = Batch::parse(br#"[{"n":1,"s":"a"},7,{"n":2,"s":"b"}]"#).unwrap();
-        let definitions = [
-            definition(1, "n", ValueType::Numeric, 5),
-            definition(2, "s", ValueType::String, 60),
-        ];
-        let extracted = evaluate_batch(&definitions, batch.events(), 67);
+        let schedule = RuntimeSchedule::Flat(
+            vec![
+                definition(1, "n", ValueType::Numeric, 5),
+                definition(2, "s", ValueType::String, 60),
+            ]
+            .into(),
+        );
+        let extracted = evaluate_batch(&schedule, batch.events(), 67);
         assert_eq!(extracted.row_events, vec![0, 0, 2, 2]);
         assert_eq!(extracted.rows[0].value(), &MetricValue::Numeric(1.0));
         assert_eq!(
@@ -136,6 +187,156 @@ mod tests {
                 .definitions
                 .iter()
                 .all(|stats| stats.evaluated == 2)
+        );
+    }
+
+    #[test]
+    fn one_descriptor_event_evaluates_only_its_definitions_end_to_end() {
+        let descriptors: Vec<_> = (0..10_u128)
+            .map(|id| {
+                CompiledDescriptor::compile(
+                    DescriptorId::from_u128(id + 1),
+                    vec![
+                        DescriptorSelector::compile(
+                            "$.kind",
+                            DescriptorScalar::Number((id as u64).into()),
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap()
+            })
+            .collect();
+        let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+        let resolver = DescriptorResolver::compile(&descriptors).unwrap();
+        let registrations = (0..1_000_u128)
+            .map(|id| DefinitionRegistration {
+                definition: definition(id + 1_000, "value", ValueType::Numeric, 30),
+                descriptor_ids: vec![DescriptorId::from_u128((id / 100) + 1)],
+            })
+            .collect();
+        let index = RuntimeIndex::build(descriptor_ids, registrations).unwrap();
+        let batch = Batch::parse(br#"{"kind":0,"value":7}"#).unwrap();
+        let mut descriptor_scratch = DescriptorScratch::new();
+        assert_eq!(
+            resolver.resolve(batch.events()[0].value(), &mut descriptor_scratch),
+            &[DescriptorId::from_u128(1)]
+        );
+        let schedule = RuntimeSchedule::Indexed { resolver, index };
+
+        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+
+        assert_eq!(extracted.rows.len(), 100);
+        assert_eq!(extracted.definitions.len(), 100);
+        assert_eq!(
+            extracted
+                .definitions
+                .iter()
+                .map(|stats| (stats.definition_id, stats.evaluated))
+                .collect::<Vec<_>>(),
+            (1_000..1_100)
+                .map(|id| (Uuid::from_u128(id), 1))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            extracted
+                .rows
+                .iter()
+                .map(MetricRow::metric_id)
+                .collect::<Vec<_>>(),
+            (11_000..11_100)
+                .map(MetricId::from_u128)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn one_thousand_definitions_evaluate_only_the_matched_candidates_and_dedupe() {
+        let descriptors: Vec<_> = (0..10_u128)
+            .map(|id| {
+                CompiledDescriptor::compile(
+                    DescriptorId::from_u128(id + 1),
+                    vec![
+                        DescriptorSelector::compile(
+                            "$.kind",
+                            DescriptorScalar::Number((id as u64).into()),
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap()
+            })
+            .chain(std::iter::once(
+                CompiledDescriptor::compile(
+                    DescriptorId::from_u128(100),
+                    vec![
+                        DescriptorSelector::compile("$.shared", DescriptorScalar::Boolean(true))
+                            .unwrap(),
+                    ],
+                )
+                .unwrap(),
+            ))
+            .collect();
+        let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+        let resolver = DescriptorResolver::compile(&descriptors).unwrap();
+        let registrations = (0..1_000_u128)
+            .map(|id| {
+                let primary = DescriptorId::from_u128((id / 100) + 1);
+                let mut associations = vec![primary];
+                // This candidate is reached through both matched descriptors.
+                if id == 0 {
+                    associations.push(DescriptorId::from_u128(100));
+                }
+                DefinitionRegistration {
+                    definition: definition(id + 1_000, "value", ValueType::Numeric, 30),
+                    descriptor_ids: associations,
+                }
+            })
+            .collect();
+        let index = RuntimeIndex::build(descriptor_ids, registrations).unwrap();
+        let batch = Batch::parse(br#"{"kind":0,"shared":true,"value":7}"#).unwrap();
+        let mut descriptor_scratch = DescriptorScratch::new();
+        assert_eq!(
+            resolver.resolve(batch.events()[0].value(), &mut descriptor_scratch),
+            &[DescriptorId::from_u128(1), DescriptorId::from_u128(100)]
+        );
+        let schedule = RuntimeSchedule::Indexed { resolver, index };
+
+        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+
+        assert_eq!(extracted.definitions.len(), 100);
+        assert_eq!(
+            extracted
+                .definitions
+                .iter()
+                .map(|stats| stats.evaluated)
+                .sum::<usize>(),
+            100
+        );
+        assert_eq!(
+            extracted
+                .rows
+                .iter()
+                .map(MetricRow::metric_id)
+                .collect::<Vec<_>>(),
+            (11_000..11_100)
+                .map(MetricId::from_u128)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            extracted
+                .definitions
+                .iter()
+                .map(|stats| stats.definition_id)
+                .collect::<Vec<_>>(),
+            (1_000..1_100).map(Uuid::from_u128).collect::<Vec<_>>()
+        );
+        assert!(
+            extracted
+                .definitions
+                .iter()
+                .all(|stats| stats.evaluated == 1),
+            "cross-descriptor candidate evaluated more than once"
         );
     }
 }

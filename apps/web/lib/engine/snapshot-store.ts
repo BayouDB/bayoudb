@@ -2,7 +2,9 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { getDb, type Database, type DatabaseTransaction } from "../db/client";
 import {
+  descriptors,
   ingestionApiKeys,
+  metricDefinitionDescriptors,
   metricDefinitions,
   metricDefinitionVersions,
   snapshotState,
@@ -10,8 +12,10 @@ import {
 import {
   SNAPSHOT_SCHEMA_VERSION,
   type DefinitionSnapshot,
+  type DescriptorSnapshot,
   type SnapshotReadResult,
   type SnapshotVersion,
+  type TimestampSourceSnapshot,
 } from "./snapshot";
 
 export interface SnapshotStore {
@@ -53,7 +57,14 @@ async function readInTransaction(
   // singleton-row read, not a full snapshot read whose result is discarded.
   if (expectedVersion === version) return { kind: "not-modified", version };
 
-  const rows = await tx
+  const descriptorRows = await tx
+    .select({ descriptorId: descriptors.id, selectors: descriptors.selectors })
+    .from(descriptors)
+    .where(and(eq(descriptors.enabled, true), isNull(descriptors.deletedAt)))
+    .orderBy(asc(descriptors.id));
+  const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows;
+
+  const definitionRows = await tx
     .select({
       definitionId: metricDefinitions.id,
       metricId: metricDefinitionVersions.id,
@@ -62,6 +73,11 @@ async function readInTransaction(
       filterExpression: metricDefinitionVersions.filterExpression,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
+      labels: metricDefinitionVersions.labels,
+      timestampSource: metricDefinitionVersions.timestampSource,
+      timestampPath: metricDefinitionVersions.timestampPath,
+      timestampEncoding: metricDefinitionVersions.timestampEncoding,
+      timestampFailurePolicy: metricDefinitionVersions.timestampFailurePolicy,
     })
     .from(metricDefinitions)
     .innerJoin(
@@ -77,7 +93,53 @@ async function readInTransaction(
     )
     .orderBy(asc(metricDefinitions.id));
 
-  const definitions: DefinitionSnapshot[] = rows;
+  const associationRows = await tx
+    .select({
+      definitionId: metricDefinitionDescriptors.definitionId,
+      descriptorId: metricDefinitionDescriptors.descriptorId,
+    })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(
+      metricDefinitions,
+      eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
+    )
+    .innerJoin(
+      descriptors,
+      eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+    )
+    .where(
+      and(
+        eq(metricDefinitions.enabled, true),
+        isNull(metricDefinitions.deletedAt),
+        eq(descriptors.enabled, true),
+        isNull(descriptors.deletedAt),
+      ),
+    )
+    .orderBy(
+      asc(metricDefinitionDescriptors.definitionId),
+      asc(metricDefinitionDescriptors.descriptorId),
+    );
+
+  const descriptorIdsByDefinition = new Map<string, string[]>();
+  for (const association of associationRows) {
+    const descriptorIds = descriptorIdsByDefinition.get(association.definitionId);
+    if (descriptorIds) descriptorIds.push(association.descriptorId);
+    else descriptorIdsByDefinition.set(association.definitionId, [association.descriptorId]);
+  }
+
+  const definitions: DefinitionSnapshot[] = definitionRows.map((row) => ({
+    definitionId: row.definitionId,
+    metricId: row.metricId,
+    version: row.version,
+    valueExpression: row.valueExpression,
+    filterExpression: row.filterExpression,
+    valueType: row.valueType,
+    granularitySeconds: row.granularitySeconds,
+    descriptorIds: descriptorIdsByDefinition.get(row.definitionId) ?? [],
+    labels: row.labels,
+    timestampSource: timestampSource(row),
+  }));
+
   const keyRows = await tx
     .select({ id: ingestionApiKeys.id, sha256: ingestionApiKeys.sha256 })
     .from(ingestionApiKeys)
@@ -89,8 +151,38 @@ async function readInTransaction(
     snapshot: {
       schemaVersion: SNAPSHOT_SCHEMA_VERSION,
       snapshotVersion: version,
+      descriptors: descriptorSnapshots,
       definitions,
       ingestionApiKeys: keyRows,
     },
+  };
+}
+
+type TimestampColumns = {
+  timestampSource: "wall_clock" | "field";
+  timestampPath: string | null;
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
+};
+
+function timestampSource(row: TimestampColumns): TimestampSourceSnapshot {
+  if (row.timestampSource === "wall_clock") return { kind: "wallClock" };
+  if (!row.timestampPath || !row.timestampEncoding || !row.timestampFailurePolicy) {
+    throw new Error("invalid field timestamp configuration in snapshot");
+  }
+  const encoding = {
+    epoch_seconds: "epochSeconds",
+    epoch_millis: "epochMillis",
+    iso8601: "iso8601",
+  } as const;
+  const onFailure = {
+    wall_clock_fallback: "wallClockFallback",
+    reject_output: "rejectOutput",
+  } as const;
+  return {
+    kind: "field",
+    path: row.timestampPath,
+    encoding: encoding[row.timestampEncoding],
+    onFailure: onFailure[row.timestampFailurePolicy],
   };
 }

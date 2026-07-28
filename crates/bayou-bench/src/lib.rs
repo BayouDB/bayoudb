@@ -89,7 +89,9 @@ fn body_of(events: impl Iterator<Item = Value>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use bayou_core::{CompiledDefinition, Granularity, MetricId, MetricValue, ValueType};
-    use bayou_engine::{Batch, evaluate_batch};
+    use std::sync::Arc;
+
+    use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
     use uuid::Uuid;
 
     use super::*;
@@ -111,9 +113,13 @@ mod tests {
         .unwrap()
     }
 
+    fn schedule() -> RuntimeSchedule {
+        RuntimeSchedule::Flat(Arc::from([rule()]))
+    }
+
     fn ingest(body: &[u8]) -> (usize, usize, usize) {
         let batch = Batch::parse(body).expect("the fixture parses");
-        let extracted = evaluate_batch(&[rule()], batch.events(), NOW);
+        let extracted = evaluate_batch(&schedule(), batch.events(), NOW);
         (
             batch.accepted(),
             batch.rejected().len(),
@@ -173,7 +179,7 @@ mod tests {
         // Guards against the rule finding some other number and the benchmark
         // measuring an accident.
         let batch = Batch::parse(&realistic_batch_body(4)).unwrap();
-        let extracted = evaluate_batch(&[rule()], batch.events(), NOW);
+        let extracted = evaluate_batch(&schedule(), batch.events(), NOW);
         let values: Vec<f64> = extracted
             .rows
             .iter()

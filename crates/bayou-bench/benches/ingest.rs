@@ -9,9 +9,9 @@
 //! ```text
 //!   Batch::parse(body)                one JSON parse for element boundaries,
 //!                                     then the per-element object check.
-//!   ExtractionRule::apply_batch(..)   walk `$.value` per event, read the
-//!                                     number, floor the timestamp to a 30s
-//!                                     bucket, hash the (empty) label set and
+//!   evaluate_batch(flat_schedule, ..) evaluate one precompiled definition per
+//!                                     event, floor the timestamp to a 30s
+//!                                     bucket, hash the empty label set, and
 //!                                     build the MetricRow.
 //! ```
 //!
@@ -27,8 +27,9 @@
 //!
 //! **The seam is `MetricWriter::write`, and it is not stubbed — it is simply
 //! not called.** Nothing here fakes a writer, because nothing here needs one:
-//! `apply_batch` returns the rows, and the rows are the deliverable of the span
-//! being measured.
+//! `evaluate_batch` returns the rows, and the rows are the deliverable of the
+//! span being measured. The legacy flat schedule is intentional: descriptor
+//! scheduling has its own benchmark and must not contaminate parse coverage.
 //!
 //! **axum's routing, body collection and JSON response serialization.** The
 //! handler's own overhead around these two calls. Measuring it would require
@@ -59,8 +60,9 @@ use bayou_bench::{
     minimal_event_body, missing_value_batch_body, realistic_batch_body, realistic_event,
 };
 use bayou_core::{CompiledDefinition, Granularity, MetricId, ValueType};
-use bayou_engine::{Batch, evaluate_batch};
+use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// 2026-07-26T12:00:07Z — deliberately not on a 30s boundary, and fixed so the
@@ -82,16 +84,18 @@ fn rule() -> CompiledDefinition {
     .unwrap()
 }
 
-fn parse_and_extract(rule: &CompiledDefinition, body: &[u8]) -> usize {
+fn flat_schedule() -> RuntimeSchedule {
+    RuntimeSchedule::Flat(Arc::from([rule()]))
+}
+
+fn parse_and_extract(schedule: &RuntimeSchedule, body: &[u8]) -> usize {
     let batch = Batch::parse(body).expect("the fixture parses");
-    evaluate_batch(std::slice::from_ref(rule), batch.events(), NOW)
-        .rows
-        .len()
+    evaluate_batch(schedule, batch.events(), NOW).rows.len()
 }
 
 /// The headline: a realistic batch, swept across sizes up to the engine's cap.
 fn parse_and_extract_by_batch_size(c: &mut Criterion) {
-    let rule = rule();
+    let schedule = flat_schedule();
     let mut group = c.benchmark_group("ingest/parse_and_extract");
 
     for count in [1_usize, 10, 100, 1_000, 10_000] {
@@ -100,7 +104,7 @@ fn parse_and_extract_by_batch_size(c: &mut Criterion) {
         // form in which sizes this far apart are comparable.
         group.throughput(Throughput::Elements(count as u64));
         group.bench_with_input(BenchmarkId::from_parameter(count), &body, |b, body| {
-            b.iter(|| parse_and_extract(&rule, black_box(body)));
+            b.iter(|| parse_and_extract(&schedule, black_box(body)));
         });
     }
 
@@ -109,7 +113,7 @@ fn parse_and_extract_by_batch_size(c: &mut Criterion) {
 
 /// The floor and the miss: what bounds the realistic number on either side.
 fn parse_and_extract_by_event_shape(c: &mut Criterion) {
-    let rule = rule();
+    let schedule = flat_schedule();
     let mut group = c.benchmark_group("ingest/shape");
 
     // The smallest event that produces a row. Everything between this and the
@@ -117,14 +121,14 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
     let minimal = minimal_event_body();
     group.throughput(Throughput::Elements(1));
     group.bench_function("minimal_event", |b| {
-        b.iter(|| parse_and_extract(&rule, black_box(&minimal)));
+        b.iter(|| parse_and_extract(&schedule, black_box(&minimal)));
     });
 
     // One realistic event, for the same comparison from the other side.
     let realistic_one = serde_json::to_vec(&realistic_event(0)).expect("the fixture serializes");
     group.throughput(Throughput::Elements(1));
     group.bench_function("realistic_event", |b| {
-        b.iter(|| parse_and_extract(&rule, black_box(&realistic_one)));
+        b.iter(|| parse_and_extract(&schedule, black_box(&realistic_one)));
     });
 
     // plan.md's steady state: accepted events that match nothing. Full
@@ -133,7 +137,7 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
     let all_miss = missing_value_batch_body(1_000);
     group.throughput(Throughput::Elements(1_000));
     group.bench_function("realistic_1000_all_miss", |b| {
-        b.iter(|| parse_and_extract(&rule, black_box(&all_miss)));
+        b.iter(|| parse_and_extract(&schedule, black_box(&all_miss)));
     });
 
     group.finish();
@@ -142,7 +146,7 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
 /// The two halves of the span, separately — plan.md's deserialization claim,
 /// measured rather than asserted.
 fn stages_of_one_batch(c: &mut Criterion) {
-    let rule = rule();
+    let schedule = flat_schedule();
     let body = realistic_batch_body(1_000);
     let parsed = Batch::parse(&body).expect("the fixture parses");
 
@@ -157,7 +161,7 @@ fn stages_of_one_batch(c: &mut Criterion) {
     // Path walk, number read, bucket floor, label hash, row build — over a
     // batch parsed once, outside the loop.
     group.bench_function("extract", |b| {
-        b.iter(|| evaluate_batch(std::slice::from_ref(&rule), black_box(parsed.events()), NOW));
+        b.iter(|| evaluate_batch(&schedule, black_box(parsed.events()), NOW));
     });
 
     group.finish();

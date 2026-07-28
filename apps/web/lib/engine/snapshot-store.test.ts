@@ -44,8 +44,18 @@ describe("PostgresSnapshotStore", () => {
     });
   });
 
-  test("serializes active current definitions from the same transaction", async () => {
-    const definition = {
+  test("serializes deterministic schema v2 components from the same transaction", async () => {
+    const descriptor = {
+      descriptorId: "00000000-0000-0000-0000-000000000001",
+      selectors: [
+        { path: "eventName", expected: { type: "string" as const, value: "checkout" } },
+        {
+          path: "orderId",
+          expected: { type: "number" as const, value: "9007199254740993" },
+        },
+      ],
+    };
+    const definitionRow = {
       definitionId: "11111111-1111-1111-1111-111111111111",
       metricId: "22222222-2222-2222-2222-222222222222",
       version: 1,
@@ -53,6 +63,15 @@ describe("PostgresSnapshotStore", () => {
       filterExpression: null,
       valueType: "numeric" as const,
       granularitySeconds: 30,
+      labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: "field" as const,
+      timestampPath: "payload.timestamp",
+      timestampEncoding: "epoch_millis" as const,
+      timestampFailurePolicy: "reject_output" as const,
+    };
+    const association = {
+      definitionId: definitionRow.definitionId,
+      descriptorId: descriptor.descriptorId,
     };
     const apiKey = {
       id: "33333333-3333-3333-3333-333333333333",
@@ -63,7 +82,9 @@ describe("PostgresSnapshotStore", () => {
       select: () => {
         selects += 1;
         if (selects === 1) return query([{ snapshotVersion: BigInt(13) }]);
-        if (selects === 2) return query([definition]);
+        if (selects === 2) return query([descriptor]);
+        if (selects === 3) return query([definitionRow]);
+        if (selects === 4) return query([association]);
         return query([apiKey]);
       },
     } as unknown as DatabaseTransaction;
@@ -77,12 +98,31 @@ describe("PostgresSnapshotStore", () => {
     expect(result).toEqual({
       kind: "snapshot",
       snapshot: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         snapshotVersion: "13",
-        definitions: [definition],
+        descriptors: [descriptor],
+        definitions: [
+          {
+            definitionId: definitionRow.definitionId,
+            metricId: definitionRow.metricId,
+            version: 1,
+            valueExpression: "payload.value",
+            filterExpression: null,
+            valueType: "numeric",
+            granularitySeconds: 30,
+            descriptorIds: [descriptor.descriptorId],
+            labels: [{ name: "region", path: "payload.region" }],
+            timestampSource: {
+              kind: "field",
+              path: "payload.timestamp",
+              encoding: "epochMillis",
+              onFailure: "rejectOutput",
+            },
+          },
+        ],
         ingestionApiKeys: [apiKey],
       },
     });
-    expect(selects).toBe(3);
+    expect(selects).toBe(5);
   });
 });

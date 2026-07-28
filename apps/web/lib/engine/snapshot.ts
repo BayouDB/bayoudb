@@ -1,6 +1,27 @@
-export const SNAPSHOT_SCHEMA_VERSION = 1 as const;
+import type {
+  LabelDeclaration,
+  TaggedScalar,
+  TimestampSource,
+} from "../db/metadata-types";
+
+export const SNAPSHOT_SCHEMA_VERSION = 2 as const;
 
 export type SnapshotVersion = string;
+
+export type TaggedScalarSnapshot = TaggedScalar;
+
+export type DescriptorSelectorSnapshot = {
+  path: string;
+  expected: TaggedScalarSnapshot;
+};
+
+export type DescriptorSnapshot = {
+  descriptorId: string;
+  selectors: DescriptorSelectorSnapshot[];
+};
+
+export type LabelSnapshot = LabelDeclaration;
+export type TimestampSourceSnapshot = TimestampSource;
 
 export type DefinitionSnapshot = {
   definitionId: string;
@@ -10,6 +31,9 @@ export type DefinitionSnapshot = {
   filterExpression: string | null;
   valueType: "numeric" | "string";
   granularitySeconds: number;
+  descriptorIds: string[];
+  labels: LabelSnapshot[];
+  timestampSource: TimestampSourceSnapshot;
 };
 
 export type IngestionApiKeySnapshot = {
@@ -21,6 +45,7 @@ export type IngestionApiKeySnapshot = {
 export type EngineSnapshot = {
   schemaVersion: typeof SNAPSHOT_SCHEMA_VERSION;
   snapshotVersion: SnapshotVersion;
+  descriptors: DescriptorSnapshot[];
   definitions: DefinitionSnapshot[];
   ingestionApiKeys: IngestionApiKeySnapshot[];
 };

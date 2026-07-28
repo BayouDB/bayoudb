@@ -17,11 +17,12 @@ edited or removed without touching a producer.
 
 ## Status
 
-**Early, but end-to-end.** Phase 2 is implemented: the Rust `/ingest` endpoint
-authenticates producer keys, polls versioned definitions from the Next.js
-control plane, AOT-compiles Zen expressions, and writes numeric/string aggregate
-states to ClickHouse. The authoring UI and descriptor index arrive in later
-phases. Read [`EXECUTION.md`](./EXECUTION.md) for the exact boundary.
+**Early, but end-to-end.** Phase 3 is implemented: the Rust `/ingest` endpoint
+authenticates producer keys, polls versioned definitions and descriptors from the
+Next.js control plane, resolves events through the descriptor index, evaluates
+only candidate Zen definitions, and writes aggregate states to ClickHouse. The
+authoring UI arrives in Phase 4. Read [`EXECUTION.md`](./EXECUTION.md) for the
+exact boundary.
 
 ## Architecture
 
@@ -114,10 +115,11 @@ make ci                # every check CI runs, except integration tests
 ```
 
 Integration tests run against the shared Compose stack and isolate themselves
-with uniquely named ephemeral databases. The Phase 2 live suite exercises a
-transactional Postgres mutation through the real Next.js snapshot route, engine
-polling, ingestion, and ClickHouse read-back without restarting the engine. The
-strategy and test-author rules are in [`docs/testing.md`](./docs/testing.md).
+with uniquely named ephemeral databases. The Phase 3 live suite exercises
+transactional descriptor/definition mutations through the real Next.js snapshot
+route, engine polling, indexed ingestion, and ClickHouse read-back without
+restarting the engine. The strategy, focused checks, and benchmark procedure are
+in [`docs/testing.md`](./docs/testing.md).
 
 ### Production ingress TLS
 

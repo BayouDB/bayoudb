@@ -60,6 +60,12 @@ fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
     )
 }
 
+fn valid_v2_snapshot(version: u64) -> String {
+    format!(
+        r#"{{"schemaVersion":2,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"kind","expected":{{"type":"string","value":"checkout"}}}}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptorIds":["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"],"labels":[{{"name":"region","path":"payload.region"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
+    )
+}
+
 fn sha256(value: &str) -> String {
     use sha2::{Digest as _, Sha256};
     Sha256::digest(value.as_bytes())
@@ -82,11 +88,72 @@ async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
     assert_eq!(outcome, PollOutcome::Swapped { version: 1 });
     let loaded = state.load();
     assert_eq!(loaded.version.get(), 1);
-    assert_eq!(loaded.definitions.len(), 1);
+    assert_eq!(loaded.schedule.definition_count(), 1);
     assert_eq!(loaded.ingestion_api_keys.len(), 1);
     let headers = mock.headers.lock().unwrap();
     assert_eq!(headers[0]["authorization"], "Bearer deployment-secret");
     assert_eq!(headers[0]["if-none-match"], "\"bayou-snapshot-0\"");
+    task.abort();
+}
+
+#[tokio::test]
+async fn schema_v2_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-7\"".to_owned(),
+        valid_v2_snapshot(7),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+
+    assert_eq!(
+        client.poll_once(&state).await.unwrap(),
+        PollOutcome::Swapped { version: 7 }
+    );
+    let loaded = state.load();
+    assert_eq!(loaded.schedule.definition_count(), 1);
+    assert!(matches!(
+        loaded.schedule.as_ref(),
+        bayou_engine::RuntimeSchedule::Indexed { .. }
+    ));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_malformed_v2_refresh_preserves_the_complete_last_known_good_index() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-1\"".to_owned(),
+        valid_v2_snapshot(1),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        valid_v2_snapshot(2).replace(
+            r#""selectors":[{"path":"kind","expected":{"type":"string","value":"checkout"}}]"#,
+            r#""selectors":[]"#,
+        ),
+    );
+
+    assert!(client.poll_once(&state).await.is_err());
+    let retained = state.load();
+    assert_eq!(retained.version.get(), 1);
+    assert_eq!(retained.schedule.definition_count(), 1);
+    assert!(matches!(
+        retained.schedule.as_ref(),
+        bayou_engine::RuntimeSchedule::Indexed { .. }
+    ));
     task.abort();
 }
 
@@ -190,9 +257,9 @@ async fn a_held_request_snapshot_stays_whole_across_a_concurrent_swap() {
     client.poll_once(&state).await.unwrap();
 
     assert_eq!(held_by_request.version.get(), 1);
-    assert_eq!(held_by_request.definitions.len(), 1);
+    assert_eq!(held_by_request.schedule.definition_count(), 1);
     assert_eq!(state.load().version.get(), 2);
-    assert_eq!(state.load().definitions.len(), 1);
+    assert_eq!(state.load().schedule.definition_count(), 1);
     task.abort();
 }
 
@@ -214,7 +281,7 @@ async fn an_unbuildable_refresh_preserves_last_known_good() {
     assert!(client.poll_once(&state).await.is_err());
     let retained = state.load();
     assert_eq!(retained.version.get(), 1);
-    assert_eq!(retained.definitions.len(), 1);
+    assert_eq!(retained.schedule.definition_count(), 1);
     task.abort();
 }
 
@@ -310,5 +377,5 @@ async fn a_control_plane_outage_preserves_last_known_good() {
 
     assert!(client.poll_once(&state).await.is_err());
     assert_eq!(state.load().version.get(), 1);
-    assert_eq!(state.load().definitions.len(), 1);
+    assert_eq!(state.load().schedule.definition_count(), 1);
 }

@@ -21,6 +21,7 @@ serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
 zen-expression = { version = "=0.55.1", features = ["arbitrary_precision"] }
 zen-types = { version = "=0.55.1", features = ["arbitrary_precision"] }
 rust_decimal = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"

@@ -54,7 +54,7 @@ Three layers, three homes, three commands.
 | Rust unit tests | `#[cfg(test)]` modules inside `crates/*/src/**` | No | `cargo test --workspace` |
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
 | Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
-| Phase 2 live acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
+| Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
@@ -83,9 +83,12 @@ the Next.js app itself builds and serves on the Node runtime. Never `bun --bun`.
 Database-backed tests live under `apps/web/integration/*.live.ts`, outside Bun's
 unit-test discovery, and run explicitly with `bun run test:integration`. They
 create uniquely named Postgres and ClickHouse databases, apply the shipped
-migrations, and fail loudly when the shared stack is unavailable. The Phase 2
-acceptance starts Next.js on Node plus the Rust engine and verifies mutation →
-snapshot poll → ingest → ClickHouse read-back without a restart.
+migrations, and fail loudly when the shared stack is unavailable. The Phase 3
+Track A coverage applies the real Postgres migration, verifies descriptor and
+association transactions, deletion restrictions, definition versioning, the
+schema-v2 migration bump, and the authenticated snapshot route. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
+snapshot schema v2 and proves descriptor scheduling through the full control-
+and data-plane path.
 
 ## How isolation works
 
@@ -238,6 +241,83 @@ cargo test --workspace --locked -- --include-ignored
 
 # Or, equivalently:
 make test-integration
+```
+
+Phase 3 focused checks:
+
+```sh
+cargo test --locked -p bayou-core
+cargo test --locked -p bayou-engine
+cargo test --locked -p bayou-engine --test snapshot_sync
+
+cd apps/web
+bun run typecheck
+bun run lint
+bun run test
+bun run test:integration   # requires make up; includes v2 poll → indexed ingest → ClickHouse
+
+# Live labels/label_hash and definition-local timestamp rejection:
+cargo test --locked -p bayou-engine --test ingest \
+  indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip \
+  -- --include-ignored
+```
+
+The no-stack engine suite includes two deterministic 1,000-definition fixtures.
+The selectivity fixture resolves exactly one descriptor, evaluates exactly its 100
+candidate definitions, emits no non-candidate statistics, and writes only candidate
+rows. The overlap fixture separately proves a definition reached through two resolved
+descriptors is evaluated once. `snapshot_sync` verifies schema-v1 rollout
+compatibility, schema-v2 wire compilation, complete held snapshots, and
+last-known-good retention.
+
+### Phase 3 benchmarks
+
+Run the descriptor scheduler and the retained JSON-deserialization boundary from
+the repository root:
+
+```sh
+cargo bench --locked -p bayou-bench --bench descriptors
+cargo bench --locked -p bayou-bench --bench ingest -- 'ingest/stage/parse'
+```
+
+The descriptor harness builds indexes and deserializes events before timing. It
+measures resolution, lookup/dedupe, and their combination independently at 10,
+1,000, and 10,000 total definitions with a constant `k = 10`, for both hits and
+misses. A fixed `N = 10,000` sweep over `k = 1, 10, 100, 1,000` reaches every
+candidate through two descriptors and asserts once-only output before timing.
+Definition evaluation has a separate k-sweep; it is not included in lookup
+numbers. JSON-to-`Variable` coverage remains solely at `ingest/stage/parse`.
+
+Reference run on 2026-07-27: Apple M1 MacBook Air, macOS 26.5.2 (Darwin 25.5.0),
+Rust 1.97.1. Criterion used 20 samples, a 1-second warm-up, and a 1-second
+measurement window for a focused local run. Median estimates were:
+
+| Measurement | 10 definitions | 1,000 definitions | 10,000 definitions |
+| --- | ---: | ---: | ---: |
+| Resolution hit (`k = 10`) | 69.8 ns | 72.1 ns | 73.0 ns |
+| Resolution miss | 48.2 ns | 47.6 ns | 48.1 ns |
+| Lookup + dedupe hit (`k = 10`) | 1.229 µs | 1.235 µs | 1.271 µs |
+| Lookup miss | 14.3 ns | 17.3 ns | 14.5 ns |
+| Combined hit (`k = 10`) | 1.296 µs | 1.301 µs | 1.321 µs |
+| Combined miss | 59.5 ns | 60.5 ns | 58.2 ns |
+
+The fixed-N dedupe sweep measured 34.8 ns, 1.33 µs, 4.22 µs, and 32.4 µs for
+`k = 1, 10, 100, 1,000`; fixed-pass deterministic radix ordering dominates the
+small-k transition, while candidate traversal remains linear thereafter.
+Separate definition evaluation was approximately 81 ns per candidate at
+`k = 1`, 100, and 1,000. The retained 1,000-event JSON parse measured 2.44 ms
+(about 2.44 µs/event). These values substantiate total-definition-independent
+resolution/direct lookup and candidate-dependent traversal on this fixture;
+the deterministic acceptance test, not timing, proves only candidates execute.
+Do not set tight thresholds from these numbers on shared CI runners.
+
+For a shorter evidence run with the same fixture assertions:
+
+```sh
+cargo bench --locked -p bayou-bench --bench descriptors -- \
+  --sample-size 20 --warm-up-time 1 --measurement-time 1
+cargo bench --locked -p bayou-bench --bench ingest -- 'ingest/stage/parse' \
+  --sample-size 20 --warm-up-time 1 --measurement-time 1
 ```
 
 Narrower runs while working on something specific:

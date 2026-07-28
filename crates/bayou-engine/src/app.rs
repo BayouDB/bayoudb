@@ -152,11 +152,12 @@ async fn ingest(
         };
         telemetry::record_batch(batch.accepted(), batch.rejected());
         let accepted = batch.accepted();
-        let extracted = evaluate_batch(&snapshot.definitions, batch.events(), now_unix_seconds());
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), now_unix_seconds());
         let rejected = batch.into_rejected();
         (accepted, rejected, extracted)
     };
     telemetry::record_definitions(&extracted.definitions);
+    telemetry::record_index_age(snapshot.index_age());
 
     // The clock brackets the write and nothing else, so the histogram measures
     // ClickHouse rather than this crate's parsing. Two `Instant::now()` reads

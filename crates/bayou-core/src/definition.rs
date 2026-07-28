@@ -1,5 +1,6 @@
 //! AOT-compiled metric definitions evaluated directly against Zen `Variable`s.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rust_decimal::prelude::ToPrimitive as _;
@@ -7,7 +8,10 @@ use uuid::Uuid;
 use zen_expression::expression::Standard;
 use zen_expression::{Expression, Isolate, Variable};
 
-use crate::{Granularity, LabelSet, MetricId, MetricRow, MetricValue, bucket_start};
+use crate::extraction_config::extract_labels;
+use crate::{
+    CompiledLabel, Granularity, MetricId, MetricRow, MetricValue, TimestampSource, bucket_start,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueType {
@@ -24,6 +28,8 @@ pub struct CompiledDefinition {
     filter_expression: Option<Arc<Expression<Standard>>>,
     value_type: ValueType,
     granularity: Granularity,
+    labels: Box<[CompiledLabel]>,
+    timestamp_source: TimestampSource,
 }
 
 impl CompiledDefinition {
@@ -37,6 +43,42 @@ impl CompiledDefinition {
         value_type: ValueType,
         granularity: Granularity,
     ) -> Result<Self, DefinitionCompileError> {
+        Self::compile_with_extraction(
+            definition_id,
+            metric_id,
+            version,
+            value_expression,
+            filter_expression,
+            value_type,
+            granularity,
+            Vec::new(),
+            TimestampSource::WallClock,
+        )
+    }
+
+    /// Compile a complete Phase 3 definition, including static labels and its
+    /// timestamp source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_extraction(
+        definition_id: Uuid,
+        metric_id: MetricId,
+        version: u32,
+        value_expression: &str,
+        filter_expression: Option<&str>,
+        value_type: ValueType,
+        granularity: Granularity,
+        labels: Vec<CompiledLabel>,
+        timestamp_source: TimestampSource,
+    ) -> Result<Self, DefinitionCompileError> {
+        let mut label_names = HashSet::with_capacity(labels.len());
+        for label in &labels {
+            if !label_names.insert(label.name()) {
+                return Err(DefinitionCompileError::DuplicateLabel(
+                    label.name().to_owned(),
+                ));
+            }
+        }
+
         let mut isolate = Isolate::new();
         let value_expression = isolate
             .compile_standard(value_expression)
@@ -60,6 +102,8 @@ impl CompiledDefinition {
             filter_expression,
             value_type,
             granularity,
+            labels: labels.into_boxed_slice(),
+            timestamp_source,
         })
     }
 
@@ -93,9 +137,21 @@ impl CompiledDefinition {
         self.filter_expression.is_some()
     }
 
-    /// Evaluate filter then value without serializing either Zen result.
     #[must_use]
-    pub fn evaluate(&self, event: &Variable, event_unix_seconds: i64) -> Evaluation {
+    pub fn labels(&self) -> &[CompiledLabel] {
+        &self.labels
+    }
+
+    #[must_use]
+    pub const fn timestamp_source(&self) -> &TimestampSource {
+        &self.timestamp_source
+    }
+
+    /// Evaluate filter, value, labels, then timestamp without serializing any
+    /// Zen value. The caller reads wall clock once and shares it across every
+    /// definition and fallback for the request.
+    #[must_use]
+    pub fn evaluate(&self, event: &Variable, wall_clock_unix_seconds: i64) -> Evaluation {
         if let Some(filter) = &self.filter_expression {
             let filtered = match filter.evaluate(event.clone()) {
                 Ok(value) => value,
@@ -132,11 +188,21 @@ impl CompiledDefinition {
             }
         };
 
+        let Some(labels) = extract_labels(&self.labels, event) else {
+            return Evaluation::Failed(EvaluationFailure::LabelExtraction);
+        };
+        let Some(timestamp) = self
+            .timestamp_source
+            .resolve(event, wall_clock_unix_seconds)
+        else {
+            return Evaluation::Failed(EvaluationFailure::TimestampExtraction);
+        };
+
         Evaluation::Row(MetricRow::new_typed(
             self.metric_id,
-            bucket_start(event_unix_seconds, self.granularity),
+            bucket_start(i64::from(timestamp), self.granularity),
             self.granularity,
-            LabelSet::new(),
+            labels,
             value,
         ))
     }
@@ -148,6 +214,8 @@ pub enum DefinitionCompileError {
     Value(String),
     #[error("filter expression does not compile: {0}")]
     Filter(String),
+    #[error("duplicate label output name `{0}`")]
+    DuplicateLabel(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +234,8 @@ pub enum EvaluationFailure {
     ValueNotNumeric,
     ValueNotString,
     NumericNotRepresentable,
+    LabelExtraction,
+    TimestampExtraction,
 }
 
 impl EvaluationFailure {
@@ -178,6 +248,8 @@ impl EvaluationFailure {
             Self::ValueNotNumeric => "value_not_numeric",
             Self::ValueNotString => "value_not_string",
             Self::NumericNotRepresentable => "numeric_not_representable",
+            Self::LabelExtraction => "label_extraction_failed",
+            Self::TimestampExtraction => "timestamp_extraction_failed",
         }
     }
 

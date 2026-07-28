@@ -7,13 +7,24 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import * as schema from "../lib/db/schema";
+import {
+  assignDefinitionDescriptorUsing,
+  createDescriptorUsing,
+  editDescriptorUsing,
+  setDescriptorEnabledUsing,
+} from "../lib/db/descriptors";
 import { addIngestionApiKeyUsing } from "../lib/db/ingestion-api-keys";
 import {
   createMetricDefinitionUsing,
   editMetricDefinitionBreakingUsing,
   editMetricDefinitionNonBreakingUsing,
 } from "../lib/db/metric-definitions";
-import { metricDefinitionVersions, snapshotState } from "../lib/db/schema";
+import {
+  descriptors,
+  metricDefinitionVersions,
+  metricDefinitions,
+  snapshotState,
+} from "../lib/db/schema";
 
 const maintenanceUrl =
   process.env.BAYOU_TEST_POSTGRES_URL ??
@@ -54,14 +65,21 @@ afterAll(async () => {
 });
 
 describe("live Postgres metadata boundary", () => {
+  test("the schema v2 migration invalidates a v1 version before metadata changes", async () => {
+    const [state] = await database.select().from(snapshotState);
+    expect(state?.snapshotVersion).toBe(BigInt(1));
+  });
+
   test("breaking edits mint an identity and direct identity reuse is rejected", async () => {
     const created = await createMetricDefinitionUsing(database, {
       name: "checkout amount",
       valueExpression: "payload.amount",
       valueType: "numeric",
       granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("1");
+    expect(created.snapshotVersion).toBe("2");
 
     const nonBreaking = await editMetricDefinitionNonBreakingUsing(
       database,
@@ -74,7 +92,7 @@ describe("live Postgres metadata boundary", () => {
       },
     );
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
-    expect(nonBreaking.snapshotVersion).toBe("2");
+    expect(nonBreaking.snapshotVersion).toBe("3");
 
     const breaking = await editMetricDefinitionBreakingUsing(database, created.value.definitionId, {
       name: "checkout amount",
@@ -83,11 +101,32 @@ describe("live Postgres metadata boundary", () => {
       granularitySeconds: 60,
       valueExpression: "payload.total",
       valueType: "numeric",
+      labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: {
+        kind: "field",
+        path: "payload.timestamp",
+        encoding: "epochMillis",
+        onFailure: "wallClockFallback",
+      },
     });
     currentMetricId = breaking.value.metricId;
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("3");
+    expect(breaking.snapshotVersion).toBe("4");
+
+    const policyOnly = await editMetricDefinitionNonBreakingUsing(
+      database,
+      created.value.definitionId,
+      {
+        name: "checkout amount",
+        enabled: true,
+        filterExpression: null,
+        granularitySeconds: 60,
+        timestampFailurePolicy: "rejectOutput",
+      },
+    );
+    expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
+    expect(policyOnly.snapshotVersion).toBe("5");
 
     let directUpdateError: unknown;
     try {
@@ -105,28 +144,116 @@ describe("live Postgres metadata boundary", () => {
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(3));
+    expect(state?.snapshotVersion).toBe(BigInt(5));
+  });
+
+  test("descriptor changes and associations bump once and serialize deterministically", async () => {
+    const created = await createDescriptorUsing(database, {
+      name: "checkout",
+      selectors: [
+        { path: "eventName", expected: { type: "string", value: "checkout" } },
+        { path: "production", expected: { type: "boolean", value: true } },
+      ],
+    });
+    expect(created.snapshotVersion).toBe("6");
+
+    const [definition] = await database.select({ id: metricDefinitions.id }).from(metricDefinitions);
+    if (!definition) throw new Error("test definition is missing");
+    const assigned = await assignDefinitionDescriptorUsing(
+      database,
+      definition.id,
+      created.value.descriptorId,
+    );
+    expect(assigned.snapshotVersion).toBe("7");
+
+    expect((await editDescriptorUsing(database, created.value.descriptorId, {
+      name: "checkout event",
+      selectors: [
+        { path: "eventName", expected: { type: "string", value: "checkout" } },
+        { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
+      ],
+    })).snapshotVersion).toBe("8");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("9");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("10");
+
+    await expect(
+      assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
+    ).rejects.toThrow();
+
+    const second = await createDescriptorUsing(database, {
+      name: "nullable source",
+      selectors: [{ path: "source", expected: { type: "null" } }],
+    });
+    expect(second.snapshotVersion).toBe("11");
+    expect((await assignDefinitionDescriptorUsing(
+      database,
+      definition.id,
+      second.value.descriptorId,
+    )).snapshotVersion).toBe("12");
+
+    const [state] = await database.select().from(snapshotState);
+    expect(state?.snapshotVersion).toBe(BigInt(12));
+
+    await expect(
+      createDescriptorUsing(database, {
+        name: "lossy numeric",
+        selectors: [{
+          path: "payload.orderId",
+          expected: { type: "number", value: Number("9007199254740993") } as never,
+        }],
+      }),
+    ).rejects.toThrow("does not match its scalar tag");
+    const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(12));
+
+    let restrictedDeleteError: unknown;
+    try {
+      await database.delete(descriptors).where(eq(descriptors.id, created.value.descriptorId));
+    } catch (error) {
+      restrictedDeleteError = error;
+    }
+    expect(restrictedDeleteError).toBeDefined();
   });
 
   test("the real route serializes the committed current version", async () => {
     const { GET } = await import("../app/api/engine/snapshot/route");
     const response = await GET(
       new Request("http://localhost/api/engine/snapshot", {
-        headers: { authorization: "Bearer live-test-sync-token" },
+        headers: {
+          authorization: "Bearer live-test-sync-token",
+          "if-none-match": '"bayou-snapshot-11"',
+        },
       }),
     );
     expect(response.status).toBe(200);
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-12"');
     const body = await response.json();
-    expect(body.snapshotVersion).toBe("3");
+    expect(body.schemaVersion).toBe(2);
+    expect(body.snapshotVersion).toBe("12");
+    expect(body.descriptors).toHaveLength(2);
+    const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
+    expect(descriptorIds).toEqual(descriptorIds.toSorted());
+    expect(body.descriptors.map((descriptor: { selectors: unknown }) => descriptor.selectors)).toContainEqual([
+      { path: "eventName", expected: { type: "string", value: "checkout" } },
+      { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
+    ]);
     expect(body.definitions).toHaveLength(1);
     expect(body.definitions[0]).toMatchObject({
       version: 2,
       valueExpression: "payload.total",
       valueType: "numeric",
+      descriptorIds,
+      labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: {
+        kind: "field",
+        path: "payload.timestamp",
+        encoding: "epochMillis",
+        onFailure: "rejectOutput",
+      },
     });
   });
 
-  test("definition mutation propagates through Next.js and engine polling into ClickHouse", async () => {
+  test("definition mutation propagates through Next.js and indexed engine polling into ClickHouse", async () => {
     const key = await addIngestionApiKeyUsing(database, "acceptance producer", () =>
       Uint8Array.from({ length: 32 }, (_, index) => index),
     );
@@ -195,7 +322,7 @@ describe("live Postgres metadata boundary", () => {
               authorization: `Bearer ${key.value.apiKey}`,
               "content-type": "application/json",
             },
-            body: JSON.stringify({ payload: { total: 49.5 } }),
+            body: `{"eventName":"checkout","payload":{"orderId":9007199254740993,"total":49.5,"region":"us","timestamp":1800000000000}}`,
           });
           if (response.status !== 401) break;
         } catch {
