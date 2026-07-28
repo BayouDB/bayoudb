@@ -1,0 +1,23 @@
+# Command:
+# BAYOU_RUN_CLICKHOUSE_BENCH=1 cargo bench --locked -p bayou-bench \
+#   --bench query_projection -- --series 10000 --samples 7
+# Host: Apple M1 MacBook Air, 8 cores, 16 GB RAM, macOS 26.5.2
+# Docker Desktop 28.1.1: 8 CPUs, 7.75 GiB RAM
+# ClickHouse 26.3.17.56; Rust 1.97.1
+
+query projection benchmark
+database=bayou_test_cc86cd4e_000000 metric_id=4cd15735-6fce-40f5-9351-a43f059cabff
+fixture: series=10000 buckets=2880 rows=28800000 labels=8 projected_series=256
+fixture_setup_s=463.958
+scale=sanity hours=1 input_rows=1200000 output_groups=3072
+map: wall_median_ms=131.678 wall_p95_ms=183.483 server_median_ms=131.000 cpu_median_ms=539.791 peak_memory_mib=63.554 read_rows=1204224 read_bytes=352175708
+hash: wall_median_ms=189.175 wall_p95_ms=215.550 server_median_ms=188.000 cpu_median_ms=833.646 peak_memory_mib=74.063 read_rows=1204224 read_bytes=352175708
+paired_hash_over_map: median=1.3565 p95=1.8336 range=0.9282..1.8336
+scale=medium hours=6 input_rows=7200000 output_groups=18432
+map: wall_median_ms=567.569 wall_p95_ms=649.403 server_median_ms=566.000 cpu_median_ms=3260.825 peak_memory_mib=94.722 read_rows=7200768 read_bytes=2105867438
+hash: wall_median_ms=851.349 wall_p95_ms=944.392 server_median_ms=850.000 cpu_median_ms=5244.304 peak_memory_mib=105.973 read_rows=7200768 read_bytes=2105867438
+paired_hash_over_map: median=1.4542 p95=1.5644 range=1.3388..1.5644
+scale=decision hours=24 input_rows=28800000 output_groups=73728
+map: wall_median_ms=2419.249 wall_p95_ms=2558.090 server_median_ms=2418.000 cpu_median_ms=13392.625 peak_memory_mib=101.023 read_rows=28800000 read_bytes=8422571520
+hash: wall_median_ms=3597.354 wall_p95_ms=3685.710 server_median_ms=3596.000 cpu_median_ms=21938.484 peak_memory_mib=126.788 read_rows=28800000 read_bytes=8422571520
+paired_hash_over_map: median=1.4740 p95=1.5772 range=1.4285..1.5772
