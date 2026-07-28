@@ -21,5 +21,10 @@ __pycache__/
 # Docker volume mounts
 docker/data/
 
+# `just demo` output: generated Grafana provisioning (holds a Query API key),
+# process logs, and the demo's authored object IDs.
+docker/grafana/
+.demo/
+
 # Agent scratch
 .superpowers/

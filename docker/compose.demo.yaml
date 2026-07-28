@@ -1,0 +1,38 @@
+# Grafana for `just demo`, layered on top of docker/compose.yaml.
+#
+# Deliberately stateless: no volume for /var/lib/grafana, so every `just demo`
+# starts from the generated provisioning below rather than from whatever a
+# previous run left in Grafana's SQLite database. Nothing here is used by
+# `just bootstrap` or by any test.
+
+name: bayoudb
+
+services:
+  grafana:
+    image: grafana/grafana:12.4.6
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${BAYOU_ADMIN_USERNAME:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${BAYOU_ADMIN_PASSWORD:-admin}
+      # This repository does not sign plugin artifacts. Local development only —
+      # see apps/grafana-datasource/README.md before distributing a build.
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: bayoudb-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      # Paths are relative to this file's directory, not the repository root.
+      - ../apps/grafana-datasource/dist:/var/lib/grafana/plugins/bayoudb-datasource:ro
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    # The control plane runs on the host, not in Compose. host.docker.internal
+    # is native on Docker Desktop; this mapping is what makes it resolve on
+    # Linux engines too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s

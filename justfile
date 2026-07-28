@@ -1,8 +1,8 @@
 # BayouDB — developer entry points.
 #
-# One bootstrap command for a fresh clone:
+# One command for a fresh clone — the whole stack, with data flowing:
 #
-#     just bootstrap
+#     just demo
 #
 # Everything else here is a convenience wrapper around commands you could run
 # by hand. Nothing in this file is required by the build.
@@ -22,6 +22,7 @@ set dotenv-override := true
 # (docker/), so a repo-root .env is only picked up if we pass it explicitly.
 env_file_arg := if path_exists(justfile_directory() / ".env") == "true" { "--env-file .env" } else { "" }
 compose      := "docker compose " + env_file_arg + " -f docker/compose.yaml"
+demo_compose := compose + " -f docker/compose.demo.yaml"
 otel_compose := "docker compose " + env_file_arg + " -f docker/compose.observability.yaml"
 
 web_dir := "apps/web"
@@ -44,7 +45,8 @@ default:
     @echo ""
     @just --list --unsorted --list-heading '' --list-prefix '  '
     @echo ""
-    @echo "Start here: just bootstrap"
+    @echo "Start here: just demo    (whole stack + sample data + Grafana)"
+    @echo "            just bootstrap  (databases and dependencies only)"
 
 # ---------------------------------------------------------------------------
 # Bootstrap
@@ -98,7 +100,7 @@ check-tools:
     fi
     echo "==> Toolchains OK (docker, cargo, bun, node)"
 
-# Bring the whole local stack up (the one command a fresh clone needs)
+# Bring up the databases and dependencies (no application processes)
 bootstrap: check-tools
     @echo "==> Starting ClickHouse + Postgres and waiting on their health checks"
     {{compose}} up -d --wait --wait-timeout 180
@@ -116,7 +118,121 @@ status:
     @echo "  ClickHouse native localhost:${CLICKHOUSE_NATIVE_PORT:-9000}"
     @echo "  Postgres          postgres://${POSTGRES_USER:-bayoudb}@localhost:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-bayoudb}"
     @echo ""
-    @echo "  Next steps: 'just dev-web' (http://localhost:3000), 'just test'"
+    @echo "  Next steps: 'just demo' (everything, with sample data), 'just dev-web', 'just test'"
+
+# ---------------------------------------------------------------------------
+# Demo — one command to see the whole product working
+# ---------------------------------------------------------------------------
+
+# Run everything (databases, control plane, engine, Grafana) with sample traffic
+demo: check-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+
+    # .env is written before anything reads it, and sourced here rather than
+    # relying on just's dotenv-load: that runs at parse time, which is before
+    # this recipe could have created the file on a fresh clone.
+    node scripts/demo.mjs env
+    set -a; source .env; set +a
+    export BAYOU_CONTROL_PLANE_URL="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3000}"
+    export BAYOU_ENGINE_ADDR="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
+    control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3000")')"
+    grafana_port="${GRAFANA_PORT:-3001}"
+
+    mkdir -p .demo/logs
+    pids=()
+    # Each job is a subshell whose real work (next dev under bun, cargo's child
+    # binary) is a grandchild, so killing the recorded pid alone would leave the
+    # ports held. Walk the tree instead.
+    kill_tree() {
+        local pid=$1 child
+        for child in $(pgrep -P "$pid" 2>/dev/null); do kill_tree "$child"; done
+        kill "$pid" 2>/dev/null || true
+    }
+    cleanup() {
+        if [ ${#pids[@]} -eq 0 ]; then return 0; fi
+        echo ""
+        echo "==> Stopping the control plane, engine, and traffic generator"
+        for pid in "${pids[@]:-}"; do [ -n "$pid" ] && kill_tree "$pid"; done
+        wait 2>/dev/null || true
+        echo "    Containers are still running. 'just demo-down' stops them."
+    }
+    # Ctrl-C is how this recipe is meant to end, so it exits 0 rather than
+    # reporting 130 as a failed recipe. Cleanup runs either way.
+    trap cleanup EXIT
+    trap 'exit 0' INT TERM
+
+    echo "==> Starting ClickHouse + Postgres"
+    {{compose}} up -d --wait --wait-timeout 180 postgres clickhouse
+
+    echo "==> Installing dependencies"
+    (cd {{web_dir}} && bun install --frozen-lockfile)
+    (cd apps/grafana-datasource && bun install --frozen-lockfile)
+    just migrate
+
+    # Migrations are CREATE-only, so a database created before the Phase 2 UUID
+    # cutover survives `just migrate` with the old column types and then fails
+    # on every write — from the engine's log, not from the POST. Checking the
+    # marker column here turns that into one sentence instead of a debugging
+    # session. See README § One command.
+    metric_id_type="$({{compose}} exec -T clickhouse clickhouse-client \
+        --user "${CLICKHOUSE_USER:-bayoudb}" --password "${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}" \
+        --query "SELECT type FROM system.columns WHERE database = '${CLICKHOUSE_DB:-bayoudb}' AND table = 'metrics_ingest' AND name = 'metric_id'")"
+    if [ "$metric_id_type" != "UUID" ]; then
+        echo ""
+        echo "  This ClickHouse database predates the current migrations (metrics_ingest.metric_id"
+        echo "  is ${metric_id_type:-missing}, not UUID). It cannot be upgraded in place, and every write would"
+        echo "  fail. Run 'just reset' — which DELETES local database files under docker/data — then"
+        echo "  'just demo' again."
+        exit 1
+    fi
+
+    # The proxy origin is compiled into the plugin, so the demo build targets
+    # the control plane as seen from inside the Grafana container.
+    echo "==> Building the Grafana datasource plugin"
+    (cd apps/grafana-datasource && \
+        BAYOU_GRAFANA_API_URL="http://host.docker.internal:${control_port}" \
+        BAYOU_GRAFANA_ALLOW_LOCAL_HTTP=1 bun run build >/dev/null)
+
+    echo "==> Starting the control plane and the engine (first engine build can take a few minutes)"
+    (cd {{web_dir}} && bun run dev --port "$control_port") >.demo/logs/web.log 2>&1 &
+    pids+=($!)
+    cargo run -p bayou-engine >.demo/logs/engine.log 2>&1 &
+    pids+=($!)
+
+    deadline=$((SECONDS + 600))
+    until curl -sf "$BAYOU_CONTROL_PLANE_URL/login" >/dev/null 2>&1; do
+        [ $SECONDS -lt $deadline ] || { echo "control plane did not start; see .demo/logs/web.log"; exit 1; }
+        sleep 1
+    done
+    until curl -sf "http://$BAYOU_ENGINE_ADDR/health" >/dev/null 2>&1; do
+        [ $SECONDS -lt $deadline ] || { echo "engine did not start; see .demo/logs/engine.log"; exit 1; }
+        sleep 2
+    done
+
+    node scripts/demo.mjs seed
+
+    echo "==> Starting Grafana"
+    {{demo_compose}} up -d --wait --wait-timeout 180 grafana
+
+    node scripts/demo.mjs traffic >.demo/logs/traffic.log 2>&1 &
+    pids+=($!)
+
+    echo ""
+    echo "  Control plane   $BAYOU_CONTROL_PLANE_URL          (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
+    echo "  Grafana         http://localhost:${grafana_port}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
+    echo "                  dashboard 'BayouDB demo — login duration', datasource provisioned"
+    echo "  Ingest engine   http://$BAYOU_ENGINE_ADDR/ingest"
+    echo ""
+    echo "  An hour of history is loaded and fresh events keep arriving every 5s."
+    echo "  Logs: .demo/logs/{web,engine,traffic}.log      Ctrl-C stops the host processes."
+    echo ""
+    wait
+
+# Stop the demo containers, including Grafana
+demo-down:
+    {{demo_compose}} down
 
 # ---------------------------------------------------------------------------
 # Stack lifecycle

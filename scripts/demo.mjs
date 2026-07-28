@@ -1,0 +1,383 @@
+#!/usr/bin/env node
+// Support script for `just demo` — the one-command local demonstration stack.
+//
+//   node scripts/demo.mjs env      ensure .env holds working demo credentials
+//   node scripts/demo.mjs seed     author the demo metric, backfill an hour of
+//                                  events, and write Grafana provisioning
+//   node scripts/demo.mjs traffic  keep posting live events until killed
+//
+// Everything it writes outside .env lands in git-ignored paths: the demo query
+// key is a real credential for the running deployment, so it never becomes a
+// committed constant.
+
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import process from "node:process";
+
+const root = path.resolve(import.meta.dirname, "..");
+const envPath = path.join(root, ".env");
+const statePath = path.join(root, ".demo/state.json");
+const provisioningRoot = path.join(root, "docker/grafana/provisioning");
+
+const DESCRIPTOR_NAME = "Demo login events";
+const DEFINITION_NAME = "Demo login duration";
+const DATASOURCE_UID = "bayoudb-demo";
+const GRANULARITY_SECONDS = 30;
+const BACKFILL_MINUTES = 60;
+
+const SERIES = [
+  { region: "us", platform: "pc", base: 40 },
+  { region: "us", platform: "mobile", base: 75 },
+  { region: "eu", platform: "pc", base: 55 },
+  { region: "eu", platform: "mobile", base: 95 },
+];
+
+// ---------------------------------------------------------------------------
+// .env
+// ---------------------------------------------------------------------------
+
+/** A value the deployment cannot actually use — .env.example ships these. */
+function isPlaceholder(value) {
+  return value === undefined || value === "" || value.startsWith("replace-with-");
+}
+
+function readAssignment(text, key) {
+  const match = text.match(new RegExp(`^${key}=(.*)$`, "m"));
+  return match?.[1]?.trim();
+}
+
+function setAssignment(text, key, value) {
+  const line = `${key}=${value}`;
+  const pattern = new RegExp(`^${key}=.*$`, "m");
+  return pattern.test(text) ? text.replace(pattern, line) : `${text.replace(/\n*$/, "\n")}${line}\n`;
+}
+
+function queryKey() {
+  return `byq_${randomBytes(32).toString("base64url")}`;
+}
+
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function ensureEnv() {
+  const existing = await readFile(envPath, "utf8").catch(() => null);
+  let text = existing ?? `${await readFile(path.join(root, ".env.example"), "utf8")}`;
+  const created = existing === null;
+
+  // Only placeholders and absent keys are touched: a developer who set a real
+  // password keeps it, and `just demo` reports whatever is actually in force.
+  const demoValues = {
+    BAYOU_ADMIN_USERNAME: "admin",
+    BAYOU_ADMIN_PASSWORD: "admin",
+    BAYOU_SESSION_SECRET: randomBytes(32).toString("base64url"),
+    BAYOU_ENGINE_SYNC_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
+  };
+  for (const [key, value] of Object.entries(demoValues)) {
+    if (isPlaceholder(readAssignment(text, key))) text = setAssignment(text, key, value);
+  }
+
+  // The raw query key lives here rather than in .demo/ so that it and the
+  // digest the control plane authorizes can never drift apart.
+  if (isPlaceholder(readAssignment(text, "BAYOU_DEMO_QUERY_KEY"))) {
+    text = text.includes("BAYOU_DEMO_QUERY_KEY")
+      ? text
+      : `${text.replace(/\n*$/, "\n")}\n# Written by 'just demo'. Machine Query API credential provisioned into the\n# local Grafana datasource; delete this line and the matching digest above to\n# revoke it. Demo-only — production keys are minted per consumer.\n`;
+    text = setAssignment(text, "BAYOU_DEMO_QUERY_KEY", queryKey());
+  }
+  const digest = sha256(readAssignment(text, "BAYOU_DEMO_QUERY_KEY"));
+  const digests = (readAssignment(text, "BAYOU_QUERY_KEY_SHA256") ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (!digests.includes(digest)) text = setAssignment(text, "BAYOU_QUERY_KEY_SHA256", [...digests, digest].join(","));
+
+  await writeFile(envPath, text, { mode: 0o600 });
+  console.log(created ? "==> Wrote .env with demo credentials" : "==> Reused .env (only placeholder values were filled in)");
+}
+
+// ---------------------------------------------------------------------------
+// Control plane
+// ---------------------------------------------------------------------------
+
+function required(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} must be set — run 'just demo' rather than this script directly`);
+  return value;
+}
+
+const controlOrigin = () => required("BAYOU_CONTROL_PLANE_URL").replace(/\/$/, "");
+const engineOrigin = () => `http://${process.env.BAYOU_ENGINE_ADDR ?? "127.0.0.1:8080"}`;
+
+async function control(cookie, method, pathname, body) {
+  const origin = controlOrigin();
+  const response = await fetch(`${origin}${pathname}`, {
+    method,
+    headers: { "content-type": "application/json", origin, ...(cookie ? { cookie } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new Error(`${method} ${pathname} failed (${response.status}): ${await response.text()}`);
+  return response.json();
+}
+
+async function login() {
+  const origin = controlOrigin();
+  const response = await fetch(`${origin}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ username: required("BAYOU_ADMIN_USERNAME"), password: required("BAYOU_ADMIN_PASSWORD") }),
+  });
+  if (!response.ok) throw new Error(`Demo login failed (${response.status}): ${await response.text()}`);
+  const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];
+  if (!cookie) throw new Error("Demo login did not set a session cookie");
+  return cookie;
+}
+
+async function readState() {
+  return JSON.parse(await readFile(statePath, "utf8").catch(() => "{}"));
+}
+
+async function writeState(state) {
+  await mkdir(path.dirname(statePath), { recursive: true });
+  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** Re-running `just demo` must not pile up duplicate demo objects. */
+async function ensureDescriptor(cookie) {
+  const { descriptors } = await control(cookie, "GET", "/api/control/descriptors");
+  const existing = descriptors.find((item) => item.name === DESCRIPTOR_NAME);
+  if (existing) return existing.id;
+  const created = await control(cookie, "POST", "/api/control/descriptors", {
+    name: DESCRIPTOR_NAME,
+    selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }],
+  });
+  return created.value.descriptorId;
+}
+
+async function ensureDefinition(cookie, descriptorId) {
+  const { definitions } = await control(cookie, "GET", "/api/control/definitions");
+  const existing = definitions.find((item) => item.name === DEFINITION_NAME);
+  if (existing) return existing.id;
+  const created = await control(cookie, "POST", "/api/control/definitions", {
+    name: DEFINITION_NAME,
+    description: "Created by 'just demo'. Delete it freely — the demo recreates it.",
+    enabled: true,
+    descriptorIds: [descriptorId],
+    valueExpression: "duration_ms",
+    filterExpression: null,
+    valueType: "numeric",
+    granularitySeconds: GRANULARITY_SECONDS,
+    labels: [
+      { name: "region", path: "region" },
+      { name: "platform", path: "platform" },
+    ],
+    // Field timestamps let the demo backfill an hour of history in one POST;
+    // wall-clock events would all land in the current bucket.
+    timestampSource: { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "wallClockFallback" },
+  });
+  return created.value.definitionId;
+}
+
+async function ensureIngestionKey(cookie) {
+  const state = await readState();
+  const { ingestionKeys } = await control(cookie, "GET", "/api/control/ingestion-keys");
+  const live = ingestionKeys.find((item) => item.id === state.ingestionKeyId && !item.revokedAt);
+  if (live && state.ingestionKey) return { id: live.id, apiKey: state.ingestionKey };
+  const created = await control(cookie, "POST", "/api/control/ingestion-keys", { name: `Demo producer ${new Date().toISOString().slice(0, 16)}` });
+  return { id: created.value.id, apiKey: created.value.apiKey };
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+function event(series, timestampMillis) {
+  // A deterministic wobble plus an occasional slow request: enough shape for a
+  // percentile panel to look like something, without pulling in a PRNG.
+  const phase = Math.sin(timestampMillis / 600_000) * 0.25;
+  const jitter = (Math.random() - 0.5) * 0.2;
+  const spike = Math.random() < 0.02 ? 4 : 1;
+  return {
+    eventName: "login",
+    appName: "web",
+    duration_ms: Math.round(series.base * (1 + phase + jitter) * spike * 10) / 10,
+    platform: series.platform,
+    region: series.region,
+    timestamp: timestampMillis,
+  };
+}
+
+async function ingest(apiKey, events) {
+  const response = await fetch(`${engineOrigin()}/ingest`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify(events),
+  });
+  if (!response.ok) throw new Error(`Ingest failed (${response.status}): ${await response.text()}`);
+  return response.json();
+}
+
+/**
+ * The engine authorizes keys from its polled snapshot, so a key minted seconds
+ * ago is rejected until the next poll lands. Retry rather than sleep blindly.
+ */
+async function ingestWhenAuthorized(apiKey, events, timeoutMillis = 90_000) {
+  const deadline = Date.now() + timeoutMillis;
+  for (;;) {
+    try {
+      return await ingest(apiKey, events);
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
+
+function backfill() {
+  const now = Date.now();
+  const start = now - BACKFILL_MINUTES * 60_000;
+  const events = [];
+  for (let at = start; at <= now; at += GRANULARITY_SECONDS * 1000) {
+    for (const series of SERIES) for (let index = 0; index < 3; index += 1) events.push(event(series, at));
+  }
+  return events;
+}
+
+// ---------------------------------------------------------------------------
+// Grafana provisioning
+// ---------------------------------------------------------------------------
+
+function panel({ id, title, gridPos, definitionId, aggregation, groupBy, unit }) {
+  return {
+    id,
+    title,
+    type: "timeseries",
+    gridPos,
+    datasource: { type: "bayoudb-datasource", uid: DATASOURCE_UID },
+    fieldConfig: { defaults: { unit, custom: { lineWidth: 2, fillOpacity: 8, showPoints: "never" } }, overrides: [] },
+    options: { legend: { displayMode: "table", placement: "bottom", calcs: ["mean", "max"] }, tooltip: { mode: "multi", sort: "desc" } },
+    targets: [{ refId: "A", definitionId, version: { mode: "current" }, aggregation, groupBy, filters: [], bucketSeconds: 60 }],
+  };
+}
+
+async function writeProvisioning(definitionId, key) {
+  // Grafana logs a startup error for each provisioning directory it cannot
+  // open, so the unused ones are created empty rather than left to look broken.
+  for (const kind of ["datasources", "dashboards", "plugins", "alerting"]) {
+    await mkdir(path.join(provisioningRoot, kind), { recursive: true });
+  }
+
+  // Generated, never committed: it carries the machine credential verbatim.
+  await writeFile(path.join(provisioningRoot, "datasources", "bayoudb.yaml"), `# Generated by 'just demo'. Do not commit — contains a Query API credential.
+apiVersion: 1
+datasources:
+  - name: BayouDB
+    uid: ${DATASOURCE_UID}
+    type: bayoudb-datasource
+    access: proxy
+    isDefault: true
+    editable: true
+    jsonData:
+      healthDefinitionId: ${definitionId}
+    secureJsonData:
+      queryKey: ${key}
+`, { mode: 0o600 });
+
+  await writeFile(path.join(provisioningRoot, "dashboards", "bayoudb.yaml"), `# Generated by 'just demo'.
+apiVersion: 1
+providers:
+  - name: BayouDB demo
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: false
+`);
+
+  await writeFile(path.join(provisioningRoot, "dashboards", "bayoudb-demo.json"), `${JSON.stringify({
+    uid: "bayoudb-demo-dashboard",
+    title: "BayouDB demo — login duration",
+    tags: ["bayoudb"],
+    timezone: "browser",
+    schemaVersion: 39,
+    refresh: "10s",
+    time: { from: "now-1h", to: "now" },
+    panels: [
+      panel({ id: 1, title: "Average duration by region", gridPos: { h: 9, w: 12, x: 0, y: 0 }, definitionId, aggregation: { kind: "avg" }, groupBy: ["region"], unit: "ms" }),
+      panel({ id: 2, title: "p50 / p99 duration", gridPos: { h: 9, w: 12, x: 12, y: 0 }, definitionId, aggregation: { kind: "percentiles", values: [0.5, 0.99] }, groupBy: [], unit: "ms" }),
+      panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 9, w: 24, x: 0, y: 9 }, definitionId, aggregation: { kind: "count" }, groupBy: ["platform", "region"], unit: "short" }),
+    ],
+  }, null, 2)}\n`);
+}
+
+// ---------------------------------------------------------------------------
+// Subcommands
+// ---------------------------------------------------------------------------
+
+/**
+ * Read the backfill back through the Query API with the same credential and
+ * route Grafana's proxy uses. A green demo should mean data made it all the
+ * way through, not just that the engine accepted a POST.
+ */
+async function verifyQuery(definitionId, fromMillis, toMillis) {
+  const response = await fetch(`${controlOrigin()}/api/query/v1`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${required("BAYOU_DEMO_QUERY_KEY")}` },
+    body: JSON.stringify({
+      definitionId,
+      version: { mode: "current" },
+      from: new Date(fromMillis).toISOString(),
+      to: new Date(toMillis).toISOString(),
+      aggregation: { kind: "avg" },
+      groupBy: ["region", "platform"],
+      filters: [],
+      seriesLimit: 1000,
+      pointLimit: 50_000,
+    }),
+  });
+  if (!response.ok) throw new Error(`Query API check failed (${response.status}): ${await response.text()}`);
+  const body = await response.json();
+  return { series: body.series.length, points: body.series.reduce((total, item) => total + item.points.length, 0) };
+}
+
+async function seed() {
+  const cookie = await login();
+  const descriptorId = await ensureDescriptor(cookie);
+  const definitionId = await ensureDefinition(cookie, descriptorId);
+  const key = await ensureIngestionKey(cookie);
+  await writeState({ descriptorId, definitionId, ingestionKeyId: key.id, ingestionKey: key.apiKey });
+
+  const events = backfill();
+  console.log(`==> Waiting for the engine to poll the demo definition, then posting ${events.length} events`);
+  const result = await ingestWhenAuthorized(key.apiKey, events);
+  console.log(`==> Ingested ${result.accepted ?? events.length} events across ${BACKFILL_MINUTES} minutes of history`);
+
+  const window = { from: events[0].timestamp - 1000, to: Date.now() + 1000 };
+  const read = await verifyQuery(definitionId, window.from, window.to);
+  if (read.points === 0) throw new Error("The Query API returned no points for the events just ingested — see .demo/logs/engine.log");
+  console.log(`==> Query API reads back ${read.points} points across ${read.series} series`);
+
+  await writeProvisioning(definitionId, required("BAYOU_DEMO_QUERY_KEY"));
+  console.log(`==> Wrote Grafana provisioning for definition ${definitionId}`);
+}
+
+async function traffic() {
+  const state = await readState();
+  if (!state.ingestionKey) throw new Error("No demo ingestion key — run 'just demo' first");
+  for (;;) {
+    const now = Date.now();
+    const events = SERIES.flatMap((series) => [event(series, now), event(series, now)]);
+    try {
+      await ingest(state.ingestionKey, events);
+    } catch (error) {
+      console.error(`traffic: ${error.message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+  }
+}
+
+const commands = { env: ensureEnv, seed, traffic };
+const command = commands[process.argv[2]];
+if (!command) {
+  console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}>`);
+  process.exit(2);
+}
+await command();

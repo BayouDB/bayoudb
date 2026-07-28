@@ -61,7 +61,43 @@ so `bun run build` still exits 0, having run `next build` under the Bun runtime,
 and nothing anywhere reports the substitution. `just bootstrap` fails on a
 missing Node for exactly this reason; do not work around it.
 
-### One command
+### One command: see it working
+
+```sh
+just demo
+```
+
+That runs the entire product on your machine and puts data through it: it
+generates a `.env` with an `admin` / `admin` login, starts ClickHouse and
+Postgres, applies migrations, starts the Next.js control plane and the Rust
+engine, authors a demo descriptor and metric definition, mints an ingestion key,
+backfills an hour of `login` events, and provisions a local Grafana with the
+BayouDB datasource and a dashboard already pointed at the demo metric. Fresh
+events keep arriving every five seconds while it runs.
+
+| | |
+| --- | --- |
+| Control plane | <http://localhost:3000> — `admin` / `admin` |
+| Grafana | <http://localhost:3001> — `admin` / `admin`, dashboard *BayouDB demo — login duration* |
+| Ingest engine | `http://127.0.0.1:8080/ingest` |
+
+Ctrl-C stops the control plane, engine, and traffic generator; the containers
+keep running so a re-run is fast. `just demo-down` stops those too, and
+`just reset` additionally deletes the database files. Process logs are in
+`.demo/logs/`, and the demo's authored IDs and ingestion key in `.demo/state.json`
+(both git-ignored). Re-running reuses the demo descriptor, definition, and key
+rather than creating duplicates — delete them in the UI and they come back.
+
+Everything the demo creates is ordinary configuration: edit the definition in
+the UI, and the engine picks the change up on its next poll, within seconds.
+
+If you already have a `.env`, the demo fills in only the values that are missing
+or still hold an `.env.example` placeholder, and prints the credentials actually
+in force. The `byq_` machine key it provisions into Grafana is generated locally
+and recorded as `BAYOU_DEMO_QUERY_KEY`; no credential in this repository is a
+committed constant.
+
+### Databases and dependencies only
 
 ```sh
 just bootstrap
@@ -93,12 +129,14 @@ forward-only.
 ### Running each piece
 
 ```sh
+just demo         # everything, with sample data and Grafana
 just dev-web      # Next.js control plane → http://localhost:3000
 just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
 just migrate      # apply Postgres + ClickHouse migrations
 just up           # stack only
 just status       # what's running, and where
 just logs         # tail stack logs
+just demo-down    # stop the demo containers, Grafana included
 ```
 
 ### Tests
