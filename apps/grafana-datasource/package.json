@@ -1,0 +1,14 @@
+{
+  "name": "bayoudb-grafana-datasource",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "bun run scripts/build.mjs",
+    "test": "bun test",
+    "typecheck": "../../apps/web/node_modules/.bin/tsc --noEmit",
+    "check": "bun run typecheck && bun run test && bun run build"
+  },
+  "devDependencies": {
+    "rollup": "^4.62.3"
+  }
+}

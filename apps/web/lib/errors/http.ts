@@ -7,6 +7,7 @@ const STATUS_BY_CODE = {
   not_found: 404,
   conflict: 409,
   lifecycle_conflict: 409,
+  upstream: 502,
 } as const;
 
 export function errorResponse(error: unknown): Response {

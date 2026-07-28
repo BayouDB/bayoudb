@@ -1,0 +1,21 @@
+# Query API v1 security review
+
+Reviewed against `plan.md` § Query API v1 contract and `docs/query-api.md`.
+
+## Principals and ordering
+
+`POST /api/query/v1` and metadata authenticate before parsing request bodies or reading Postgres/ClickHouse. Browser callers require a valid signed cookie principal with `queries:read`; machine callers use only revocable `byq_` credentials whose SHA-256 digest is configured server-side. Ingestion and engine-sync keys are not accepted. Anonymous, revoked, and capability-denied callers receive the stable private/no-store error envelope and cannot reach metadata or ClickHouse.
+
+## Query shapes and data boundaries
+
+The review covers scan, partial-label projection, coarser bucket rollup, equals/not-equals/not-like filtering (including missing and empty labels), and multi-percentile reads, for current, explicit historical, and all-version selection. Definition/version UUIDs are resolved in Postgres before analytical access. User values remain typed ClickHouse parameters; only validated enums, bounded integers, and trusted percentile syntax affect SQL structure. LIKE wildcards retain documented ClickHouse semantics and are values, never fragments.
+
+Every request is constrained to 31 days, 64 versions, 8 percentiles, 1,000 series, 50,000 points, a 10-second ClickHouse execution timeout, 256 MiB server memory, and an 8 MiB response. Ranges are half-open UTC. Deterministic ordering prevents response instability from exposing implementation order.
+
+## Disclosure and failures
+
+Metadata exposes only authorized definition/version contract fields. Query responses expose aggregate rows, not samples, credentials, SQL, ClickHouse hosts, or provider details. Successes and errors use `private, no-store`. ClickHouse response bodies are bounded and discarded on failure; client errors are redacted to the application envelope. Redirects are disabled so credentials cannot be forwarded.
+
+## Residual acceptance work
+
+The design review is complete. Live proof for all historical edges, bounds, both successful principals, malformed authenticated requests, revocation, and forbidden-dependency spies remains tracked under P6-D/P6-E. A real Grafana proxy/runtime test remains P6-H.

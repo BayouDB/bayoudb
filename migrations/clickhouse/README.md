@@ -9,6 +9,9 @@ hand (or by whatever runner we eventually choose) in filename order.
 0003_create_metrics_ingest_mv.sql
 0004_create_metrics_ingest_strings.sql
 0005_create_metrics_ingest_strings_mv.sql
+0006_create_event_samples.sql
+0007_add_correlated_label_index.sql
+0008_materialize_correlated_label_index.sql
 ```
 
 ## Conventions
@@ -36,6 +39,12 @@ hand (or by whatever runner we eventually choose) in filename order.
   `ALTER` statements**, never as an edit to an already-applied file.
 - **Forward only.** No down-migrations. Reversing a change means writing the
   next numbered file.
+- **0008 is a one-time historical materialization.** Replaying it starts another
+  full-table mutation. `make migrate` therefore skips it unless
+  `BAYOU_MATERIALIZE_LABEL_INDEX=1`; set that flag exactly once for each
+  existing database after 0007, wait for `system.mutations` to finish, then
+  record the deployment migration as applied. Fresh empty test databases may
+  apply it normally.
 
 ### Phase 2 metric identity cutover
 
@@ -219,7 +228,11 @@ Note that `label_hash` is *not* globally unique to a series: two different
 metrics with identical labels share a hash. That is fine and intended, because
 `metric_id` precedes `label_hash` in the sort key.
 
-### Percentiles
+### Label-filter indices
+
+`0007` adds a correlated length-prefixed key/value bloom expression used only by positive equality predicates, and `0008` materializes it for existing parts. The original independent key/value blooms remain useful for key/value existence, but cannot prove that a key and value belong to the same map entry. Bloom filters do not accelerate `not_equals` or `not_like`; do not claim negative-predicate skipping without live `EXPLAIN indexes = 1` evidence.
+
+## Percentiles
 
 `num_quantiles` stores a DDSketch state at **relative accuracy 0.01**.
 

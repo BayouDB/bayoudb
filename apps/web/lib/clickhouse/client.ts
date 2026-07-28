@@ -1,0 +1,107 @@
+import "server-only";
+
+export type ClickHouseConnection = {
+  url: string;
+  database: string;
+  username: string;
+  password: string;
+};
+
+export type ClickHouseFetcher = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
+export type ClickHouseParameter = { type: string; value: string };
+
+export const CLICKHOUSE_TIMEOUT_MS = 10_000;
+export const MAX_CLICKHOUSE_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+export class ClickHouseQueryError extends Error {
+  constructor() {
+    super("Aggregate query service unavailable");
+    this.name = "ClickHouseQueryError";
+  }
+}
+
+export function clickHouseConnectionFromEnvironment(): ClickHouseConnection {
+  return {
+    url: process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
+    database: process.env.CLICKHOUSE_DB ?? "bayoudb",
+    username: process.env.CLICKHOUSE_USER ?? "bayoudb",
+    password: process.env.CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password",
+  };
+}
+
+async function boundedText(response: Response, maximumBytes: number): Promise<string> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maximumBytes) throw new ClickHouseQueryError();
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maximumBytes) {
+      await reader.cancel();
+      throw new ClickHouseQueryError();
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined);
+}
+
+export async function executeClickHouseQueryUsing(
+  fetcher: ClickHouseFetcher,
+  connection: ClickHouseConnection,
+  query: string,
+  parameters: Readonly<Record<string, ClickHouseParameter>> = {},
+  maximumBytes = MAX_CLICKHOUSE_RESPONSE_BYTES,
+): Promise<string> {
+  const endpoint = new URL(connection.url);
+  endpoint.searchParams.set("database", connection.database);
+  endpoint.searchParams.set("max_execution_time", "10");
+  endpoint.searchParams.set("max_memory_usage", String(256 * 1024 * 1024));
+  for (const [name, parameter] of Object.entries(parameters)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(name) || !parameter.type) throw new Error("Invalid ClickHouse parameter");
+    endpoint.searchParams.set(`param_${name}`, parameter.value);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), CLICKHOUSE_TIMEOUT_MS);
+  try {
+    const response = await fetcher(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}`,
+        "content-type": "text/plain; charset=utf-8",
+      },
+      body: query,
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      await boundedText(response, 512).catch(() => "");
+      throw new ClickHouseQueryError();
+    }
+    return await boundedText(response, maximumBytes);
+  } catch (error) {
+    if (error instanceof ClickHouseQueryError) throw error;
+    throw new ClickHouseQueryError();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function executeClickHouseQuery(
+  query: string,
+  parameters?: Readonly<Record<string, ClickHouseParameter>>,
+  maximumBytes?: number,
+): Promise<string> {
+  return executeClickHouseQueryUsing(fetch, clickHouseConnectionFromEnvironment(), query, parameters, maximumBytes);
+}

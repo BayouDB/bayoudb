@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "datasource",
+  "name": "BayouDB",
+  "id": "bayoudb-datasource",
+  "metrics": true,
+  "alerting": false,
+  "annotations": false,
+  "backend": false,
+  "executable": "",
+  "routes": [
+    {
+      "path": "bayou",
+      "url": "__BAYOU_API_URL__",
+      "headers": [{ "name": "Authorization", "content": "Bearer {{ .SecureJsonData.queryKey }}" }]
+    }
+  ],
+  "info": {
+    "description": "Query BayouDB aggregate metrics through Query API v1",
+    "author": { "name": "BayouDB" },
+    "keywords": ["metrics", "bayoudb"],
+    "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
+    "links": [],
+    "screenshots": [],
+    "version": "0.1.0",
+    "updated": "2026-07-30"
+  },
+  "dependencies": { "grafanaDependency": ">=11.0.0", "plugins": [] }
+}

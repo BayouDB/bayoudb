@@ -4,7 +4,8 @@ export type ApplicationErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
-  | "lifecycle_conflict";
+  | "lifecycle_conflict"
+  | "upstream";
 
 export type FieldErrors = Record<string, string[]>;
 

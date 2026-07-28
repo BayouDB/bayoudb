@@ -1,0 +1,38 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseQueryRequest, QueryValidationError } from "./contract";
+
+const valid = {
+  definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
+  from: "2027-01-01T00:00:00Z",
+  to: "2027-01-02T00:00:00Z",
+  aggregation: { kind: "sum" },
+  groupBy: ["region"],
+  filters: [{ label: "platform", op: "equals", value: "pc" }],
+};
+
+describe("query v1 contract", () => {
+  test("normalizes defaults and percentile ordering", () => {
+    expect(parseQueryRequest(valid)).toMatchObject({ version: { mode: "current" }, seriesLimit: 100, pointLimit: 50_000 });
+    expect(parseQueryRequest({ ...valid, aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99, 0.5] } }).aggregation)
+      .toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
+  });
+
+  test("rejects malformed and oversized requests", () => {
+    for (const body of [
+      { ...valid, definitionId: "x' OR 1=1 --" },
+      { ...valid, to: "2027-03-02T00:00:00Z" },
+      { ...valid, from: "2027-02-30T00:00:00Z" },
+      { ...valid, from: "2027-01-01T24:00:00Z" },
+      { ...valid, bucketSeconds: 0 },
+      { ...valid, bucketSeconds: 2_678_401 },
+      { ...valid, groupBy: ["region", "region"] },
+      { ...valid, seriesLimit: 1001 },
+      { ...valid, pointLimit: 50001 },
+      { ...valid, groupBy: Array.from({ length: 33 }, (_, index) => `label${index}`) },
+      { ...valid, filters: Array.from({ length: 21 }, () => ({ label: "region", op: "equals", value: "us" })) },
+      { ...valid, aggregation: { kind: "percentiles", values: [0, 0.5] } },
+      { ...valid, aggregation: { kind: "percentiles", values: Array(9).fill(0.5) } },
+    ]) expect(() => parseQueryRequest(body)).toThrow(QueryValidationError);
+  });
+});
