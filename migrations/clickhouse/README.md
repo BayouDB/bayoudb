@@ -40,7 +40,7 @@ hand (or by whatever runner we eventually choose) in filename order.
 - **Forward only.** No down-migrations. Reversing a change means writing the
   next numbered file.
 - **0008 is a one-time historical materialization.** Replaying it starts another
-  full-table mutation. `make migrate` therefore skips it unless
+  full-table mutation. `just migrate` therefore skips it unless
   `BAYOU_MATERIALIZE_LABEL_INDEX=1`; set that flag exactly once for each
   existing database after 0007, wait for `system.mutations` to finish, then
   record the deployment migration as applied. Fresh empty test databases may

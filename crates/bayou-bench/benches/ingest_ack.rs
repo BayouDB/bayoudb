@@ -20,7 +20,7 @@ fn percentile(sorted: &[u64], q: f64) -> u64 {
 #[tokio::main]
 async fn main() {
     if std::env::var_os("BAYOU_RUN_INGEST_ACK_BENCH").is_none() {
-        eprintln!("ingest_ack skipped (set BAYOU_RUN_INGEST_ACK_BENCH=1; requires make up)");
+        eprintln!("ingest_ack skipped (set BAYOU_RUN_INGEST_ACK_BENCH=1; requires just up)");
         return;
     }
     let batch_size = std::env::var("BAYOU_ACK_BATCH_SIZE")

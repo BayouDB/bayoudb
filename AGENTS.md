@@ -23,7 +23,7 @@ Use the fff MCP tools for all file search operations instead of default tools.
 - Rust 1.97.1, edition 2024, resolver 3 — pinned in `rust-toolchain.toml`.
 - Shared deps live in `[workspace.dependencies]`; crates inherit with `dep.workspace = true`. Don't restate versions per crate.
 - **Bun 1.3.14** is the package manager and test runner for `apps/web` (`bun install`, `bun run`, `bun test`). Next.js still builds and serves on the **Node runtime** — never `bun --bun`.
-- `make bootstrap` brings the local stack up. `docs/testing.md` holds the integration-test strategy.
+- `just bootstrap` brings the local stack up. `docs/testing.md` holds the integration-test strategy.
 
 ## Correctness traps (silent data corruption, not a visible failure)
 

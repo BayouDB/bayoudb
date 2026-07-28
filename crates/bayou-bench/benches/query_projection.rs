@@ -78,7 +78,7 @@ struct Summary {
 fn main() {
     if env::var_os("BAYOU_RUN_CLICKHOUSE_BENCH").is_none() {
         eprintln!(
-            "query_projection is stack-gated; rerun with BAYOU_RUN_CLICKHOUSE_BENCH=1 after `make up`"
+            "query_projection is stack-gated; rerun with BAYOU_RUN_CLICKHOUSE_BENCH=1 after `just up`"
         );
         return;
     }

@@ -49,7 +49,7 @@ Install these yourself — the bootstrap checks for them but will not install th
 | Rust | pinned in [`rust-toolchain.toml`](./rust-toolchain.toml) (1.97.1) | Install via [rustup](https://rustup.rs); it reads the pin automatically |
 | Bun | pinned in [`.bun-version`](./.bun-version) (1.3.14) | [bun.sh](https://bun.sh); add `~/.bun/bin` to your `PATH` |
 | Node | pinned in [`.nvmrc`](./.nvmrc) (22) | `nvm use` / `fnm use` / `asdf install` read the pin. Next.js 16 requires ≥ 20.9 |
-| GNU Make | any | Preinstalled on macOS and most Linux |
+| just | any recent | [just.systems](https://just.systems) — `brew install just`, `cargo install just` |
 
 **Both Bun and Node are required, and they are not interchangeable here.** Bun is
 the package manager and test runner. The Next.js app builds and serves on the
@@ -58,30 +58,30 @@ the package manager and test runner. The Next.js app builds and serves on the
 This is worth one extra sentence because getting it wrong is silent. If Node is
 not installed, Bun shims `node` to itself when running `package.json` scripts —
 so `bun run build` still exits 0, having run `next build` under the Bun runtime,
-and nothing anywhere reports the substitution. `make bootstrap` fails on a
+and nothing anywhere reports the substitution. `just bootstrap` fails on a
 missing Node for exactly this reason; do not work around it.
 
 ### One command
 
 ```sh
-make bootstrap
+just bootstrap
 ```
 
 That checks your toolchains, starts ClickHouse and Postgres via
 `docker/compose.yaml`, waits on their Compose health checks (no sleeps), installs
 the web app's dependencies, applies both databases' ordered migrations, and
-prints the endpoints. Run `make` on its own for the full target list.
+prints the endpoints. Run `just` on its own for the full recipe list.
 
 Defaults: ClickHouse on `8123`/`9000`, Postgres on `5432`, user/password/db all
 `bayoudb` / `bayoudb_dev_password` / `bayoudb`. To change them, copy
-[`.env.example`](./.env.example) to `.env` at the repo root — the `make` targets
+[`.env.example`](./.env.example) to `.env` at the repo root — the `just` recipes
 pass it to Compose explicitly, since Compose otherwise looks for `.env` next to
 the compose file rather than at the repo root.
 
-Database files live in `docker/data/` (git-ignored). `make down` stops the stack
-and keeps them; `make reset` stops it and deletes them. Development databases
+Database files live in `docker/data/` (git-ignored). `just down` stops the stack
+and keeps them; `just reset` stops it and deletes them. Development databases
 created before the Phase 2 UUID/Postgres migration cutover are intentionally not
-upgradable in place; run `make reset && make bootstrap` (destructive to local
+upgradable in place; run `just reset && just bootstrap` (destructive to local
 development data). Fresh databases and deployed production migrations remain
 forward-only.
 
@@ -93,20 +93,20 @@ forward-only.
 ### Running each piece
 
 ```sh
-make dev-web      # Next.js control plane → http://localhost:3000
-make dev-engine   # Rust ingest engine → http://127.0.0.1:8080
-make migrate      # apply Postgres + ClickHouse migrations
-make up           # stack only
-make status       # what's running, and where
-make logs         # tail stack logs
+just dev-web      # Next.js control plane → http://localhost:3000
+just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
+just migrate      # apply Postgres + ClickHouse migrations
+just up           # stack only
+just status       # what's running, and where
+just logs         # tail stack logs
 ```
 
 ### Tests
 
 ```sh
-make test              # unit tests: Rust + web. No stack needed.
-make test-integration  # adds tests that need ClickHouse/Postgres. Requires `make up`.
-make ci                # every check CI runs, except integration tests
+just test              # unit tests: Rust + web. No stack needed.
+just test-integration  # adds tests that need ClickHouse/Postgres. Requires `just up`.
+just ci                # every check CI runs, except integration tests
 
 cd apps/grafana-datasource
 bun install --frozen-lockfile

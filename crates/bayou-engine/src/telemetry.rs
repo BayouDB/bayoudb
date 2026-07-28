@@ -33,7 +33,7 @@
 //!
 //! Everything here is emitted on the dedicated target [`METRICS_TARGET`], and
 //! [`DEFAULT_LOG_FILTER`] — the filter `main.rs` installs when `RUST_LOG` is
-//! unset — turns that target **off**. A developer running `make bootstrap` and
+//! unset — turns that target **off**. A developer running `just bootstrap` and
 //! posting an event needs no collector, no endpoint, and sees no per-request
 //! metric noise.
 //!

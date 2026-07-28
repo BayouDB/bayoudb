@@ -29,7 +29,7 @@ const DEFAULT_URL: &str = "http://127.0.0.1:8123";
 /// Where the harness looks for ClickHouse, and as whom.
 ///
 /// The defaults match `docker/compose.yaml` and `.env.example`, so a developer
-/// who has run `make bootstrap` needs to set nothing.
+/// who has run `just bootstrap` needs to set nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickHouseSettings {
     /// Base URL of the HTTP interface.
@@ -269,7 +269,7 @@ impl Drop for TestDatabase {
     ///
     /// It reports rather than panics. This often runs during an unwind, where a
     /// panic would abort the process and destroy the failure the test was about
-    /// to print; and a leaked database is recoverable with `make test-clean`,
+    /// to print; and a leaked database is recoverable with `just test-clean`,
     /// while a lost failure message is not.
     ///
     /// # Known cost: this blocks the calling thread
@@ -334,12 +334,12 @@ impl Drop for TestDatabase {
             Ok(Ok(())) => {}
             Ok(Err(e)) => eprintln!(
                 "bayou-testkit: DROP DATABASE {} failed ({e}). \
-                 It is leaked; `make test-clean` removes it.",
+                 It is leaked; `just test-clean` removes it.",
                 self.name
             ),
             Err(_) => eprintln!(
                 "bayou-testkit: the teardown thread for {} panicked. \
-                 The database may be leaked; `make test-clean` removes it.",
+                 The database may be leaked; `just test-clean` removes it.",
                 self.name
             ),
         }
@@ -388,7 +388,7 @@ fn migration_files() -> Vec<PathBuf> {
 fn unreachable(url: &str, what: &str, error: &reqwest::Error) -> String {
     format!(
         "bayou-testkit could not reach ClickHouse at {url} to {what}: {error}\n\
-         The integration stack is not up. Run `make up`.\n\
+         The integration stack is not up. Run `just up`.\n\
          This is a failure, not a skip: see docs/testing.md."
     )
 }
@@ -511,7 +511,7 @@ mod tests {
 
         // The two things the reader needs: where it tried, and what to do.
         assert!(message.contains(DEAD), "{message}");
-        assert!(message.contains("make up"), "{message}");
+        assert!(message.contains("just up"), "{message}");
         assert!(
             message.contains("not a skip"),
             "the message must say the run failed rather than skipped: {message}"

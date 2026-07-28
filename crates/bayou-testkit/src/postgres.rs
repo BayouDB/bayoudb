@@ -34,7 +34,7 @@ async fn postgres_with_url(url: &str) -> PostgresTestDatabase {
     let maintenance = Config::from_str(url)
         .unwrap_or_else(|error| panic!("{ENV_URL} is not a valid Postgres URL: {error}"));
     let (admin, admin_connection) = maintenance.connect(NoTls).await.unwrap_or_else(|error| {
-        panic!("Postgres test fixture at {url} is unavailable; run `make up`: {error}")
+        panic!("Postgres test fixture at {url} is unavailable; run `just up`: {error}")
     });
     let admin_task = tokio::spawn(async move {
         let _ = admin_connection.await;

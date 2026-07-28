@@ -49,7 +49,7 @@ use support::{Aggregates, TestEngine};
 
 /// One event in, one series out, every aggregate correct.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_single_posted_event_lands_in_the_aggregate_state() {
     let db = bayou_testkit::clickhouse().await;
     let engine = TestEngine::start(db.config()).await;
@@ -86,7 +86,7 @@ async fn a_single_posted_event_lands_in_the_aggregate_state() {
 /// A batch of 1000 events collapses into one series carrying all 1000
 /// observations, with an exactly known answer for every aggregate.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_posted_batch_merges_into_one_series_holding_every_observation() {
     let db = bayou_testkit::clickhouse().await;
     let engine = TestEngine::start(db.config()).await;
@@ -122,7 +122,7 @@ async fn a_posted_batch_merges_into_one_series_holding_every_observation() {
 /// engine happened to build — off-by-one here means it resends the wrong event
 /// and drops a real one.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_batch_with_invalid_elements_stores_the_valid_ones_and_names_the_rest_by_index() {
     let db = bayou_testkit::clickhouse().await;
     let engine = TestEngine::start(db.config()).await;
@@ -165,7 +165,7 @@ async fn a_batch_with_invalid_elements_stores_the_valid_ones_and_names_the_rest_
 /// from separately acknowledged writes really do merge, rather than the last
 /// one winning or each request occupying its own row forever.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn separate_requests_merge_into_one_stored_series() {
     let db = bayou_testkit::clickhouse().await;
     let engine = TestEngine::start(db.config()).await;

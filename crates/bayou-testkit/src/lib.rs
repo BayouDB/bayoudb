@@ -49,7 +49,7 @@
 //!    remember, and it runs whether the test passed, failed, or panicked.
 //! 3. **Unreachable means panic, never skip.** If the stack is not up, every
 //!    entry point panics with a message naming the endpoint it tried and
-//!    telling the reader to run `make up`. It never degrades into a no-op that
+//!    telling the reader to run `just up`. It never degrades into a no-op that
 //!    lets a test pass green. A skipped integration test that reads as green is
 //!    precisely the failure mode `#[ignore]` gating was chosen to avoid, and
 //!    this crate would reintroduce it if it were tolerant of a missing server.

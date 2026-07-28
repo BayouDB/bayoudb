@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn raw_sample_scope_and_expiry_round_trip_and_schema_has_row_ttl() {
     let database = bayou_testkit::clickhouse().await;
     let now = SystemTime::now()

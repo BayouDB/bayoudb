@@ -36,7 +36,7 @@ test fails, you connect to the same ClickHouse the test used and look. Under
 testcontainers the evidence is deleted by the time you read the failure.
 
 The honest cost of this decision is that integration tests have a prerequisite —
-the stack must be up. That is a one-line `make up`, it is the same stack the
+the stack must be up. That is a one-line `just up`, it is the same stack the
 dev loop already needs, and the tests fail with a clear message rather than a
 connection-refused stack trace when it isn't running. We accept that trade.
 
@@ -70,7 +70,7 @@ and **every one of them carries `#[ignore]`**:
 
 ```rust
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn ingest_writes_an_aggregate_row() { /* ... */ }
 ```
 
@@ -207,7 +207,7 @@ Three rules the helper must hold to:
    that is acceptable for a `DROP DATABASE` on a local server.
 3. **Unreachable means panic, never skip.** If the stack is not up, the helper
    panics with a message naming the endpoint it tried and telling the reader to
-   run `make up`. It must never degrade into a no-op that lets the test pass.
+   run `just up`. It must never degrade into a no-op that lets the test pass.
 
 The equivalent entry point for Postgres is `bayou_testkit::postgres()`, with the
 same naming scheme and three rules and `WITH (FORCE)` cleanup so a leaked
@@ -217,7 +217,7 @@ connection cannot block teardown. It applies every ordered
 ### Connection settings
 
 The helper reads these, with defaults that match `docker/compose.yaml` and
-`.env.example`, so a developer who has run `make bootstrap` needs to set nothing.
+`.env.example`, so a developer who has run `just bootstrap` needs to set nothing.
 
 | Variable | Default | Status |
 | --- | --- | --- |
@@ -266,13 +266,13 @@ From the repo root, verbatim:
 
 ```sh
 # Once, or whenever the stack is down. Waits for both health checks.
-make up
+just up
 
 # Everything: unit tests plus integration tests.
 cargo test --workspace --locked -- --include-ignored
 
 # Or, equivalently:
-make test-integration
+just test-integration
 ```
 
 Phase 3 focused checks:
@@ -286,9 +286,9 @@ cd apps/web
 bun run typecheck
 bun run lint
 bun run test
-bun run test:integration   # requires make up; includes v2 poll → indexed ingest → ClickHouse
+bun run test:integration   # requires just up; includes v2 poll → indexed ingest → ClickHouse
 bunx playwright install chromium  # once per machine
-bun run test:browser       # requires make up; rendered journey (Phase 5 mode by default)
+bun run test:browser       # requires just up; rendered journey (Phase 5 mode by default)
 bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
 bun run test:phase5        # route/live sampling + real-sample browser acceptance
 bun run test:phase6        # five live query shapes + table/chart acceptance; chart lines stay series/measurement-local
@@ -360,7 +360,7 @@ Do not set tight thresholds from these numbers on shared CI runners.
 
 ### CI benchmark regression gates
 
-`make benchmark-gates` runs a release-mode, machine-readable gate over only
+`just benchmark-gates` runs a release-mode, machine-readable gate over only
 in-process deterministic paths. It records 31 medians for the 1,000-event
 parse+extract fixture and 21 medians over 20,000-iteration AOT/interpreted loops.
 The checked-in policy is deliberately broad for shared `ubuntu-latest`:
@@ -389,7 +389,7 @@ the comparator itself is also directly exercised on every normal run.
 
 ### End-to-end ingest acknowledgement measurement
 
-`make benchmark-ingest-ack` starts the real axum router on an ephemeral TCP
+`just benchmark-ingest-ack` starts the real axum router on an ephemeral TCP
 port, authenticates with a dedicated in-memory snapshot key, writes through the
 production `MetricWriter` into a migrated ephemeral ClickHouse database, warms
 five requests, then runs 25 waves of four concurrent 100-event requests. It
@@ -403,7 +403,7 @@ Environment overrides support a reproducible matrix:
 
 ```sh
 BAYOU_ACK_BATCH_SIZE=100 BAYOU_ACK_CONCURRENCY=4 BAYOU_ACK_SAMPLES=25 \
-  make benchmark-ingest-ack
+  just benchmark-ingest-ack
 ```
 
 Reference run on 2026-07-28: Apple M1 MacBook Air, 8 cores/16 GB, macOS
@@ -438,7 +438,7 @@ the same little-endian length-prefixed bytes as `bayou_core::LabelSet`; it does
 not hash ClickHouse's native `Map` representation.
 
 ```sh
-make up
+just up
 
 # Development fixture: validates the same query shapes, not decision evidence.
 BAYOU_RUN_CLICKHOUSE_BENCH=1 \
@@ -531,10 +531,10 @@ possible. They are harmless — each is a few hundred bytes of metadata plus
 whatever rows the test wrote — but they accumulate.
 
 ```sh
-make test-clean   # drops every bayou_test_* database on both servers
+just test-clean   # drops every bayou_test_* database on both servers
 ```
 
-`make reset` (stop the stack and delete `docker/data/`) is the bigger hammer and
+`just reset` (stop the stack and delete `docker/data/`) is the bigger hammer and
 also clears them.
 
 ## Sample TTL operations
@@ -587,7 +587,7 @@ per-row expiry; it intentionally does not wait for background merges.
 
 Service containers are the CI expression of "a shared stack that already
 exists": GitHub starts them before the job and waits on their health checks,
-which is precisely the role `make up` plays locally. `BAYOU_TEST_RUN_ID` is set
+which is precisely the role `just up` plays locally. `BAYOU_TEST_RUN_ID` is set
 from the workflow run id and attempt number so concurrent jobs on a
 self-hosted runner cannot collide.
 

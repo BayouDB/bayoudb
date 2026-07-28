@@ -48,7 +48,7 @@ fn us_east() -> LabelSet {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
@@ -88,7 +88,7 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
 /// Write through the real path, read back every aggregate — including a
 /// percentile out of the sketch — and check the numbers.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
@@ -158,7 +158,7 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
 
 /// The descriptive columns survive the trip, and the label map is intact.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
     let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, us_east(), 1.0)];
@@ -182,7 +182,7 @@ async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
 /// column is genuinely empty, which is the distinction
 /// `AggregateFunction`-over-`SimpleAggregateFunction` exists to preserve.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
     let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, LabelSet::new(), 7.0)];
@@ -209,7 +209,7 @@ async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
 /// covers that is
 /// [`every_group_acknowledgement_agrees_with_what_is_actually_stored`].
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn write_groups_in_different_partitions_are_acknowledged_separately() {
     let db = bayou_testkit::clickhouse().await;
 
@@ -286,7 +286,7 @@ async fn write_groups_in_different_partitions_are_acknowledged_separately() {
 /// while its rows are stored.** The claim is checked against the table in both
 /// directions.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
     use std::collections::BTreeSet;
 
@@ -383,7 +383,7 @@ async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
 /// Without this, the test above would pass just as happily if the writer were
 /// broken in some way that failed everything unconditionally.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
     let db = bayou_testkit::clickhouse().await;
     let rows = vec![
@@ -401,7 +401,7 @@ async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
 /// The Rust reimplementation of `toYYYYMM` must agree with the server's, or
 /// rows would be grouped into a partition they do not land in.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn rust_partitioning_agrees_with_the_servers_toyyyymm() {
     let db = bayou_testkit::clickhouse().await;
 
@@ -448,7 +448,7 @@ async fn rust_partitioning_agrees_with_the_servers_toyyyymm() {
 /// property that ruled out `INSERT ... SELECT`, which accepts the setting and
 /// silently ignores it — so it is worth asserting rather than assuming.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn writes_go_through_the_asynchronous_insert_path() {
     let db = bayou_testkit::clickhouse().await;
     let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
@@ -477,7 +477,7 @@ async fn writes_go_through_the_asynchronous_insert_path() {
 
 /// A correctly migrated database passes the check.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_deployed_view_builds_sketches_at_the_pinned_accuracy() {
     let db = bayou_testkit::clickhouse().await;
     assert_eq!(
@@ -494,7 +494,7 @@ async fn the_deployed_view_builds_sketches_at_the_pinned_accuracy() {
 /// not the DDL we ship. Here we deliberately deploy the corruption and assert
 /// it is detected.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
@@ -531,7 +531,7 @@ async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
 
 /// A database without the write-path migrations names what is missing.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_missing_ingest_view_is_reported_as_a_schema_fault() {
     let db = bayou_testkit::clickhouse().await;
     db.query("DROP VIEW mv_metrics_ingest").await;
@@ -554,7 +554,7 @@ async fn a_missing_ingest_view_is_reported_as_a_schema_fault() {
 /// server-side from the *stored* `Map`, using the canonical length-prefixed
 /// encoding, and checks it against what Rust wrote.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
     let db = bayou_testkit::clickhouse().await;
 
@@ -618,7 +618,7 @@ async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
 /// A `bucket_ts` outside `DateTime('UTC')` is rejected here, not saturated
 /// there — and the rest of the batch still writes.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated() {
     let db = bayou_testkit::clickhouse().await;
 
@@ -660,7 +660,7 @@ async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated
 /// An unreachable server fails every group and commits nothing — the
 /// retryable `5xx` condition, reported as such rather than swallowed.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_unreachable_server_commits_nothing_and_says_so() {
     // Port 1 is reserved and nothing listens there.
     let config = ClickHouseConfig {
@@ -685,7 +685,7 @@ async fn an_unreachable_server_commits_nothing_and_says_so() {
 /// Writing into a database with no ingest table is a permanent, non-retryable
 /// server error — the engine must not be told to retry a schema fault forever.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn writing_without_the_ingest_table_is_a_permanent_error() {
     let db = bayou_testkit::clickhouse().await;
     db.query("DROP TABLE metrics_ingest").await;
@@ -710,7 +710,7 @@ async fn writing_without_the_ingest_table_is_a_permanent_error() {
 
 /// Bad credentials fail loudly and permanently rather than looking transient.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn bad_credentials_are_a_permanent_error() {
     let db = bayou_testkit::clickhouse().await;
     let config = ClickHouseConfig {
@@ -738,7 +738,7 @@ async fn bad_credentials_are_a_permanent_error() {
 /// A partition that exceeds the block limits is split into several groups, and
 /// every row still lands exactly once.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_chunked_partition_writes_every_row_exactly_once() {
     let db = bayou_testkit::clickhouse().await;
     let writer = MetricWriter::new(ClickHouseConfig {
@@ -783,7 +783,7 @@ async fn a_chunked_partition_writes_every_row_exactly_once() {
 /// Two writes of the same series merge into one row, which is the entire
 /// reason `label_hash` is on the sort key.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
@@ -807,7 +807,7 @@ async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
 
 /// An empty batch does nothing at all — no request, no error.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_empty_batch_writes_nothing_and_succeeds() {
     let db = bayou_testkit::clickhouse().await;
     let outcome = db.client().write(&[]).await;
@@ -818,7 +818,7 @@ async fn an_empty_batch_writes_nothing_and_succeeds() {
 
 /// The harness itself must hold to its contract: a fresh database, migrated.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn each_test_gets_its_own_migrated_database() {
     let db = bayou_testkit::clickhouse().await;
     assert!(db.name().starts_with("bayou_test_"), "{}", db.name());

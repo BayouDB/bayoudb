@@ -41,7 +41,7 @@ async fn database_exists(settings: &bayou_testkit::ClickHouseSettings, name: &st
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_handle_arrives_named_migrated_and_empty() {
     let db = bayou_testkit::clickhouse().await;
 
@@ -75,7 +75,7 @@ async fn a_handle_arrives_named_migrated_and_empty() {
 
 /// The rows a handle writes are invisible to a second handle.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn two_handles_in_one_process_do_not_see_each_other() {
     let first = bayou_testkit::clickhouse().await;
     let second = bayou_testkit::clickhouse().await;
@@ -109,7 +109,7 @@ async fn two_handles_in_one_process_do_not_see_each_other() {
 /// This is the evidence for "ephemeral" — without it, "the tests clean up
 /// after themselves" is a claim about code nobody checked.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn drop_really_removes_the_database_from_the_server() {
     let settings = bayou_testkit::ClickHouseSettings::from_env();
 
@@ -140,7 +140,7 @@ async fn drop_really_removes_the_database_from_the_server() {
 
 /// The Postgres fixture applies every migration, including non-schema guards.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
     let db = bayou_testkit::postgres().await;
     assert!(db.name().starts_with("bayou_test_"));
@@ -163,7 +163,7 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
 
 /// Teardown survives the test failing, which is the case RAII exists for.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn drop_removes_the_database_even_when_the_test_panics() {
     let settings = bayou_testkit::ClickHouseSettings::from_env();
     let (sender, receiver) = std::sync::mpsc::channel();

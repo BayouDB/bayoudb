@@ -102,7 +102,7 @@ The header is not an auth bypass.
    OTEL_METRIC_EXPORT_INTERVAL=10000 \
    BAYOU_DOGFOOD_INGEST_KEY_SHA256="$BAYOU_DOGFOOD_INGEST_KEY_SHA256" \
    RUST_LOG='info,bayou::metrics=info' \
-   make dev-engine
+   just dev-engine
    ```
 
 5. Send ordinary producer traffic. Within one export interval, verify both

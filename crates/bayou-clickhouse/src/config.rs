@@ -1,7 +1,7 @@
 //! Connection and grouping settings.
 //!
 //! Defaults match `.env.example` and `docker/compose.yaml`, so a developer who
-//! has run `make bootstrap` needs to set nothing. Credentials are never
+//! has run `just bootstrap` needs to set nothing. Credentials are never
 //! compiled in as a production value — the defaults here are the published
 //! local-dev ones from `.env.example`, which are already in the repository,
 //! and a deployment supplies its own through the environment.

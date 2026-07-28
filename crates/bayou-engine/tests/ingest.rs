@@ -1,7 +1,7 @@
 //! The walking skeleton, end to end: `POST` a JSON event, `SELECT` the
 //! aggregate back out of ClickHouse.
 //!
-//! Every test here needs the stack (`make up`) and therefore carries
+//! Every test here needs the stack (`just up`) and therefore carries
 //! `#[ignore]`, per `docs/testing.md`. Each creates its own ephemeral database
 //! and drops it; none touches the development `bayoudb` database.
 //!
@@ -26,14 +26,14 @@ use uuid::Uuid;
 
 use support::Aggregates;
 
-const STACK: &str = "requires the local stack: make up";
+const STACK: &str = "requires the local stack: just up";
 
 // ---------------------------------------------------------------------------
 // Authentication boundary
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn missing_and_wrong_api_keys_are_rejected_before_parsing_or_writing() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -58,7 +58,7 @@ async fn missing_and_wrong_api_keys_are_rejected_before_parsing_or_writing() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -85,7 +85,7 @@ async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn many_events_in_one_bucket_aggregate_into_one_series() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -114,7 +114,7 @@ async fn many_events_in_one_bucket_aggregate_into_one_series() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -138,7 +138,7 @@ async fn the_metric_id_and_bucket_written_are_the_ones_this_phase_documents() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn definitions_route_typed_values_filters_granularities_and_numeric_rejections() {
     let db = bayou_testkit::clickhouse().await;
     let compile = |id: u128, expression: &str, filter: Option<&str>, kind, seconds| {
@@ -194,7 +194,7 @@ async fn definitions_route_typed_values_filters_granularities_and_numeric_reject
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip() {
     let db = bayou_testkit::clickhouse().await;
     let descriptor_id = DescriptorId::from_u128(500);
@@ -272,7 +272,7 @@ async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_bare_object_and_an_array_are_both_accepted_over_http() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -292,7 +292,7 @@ async fn a_bare_object_and_an_array_are_both_accepted_over_http() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_unparseable_body_is_rejected_whole_with_a_400_and_writes_nothing() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -308,7 +308,7 @@ async fn an_unparseable_body_is_rejected_whole_with_a_400_and_writes_nothing() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_top_level_scalar_is_rejected_whole_with_a_400() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -322,7 +322,7 @@ async fn a_top_level_scalar_is_rejected_whole_with_a_400() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_mix_of_valid_and_invalid_elements_reports_the_original_indices_and_writes_the_rest() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -355,7 +355,7 @@ async fn a_mix_of_valid_and_invalid_elements_reports_the_original_indices_and_wr
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_over_cap_batch_is_rejected_rather_than_truncated_and_writes_nothing() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -372,7 +372,7 @@ async fn an_over_cap_batch_is_rejected_rather_than_truncated_and_writes_nothing(
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -390,7 +390,7 @@ async fn events_that_match_no_value_are_accepted_and_produce_no_rows() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_body_over_the_size_limit_is_refused_with_its_own_reason_code() {
     let db = bayou_testkit::clickhouse().await;
     let engine = support::TestEngine::start(db.config()).await;
@@ -413,7 +413,7 @@ async fn a_body_over_the_size_limit_is_refused_with_its_own_reason_code() {
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn the_health_endpoint_answers_without_consulting_clickhouse() {
     // Pointed at a port with nothing on it: liveness must still be green.
     let engine = support::TestEngine::start(ClickHouseConfig {
@@ -432,7 +432,7 @@ async fn the_health_endpoint_answers_without_consulting_clickhouse() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn an_unreachable_clickhouse_is_reported_to_the_producer_as_a_retryable_503() {
     // No disk buffering, no silent drop, no retry-forever loop: the producer
     // still holds the events and is the only party that can resend them.
@@ -473,7 +473,7 @@ async fn an_unreachable_clickhouse_is_reported_to_the_producer_as_a_retryable_50
 }
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
     // A real server-side refusal: the ingest table is gone, so ClickHouse
     // answers UNKNOWN_TABLE, which the write path classifies as permanent.
@@ -515,7 +515,7 @@ async fn a_permanently_failing_write_is_a_500_with_no_retry_advice() {
 /// index translation against row indices the writer itself produced. The status
 /// selection is exhaustively unit-tested in `src/report.rs` with no database.
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_events() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
@@ -602,11 +602,11 @@ fn row(bucket_ts: i64, value: f64) -> MetricRow {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "requires the local stack: make up"]
+#[ignore = "requires the local stack: just up"]
 async fn every_test_here_runs_against_its_own_ephemeral_database() {
     let db = bayou_testkit::clickhouse().await;
     assert!(db.name().starts_with("bayou_test_"), "{}", db.name());
     assert_ne!(db.name(), "bayoudb");
     // The stack default `STACK` message is the one docs/testing.md asks for.
-    assert!(STACK.contains("make up"));
+    assert!(STACK.contains("just up"));
 }
