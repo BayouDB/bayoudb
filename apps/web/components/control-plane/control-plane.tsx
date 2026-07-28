@@ -28,11 +28,13 @@ export function ControlPlane({
 	initialDescriptors,
 	initialDefinitions,
 	initialKeys,
+	ingestUrl,
 	capabilities,
 }: {
 	initialDescriptors: Descriptor[];
 	initialDefinitions: Definition[];
 	initialKeys: IngestionKey[];
+	ingestUrl: string;
 	capabilities: readonly string[];
 }) {
 	const router = useRouter();
@@ -262,7 +264,7 @@ export function ControlPlane({
 					/>
 				</div>
 				<div id="api-keys">
-					<ApiKeyPanel keys={keys} onChanged={load} />
+					<ApiKeyPanel keys={keys} ingestUrl={ingestUrl} onChanged={load} />
 				</div>
 			</main>
 			<footer>

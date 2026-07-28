@@ -8,6 +8,7 @@ import { listDefinitionsUsing, listDescriptorsUsing, listIngestionApiKeysUsing }
 export default async function Home() {
   const session = await getSession();
   if (!session) redirect("/login");
+  const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
   const [descriptors, definitions, keys] = await Promise.all([
     listDescriptorsUsing(), listDefinitionsUsing(), listIngestionApiKeysUsing(),
   ]);
@@ -20,6 +21,7 @@ export default async function Home() {
     initialDescriptors={descriptors as Descriptor[]}
     initialDefinitions={definitions as Definition[]}
     initialKeys={serializedKeys as IngestionKey[]}
+    ingestUrl={ingestUrl}
     capabilities={session.capabilities}
   />;
 }
