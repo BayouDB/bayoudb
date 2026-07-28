@@ -344,6 +344,74 @@ resolution/direct lookup and candidate-dependent traversal on this fixture;
 the deterministic acceptance test, not timing, proves only candidates execute.
 Do not set tight thresholds from these numbers on shared CI runners.
 
+### Phase 6 projected-label query benchmark
+
+`query_projection` is a stack-gated custom benchmark rather than a Criterion
+microbenchmark. It creates a migrated ephemeral ClickHouse database, inserts
+through `metrics_ingest`, runs the shipped materialized view, and optimizes the
+result before timing. The decision fixture is one numeric metric over one day:
+10,000 full series × 2,880 30-second buckets = 28.8 million stored rows, with
+eight canonically ordered labels per row. It projects `platform` and `region`
+into 256 series, then rolls states into 5-minute buckets over 1h, 6h, and 24h
+wide scans with no label predicate.
+
+```sh
+make up
+
+# Development fixture: validates the same query shapes, not decision evidence.
+BAYOU_RUN_CLICKHOUSE_BENCH=1 \
+  cargo bench --locked -p bayou-bench --bench query_projection -- \
+  --series 1000 --samples 3
+
+# Phase 6 decision fixture.
+BAYOU_RUN_CLICKHOUSE_BENCH=1 \
+  cargo bench --locked -p bayou-bench --bench query_projection -- \
+  --series 10000 --samples 7
+```
+
+An ordinary `cargo bench -p bayou-bench` exits this target without touching a
+database unless `BAYOU_RUN_CLICKHOUSE_BENCH` is present. Fixture construction
+is untimed and chunked only to bound the materialized view's per-insert
+aggregation memory; every timed query reads the same final physical table.
+Each variant is warmed once per scale, measured in alternating A/B then B/A
+order, uses `FORMAT Null`, disables the query cache, and carries a unique
+`log_comment`. Measurements combine client wall time with `system.query_log`
+server duration, rows, bytes, memory, and user/system CPU profile events.
+Queries are bounded by 30 seconds and 2 GiB; timing thresholds are not in CI.
+
+Before timing each scale, the harness requires exact equality of the complete
+ordered `(bucket, projected map, total)` result sets. It also verifies the
+expected source-row and output-group counts (3,072 / 18,432 / 73,728), equal
+merged totals, equal scan accounting between variants, and the authoritative
+length-prefixed `sipHash128Reference` full-label hash on a deterministic
+10,000-row sample. The query-local candidate hash is never treated as the
+stored `label_hash`.
+
+Reference decision run on 2026-07-27: Apple M1 MacBook Air, 8 cores, 16 GB host
+RAM, macOS 26.5.2, Docker Desktop 28.1.1 with 8 CPUs and 7.75 GiB RAM,
+ClickHouse 26.3.17.56, Rust 1.97.1. Fixture setup plus `OPTIMIZE FINAL` took
+517.964s and was excluded. All correctness gates passed. Seven paired samples
+produced:
+
+| Scale | Variant | Median wall | p95 wall | Median server CPU | Peak memory | `read_rows` | `read_bytes` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1h | Map | 123.305 ms | 181.056 ms | 493.151 ms | 50.684 MiB | 1,204,224 | 352,175,708 |
+| 1h | Hash | 214.378 ms | 249.520 ms | 951.538 ms | 73.822 MiB | 1,204,224 | 352,175,708 |
+| 6h | Map | 663.914 ms | 728.448 ms | 3,239.815 ms | 95.241 MiB | 7,200,768 | 2,105,867,438 |
+| 6h | Hash | 1,074.338 ms | 1,149.215 ms | 5,916.116 ms | 105.312 MiB | 7,200,768 | 2,105,867,438 |
+| 24h | Map | 2,860.529 ms | 3,081.419 ms | 12,985.927 ms | 101.027 MiB | 28,800,000 | 8,422,571,520 |
+| 24h | Hash | 4,720.905 ms | 5,175.272 ms | 24,989.975 ms | 124.099 MiB | 28,800,000 | 8,422,571,520 |
+
+The 24-hour paired hash/Map wall ratio had median 1.6894, p95 2.0750, and range
+1.4565–2.0750. Hashing was therefore 68.9% slower by paired median, nearly
+doubled server CPU, increased peak memory, and worsened p95. The smaller
+1,000-series run agreed (24h paired median 1.7793). The Phase 6 decision is to
+keep exact direct grouping by projected `Map`; a second hash-candidate run is
+not required because the candidate failed every first-run consideration gate.
+Both variants remained far inside 30 seconds/2 GiB, so this evidence does not
+justify a materialized view. Absolute latency remains hardware-specific and is
+not a product SLO.
+
 For a shorter evidence run with the same fixture assertions:
 
 ```sh
