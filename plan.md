@@ -630,6 +630,7 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 - Multiple agents may work in this repository concurrently. Do not modify another agent's work — no amending, squashing, discarding, or force-pushing their commits.
 - Each agent session gets a dedicated branch; commit only what belongs to that session.
+- **Integration is direct-to-main by default.** After verification, land the branch with GitButler (`but land`) instead of opening a pull request. Create a PR only when the user explicitly requests one.
 - Unrelated changes in one file get split by hunk rather than committed together. Tests travel with the behavior they verify.
 - Small follow-up fixes get amended into the unpublished commit they belong with, rather than accumulating fixup commits.
 - Commit messages state what changed, why, and any decision worth recording.

@@ -34,3 +34,4 @@ Use the fff MCP tools for all file search operations instead of default tools.
 ## Version control
 
 - This repo uses GitButler (`but`), not raw git write commands. Each agent session gets its own branch; don't modify another agent's in-flight work.
+- Default to direct-to-main integration with `but land` after verification. Do not open pull requests unless the user explicitly requests one.
