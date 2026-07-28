@@ -278,7 +278,7 @@ ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom
 
 <!-- Open: retention — the metrics table carries no TTL yet. -->
 
-**Phase 6 query-key benchmark requires canonical projected-label hashing.** The first production-shaped run compared direct `Map` grouping with ClickHouse's native `Map` serialization hash. That candidate does not match BayouDB's frozen canonical encoding (sorted UTF-8 keys with little-endian length-prefixed key/value bytes), so its measurements cannot settle the label-layout decision. Rerun the same fixture with the projected hash computed from the canonical bytes and independently cross-check fixture hashes against `bayou_core::LabelSet` before choosing the Query API grouping key. The earlier native-hash result remains useful only as rejected-candidate evidence.
+**Measured Phase 6 query key:** keep grouping directly by the dynamically projected `Map`. The corrected production-shaped benchmark scanned 28.8 million migrated `metrics` rows (10,000 full series, eight labels, 256 projected `platform`/`region` series) and rolled 30-second states into 5-minute buckets. Its hash candidate sorts projected keys by UTF-8 bytes and hashes the same little-endian length-prefixed encoding as `bayou_core::LabelSet`; fixture and SQL hashes are independently cross-checked against that Rust implementation before timing. At 24 hours, direct Map grouping completed in a 2.419s median with 13.393s of server CPU and 101 MiB peak memory; canonical hashing and retaining labels with `any(projected)` took 3.597s, 21.938s CPU, and 127 MiB. The hash path was 1.474× slower by paired median and had a worse p95. Exact ordered results, merged totals, group counts, and identical scan accounting passed. Dynamic projection is required in either design, and adding a query-local collision domain bought negative performance, so the Query API will use exact `GROUP BY projected_map`. Neither path approached the 30-second/2-GiB experimental envelope, so this result does not justify a materialized view. The earlier native-`Map` hash run is retained only as rejected-candidate evidence.
 
 ## Schema Lifecycle
 
@@ -653,9 +653,9 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 Decisions made have moved into the sections they belong to; deliberate deferrals are in [Non-Goals](#non-goals). What remains genuinely open:
 
-### Required before Phase 6 implementation
+### Resolved for Phase 6
 
-**Label layout cost:** rerun the benchmark described in [Static Schema](#static-schema-not-per-metric-ddl) with BayouDB's canonical projected-label encoding. The completed native-`Map` hash run is not the specified comparison and does not close this question.
+**Label layout cost:** measured and settled in [Static Schema](#static-schema-not-per-metric-ddl). Keep query-time `mapFilter` and group directly by the exact projected `Map`; canonical hashing was slower, used more CPU and memory, worsened p95, and would add collision semantics. Materialized views remain a later option only for a defined hot-rollup latency target, not a response to this benchmark.
 
 ### Specify before the relevant module is built
 
