@@ -3,10 +3,16 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { DefinitionDraft } from "../db/definition-commands";
-import { assertValidZenExpressions, validateZenExpressions } from "./adapter";
+import { assertValidZenExpressions, parseVendorFailureMessage, validateZenExpressions } from "./adapter";
 import { previewDefinition } from "./preview";
 
 describe("Zen 0.55 expression adapter", () => {
+  test("parses Linux native errors with appended stack backtraces", () => {
+    expect(parseVendorFailureMessage(
+      '{"type":"vmError","source":"Opcode Add: Unsupported type"}\n\nStack backtrace:\n   0: <unknown>',
+    )).toEqual({ type: "vmError", source: "Opcode Add: Unsupported type" });
+  });
+
   test("normalizes parser diagnostics to the edited section and offsets", () => {
     const [item] = validateZenExpressions("payload.", "");
     expect(item).toMatchObject({ code: "zen_parse_error", section: "value", start: 8, end: 8 });

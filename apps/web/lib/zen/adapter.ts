@@ -15,13 +15,21 @@ export type ZenDiagnostic = {
 
 type VendorFailure = { type?: string; source?: string };
 
+export function parseVendorFailureMessage(message: string): VendorFailure {
+  // Linux N-API builds append a native stack backtrace after the JSON payload;
+  // macOS builds currently return the JSON alone.
+  const stackStart = message.search(/\r?\nStack backtrace:/);
+  const payload = stackStart === -1 ? message : message.slice(0, stackStart).trim();
+  try {
+    return JSON.parse(payload) as VendorFailure;
+  } catch {
+    return { source: message };
+  }
+}
+
 function vendorFailure(error: unknown): VendorFailure {
   if (!(error instanceof Error)) return { source: "Expression is invalid" };
-  try {
-    return JSON.parse(error.message) as VendorFailure;
-  } catch {
-    return { source: error.message };
-  }
+  return parseVendorFailureMessage(error.message);
 }
 
 function diagnostic(error: unknown, source: string, section: ZenSection): ZenDiagnostic | null {
