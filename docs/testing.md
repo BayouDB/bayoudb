@@ -55,6 +55,7 @@ Three layers, three homes, three commands.
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
 | Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
 | Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
+| Phase 4 + 5 Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
@@ -88,11 +89,30 @@ Track A coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the
 schema-v2 migration bump, and the authenticated snapshot route. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
 snapshot schema v2 and proves descriptor scheduling through the full control-
-and data-plane path. The Phase 4 extension logs in through the public auth route,
-authors a descriptor, enabled definition, and ingestion key through authenticated
-same-origin control routes, then proves snapshot polling, ingest, and ClickHouse
-propagation. It is route-level acceptance, not the still-open browser-level
-"entirely through the UI and sees data arrive" gate tracked in `EXECUTION.md`.
+and data-plane path. The Phase 4 route acceptance logs in through the public auth route, authors a
+descriptor, enabled definition, and ingestion key through authenticated
+same-origin control routes, then proves snapshot polling, ingest, the narrow
+collection-activity route, and `sumMerge(num_sum) == 49.5` in ClickHouse.
+
+The checked-in Chromium journey uses the same `FullStackFixture` as that route
+acceptance. It starts Next.js on the Node runtime and the Rust engine on
+OS-assigned ephemeral ports, while creating collision-resistant per-run
+Postgres and ClickHouse databases. Through rendered, role/label-driven controls
+it logs in, creates and edits a descriptor, enables 48-hour sampling, observes
+inline Zen diagnostics, previews the shared `49.5` event, saves an enabled
+definition, captures a one-time ingestion key, ingests the event, and waits for
+the definition card to show `Data received`. It then selects the retained raw
+sample as the preview source and reproduces `49.5` plus `region=us` before
+covering key revocation and definition/descriptor lifecycle confirmations.
+
+The route/live case uses the same processes to prove the wider sampling
+contract: disabled scopes retain nothing; a sampling mutation reaches the
+engine through snapshot polling before ingest; descriptor and unmatched quotas
+retain one row from immediate repeats; descriptor expiry is exactly the
+configured 48 hours; unauthenticated and capability-mismatched sample access
+fails; authorized reads return private, uncached exact payloads; the preview consumes that payload; and the
+metric remains `sumMerge(num_sum) == 49.5`. Playwright retains traces and
+screenshots only when the journey fails.
 
 ## How isolation works
 
@@ -259,12 +279,21 @@ bun run typecheck
 bun run lint
 bun run test
 bun run test:integration   # requires make up; includes v2 poll → indexed ingest → ClickHouse
+bunx playwright install chromium  # once per machine
+bun run test:browser       # requires make up; rendered journey (Phase 5 mode by default)
+bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
+bun run test:phase5        # route/live sampling + real-sample browser acceptance
+bun run test:acceptance    # route/live once + phase-isolated Phase 4 and Phase 5 browsers
 
 # Live labels/label_hash and definition-local timestamp rejection:
 cargo test --locked -p bayou-engine --test ingest \
   indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip \
   -- --include-ignored
 ```
+
+Sample writes run on a bounded background worker after metric acknowledgement.
+Live tests therefore poll the isolated ClickHouse database for retained rows rather
+than assuming the sample is committed when `/ingest` returns.
 
 The no-stack engine suite includes two deterministic 1,000-definition fixtures.
 The selectivity fixture resolves exactly one descriptor, evaluates exactly its 100
@@ -359,6 +388,32 @@ make test-clean   # drops every bayou_test_* database on both servers
 `make reset` (stop the stack and delete `docker/data/`) is the bigger hammer and
 also clears them.
 
+## Sample TTL operations
+
+`expires_at` is the eligibility time, not a synchronous deletion guarantee.
+ClickHouse removes expired rows during merges. The Phase 5 objective is that no
+row remains more than 24 hours beyond expiry. Monitor each deployment with a
+bounded count query and alert when it is non-zero:
+
+```sql
+SELECT count() AS overdue_samples
+FROM event_samples
+WHERE expires_at < now64(3) - INTERVAL 24 HOUR;
+```
+
+For diagnosis, inspect the oldest overdue expiry without returning payloads:
+
+```sql
+SELECT min(expires_at) AS oldest_overdue_expiry
+FROM event_samples
+WHERE expires_at < now64(3) - INTERVAL 24 HOUR;
+```
+
+Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout` if this
+objective is missed. Do not enable `ttl_only_drop_parts`: one part can contain
+several scopes and expiry times. CI verifies the table TTL expression and exact
+per-row expiry; it intentionally does not wait for background merges.
+
 ## CI
 
 `.github/workflows/ci.yml` mirrors the above exactly:
@@ -375,7 +430,10 @@ also clears them.
   published on the same ports, with the same credentials. It runs both
   `cargo test --workspace -- --include-ignored` and the web Phase 2 live
   acceptance. Because ports and credentials match local defaults, test code
-  needs no CI-specific branch.
+  needs no CI-specific branch. The integration job installs the Playwright-
+  managed Chromium build, runs `bun run test:acceptance` so both the pasted-JSON
+  Phase 4 mode and stored-sample Phase 5 mode execute independently, and uploads
+  retained traces/screenshots only when acceptance fails.
 
 Service containers are the CI expression of "a shared stack that already
 exists": GitHub starts them before the job and waits on their health checks,

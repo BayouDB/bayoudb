@@ -6,6 +6,8 @@ export type Descriptor = {
   name: string;
   selectors: DescriptorSelector[];
   enabled: boolean;
+  samplingEnabled: boolean;
+  samplingTtlHours: number;
   revision: number;
   definitions: DefinitionSummary[];
 };
@@ -30,6 +32,30 @@ export type Definition = {
   descriptors: DescriptorSummary[];
   schedulingStatus: "scheduled" | "unscheduled" | "disabled";
 };
+export type DefinitionActivity = {
+  hasRows: boolean;
+  rowCount: number;
+  latestBucket: string | null;
+};
+
+export type EventSample = {
+  sampledAt: string;
+  sampleId: string;
+  payloadBase64: string;
+  expiresAt: string;
+};
+export type SamplePage = {
+  samples: EventSample[];
+  nextCursor: string | null;
+  oversizedSample: { sampledAt: string; sampleId: string; encodedBytes: number } | null;
+};
+
+export function samplePayload(sample: EventSample): string {
+  const binary = atob(sample.payloadBase64);
+  return new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
+}
+export type UnmatchedSamplingConfig = { enabled: boolean; ttlHours: number; sampleScopeId: string };
+
 export type IngestionKey = {
   id: string;
   name: string;

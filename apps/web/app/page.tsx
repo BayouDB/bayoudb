@@ -6,7 +6,8 @@ import { getSession } from "@/lib/auth/session";
 import { listDefinitionsUsing, listDescriptorsUsing, listIngestionApiKeysUsing } from "@/lib/db/control-queries";
 
 export default async function Home() {
-  if (!(await getSession())) redirect("/login");
+  const session = await getSession();
+  if (!session) redirect("/login");
   const [descriptors, definitions, keys] = await Promise.all([
     listDescriptorsUsing(), listDefinitionsUsing(), listIngestionApiKeysUsing(),
   ]);
@@ -19,5 +20,6 @@ export default async function Home() {
     initialDescriptors={descriptors as Descriptor[]}
     initialDefinitions={definitions as Definition[]}
     initialKeys={serializedKeys as IngestionKey[]}
+    capabilities={session.capabilities}
   />;
 }

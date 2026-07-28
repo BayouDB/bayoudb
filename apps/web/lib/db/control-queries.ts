@@ -18,6 +18,8 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       name: descriptors.name,
       selectors: descriptors.selectors,
       enabled: descriptors.enabled,
+      samplingEnabled: descriptors.samplingEnabled,
+      samplingTtlHours: descriptors.samplingTtlHours,
       revision: descriptors.revision,
       createdAt: descriptors.createdAt,
       updatedAt: descriptors.updatedAt,
@@ -92,9 +94,9 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
     if (descriptorId && descriptorName && descriptorEnabled !== null) {
       item.descriptors.push({ id: descriptorId, name: descriptorName, enabled: descriptorEnabled });
     }
-    item.schedulingStatus = item.descriptors.some((descriptor) => descriptor.enabled)
-      ? "scheduled"
-      : row.enabled ? "unscheduled" : "disabled";
+    item.schedulingStatus = !row.enabled
+      ? "disabled"
+      : item.descriptors.some((descriptor) => descriptor.enabled) ? "scheduled" : "unscheduled";
     result.set(key, item);
   }
   return [...result.values()];

@@ -4,6 +4,7 @@ import { FormEvent, useState } from "react";
 
 import type { DescriptorSelector, TaggedScalar } from "@/lib/db/metadata-types";
 import { emptyTaggedScalar, moveItem, validateDescriptorDraft, type DescriptorDraft } from "@/lib/ui/authoring-model";
+import { validateSampleTtlHours } from "@/lib/ui/sampling-model";
 import { api, type Descriptor } from "./types";
 
 const blankSelector = (): DescriptorSelector => ({ path: "", expected: { type: "string", value: "" } });
@@ -18,7 +19,44 @@ function ScalarInput({ value, onChange }: { value: TaggedScalar; onChange: (valu
   return <input aria-label={`Expected ${value.type}`} value={value.value} onChange={(event) => onChange({ type: value.type, value: event.target.value })} placeholder={value.type === "number" ? "42.5" : "checkout"} />;
 }
 
-export function DescriptorPanel({ descriptors, onChanged }: { descriptors: Descriptor[]; onChanged: () => Promise<boolean> }) {
+function DescriptorSamplingControls({ descriptor, canWrite, onChanged }: { descriptor: Descriptor; canWrite: boolean; onChanged: () => Promise<boolean> }) {
+  const [enabled, setEnabled] = useState(descriptor.samplingEnabled);
+  const [ttlHours, setTtlHours] = useState(String(descriptor.samplingTtlHours));
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const ttlError = validateSampleTtlHours(ttlHours);
+
+  async function save() {
+    if (ttlError) return;
+    if (descriptor.samplingEnabled && !enabled && !window.confirm("Disable sampling? Future events will not be retained. Existing samples remain available until their original expiry.")) return;
+    setPending(true); setMessage(null);
+    try {
+      await api(`/api/control/descriptors/${descriptor.id}/sampling`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled, ttlHours: Number(ttlHours), revision: descriptor.revision }),
+      });
+      setMessage(enabled ? "Sampling settings saved." : "Sampling disabled; retained rows were not purged.");
+      await onChanged();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not update sampling."); }
+    finally { setPending(false); }
+  }
+
+  return <div className="sampling-controls">
+    <div><strong>Raw event sampling</strong><span className={`status ${descriptor.samplingEnabled ? "active" : "inactive"}`}>{descriptor.samplingEnabled ? "On" : "Off"}</span></div>
+    <p>Opt-in stores the full, unredacted event payload. It may contain credentials, personal data, or other sensitive fields.</p>
+    {canWrite ? <>
+      <label className="inline-check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />Retain future matching events</label>
+      <label htmlFor={`descriptor-sample-ttl-${descriptor.id}`}>Retention (hours)</label>
+      <input id={`descriptor-sample-ttl-${descriptor.id}`} inputMode="numeric" value={ttlHours} onChange={(event) => setTtlHours(event.target.value)} aria-invalid={Boolean(ttlError)} />
+      {ttlError ? <small className="field-error">{ttlError}</small> : null}
+      <small>TTL changes apply only to rows sampled afterward. Disabling does not purge retained rows.</small>
+      <button type="button" className="secondary" disabled={pending || Boolean(ttlError) || (enabled === descriptor.samplingEnabled && Number(ttlHours) === descriptor.samplingTtlHours)} onClick={() => void save()}>{pending ? "Saving…" : "Save sampling"}</button>
+    </> : <small>Sampling settings are read-only for this session.</small>}
+    {message ? <p className="notice" role="status">{message}</p> : null}
+  </div>;
+}
+
+export function DescriptorPanel({ descriptors, canWriteSampling, onChanged }: { descriptors: Descriptor[]; canWriteSampling: boolean; onChanged: () => Promise<boolean> }) {
   const [editing, setEditing] = useState<Descriptor | null>(null);
   const [draft, setDraft] = useState<DescriptorDraft>({ name: "", selectors: [blankSelector()] });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -80,6 +118,7 @@ export function DescriptorPanel({ descriptors, onChanged }: { descriptors: Descr
               <div className="card-title"><div><h3>{descriptor.name}</h3><span className={`status ${descriptor.enabled ? "active" : "inactive"}`}>{descriptor.enabled ? "Active" : "Disabled"}</span></div><div className="actions"><button className="secondary" onClick={() => beginEdit(descriptor)}>Edit</button><button className="secondary" disabled={pending} onClick={() => void toggle(descriptor)}>{descriptor.enabled ? "Disable" : "Enable"}</button></div></div>
               <ol className="rule-list">{descriptor.selectors.map((selector, index) => <li key={`${selector.path}-${index}`}><code>{selector.path}</code><span>=</span><code>{selector.expected.type === "null" ? "null" : String(selector.expected.value)}</code><small>{selector.expected.type}</small></li>)}</ol>
               <div className="associations"><strong>Affected definitions</strong>{descriptor.definitions.length ? <ul>{descriptor.definitions.map((definition) => <li key={definition.id}>{definition.name}{definition.enabled ? "" : " (disabled)"}</li>)}</ul> : <p>None</p>}<small>Descriptors cannot be deleted. Reassign or disable associated definitions first.</small></div>
+              <DescriptorSamplingControls key={`${descriptor.id}:${descriptor.revision}`} descriptor={descriptor} canWrite={canWriteSampling} onChanged={onChanged} />
             </article>
           ))}
         </div>

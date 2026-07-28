@@ -19,6 +19,7 @@ pub struct RejectedEvent {
 pub struct Event {
     index: usize,
     value: Variable,
+    raw: Box<str>,
 }
 
 impl Event {
@@ -30,6 +31,12 @@ impl Event {
     #[must_use]
     pub const fn value(&self) -> &Variable {
         &self.value
+    }
+
+    /// Original per-element JSON text, preserved exactly for sampling.
+    #[must_use]
+    pub const fn raw(&self) -> &str {
+        &self.raw
     }
 }
 
@@ -80,7 +87,11 @@ impl Batch {
                 continue;
             }
             match serde_json::from_str::<Variable>(raw.get()) {
-                Ok(value) => events.push(Event { index, value }),
+                Ok(value) => events.push(Event {
+                    index,
+                    value,
+                    raw: raw.get().into(),
+                }),
                 Err(_) => rejected.push(RejectedEvent {
                     index,
                     code: NUMERIC_OUT_OF_RANGE,
@@ -161,6 +172,15 @@ mod tests {
 
     fn parse(body: &str) -> Result<Batch, BatchError> {
         Batch::parse(body.as_bytes())
+    }
+
+    #[test]
+    fn sampling_boundary_preserves_original_element_text() {
+        let batch = parse(r#"[ { "amount": 49.500, "escaped": "a\\nb" } ]"#).unwrap();
+        assert_eq!(
+            batch.events()[0].raw(),
+            r#"{ "amount": 49.500, "escaped": "a\\nb" }"#
+        );
     }
 
     #[test]

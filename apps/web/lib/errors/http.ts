@@ -20,19 +20,19 @@ export function errorResponse(error: unknown): Response {
           ...(error.details ? { details: error.details } : {}),
         },
       },
-      { status: STATUS_BY_CODE[error.code], headers: { "Cache-Control": "no-store" } },
+      { status: STATUS_BY_CODE[error.code], headers: { "Cache-Control": "private, no-store" } },
     );
   }
   console.error("Unhandled control-plane error", error);
   return Response.json(
     { error: { code: "internal", message: "Internal server error" } },
-    { status: 500, headers: { "Cache-Control": "no-store" } },
+    { status: 500, headers: { "Cache-Control": "private, no-store" } },
   );
 }
 
 export async function controlHandler<T>(handler: () => Promise<T>): Promise<Response> {
   try {
-    return Response.json(await handler(), { headers: { "Cache-Control": "no-store" } });
+    return Response.json(await handler(), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return errorResponse(error);
   }

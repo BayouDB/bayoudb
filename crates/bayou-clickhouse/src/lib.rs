@@ -81,6 +81,7 @@ mod encode;
 mod error;
 mod group;
 mod partition;
+mod sample;
 mod writer;
 
 pub use accuracy::{AccuracyDrift, QuantileAccuracy};
@@ -88,4 +89,5 @@ pub use config::{ClickHouseConfig, ConfigError};
 pub use error::WriteError;
 pub use group::{GroupId, RejectedRow, RowRejection};
 pub use partition::{BucketTimestampOutOfRange, Partition};
+pub use sample::{SampleRow, SampleScopeKind, SampleWriteError, SampleWriter};
 pub use writer::{Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome};

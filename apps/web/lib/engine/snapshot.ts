@@ -18,6 +18,13 @@ export type DescriptorSelectorSnapshot = {
 export type DescriptorSnapshot = {
   descriptorId: string;
   selectors: DescriptorSelectorSnapshot[];
+  sampling?: { enabled: boolean; ttlHours: number };
+};
+
+export type UnmatchedSamplingSnapshot = {
+  enabled: boolean;
+  ttlHours: number;
+  sampleScopeId: string;
 };
 
 export type LabelSnapshot = LabelDeclaration;
@@ -48,6 +55,7 @@ export type EngineSnapshot = {
   descriptors: DescriptorSnapshot[];
   definitions: DefinitionSnapshot[];
   ingestionApiKeys: IngestionApiKeySnapshot[];
+  unmatchedSampling?: UnmatchedSamplingSnapshot;
 };
 
 export type SnapshotReadResult =

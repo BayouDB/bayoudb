@@ -1,0 +1,173 @@
+//! Bounded, best-effort sample dispatch kept off the producer acknowledgement path.
+
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+
+use bayou_clickhouse::{SampleRow, SampleWriter};
+
+use crate::sampling::{Reservation, SamplingLimiter};
+use crate::telemetry;
+
+/// Bounds retained raw payloads waiting for ClickHouse independently of request concurrency.
+pub const SAMPLE_QUEUE_CAPACITY: usize = 64;
+
+type PlannedSample = (SampleRow, Reservation);
+
+#[derive(Clone)]
+pub struct SampleQueue {
+    sender: SyncSender<Vec<PlannedSample>>,
+    limiter: SamplingLimiter,
+}
+
+impl SampleQueue {
+    pub fn new(writer: SampleWriter, limiter: SamplingLimiter) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build sample writer runtime");
+        Self::with_writer(limiter, move |rows| {
+            runtime
+                .block_on(writer.write(rows))
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn with_writer<F>(limiter: SamplingLimiter, write: F) -> Self
+    where
+        F: Fn(&[SampleRow]) -> Result<(), String> + Send + 'static,
+    {
+        let (sender, receiver) = sync_channel::<Vec<PlannedSample>>(SAMPLE_QUEUE_CAPACITY);
+        let worker_limiter = limiter.clone();
+        std::thread::Builder::new()
+            .name("bayou-sample-writer".to_owned())
+            .spawn(move || {
+                while let Ok(samples) = receiver.recv() {
+                    let rows: Vec<_> = samples.iter().map(|(row, _)| row.clone()).collect();
+                    match write(&rows) {
+                        Ok(()) => telemetry::record_samples_written(rows.len()),
+                        Err(error) => {
+                            for (_, reservation) in samples {
+                                worker_limiter.release(reservation);
+                            }
+                            telemetry::record_sample_write_failure(rows.len());
+                            tracing::warn!(
+                                samples = rows.len(),
+                                error,
+                                "best-effort sample write failed"
+                            );
+                        }
+                    }
+                }
+            })
+            .expect("spawn bounded sample writer worker");
+        Self { sender, limiter }
+    }
+
+    /// Transfers ownership to the worker without waiting for ClickHouse.
+    pub fn enqueue(&self, samples: Vec<PlannedSample>) {
+        if samples.is_empty() {
+            return;
+        }
+        if let Err(error) = self.sender.try_send(samples) {
+            let samples = match error {
+                TrySendError::Full(samples) | TrySendError::Disconnected(samples) => samples,
+            };
+            let count = samples.len();
+            for (_, reservation) in samples {
+                self.limiter.release(reservation);
+            }
+            telemetry::record_sample_write_failure(count);
+            tracing::warn!(
+                samples = count,
+                "best-effort sample queue unavailable; reservations released"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+impl SampleQueue {
+    pub(crate) fn blocking_for_test(
+        limiter: SamplingLimiter,
+        started: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        let release = std::sync::Mutex::new(release);
+        Self::with_writer(limiter, move |_| {
+            let _ = started.send(());
+            let _ = release.lock().unwrap().recv();
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sampling::QuotaScope;
+
+    fn sample() -> SampleRow {
+        SampleRow {
+            scope_kind: bayou_clickhouse::SampleScopeKind::Unmatched,
+            scope_id: uuid::Uuid::from_u128(1),
+            sampled_at_millis: 1,
+            sample_id: uuid::Uuid::from_u128(2),
+            payload: "{}".to_owned(),
+            expires_at_millis: 2,
+        }
+    }
+
+    #[test]
+    fn a_full_queue_releases_the_rejected_batch_immediately() {
+        let limiter = SamplingLimiter::default();
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let queue = SampleQueue::blocking_for_test(limiter.clone(), started_tx, release_rx);
+
+        let first_scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(10));
+        queue.enqueue(vec![(
+            sample(),
+            limiter.reserve_at(first_scope, 1).unwrap(),
+        )]);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        for id in 0..SAMPLE_QUEUE_CAPACITY as u128 {
+            let scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(id + 100));
+            queue.enqueue(vec![(sample(), limiter.reserve_at(scope, 1).unwrap())]);
+        }
+
+        let overflow_scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(999));
+        queue.enqueue(vec![(
+            sample(),
+            limiter.reserve_at(overflow_scope, 1).unwrap(),
+        )]);
+        assert!(
+            limiter.reserve_at(overflow_scope, 2).is_some(),
+            "queue-full path retained a reservation it did not accept"
+        );
+        release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn failed_product_write_releases_its_actual_reservation() {
+        let limiter = SamplingLimiter::default();
+        let scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(1));
+        let reservation = limiter.reserve_at(scope, 1).unwrap();
+        let (failed_tx, failed_rx) = std::sync::mpsc::sync_channel(1);
+        let queue = SampleQueue::with_writer(limiter.clone(), move |_| {
+            let _ = failed_tx.send(());
+            Err("injected sample failure".to_owned())
+        });
+        queue.enqueue(vec![(sample(), reservation)]);
+        failed_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        for _ in 0..100 {
+            if limiter.reserve_at(scope, 2).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("failed worker did not release the reservation");
+    }
+}

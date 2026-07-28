@@ -57,6 +57,21 @@ export const snapshotState = pgTable(
   ],
 );
 
+/** Deployment-wide administrator login lockout shared by every web replica. */
+export const adminLoginThrottle = pgTable(
+  "admin_login_throttle",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    failedAttempts: integer("failed_attempts").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("admin_login_throttle_singleton_check", sql`${table.singleton}`),
+    check("admin_login_throttle_failed_attempts_nonnegative_check", sql`${table.failedAttempts} >= 0`),
+  ],
+);
+
 /** Hashed producer credentials. Plaintext keys are never persisted. */
 export const ingestionApiKeys = pgTable(
   "ingestion_api_keys",
@@ -85,6 +100,8 @@ export const descriptors = pgTable(
     name: text("name").notNull(),
     selectors: jsonb("selectors").$type<DescriptorSelector[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    samplingEnabled: boolean("sampling_enabled").notNull().default(false),
+    samplingTtlHours: integer("sampling_ttl_hours").notNull().default(168),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -96,6 +113,7 @@ export const descriptors = pgTable(
   },
   (table) => [
     check("descriptors_revision_positive_check", sql`${table.revision} > 0`),
+    check("descriptors_sampling_ttl_hours_check", sql`${table.samplingTtlHours} BETWEEN 1 AND 720`),
     check("descriptors_name_nonempty_check", sql`length(btrim(${table.name})) > 0`),
     check(
       "descriptors_selectors_nonempty_array_check",
@@ -105,6 +123,21 @@ export const descriptors = pgTable(
       "descriptors_numeric_selectors_canonical_check",
       sql`descriptor_numeric_selectors_are_canonical(${table.selectors})`,
     ),
+  ],
+);
+
+/** Deployment-wide scope for accepted events that resolve no descriptor. */
+export const unmatchedSamplingConfig = pgTable(
+  "unmatched_sampling_config",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    enabled: boolean("enabled").notNull().default(false),
+    ttlHours: integer("ttl_hours").notNull().default(24),
+    sampleScopeId: uuid("sample_scope_id").notNull().defaultRandom().unique(),
+  },
+  (table) => [
+    check("unmatched_sampling_config_singleton_check", sql`${table.singleton}`),
+    check("unmatched_sampling_config_ttl_hours_check", sql`${table.ttlHours} BETWEEN 1 AND 720`),
   ],
 );
 

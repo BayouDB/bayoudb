@@ -185,10 +185,13 @@ version = "0.1.0"
 dependencies = [
  "bayou-core",
  "bayou-testkit",
+ "chrono",
  "reqwest",
+ "serde_json",
  "thiserror 2.0.19",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

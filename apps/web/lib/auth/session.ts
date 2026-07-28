@@ -15,7 +15,10 @@ export type Capability =
   | "definitions:read"
   | "definitions:write"
   | "ingestion_keys:read"
-  | "ingestion_keys:write";
+  | "ingestion_keys:write"
+  | "descriptor_samples:read"
+  | "unmatched_samples:read"
+  | "sampling:write";
 
 export type Principal = {
   subject: string;
@@ -30,6 +33,9 @@ const ADMIN_CAPABILITIES: readonly Capability[] = [
   "definitions:write",
   "ingestion_keys:read",
   "ingestion_keys:write",
+  "descriptor_samples:read",
+  "unmatched_samples:read",
+  "sampling:write",
 ];
 
 function sessionKey(): Uint8Array {

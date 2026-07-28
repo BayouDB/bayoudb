@@ -11,8 +11,11 @@ path = "src/lib.rs"
 
 [dependencies]
 bayou-core = { path = "../bayou-core" }
+chrono.workspace = true
 reqwest.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 

@@ -8,6 +8,7 @@ import {
   metricDefinitions,
   metricDefinitionVersions,
   snapshotState,
+  unmatchedSamplingConfig,
 } from "../db/schema";
 import {
   SNAPSHOT_SCHEMA_VERSION,
@@ -58,11 +59,20 @@ async function readInTransaction(
   if (expectedVersion === version) return { kind: "not-modified", version };
 
   const descriptorRows = await tx
-    .select({ descriptorId: descriptors.id, selectors: descriptors.selectors })
+    .select({
+      descriptorId: descriptors.id,
+      selectors: descriptors.selectors,
+      samplingEnabled: descriptors.samplingEnabled,
+      samplingTtlHours: descriptors.samplingTtlHours,
+    })
     .from(descriptors)
     .where(and(eq(descriptors.enabled, true), isNull(descriptors.deletedAt)))
     .orderBy(asc(descriptors.id));
-  const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows;
+  const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows.map((row) => ({
+    descriptorId: row.descriptorId,
+    selectors: row.selectors,
+    sampling: { enabled: row.samplingEnabled, ttlHours: row.samplingTtlHours },
+  }));
 
   const definitionRows = await tx
     .select({
@@ -140,6 +150,16 @@ async function readInTransaction(
     timestampSource: timestampSource(row),
   }));
 
+  const [unmatchedSampling] = await tx
+    .select({
+      enabled: unmatchedSamplingConfig.enabled,
+      ttlHours: unmatchedSamplingConfig.ttlHours,
+      sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
+    })
+    .from(unmatchedSamplingConfig)
+    .where(eq(unmatchedSamplingConfig.singleton, true));
+  if (!unmatchedSampling) throw new Error("unmatched_sampling_config singleton is missing");
+
   const keyRows = await tx
     .select({ id: ingestionApiKeys.id, sha256: ingestionApiKeys.sha256 })
     .from(ingestionApiKeys)
@@ -154,6 +174,7 @@ async function readInTransaction(
       descriptors: descriptorSnapshots,
       definitions,
       ingestionApiKeys: keyRows,
+      unmatchedSampling,
     },
   };
 }
