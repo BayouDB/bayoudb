@@ -7,7 +7,19 @@ import { z } from "zod";
 import type { RecommendationContext, RecommendationProvider } from "./types";
 
 export const OPENROUTER_MODEL = "openai/gpt-4.1-mini";
-const TIMEOUT_MS = 30_000;
+export const OPENROUTER_TIMEOUT_MS = 30_000;
+
+type OpenRouterDependencies = {
+  createClient: typeof createOpenAICompatible;
+  generate: typeof generateText;
+  timeoutSignal: (milliseconds: number) => AbortSignal;
+};
+
+const defaultDependencies: OpenRouterDependencies = {
+  createClient: createOpenAICompatible,
+  generate: generateText,
+  timeoutSignal: AbortSignal.timeout,
+};
 
 const taggedScalar = z.discriminatedUnion("type", [
   z.object({ type: z.literal("string"), value: z.string() }),
@@ -41,10 +53,16 @@ function prompt(kind: "descriptor" | "definition", context: RecommendationContex
 }
 
 export class OpenRouterRecommendationProvider implements RecommendationProvider {
+  constructor(private readonly dependencies: OpenRouterDependencies = defaultDependencies) {}
+
+  assertConfigured(): void {
+    if (!process.env.OPENROUTER_API_KEY) throw new Error("recommendation_provider_unconfigured");
+  }
+
   async generate(kind: "descriptor" | "definition", context: RecommendationContext, signal: AbortSignal) {
-    const apiKey = process.env.OPENROUTER_API_KEY;
-    if (!apiKey) throw new Error("recommendation_provider_unconfigured");
-    const openrouter = createOpenAICompatible({
+    this.assertConfigured();
+    const apiKey = process.env.OPENROUTER_API_KEY!;
+    const openrouter = this.dependencies.createClient({
       name: "openrouter",
       baseURL: "https://openrouter.ai/api/v1",
       apiKey,
@@ -55,7 +73,7 @@ export class OpenRouterRecommendationProvider implements RecommendationProvider 
         provider: { data_collection: "deny", zdr: true, allow_fallbacks: true },
       }),
     });
-    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const timeout = this.dependencies.timeoutSignal(OPENROUTER_TIMEOUT_MS);
     const combined = AbortSignal.any([signal, timeout]);
     const common = {
       model: openrouter.chatModel(OPENROUTER_MODEL),
@@ -69,7 +87,7 @@ export class OpenRouterRecommendationProvider implements RecommendationProvider 
     };
     try {
       if (kind === "descriptor") {
-        const result = await generateText({ ...common, output: Output.object({ schema: descriptorOutput }) });
+        const result = await this.dependencies.generate({ ...common, output: Output.object({ schema: descriptorOutput }) });
         return {
           proposals: result.output.proposals,
           provider: "openrouter",
@@ -77,7 +95,7 @@ export class OpenRouterRecommendationProvider implements RecommendationProvider 
           requestId: result.response.headers?.["x-request-id"],
         };
       }
-      const result = await generateText({ ...common, output: Output.object({ schema: definitionOutput }) });
+      const result = await this.dependencies.generate({ ...common, output: Output.object({ schema: definitionOutput }) });
       return {
         proposals: result.output.proposals,
         provider: "openrouter",

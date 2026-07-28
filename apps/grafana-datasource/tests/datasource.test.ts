@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+
+mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} } }));
+mock.module("@grafana/runtime", () => ({ getBackendSrv: () => { throw new Error("test must inject the backend service"); } }));
 
 import { buildApiRequest, queryProxyPath } from "../src/contract";
 import { responseToFrames } from "../src/mapping";
@@ -38,7 +41,7 @@ describe("BayouDB Grafana datasource", () => {
     }, "A");
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatchObject({ name: "v1 region=us", refId: "A", length: 2 });
-    expect(frames[0]?.fields[1]).toEqual({ name: "Value", type: "number", values: [10, 20], labels: { region: "us" } });
+    expect(frames[0]?.fields[1]).toEqual({ name: "Value", type: "number", values: [10, 20], config: {}, labels: { region: "us" } });
   });
 
   test("creates one frame per percentile from one API series", () => {
@@ -55,5 +58,57 @@ describe("BayouDB Grafana datasource", () => {
       apiVersion: "v1", definitionId: "definition", from: "x", to: "y",
       series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "bad", value: 1 }] }],
     }, "A")).toThrow("non-finite");
+  });
+
+  test("datasource query uses the proxy, skips hidden targets, and maps scalar and percentile frames", async () => {
+    const requests: Array<{ url: string; method: string; data: unknown }> = [];
+    const scalar = {
+      apiVersion: "v1" as const, definitionId: "definition", from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "2027-01-15T08:00:00Z", value: 10 }] }],
+    };
+    const percentile = {
+      ...scalar,
+      series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "2027-01-15T08:00:00Z", value: { "0.5": 9, "0.99": 11 } }] }],
+    };
+    const backend = {
+      datasourceRequest: async <T>(request: { url: string; method: string; data: unknown }): Promise<{ data: T }> => {
+        requests.push(request);
+        const kind = (request.data as { aggregation: { kind: string } }).aggregation.kind;
+        return { data: (kind === "percentiles" ? percentile : scalar) as T };
+      },
+    };
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
+    const result = await datasource.query({
+      targets: [
+        { refId: "A", definitionId: "definition", aggregation: { kind: "sum" } },
+        { refId: "hidden", definitionId: "definition", hide: true },
+        { refId: "B", definitionId: "definition", aggregation: { kind: "percentiles", values: [0.5, 0.99] } },
+      ],
+      range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
+    expect((requests[0]!.data as { definitionId: string }).definitionId).toBe("definition");
+    expect(result.data).toHaveLength(3);
+  });
+
+  test("health reports successful and failed proxy requests without leaking upstream detail", async () => {
+    const { BayouDataSource } = await import("../src/datasource");
+    let fail = false;
+    const requests: unknown[] = [];
+    const backend = {
+      datasourceRequest: async <T>(request: unknown): Promise<{ data: T }> => {
+        requests.push(request);
+        if (fail) throw new Error("upstream credential detail");
+        return { data: {} as T };
+      },
+    };
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: { healthDefinitionId: "definition" } }, backend);
+    expect(await datasource.testDatasource()).toEqual({ status: "success", message: "BayouDB Query API is reachable and the machine credential is authorized." });
+    fail = true;
+    expect(await datasource.testDatasource()).toEqual({ status: "error", message: "BayouDB health query failed. Check the URL, query key, and definition UUID." });
+    expect(requests).toHaveLength(2);
+    expect(await new BayouDataSource({ uid: "bayou", jsonData: {} }, backend).testDatasource()).toEqual({ status: "error", message: "A health-check definition UUID is required." });
   });
 });

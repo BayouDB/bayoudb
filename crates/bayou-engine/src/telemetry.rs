@@ -57,7 +57,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bayou_clickhouse::WriteOutcome;
+use bayou_clickhouse::{WriteError, WriteOutcome};
 use tracing::Level;
 
 use crate::batch::RejectedEvent;
@@ -312,6 +312,13 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
         .map(|group| group.row_indices.len())
         .max()
         .unwrap_or(0);
+    let encoded_bytes: usize = outcome.groups.iter().map(|group| group.encoded_bytes).sum();
+    let largest_group_bytes = outcome
+        .groups
+        .iter()
+        .map(|group| group.encoded_bytes)
+        .max()
+        .unwrap_or(0);
     let mut partitions: Vec<_> = outcome
         .groups
         .iter()
@@ -329,10 +336,49 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
         monotonic_counter.bayou.clickhouse.write.groups_failed = groups_failed as u64,
         histogram.bayou.clickhouse.write.rows_per_request = rows_attempted as u64,
         histogram.bayou.clickhouse.write.largest_group_rows = largest_group_rows as u64,
+        histogram.bayou.clickhouse.write.encoded_bytes_per_request = encoded_bytes as u64,
+        histogram.bayou.clickhouse.write.largest_group_bytes = largest_group_bytes as u64,
         histogram.bayou.clickhouse.write.partition_fanout = partitions.len() as u64,
         histogram.bayou.clickhouse.write.duration_ms = elapsed.as_secs_f64() * 1_000.0,
         "clickhouse write finished",
     );
+
+    record_group_failures(
+        outcome
+            .failed()
+            .filter_map(|group| group.outcome.as_ref().err()),
+    );
+}
+
+/// Emit one counter event per stable failure class, never per write group.
+fn record_group_failures<'a>(errors: impl Iterator<Item = &'a WriteError>) {
+    let mut classes: Vec<((&'static str, &'static str), u64)> = Vec::new();
+    for error in errors {
+        let key = (
+            error.kind(),
+            if error.is_retryable() {
+                "retryable"
+            } else {
+                "permanent"
+            },
+        );
+        if let Some((_, count)) = classes.iter_mut().find(|(class, _)| *class == key) {
+            *count += 1;
+        } else {
+            classes.push((key, 1));
+        }
+    }
+
+    for ((error_kind, retryability), count) in classes {
+        tracing::event!(
+            target: "bayou::metrics",
+            tracing::Level::INFO,
+            monotonic_counter.bayou.clickhouse.write.group_failures = count,
+            error_kind,
+            retryability,
+            "clickhouse write groups failed",
+        );
+    }
 }
 
 /// Count rejections per reason code.
@@ -377,7 +423,7 @@ pub(crate) mod capture {
 
     use super::METRICS_TARGET;
 
-    // The six instrument names, exactly as the macros write them onto the wire.
+    // The instrument names, exactly as the macros write them onto the wire.
     // Pinned here in one place: `tracing-opentelemetry`'s MetricsLayer keys off
     // the prefix, so a field that loses it silently stops being a metric and
     // becomes an ordinary log field — present in logs, absent from the
@@ -398,6 +444,12 @@ pub(crate) mod capture {
         "histogram.bayou.clickhouse.write.rows_per_request";
     pub(crate) const WRITE_LARGEST_GROUP_ROWS: &str =
         "histogram.bayou.clickhouse.write.largest_group_rows";
+    pub(crate) const WRITE_ENCODED_BYTES_PER_REQUEST: &str =
+        "histogram.bayou.clickhouse.write.encoded_bytes_per_request";
+    pub(crate) const WRITE_LARGEST_GROUP_BYTES: &str =
+        "histogram.bayou.clickhouse.write.largest_group_bytes";
+    pub(crate) const WRITE_GROUP_FAILURES: &str =
+        "monotonic_counter.bayou.clickhouse.write.group_failures";
     pub(crate) const WRITE_PARTITION_FANOUT: &str =
         "histogram.bayou.clickhouse.write.partition_fanout";
     pub(crate) const DEFINITIONS_EVALUATED: &str = "monotonic_counter.bayou.definitions.evaluated";
@@ -412,7 +464,7 @@ pub(crate) mod capture {
     pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
     pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 23] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 26] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -424,6 +476,9 @@ pub(crate) mod capture {
         WRITE_GROUPS_FAILED,
         WRITE_ROWS_PER_REQUEST,
         WRITE_LARGEST_GROUP_ROWS,
+        WRITE_ENCODED_BYTES_PER_REQUEST,
+        WRITE_LARGEST_GROUP_BYTES,
+        WRITE_GROUP_FAILURES,
         WRITE_PARTITION_FANOUT,
         DEFINITIONS_EVALUATED,
         FILTERS_PASSED,
@@ -598,9 +653,13 @@ mod tests {
         FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
         REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS,
         SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN, UNMATCHED_EVENTS, WRITE_DURATION,
+        WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES, WRITE_GROUPS_ATTEMPTED,
+        WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED, WRITE_LARGEST_GROUP_BYTES,
+        WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT, WRITE_ROWS_PER_REQUEST,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
+    use bayou_clickhouse::{GroupId, GroupResult, Partition};
 
     /// The metrics a closure emitted, discarding whatever it returned.
     fn capture(body: impl FnOnce()) -> Recorder {
@@ -798,18 +857,80 @@ mod tests {
     // The write
     // -----------------------------------------------------------------------
 
+    fn group(
+        index: usize,
+        bucket_ts: i64,
+        rows: &[usize],
+        bytes: usize,
+        outcome: Result<(), WriteError>,
+    ) -> GroupResult {
+        GroupResult {
+            id: GroupId::from_index(index),
+            partition: Partition::of(bucket_ts).unwrap(),
+            row_indices: rows.to_vec(),
+            encoded_bytes: bytes,
+            outcome,
+        }
+    }
+
+    fn assert_write_values(recorded: &Recorder, expected: [u64; 9]) {
+        for (instrument, value) in [
+            (ROWS_WRITTEN, expected[0]),
+            (WRITE_GROUPS_ATTEMPTED, expected[1]),
+            (WRITE_GROUPS_COMMITTED, expected[2]),
+            (WRITE_GROUPS_FAILED, expected[3]),
+            (WRITE_ROWS_PER_REQUEST, expected[4]),
+            (WRITE_LARGEST_GROUP_ROWS, expected[5]),
+            (WRITE_ENCODED_BYTES_PER_REQUEST, expected[6]),
+            (WRITE_LARGEST_GROUP_BYTES, expected[7]),
+            (WRITE_PARTITION_FANOUT, expected[8]),
+        ] {
+            assert_eq!(recorded.u64(instrument), Some(value), "{instrument}");
+        }
+    }
+
+    #[test]
+    fn write_values_cover_success_partial_and_total_failure() {
+        let failure = || WriteError::Timeout { timeout_ms: 100 };
+        let success = WriteOutcome {
+            groups: vec![
+                group(0, 1_767_225_600, &[0, 1], 30, Ok(())),
+                group(1, 1_769_904_000, &[2], 40, Ok(())),
+            ],
+            rejected: Vec::new(),
+        };
+        assert_write_values(
+            &capture(|| record_write(&success, Duration::from_millis(12))),
+            [3, 2, 2, 0, 3, 2, 70, 40, 2],
+        );
+
+        let partial = WriteOutcome {
+            groups: vec![
+                group(0, 1_767_225_600, &[0, 1], 30, Ok(())),
+                group(1, 1_769_904_000, &[2], 40, Err(failure())),
+            ],
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| record_write(&partial, Duration::from_millis(12)));
+        assert_write_values(&recorded, [2, 2, 1, 1, 3, 2, 70, 40, 2]);
+        assert_eq!(recorded.u64(WRITE_GROUP_FAILURES), Some(1));
+
+        let failed = WriteOutcome {
+            groups: vec![group(0, 1_767_225_600, &[0, 1], 55, Err(failure()))],
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| record_write(&failed, Duration::from_millis(12)));
+        assert_write_values(&recorded, [0, 1, 0, 1, 2, 2, 55, 55, 1]);
+        assert_eq!(recorded.u64(WRITE_GROUP_FAILURES), Some(1));
+    }
+
     #[test]
     fn a_write_with_no_groups_reports_no_rows_written() {
-        // `WriteOutcome` cannot be built with committed groups outside
-        // `bayou-clickhouse` — `GroupId` has no public constructor — so the
-        // non-empty case is covered by the write-path integration tests. What
-        // is assertable here is that the empty outcome does not invent rows.
         let outcome = WriteOutcome {
             groups: Vec::new(),
             rejected: Vec::new(),
         };
         let recorded = capture(|| record_write(&outcome, Duration::from_millis(12)));
-
         assert_eq!(recorded.u64(ROWS_WRITTEN), Some(0));
     }
 
@@ -826,6 +947,51 @@ mod tests {
             .and_then(|v| v.as_f64())
             .expect("the histogram field is recorded");
         assert!((ms - 1.5).abs() < 1e-9, "recorded {ms} ms for 1500 µs");
+    }
+
+    #[test]
+    fn write_failures_are_grouped_by_kind_and_retryability() {
+        let errors = [
+            WriteError::Transport {
+                url: "http://clickhouse".to_owned(),
+                message: "reset".to_owned(),
+            },
+            WriteError::Transport {
+                url: "http://clickhouse".to_owned(),
+                message: "refused".to_owned(),
+            },
+            WriteError::Timeout { timeout_ms: 100 },
+            WriteError::Server {
+                status: 400,
+                code: Some(60),
+                message: "unknown table".to_owned(),
+            },
+        ];
+        let recorded = capture(|| record_group_failures(errors.iter()));
+        let classes: std::collections::BTreeMap<_, _> = recorded
+            .events()
+            .into_iter()
+            .filter(|fields| fields.contains_key(WRITE_GROUP_FAILURES))
+            .map(|fields| {
+                let kind = fields["error_kind"].as_str().unwrap().to_owned();
+                let retryability = fields["retryability"].as_str().unwrap().to_owned();
+                let count = fields[WRITE_GROUP_FAILURES].as_u64().unwrap();
+                ((kind, retryability), count)
+            })
+            .collect();
+        assert_eq!(classes.len(), 3, "one event per bounded failure class");
+        assert_eq!(
+            classes.get(&("transport".into(), "retryable".into())),
+            Some(&2)
+        );
+        assert_eq!(
+            classes.get(&("timeout".into(), "retryable".into())),
+            Some(&1)
+        );
+        assert_eq!(
+            classes.get(&("server".into(), "permanent".into())),
+            Some(&1)
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -935,6 +1101,7 @@ mod tests {
             record_sample_quota_skip();
             record_sample_oversize_skip();
             record_unmatched_events(4);
+            record_group_failures([WriteError::Timeout { timeout_ms: 1 }].iter());
         });
 
         // `tracing` delivers field names whole, so these are the exact strings
@@ -978,6 +1145,7 @@ mod tests {
             record_sample_quota_skip();
             record_sample_oversize_skip();
             record_unmatched_events(4);
+            record_group_failures([WriteError::Timeout { timeout_ms: 1 }].iter());
         });
 
         let instruments: std::collections::BTreeSet<String> = recorded

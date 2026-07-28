@@ -25,9 +25,12 @@ describe("definition collection activity", () => {
       latestBucket: "2027-01-15T08:00:00Z",
     });
     expect(request?.url.searchParams.get("database")).toBe("bayou_test");
-    expect(request?.url.searchParams.get("param_metric_id")).toBe(metricId);
-    expect(request?.init?.body).toContain("metric_id = {metric_id:UUID}");
-    expect(request?.init?.body).not.toContain(metricId);
+    expect(request?.url.searchParams.has("param_metric_id")).toBeFalse();
+    const form = request?.init?.body as FormData;
+    expect(form.get("database")).toBeNull();
+    expect(form.get("param_metric_id")).toBe(metricId);
+    expect(form.get("query")).toContain("metric_id = {metric_id:UUID}");
+    expect(form.get("query")).not.toContain(metricId);
     expect(request?.init?.cache).toBe("no-store");
   });
 

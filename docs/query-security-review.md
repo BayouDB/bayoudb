@@ -8,7 +8,7 @@ Reviewed against `plan.md` § Query API v1 contract and `docs/query-api.md`.
 
 ## Query shapes and data boundaries
 
-The review covers scan, partial-label projection, coarser bucket rollup, equals/not-equals/not-like filtering (including missing and empty labels), and multi-percentile reads, for current, explicit historical, and all-version selection. Definition/version UUIDs are resolved in Postgres before analytical access. User values remain typed ClickHouse parameters; only validated enums, bounded integers, and trusted percentile syntax affect SQL structure. LIKE wildcards retain documented ClickHouse semantics and are values, never fragments.
+The review covers scan, partial-label projection, coarser bucket rollup, equals/not-equals/not-like filtering (including missing and empty labels), and multi-percentile reads, for current, explicit historical, and all-version selection. Definition/version UUIDs are resolved in Postgres before analytical access. User values remain typed ClickHouse parameters sent as multipart POST fields, never URL/access-log parameters; only validated enums, bounded integers, and trusted percentile syntax affect SQL structure. LIKE wildcards retain documented ClickHouse semantics and are values, never fragments.
 
 Every request is constrained to 31 days, 64 versions, 8 percentiles, 1,000 series, 50,000 points, a 10-second ClickHouse execution timeout, 256 MiB server memory, and an 8 MiB response. Ranges are half-open UTC. Deterministic ordering prevents response instability from exposing implementation order.
 
@@ -16,6 +16,6 @@ Every request is constrained to 31 days, 64 versions, 8 percentiles, 1,000 serie
 
 Metadata exposes only authorized definition/version contract fields. Query responses expose aggregate rows, not samples, credentials, SQL, ClickHouse hosts, or provider details. Successes and errors use `private, no-store`. ClickHouse response bodies are bounded and discarded on failure; client errors are redacted to the application envelope. Redirects are disabled so credentials cannot be forwarded.
 
-## Residual acceptance work
+## Acceptance evidence
 
-The design review is complete. Live proof for all historical edges, bounds, both successful principals, malformed authenticated requests, revocation, and forbidden-dependency spies remains tracked under P6-D/P6-E. A real Grafana proxy/runtime test remains P6-H.
+Acceptance coverage proves compatible and incompatible history, half-open and 31-day bounds, missing/empty/wildcard filters, UTF-8 and reordered grouping, exact 8 MiB serialization behavior, browser and machine principals, malformed authenticated requests, revocation, and forbidden-dependency ordering. Aggregate/query cases are live; the exact-byte serialization boundary uses an injected route result so it can deterministically hit the limit. Historical index materialization is reproduced from a pre-index part with before/after `EXPLAIN indexes = 1` pruning. The pinned Grafana 12.4.6 harness covers secure provisioning, **Save & test**, scalar and percentile panel frames, and post-revocation rejection.

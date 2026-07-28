@@ -62,10 +62,14 @@ export async function claimRecommendationJobUsing(database: Database, owner: str
   });
 }
 
-async function reserveBudget(database: Database, inputBytes: number, now: Date): Promise<boolean> {
+async function reserveBudgetUsing(database: Database, inputBytes: number, now: Date): Promise<boolean> {
   const callLimit = Number(process.env.BAYOU_AI_DAILY_CALL_LIMIT ?? DEFAULT_DAILY_CALLS);
   const byteLimit = Number(process.env.BAYOU_AI_DAILY_INPUT_BYTE_LIMIT ?? DEFAULT_DAILY_BYTES);
   const dayUtc = now.toISOString().slice(0, 10);
+  // Commit the reservation before egress. A worker crash may conservatively
+  // over-count an attempt, but can never roll back a request that left the
+  // process. The short transaction serializes only budget arithmetic, not the
+  // provider call itself.
   return database.transaction(async (tx) => {
     await tx.insert(recommendationUsageDaily).values({ dayUtc }).onConflictDoNothing();
     const [row] = await tx.update(recommendationUsageDaily).set({
@@ -112,11 +116,10 @@ export async function executeRecommendationScopeUsing(
     sampleScopeId = descriptor.id;
   }
 
+  provider.assertConfigured?.();
   const context = await corpusReader(kind, sampleScopeId, scopeKey);
   if (context.samples.length < 2) return { shapeHash: context.shapeHash, inserted: 0 };
   const inputBytes = context.samples.reduce((sum, sample) => sum + Buffer.byteLength(sample.payloadText), 0);
-  if (!await reserveBudget(database, inputBytes, new Date())) throw new Error("recommendation_budget_exhausted");
-
   const proposalKind = scopeKey === "unmatched" ? "descriptor" : "definition";
   // Hold a shared row lock from the final consent check through request dispatch.
   // A disable either wins first (no egress) or commits after this already-authorized call began.
@@ -131,14 +134,21 @@ export async function executeRecommendationScopeUsing(
       const sampling = rowsOf<{ enabled: boolean }>(await tx.execute(sql`SELECT sampling_enabled AS enabled FROM descriptors WHERE id = ${scopeKey}::uuid AND enabled = true AND deleted_at IS NULL FOR SHARE`))[0];
       if (!sampling?.enabled) return null;
     }
-    return generateGroundedProposals(provider, proposalKind, context, signal);
+    // Reserve through a separate short transaction while the scope-specific
+    // consent locks remain held. This reservation is durable before dispatch,
+    // while calls for different scopes can overlap after the singleton budget
+    // row update commits.
+    if (!await reserveBudgetUsing(database, inputBytes, new Date())) throw new Error("recommendation_budget_exhausted");
+    return { outcome: await generateGroundedProposals(provider, proposalKind, context, signal) };
   });
   if (!result) return { shapeHash: context.shapeHash, inserted: 0 };
+  if ("error" in result) throw result.error;
+  const generated = result.outcome;
   const existingDescriptors = proposalKind === "descriptor"
     ? await database.select({ selectors: descriptors.selectors }).from(descriptors).where(isNull(descriptors.deletedAt))
     : [];
   let inserted = 0;
-  for (const proposed of result.proposals) {
+  for (const proposed of generated.proposals) {
     if (proposed.kind !== proposalKind) continue;
     const grounded = proposed;
     if (grounded.kind === "descriptor" && existingDescriptors.some((row) => sameSelectors(row.selectors, grounded.selectors))) continue;
@@ -148,9 +158,9 @@ export async function executeRecommendationScopeUsing(
       proposal: grounded,
       evidenceSampleIds: context.samples.map((sample) => sample.sampleId),
       evidenceShapeHash: context.shapeHash,
-      provider: result.provider,
-      model: result.model,
-      requestId: result.requestId,
+      provider: generated.provider,
+      model: generated.model,
+      requestId: generated.requestId,
     });
     if (saved) inserted += 1;
   }
@@ -171,16 +181,26 @@ async function complete(database: Database, job: ClaimedJob, owner: string, shap
   });
 }
 
-async function fail(database: Database, job: ClaimedJob, owner: string, error: unknown): Promise<void> {
+export function recommendationFailureDisposition(error: unknown, attempts: number, maxAttempts: number) {
   const errorKind = error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : "provider_or_worker_failure";
   const retryableProvider = new Set([
     "recommendation_provider_timeout",
     "recommendation_provider_rate_limited",
     "recommendation_provider_unavailable",
   ]).has(errorKind);
-  // One initial provider attempt plus one durable retry. Non-provider worker
-  // failures retain the queue's general bounded-attempt behavior.
-  const terminal = retryableProvider ? job.attempts >= 2 : errorKind === "recommendation_provider_failure" || job.attempts >= job.maxAttempts;
+  const terminalProvider = new Set([
+    "recommendation_provider_failure",
+    "recommendation_provider_unconfigured",
+    "recommendation_budget_exhausted",
+    "recommendation_job_lease_lost",
+  ]).has(errorKind);
+  // Retryable provider errors get one durable retry. Configuration, budget,
+  // permanent provider, and fencing failures cannot improve through queue churn.
+  return { errorKind, terminal: terminalProvider || (retryableProvider ? attempts >= 2 : attempts >= maxAttempts) };
+}
+
+async function fail(database: Database, job: ClaimedJob, owner: string, error: unknown): Promise<void> {
+  const { errorKind, terminal } = recommendationFailureDisposition(error, job.attempts, job.maxAttempts);
   const delaySeconds = Math.min(3600, 2 ** job.attempts * 5);
   const now = new Date();
   await database.update(recommendationJobs).set({
@@ -237,6 +257,19 @@ export async function runOneRecommendationJobUsing(database: Database, provider:
     heartbeat = undefined;
   }
   return true;
+}
+
+export async function runFiniteRecommendationSlotsUsing(
+  runOne: (owner: string) => Promise<boolean>,
+  owner: string,
+  slots = 2,
+): Promise<void> {
+  if (!Number.isInteger(slots) || slots < 1) throw new Error("recommendation_worker_slots_invalid");
+  await Promise.all(Array.from({ length: slots }, async (_, index) => {
+    while (await runOne(`${owner}:${index}`)) {
+      // A slot claims its next durable job only after the previous job settles.
+    }
+  }));
 }
 
 async function runWorkerSlot(database: Database, provider: RecommendationProvider, owner: string): Promise<never> {

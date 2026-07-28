@@ -10,10 +10,12 @@ describe("recommendation corpus", () => {
   test("keeps output aliases distinct from filtered columns and selects valid whole objects", async () => {
     let sql = "";
     const fetcher: ClickHouseFetcher = async (input, init) => {
-      sql = String(init?.body);
+      const form = init?.body as FormData;
+      sql = String(form.get("query"));
       const url = new URL(String(input));
-      expect(url.searchParams.get("param_kind")).toBe("unmatched");
-      expect(url.searchParams.get("param_candidate_limit")).toBe("32");
+      expect(url.searchParams.has("param_kind")).toBeFalse();
+      expect(form.get("param_kind")).toBe("unmatched");
+      expect(form.get("param_candidate_limit")).toBe("32");
       return new Response([
         { sampled_at_text: "2026-07-30T00:00:02.000Z", sample_id_text: "00000000-0000-4000-8000-000000000002", payload_base64: Buffer.from('{"eventName":"login","duration":9007199254740993}').toString("base64"), available_count: "2" },
         { sampled_at_text: "2026-07-30T00:00:01.000Z", sample_id_text: "00000000-0000-4000-8000-000000000001", payload_base64: Buffer.from('{"eventName":"login","duration":1}').toString("base64"), available_count: "2" },

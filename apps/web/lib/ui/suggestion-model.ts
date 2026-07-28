@@ -28,6 +28,8 @@ export type SuggestionView = {
   proposal: SuggestionProposal;
   evidenceSampleIds: string[];
   evidenceShapeHash: string;
+  evidenceAvailable: boolean;
+  evidenceStatus: "available" | "unavailable";
   provider: string;
   model: string;
   promptVersion: string;

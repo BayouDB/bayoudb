@@ -15,24 +15,32 @@ test.beforeAll(async () => {
     name: "Query acceptance events",
     selectors: [{ path: "queryAcceptance", expected: { type: "boolean", value: true } }],
   });
-  const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+  const draft = {
     name: "Query acceptance amount",
     enabled: true,
     descriptorIds: [descriptor.value.descriptorId],
     valueExpression: "amount",
     filterExpression: null,
-    valueType: "numeric",
+    valueType: "numeric" as const,
     granularitySeconds: 30,
     labels: [{ name: "region", path: "region" }, { name: "platform", path: "platform" }],
-    timestampSource: { kind: "wallClock" },
+    timestampSource: { kind: "wallClock" as const },
+  };
+  const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string; revision: number } }>(cookie, "/api/control/definitions", draft);
+  const current = await fixture.request<{ value: { metricId: string } }>(cookie, "PATCH", `/api/control/definitions/${definition.value.definitionId}`, {
+    ...draft,
+    valueExpression: "amount + 0",
+    revision: definition.value.revision,
   });
   definitionId = definition.value.definitionId;
-  await fixture.clickhouse(`INSERT INTO metrics_ingest
-    (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-    ('${definition.value.metricId}', '2027-01-15 08:00:00', 30, 301, map('region','us','platform','pc'), 10),
-    ('${definition.value.metricId}', '2027-01-15 08:00:30', 30, 302, map('region','us','platform','mobile'), 20),
-    ('${definition.value.metricId}', '2027-01-15 08:04:00', 30, 303, map('region','eu'), 30),
-    ('${definition.value.metricId}', '2027-01-15 08:04:30', 30, 304, map('region','eu','platform',''), 40)`, fixture.clickhouseDatabase);
+  for (const [offset, metricId] of [definition.value.metricId, current.value.metricId].entries()) {
+    await fixture.clickhouse(`INSERT INTO metrics_ingest
+      (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+      ('${metricId}', '2027-01-15 08:00:00', 30, ${301 + offset * 10}, map('region','us','platform','pc'), 10),
+      ('${metricId}', '2027-01-15 08:00:30', 30, ${302 + offset * 10}, map('region','us','platform','mobile'), 20),
+      ('${metricId}', '2027-01-15 08:04:00', 30, ${303 + offset * 10}, map('region','eu'), 30),
+      ('${metricId}', '2027-01-15 08:04:30', 30, ${304 + offset * 10}, map('region','eu','platform',''), 40)`, fixture.clickhouseDatabase);
+  }
 });
 
 test.afterAll(async () => { await fixture?.stop(); });
@@ -105,4 +113,15 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(table.getByText("p99.9", { exact: true }).first()).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(6);
   await expect(chart.locator("circle")).toHaveCount(6);
+
+  // Compatible history uses metadata shared by both versions and a common bucket.
+  await browser.getByRole("button", { name: "Remove" }).click();
+  await browser.getByLabel("Version").selectOption("all");
+  await browser.getByLabel("Aggregation").selectOption("sum");
+  await browser.getByLabel("Output bucket (seconds)").fill("300");
+  await browser.getByRole("button", { name: "Run query" }).click();
+  await expect(browser.getByRole("cell", { name: "v1" }).first()).toBeVisible();
+  await expect(browser.getByRole("cell", { name: "v2" }).first()).toBeVisible();
+  await expect(browser.getByText("8 points across 8 series")).toBeVisible();
+  await expect(chart.locator("polyline")).toHaveCount(8);
 });

@@ -68,6 +68,17 @@ describe("recommendation shape and grounding", () => {
     expect(groundProposal({ kind: "descriptor", name: "Rounded", selectors: [
       { path: "amount", expected: { type: "number", value: "9007199254740992" } },
     ] }, values)).toBeNull();
+
+    const beyondDecimal = [
+      '{"amount":1e40}',
+      '{"amount":1e40}',
+    ].map((payloadText, index) => {
+      const value = parseExactJson(payloadText) as Record<string, unknown>;
+      return { sampleId: `overflow-${index}`, sampledAt: "2026-07-30T00:00:00.000Z", payloadText, value, shapeHash: hashSampleShapes([value]) };
+    });
+    expect(groundProposal({ kind: "descriptor", name: "Unsaveable", selectors: [
+      { path: "amount", expected: { type: "number", value: "10000000000000000000000000000000000000000" } },
+    ] }, beyondDecimal)).toBeNull();
   });
 
   test("fingerprints ignore descriptor prose and selector ordering", () => {

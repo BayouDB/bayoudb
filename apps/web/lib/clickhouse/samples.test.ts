@@ -28,11 +28,13 @@ describe("sample reads", () => {
     };
     const page = await querySamplesUsing(fetcher, connection, "descriptor", scopeId, 1);
     expect(Buffer.from(page.samples[0]!.payloadBase64, "base64").toString()).toBe('{"n":49.5}');
-    expect(request?.url.searchParams.get("param_scope_id")).toBe(scopeId);
-    expect(request?.url.searchParams.get("param_limit")).toBe("2");
-    expect(request?.init?.body).toContain("sample_scope_id = {scope_id:UUID}");
-    expect(request?.init?.body).toContain("base64Encode(payload)");
-    expect(request?.init?.body).not.toContain(scopeId);
+    expect(request?.url.searchParams.has("param_scope_id")).toBeFalse();
+    const form = request?.init?.body as FormData;
+    expect(form.get("param_scope_id")).toBe(scopeId);
+    expect(form.get("param_limit")).toBe("2");
+    expect(form.get("query")).toContain("sample_scope_id = {scope_id:UUID}");
+    expect(form.get("query")).toContain("base64Encode(payload)");
+    expect(form.get("query")).not.toContain(scopeId);
     expect(request?.init?.cache).toBe("no-store");
     await expect(querySamplesUsing(fetcher, connection, "descriptor", scopeId, 101)).rejects.toThrow("Request validation failed");
   });
@@ -41,9 +43,9 @@ describe("sample reads", () => {
     const payload = "\u0000".repeat(1024 * 1024);
     const firstId = "018f47a8-20cf-7af7-8f14-4fe57df0987b";
     const secondId = "018f47a8-20cf-7af7-8f14-4fe57df0987c";
-    const fetcher = async (input: URL | RequestInfo) => {
-      const url = new URL(String(input));
-      return new Response(url.searchParams.has("param_cursor_id")
+    const fetcher = async (_input: URL | RequestInfo, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      return new Response(form.has("param_cursor_id")
         ? row(secondId, payload, 1)
         : row(firstId, payload, 2));
     };

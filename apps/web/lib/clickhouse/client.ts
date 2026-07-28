@@ -66,12 +66,20 @@ export async function executeClickHouseQueryUsing(
   maximumBytes = MAX_CLICKHOUSE_RESPONSE_BYTES,
 ): Promise<string> {
   const endpoint = new URL(connection.url);
+  // ClickHouse recognizes database and execution settings only in the request
+  // target. They contain no query data. User-controlled typed values stay in
+  // multipart fields below and therefore out of access logs.
   endpoint.searchParams.set("database", connection.database);
   endpoint.searchParams.set("max_execution_time", "10");
   endpoint.searchParams.set("max_memory_usage", String(256 * 1024 * 1024));
+  const form = new FormData();
+  form.set("query", query);
   for (const [name, parameter] of Object.entries(parameters)) {
     if (!/^[a-z][a-z0-9_]*$/.test(name) || !parameter.type) throw new Error("Invalid ClickHouse parameter");
-    endpoint.searchParams.set(`param_${name}`, parameter.value);
+    // Multipart fields keep typed values out of the request target, where
+    // reverse proxies and access logs commonly record them. ClickHouse applies
+    // the same parameter parser as it does for URL parameters.
+    form.set(`param_${name}`, parameter.value.replaceAll("\\", "\\\\"));
   }
 
   const controller = new AbortController();
@@ -81,9 +89,8 @@ export async function executeClickHouseQueryUsing(
       method: "POST",
       headers: {
         authorization: `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}`,
-        "content-type": "text/plain; charset=utf-8",
       },
-      body: query,
+      body: form,
       cache: "no-store",
       redirect: "error",
       signal: controller.signal,

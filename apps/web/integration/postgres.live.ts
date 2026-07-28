@@ -406,6 +406,22 @@ describe("live Postgres metadata boundary", () => {
     const fixture = await FullStackFixture.start();
     try {
       const cookie = await fixture.login();
+
+      // Reproduce the deployment order: a part exists before ADD INDEX, then
+      // the historical materialization changes EXPLAIN from scanning all eight
+      // granules to one while preserving the exact result.
+      await fixture.clickhouse("CREATE TABLE historical_label_index (labels Map(String, String)) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 128", fixture.clickhouseDatabase);
+      await fixture.clickhouse("INSERT INTO historical_label_index SELECT map('region', if(number < 128, 'target', concat('other', toString(number)))) FROM numbers(1024)", fixture.clickhouseDatabase);
+      await fixture.clickhouse("ALTER TABLE historical_label_index ADD INDEX idx_label_pairs arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)) TYPE bloom_filter(0.01) GRANULARITY 1", fixture.clickhouseDatabase);
+      const indexPredicate = "has(arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)), '6:region6:target')";
+      const explainBefore = await fixture.clickhouse(`EXPLAIN indexes = 1 SELECT count() FROM historical_label_index WHERE ${indexPredicate}`, fixture.clickhouseDatabase);
+      expect(explainBefore).toContain("Granules: 8/8");
+      await fixture.clickhouse("ALTER TABLE historical_label_index MATERIALIZE INDEX idx_label_pairs SETTINGS mutations_sync = 2", fixture.clickhouseDatabase);
+      const explainAfter = await fixture.clickhouse(`EXPLAIN indexes = 1 SELECT count() FROM historical_label_index WHERE ${indexPredicate}`, fixture.clickhouseDatabase);
+      expect(explainAfter).toContain("Name: idx_label_pairs");
+      expect(explainAfter).toContain("Granules: 1/8");
+      expect(Number((await fixture.clickhouse(`SELECT count() FROM historical_label_index WHERE ${indexPredicate} FORMAT TabSeparatedRaw`, fixture.clickhouseDatabase)).trim())).toBe(128);
+
       const descriptor = await fixture.mutate<{
         snapshotVersion: string;
         value: { descriptorId: string; revision: number };
@@ -429,7 +445,7 @@ describe("live Postgres metadata boundary", () => {
       };
       const definition = await fixture.mutate<{
         snapshotVersion: string;
-        value: { definitionId: string; metricId: string };
+        value: { definitionId: string; metricId: string; revision: number };
       }>(cookie, "/api/control/definitions", definitionDraft);
       const stringDefinition = await fixture.mutate<{
         snapshotVersion: string;
@@ -601,6 +617,43 @@ describe("live Postgres metadata boundary", () => {
 
       const global = await query({ cookie }, { groupBy: [] });
       expect(((await global.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(149.5);
+
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:25:00', 30, 801, map('region','éire','platform','東京'), 11),
+        ('${definition.value.metricId}', '2027-01-15 08:25:00', 30, 802, map('region','éire','platform','東京'), 13)`, fixture.clickhouseDatabase);
+      const utf8Forward = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["region", "platform"] });
+      const utf8Reverse = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["platform", "region"] });
+      expect(await utf8Reverse.text()).toBe(await utf8Forward.clone().text());
+      expect((await utf8Forward.json() as { series: Array<{ metricId: string; version: number; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }> }).series)
+        .toEqual([{ metricId: definition.value.metricId, version: 1, labels: { platform: "東京", region: "éire" }, points: [{ bucket: "2027-01-15T08:25:00.000Z", value: 24 }] }]);
+      for (const [kind, expected] of [["count", 5], ["min", 10], ["max", 49.5], ["sum", 149.5], ["avg", 29.9]] as const) {
+        const numeric = await query({ cookie }, { aggregation: { kind }, groupBy: [] });
+        expect(numeric.status).toBe(200);
+        expect(((await numeric.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBeCloseTo(expected, 10);
+      }
+      const deterministicOne = await query({ cookie });
+      const deterministicTwo = await query({ cookie });
+      expect(await deterministicTwo.text()).toBe(await deterministicOne.text());
+      const empty = await query({ cookie }, { from: "2027-01-16T08:00:00Z", to: "2027-01-16T08:05:00Z" });
+      expect(await empty.json()).toMatchObject({ series: [] });
+      const exactRange = await query({ cookie }, { from: "2027-01-01T00:00:00Z", to: "2027-02-01T00:00:00Z", groupBy: [] });
+      expect(exactRange.status).toBe(200);
+      const overRange = await query({ cookie }, { from: "2027-01-01T00:00:00Z", to: "2027-02-01T00:00:01Z", groupBy: [] });
+      expect(overRange.status).toBe(400);
+      expect(overRange.headers.get("cache-control")).toBe("private, no-store");
+      const seriesAtLimit = await query({ cookie }, { groupBy: ["region", "platform"], seriesLimit: 4 });
+      expect(seriesAtLimit.status).toBe(200);
+      const seriesOverLimit = await query({ cookie }, { groupBy: ["region", "platform"], seriesLimit: 3 });
+      expect(seriesOverLimit.status).toBe(400);
+      const pointsAtLimit = await query({ cookie }, { groupBy: ["region"], pointLimit: 2 });
+      expect(pointsAtLimit.status).toBe(200);
+      const pointsOverLimit = await query({ cookie }, { groupBy: ["region"], pointLimit: 1 });
+      expect(pointsOverLimit.status).toBe(400);
+      const equalsPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "equals", value: "pc" }] });
+      expect(((await equalsPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(59.5);
+      const notEqualsPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "not_equals", value: "pc" }] });
+      expect(((await notEqualsPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(90);
       const filtered = await query({ cookie }, { filters: [{ label: "platform", op: "not_like", value: "p%" }] });
       const filteredData = (await filtered.json()) as { series: Array<{ points: Array<{ value: number }> }> };
       expect(filteredData.series.flatMap((series) => series.points.map((point) => point.value))).toEqual([70, 20]);
@@ -608,10 +661,47 @@ describe("live Postgres metadata boundary", () => {
       expect(((await emptyEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
       const emptyNotEquals = await query({ cookie }, { filters: [{ label: "platform", op: "not_equals", value: "" }] });
       expect(((await emptyNotEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series.flatMap((series) => series.points.map((point) => point.value))).toEqual([30, 79.5]);
-      const percentiles = await query({ cookie }, { aggregation: { kind: "percentiles", values: [0.5, 0.99, 0.999] }, groupBy: [] });
+
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 601, map('region','wild','platform','%'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 602, map('region','wild','platform','_'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 603, map('region','wild','platform','\\\\'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
+      const wildcardQuery = async (pattern: string) => query({ cookie }, {
+        from: "2027-01-15T08:20:00Z",
+        to: "2027-01-15T08:20:30Z",
+        groupBy: ["platform"],
+        filters: [{ label: "platform", op: "not_like", value: pattern }],
+      });
+      expect((await (await wildcardQuery("%")).json() as { series: unknown[] }).series).toEqual([]);
+      expect((await (await wildcardQuery("_")).json() as { series: unknown[] }).series).toEqual([]);
+      const remainingPlatforms = async (pattern: string) => ((await (await wildcardQuery(pattern)).json()) as { series: Array<{ labels: { platform: string } }> }).series.map(({ labels }) => labels.platform).sort();
+      expect(await remainingPlatforms("\\%")).toEqual(["\\", "_", "x"]);
+      expect(await remainingPlatforms("\\_")).toEqual(["%", "\\", "x"]);
+      expect(await remainingPlatforms("\\\\")).toEqual(["%", "_", "x"]);
+
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value)
+        SELECT '${definition.value.metricId}', toDateTime('2027-01-15 08:10:00', 'UTC'), 30, 500,
+          map('region','quantile','platform','fixture'), toFloat64(number + 1)
+        FROM numbers(100)`, fixture.clickhouseDatabase);
+      const percentiles = await query({ cookie }, {
+        from: "2027-01-15T08:10:00Z",
+        to: "2027-01-15T08:10:30Z",
+        aggregation: { kind: "percentiles", values: [0.5, 0.99, 0.999] },
+        groupBy: [],
+      });
       const percentileValue = ((await percentiles.json()) as { series: Array<{ points: Array<{ value: Record<string, number> }> }> }).series[0]!.points[0]!.value;
       expect(Object.keys(percentileValue)).toEqual(["0.5", "0.99", "0.999"]);
       expect(Object.values(percentileValue).every(Number.isFinite)).toBeTrue();
+      expect(percentileValue["0.5"]).toBeGreaterThanOrEqual(50 * 0.99);
+      expect(percentileValue["0.5"]).toBeLessThanOrEqual(50 * 1.01);
+      expect(percentileValue["0.99"]).toBeGreaterThanOrEqual(99 * 0.99);
+      expect(percentileValue["0.99"]).toBeLessThanOrEqual(99 * 1.01);
+      // ClickHouse's discrete rank for p999 over 100 observations selects 99.
+      expect(percentileValue["0.999"]).toBeGreaterThanOrEqual(99 * 0.99);
+      expect(percentileValue["0.999"]).toBeLessThanOrEqual(99 * 1.01);
       const machineQuery = await query({ bearer: machineKey });
       expect(machineQuery.status).toBe(200);
       const machineData = await machineQuery.json();
@@ -633,6 +723,12 @@ describe("live Postgres metadata boundary", () => {
       expect(distinct.status).toBe(200);
       expect(((await distinct.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(2);
 
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:00:00', 30, 106, map('region','late','platform','pc'), 7)`, fixture.clickhouseDatabase);
+      const late = await query({ cookie }, { groupBy: [], aggregation: { kind: "sum" } });
+      expect(((await late.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(156.5);
+
       const activityResponse = await fetch(
         `${fixture.controlOrigin}/api/control/definitions/${definition.value.metricId}/activity`,
         { headers: { cookie } },
@@ -640,8 +736,75 @@ describe("live Postgres metadata boundary", () => {
       expect(activityResponse.status).toBe(200);
       expect(activityResponse.headers.get("cache-control")).toBe("private, no-store");
       const activity = await activityResponse.json();
-      expect(activity).toMatchObject({ hasRows: true, rowCount: 6 });
+      expect(activity).toMatchObject({ hasRows: true, rowCount: 14 });
       expect(activity.latestBucket).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+
+      const historical = await fixture.request<{
+        value: { metricId: string; version: number; revision: number };
+      }>(cookie, "PATCH", `/api/control/definitions/${definition.value.definitionId}`, {
+        ...definitionDraft,
+        valueExpression: "payload.amount + 0",
+        granularitySeconds: 60,
+        revision: definition.value.revision,
+      });
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${historical.value.metricId}', '2027-01-15 08:00:00', 60, 701, map('region','history','platform','pc'), 3)`, fixture.clickhouseDatabase);
+      const currentHistory = await query({ cookie }, { version: { mode: "current" }, groupBy: [] });
+      expect(((await currentHistory.json()) as { series: Array<{ version: number; points: Array<{ value: number }> }> }).series).toMatchObject([{ version: 2, points: [{ value: 3 }] }]);
+      const explicitHistory = await query({ cookie }, { version: { mode: "number", number: 1 }, groupBy: [] });
+      expect(((await explicitHistory.json()) as { series: Array<{ version: number }> }).series[0]!.version).toBe(1);
+      const allHistory = await query({ cookie }, { version: { mode: "all" }, groupBy: [] });
+      expect((await allHistory.json() as { series: Array<{ version: number }> }).series.map(({ version }) => version)).toEqual([1, 2]);
+
+      const relabeled = await fixture.request<{ value: { metricId: string; version: number; revision: number } }>(cookie, "PATCH", `/api/control/definitions/${definition.value.definitionId}`, {
+        ...definitionDraft,
+        valueExpression: "payload.amount + 1",
+        granularitySeconds: 60,
+        labels: [...definitionDraft.labels, { name: "zone", path: "payload.zone" }],
+        revision: historical.value.revision,
+      });
+      const incompatibleLabels = await query({ cookie }, { version: { mode: "all" }, groupBy: [] });
+      expect(incompatibleLabels.status).toBe(400);
+      expect(await incompatibleLabels.json()).toHaveProperty("error.fields.version", ["selected versions have incompatible label declarations"]);
+
+      const retyped = await fixture.request<{ value: { metricId: string; version: number; revision: number } }>(cookie, "PATCH", `/api/control/definitions/${definition.value.definitionId}`, {
+        ...definitionDraft,
+        valueExpression: "payload.platform",
+        valueType: "string",
+        granularitySeconds: 60,
+        revision: relabeled.value.revision,
+      });
+      const incompatibleTypes = await query({ cookie }, { version: { mode: "all" }, groupBy: [], aggregation: { kind: "sum" } });
+      expect(incompatibleTypes.status).toBe(400);
+      expect(await incompatibleTypes.json()).toHaveProperty("error.fields.version", ["selected versions have incompatible value types"]);
+
+      const deleted = await fetch(`${fixture.controlOrigin}/api/control/definitions/${definition.value.definitionId}?revision=${retyped.value.revision}`, {
+        method: "DELETE",
+        headers: { cookie, origin: fixture.controlOrigin },
+      });
+      expect(deleted.status).toBe(200);
+      expect((await query({ cookie }, { version: { mode: "current" } })).status).toBe(404);
+      expect((await query({ cookie }, { version: { mode: "all" } })).status).toBe(404);
+      expect((await query({ cookie }, { version: { mode: "number", number: 1 } })).status).toBe(200);
+
+      const assertPrivateError = async (response: Response, status: number) => {
+        expect(response.status).toBe(status);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        const text = await response.text();
+        expect(text).not.toMatch(/SELECT|127\.0\.0\.1|clickhouse|credential|password/i);
+        expect(JSON.parse(text)).toHaveProperty("error.code");
+      };
+      await assertPrivateError(await query({}), 401);
+      await assertPrivateError(await query({ cookie: await fixture.restrictedSessionCookie(["definitions:read"]) }), 403);
+      await assertPrivateError(await query({ cookie }, { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df09999" }), 404);
+      await assertPrivateError(await fetch(`${fixture.controlOrigin}/api/query/v1`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: "not json",
+      }), 400);
+      await fixture.restartControlPlane({ CLICKHOUSE_URL: "http://127.0.0.1:1" });
+      await assertPrivateError(await query({ cookie }, { version: { mode: "number", number: 1 } }), 502);
     } finally {
       await fixture.stop();
       if (previousQueryKeys === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;

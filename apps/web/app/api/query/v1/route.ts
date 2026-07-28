@@ -33,9 +33,14 @@ async function boundedRequestText(request: Request): Promise<string> {
   }
 }
 
-export async function POST(request: Request): Promise<Response> {
+export type QueryRouteDependencies = {
+  authorize: typeof authorizeQueryRequest;
+  execute: typeof executeMetricQuery;
+};
+
+export async function POSTUsing(request: Request, dependencies: QueryRouteDependencies): Promise<Response> {
   try {
-    await authorizeQueryRequest(request);
+    await dependencies.authorize(request);
     const text = await boundedRequestText(request);
     let body: unknown;
     try { body = JSON.parse(text); } catch { throw validationError({ body: ["must be valid JSON"] }); }
@@ -44,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
       if (error instanceof QueryValidationError) throw validationError(error.fields);
       throw error;
     }
-    const result = JSON.stringify(await executeMetricQuery(parsed));
+    const result = JSON.stringify(await dependencies.execute(parsed));
     if (Buffer.byteLength(result) > MAX_CLICKHOUSE_RESPONSE_BYTES) {
       throw validationError({ pointLimit: ["serialized result exceeds 8 MiB"] });
     }
@@ -55,4 +60,8 @@ export async function POST(request: Request): Promise<Response> {
     if (error instanceof ApplicationError) return errorResponse(error);
     return errorResponse(error);
   }
+}
+
+export function POST(request: Request): Promise<Response> {
+  return POSTUsing(request, { authorize: authorizeQueryRequest, execute: executeMetricQuery });
 }

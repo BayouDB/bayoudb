@@ -7,7 +7,7 @@ import { SuggestionCard } from "./suggestion-panel";
 const suggestion: SuggestionView = {
   id: "00000000-0000-4000-8000-000000000001", kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
   proposal: { kind: "definition", name: "Login latency", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] },
-  evidenceSampleIds: ["one", "two"], evidenceShapeHash: "a".repeat(64), provider: "openrouter", model: "gpt", promptVersion: "v1",
+  evidenceSampleIds: ["one", "two"], evidenceShapeHash: "a".repeat(64), evidenceAvailable: true, evidenceStatus: "available", provider: "openrouter", model: "gpt", promptVersion: "v1",
   status: "suggested", createdAt: "2026-07-30T00:00:00Z", acceptedAt: null, dismissedAt: null,
 };
 
@@ -15,8 +15,14 @@ test("suggestion card discloses draft semantics and grounded evidence", () => {
   const html = renderToStaticMarkup(<SuggestionCard suggestion={suggestion} pending={false} onOpen={() => {}} onDismiss={() => {}} />);
   expect(html).toContain("Open editable draft");
   expect(html).toContain("Grounded when created in 2 samples");
+  expect(html).toContain("preview evidence is available");
   expect(html).toContain("duration_ms");
   expect(html).toContain("Dismiss");
+});
+
+test("expired evidence is disclosed as unavailable", () => {
+  const html = renderToStaticMarkup(<SuggestionCard suggestion={{ ...suggestion, evidenceAvailable: false, evidenceStatus: "unavailable" }} pending={false} onOpen={() => {}} onDismiss={() => {}} />);
+  expect(html).toContain("preview evidence is unavailable (expired or deleted)");
 });
 
 test("terminal suggestion cards do not expose authoring transitions", () => {

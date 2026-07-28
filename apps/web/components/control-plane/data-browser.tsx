@@ -6,17 +6,19 @@ import type { Aggregation, LabelFilter } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 import {
   buildBrowserQuery,
+  deriveHistoryQueryShape,
   initialBrowserQuery,
   queryChartLines,
   queryTableRows,
   type BrowserQueryState,
+  type VersionQueryMetadata,
 } from "@/lib/ui/query-browser";
 
 import { api, type Definition } from "./types";
 
 const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "percentiles"];
 const filterOperators: Array<LabelFilter["op"]> = ["equals", "not_equals", "not_like"];
-type VersionMetadata = Pick<Definition, "metricId" | "version" | "valueType" | "granularitySeconds" | "labels">;
+type VersionMetadata = VersionQueryMetadata;
 
 export function DataBrowser({ definitions }: { definitions: Definition[] }) {
   const queryable = useMemo(() => definitions.filter(({ schedulingStatus }) => schedulingStatus === "scheduled"), [definitions]);
@@ -26,8 +28,10 @@ export function DataBrowser({ definitions }: { definitions: Definition[] }) {
   const [loading, setLoading] = useState(false);
   const [versions, setVersions] = useState<VersionMetadata[]>([]);
   const selected = queryable.find(({ id }) => id === state.definitionId);
+  const historyShape = useMemo(() => deriveHistoryQueryShape(versions), [versions]);
   const selectedVersion = state.versionMode === "number" ? versions.find(({ version }) => version === Number(state.versionNumber)) : selected;
-  const queryShape = selectedVersion ?? selected;
+  const queryShape = state.versionMode === "all" ? (historyShape.compatible ? historyShape : undefined) : selectedVersion ?? selected;
+  const historyError = state.versionMode === "all" && !historyShape.compatible ? historyShape.reason : null;
   const rows = result ? queryTableRows(result) : [];
 
   useEffect(() => {
@@ -55,14 +59,16 @@ export function DataBrowser({ definitions }: { definitions: Definition[] }) {
     });
   }
   function selectVersionMode(versionMode: BrowserQueryState["versionMode"]) {
-    const version = versionMode === "number" ? versions.find(({ version }) => version === Number(state.versionNumber)) ?? versions.at(-1) : selected;
+    const shape = versionMode === "number"
+      ? versions.find(({ version }) => version === Number(state.versionNumber)) ?? versions.at(-1)
+      : versionMode === "all" && historyShape.compatible ? historyShape : selected;
     patch({
       versionMode,
-      ...(version ? {
-        versionNumber: String(version.version),
-        bucketSeconds: String(version.granularitySeconds),
-        aggregation: version.valueType === "string" ? "approx_distinct" : "sum",
-        groupBy: version.labels.map(({ name }) => name),
+      ...(shape ? {
+        ...("version" in shape ? { versionNumber: String(shape.version) } : {}),
+        bucketSeconds: String(shape.granularitySeconds),
+        aggregation: shape.valueType === "string" ? "approx_distinct" : "sum",
+        groupBy: shape.labels.map(({ name }) => name),
         filters: [],
       } : {}),
     });
@@ -117,7 +123,8 @@ export function DataBrowser({ definitions }: { definitions: Definition[] }) {
         </div>
         <fieldset><legend>Group by declared labels</legend><div className="checkbox-list">{queryShape?.labels.map(({ name }) => <label key={name}><input type="checkbox" checked={state.groupBy.includes(name)} onChange={(event) => setGroup(name, event.target.checked)} />{name}</label>)}</div><small>Clear every label for a global rollup. Specific versions use that version&apos;s historical declarations.</small></fieldset>
         <fieldset><legend>Label filters</legend>{state.filters.map((filter, index) => <div className="query-filter" key={`${index}:${filter.label}`}><label><span className="sr-only">Filter {index + 1} label</span><select value={filter.label} onChange={(event) => patchFilter(index, { label: event.target.value })}>{queryShape?.labels.map(({ name }) => <option key={name}>{name}</option>)}</select></label><label><span className="sr-only">Filter {index + 1} operator</span><select value={filter.op} onChange={(event) => patchFilter(index, { op: event.target.value as LabelFilter["op"] })}>{filterOperators.map((operator) => <option key={operator}>{operator}</option>)}</select></label><label><span className="sr-only">Filter {index + 1} value</span><input value={filter.value} onChange={(event) => patchFilter(index, { value: event.target.value })} placeholder="Value or LIKE pattern" /></label><button type="button" onClick={() => patch({ filters: state.filters.filter((_, position) => position !== index) })}>Remove</button></div>)}<button type="button" className="secondary" disabled={!queryShape?.labels.length} onClick={addFilter}>Add filter</button></fieldset>
-        <button className="primary" type="submit" disabled={loading}>{loading ? "Running query…" : "Run query"}</button>
+        {historyError ? <div className="load-error" role="alert">{historyError} Select one compatible version instead.</div> : null}
+        <button className="primary" type="submit" disabled={loading || Boolean(historyError)}>{loading ? "Running query…" : "Run query"}</button>
       </form>
       {error ? <div className="load-error" role="alert">{error}</div> : null}
       {result ? <div className="query-results" aria-live="polite">

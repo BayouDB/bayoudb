@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { normalizeStaticPath } from "../validation/static-path";
+import { isCanonicalDecimal } from "../db/descriptors";
 import type { TaggedScalar } from "../db/metadata-types";
 import type { DescriptorProposal, DefinitionProposal, RecommendationProposal, RecommendationSample } from "./types";
 import { exactNumberText, isExactJsonNumber } from "./exact-json";
@@ -80,6 +81,7 @@ function groundDescriptor(proposal: DescriptorProposal, samples: readonly Recomm
   if (!proposal.selectors.length) return null;
   const selectors = proposal.selectors.map((selector) => ({ ...selector, path: normalizeStaticPath(selector.path, "selector.path") }));
   for (const selector of selectors) {
+    if (selector.expected.type === "number" && !isCanonicalDecimal(selector.expected.value)) return null;
     const matches = samples.filter((sample) => taggedMatches(resolve(sample.value, selector.path), selector.expected)).length;
     if (!enough(matches, samples.length)) return null;
   }

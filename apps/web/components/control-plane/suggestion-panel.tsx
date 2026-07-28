@@ -27,7 +27,7 @@ export function SuggestionCard({ suggestion, pending, onOpen, onDismiss }: {
   return <article className="card suggestion-card">
     <div className="card-title"><div><h3>{proposal.name}</h3><span className={`status ${suggestion.status === "suggested" ? "warning" : suggestion.status === "accepted" ? "active" : "inactive"}`}>{suggestion.status}</span></div><small>{suggestion.kind === "descriptor" ? "Descriptor" : "Metric definition"}</small></div>
     <ProposalDetails suggestion={suggestion} />
-    <p className="muted">Grounded when created in {suggestion.evidenceSampleIds.length} samples · evidence may since have expired · {suggestion.model} · prompt {suggestion.promptVersion}</p>
+    <p className="muted">Grounded when created in {suggestion.evidenceSampleIds.length} samples · {suggestion.evidenceAvailable ? "preview evidence is available" : "preview evidence is unavailable (expired or deleted)"} · {suggestion.model} · prompt {suggestion.promptVersion}</p>
     {suggestion.status === "suggested" ? <div className="actions"><button type="button" className="primary" disabled={pending} onClick={() => onOpen(suggestion)}>Open editable draft</button><button type="button" className="secondary" disabled={pending} onClick={() => onDismiss(suggestion)}>Dismiss…</button></div> : <p className="muted">{suggestion.status === "accepted" ? "Accepted after a normal authoring save." : "Dismissed permanently for this equivalent proposal."}</p>}
   </article>;
 }

@@ -58,6 +58,8 @@ Three layers, three homes, three commands.
 | Phase 4 + 5 + 6 + 7 Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
 | Phase 6 aggregate route/live + Grafana frame acceptance | `apps/web/integration/postgres.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 | Grafana datasource contract/build | `apps/grafana-datasource/tests/*.test.ts` | No | `cd apps/grafana-datasource && bun run check` |
+| Query endpoint capacity (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-query-capacity` |
+| Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
@@ -84,8 +86,11 @@ able to silently stop testing anything without turning red.
 **Web tests** run under `bun test`. Bun is the package manager and test runner;
 the Next.js app itself builds and serves on the Node runtime. Never `bun --bun`.
 Database-backed tests live under `apps/web/integration/*.live.ts`, outside Bun's
-unit-test discovery, and run explicitly with `bun run test:integration`. They
-create uniquely named Postgres and ClickHouse databases, apply the shipped
+unit-test discovery, and run explicitly with `bun run test:integration`. That
+script runs `postgres.live.ts` and `recommendations.live.ts` sequentially:
+both mutate process-wide connection environment and share the Compose stack,
+so wildcard multi-file execution is intentionally forbidden. They create
+uniquely named Postgres and ClickHouse databases, apply the shipped
 migrations, and fail loudly when the shared stack is unavailable. The Phase 3
 Track A coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the
@@ -109,7 +114,9 @@ covering key revocation and definition/descriptor lifecycle confirmations.
 
 The same route/live case also exercises the Phase 6 backend through the public authenticated route. It inserts additional observations through the production `metrics_ingest` materialized lane, then proves browser and dedicated machine authentication return the same contract for base scan, 30s→5m rollup, partial/global label projection, missing-aware `not_like`, and p50+p99+p999 from one DDSketch read. The machine response is passed through the Grafana datasource's production frame mapper and asserted as labeled time-series frames. It reads immediately after acknowledged writes and uses no aggregate-query sleep.
 
-The phase-isolated `BAYOU_ACCEPTANCE_PHASE=6` Chromium journey operates the rendered data browser against that contract. It verifies the full, partial, and global label projections, stored and coarse buckets, a missing-aware negative filter, and p50+p99+p999 output; every result is exposed both as an accessible table and an SVG chart. The standalone Grafana `bun run check` typechecks the plugin, tests request/frame mapping, and reproducibly emits `dist/`. A real Grafana process is not part of CI; proxy authorization and the `byq_` principal are accepted live through the same machine API path, while Grafana runtime wiring is covered at package-build time.
+The phase-isolated `BAYOU_ACCEPTANCE_PHASE=6` Chromium journey operates the rendered data browser against that contract. It verifies the full, partial, and global label projections, stored and coarse buckets, a missing-aware negative filter, and p50+p99+p999 output; every result is exposed both as an accessible table and an SVG chart. The standalone Grafana `bun run check` typechecks the plugin, exercises datasource methods with an injected backend service, tests build-origin rejection and generated secure proxy configuration, and reproducibly emits `dist/`.
+
+`just test-grafana-live` is the Docker-gated runtime layer. It starts the isolated full-stack fixture, rebuilds the plugin for the fixture origin, force-recreates pinned Grafana 12.4.6, provisions `secureJsonData`, verifies the key is absent from datasource JSON, and sends scalar and percentile requests through Grafana's real datasource proxy. Headless Chromium then performs Grafana's **Save & test** action and verifies scalar plus p50/p99 frame legends in real time-series panels. Finally, the harness removes the query-key digest, restarts the control plane, and proves the same proxy request is rejected. Evidence is written to `target/benchmark-results/grafana-runtime-local.json`.
 
 The Phase 7 browser mode starts from newly migrated stores and uses only a checked-in fake recommendation provider; CI never calls OpenRouter. Through the rendered UI it proves AI use is default-off and blocked until unmatched sampling is enabled, then retains two actual unmatched events across deterministic engine cold starts. An expired lease and one fake provider failure prove crash reclamation and retry before the grounded suggestions appear. The fake returns two usable descriptor proposals plus a hallucinated path; only the grounded proposals surface. Opening leaves descriptor storage unchanged until the normal editor save succeeds, which atomically records acceptance. Dismissal survives periodic and shape-drift reruns without recreating the fingerprint. A payload field named `credential` is disclosed and sent only after explicit consent, while a deployment-secret sentinel is asserted absent from the provider context. Shape drift comes from a third real unmatched event after another cold start and is deduplicated by its canonical trigger key.
 
@@ -501,6 +508,12 @@ BAYOU_RUN_CLICKHOUSE_BENCH=1 \
   cargo bench --locked -p bayou-bench --bench query_projection -- \
   --series 256 --samples 1
 ```
+
+### Phase 6 authenticated endpoint capacity
+
+`just benchmark-query-capacity` runs the workload frozen in `plan.md`: 1,000 full-label series, three compatible versions, 24 hours of 30-second buckets, and 24 retained hourly parts per version (8.64 million rows). It validates exact totals, the 1,000-series boundary, history cardinality, and p50/p99/p999 against the DDSketch 1% relative-error contract before timing. Seven query shapes then run as five waves of four concurrent authenticated clients through `/api/query/v1` under its production 10-second/256-MiB limits. The output records per-shape wall p50/p95/worst and failures plus ClickHouse rows, bytes, and peak memory in `target/benchmark-results/query-capacity-local.json`.
+
+This long operator run is deliberately absent from normal CI. Any failure, p95/worst at or above 10 seconds, or peak memory above 256 MiB exits non-zero and changes the evidence decision to `base-table-missed-budget-evaluate-rollup`; only that result triggers a hot-rollup candidate experiment.
 
 Narrower runs while working on something specific:
 

@@ -4,6 +4,7 @@ export type GrafanaField = {
   name: string;
   type: "time" | "number";
   values: Array<number>;
+  config: Record<string, never>;
   labels?: Record<string, string>;
 };
 export type GrafanaFrame = { name: string; refId: string; fields: GrafanaField[]; length: number };
@@ -31,8 +32,8 @@ export function responseToFrames(response: BayouApiResponse, refId: string): Gra
         refId,
         length: points.length,
         fields: [
-          { name: "Time", type: "time", values: points.map(({ time }) => time) },
-          { name: measurement === "value" ? "Value" : `p${Number(measurement) * 100}`, type: "number", values: points.map(({ value }) => value!), labels: series.labels },
+          { name: "Time", type: "time", values: points.map(({ time }) => time), config: {} },
+          { name: measurement === "value" ? "Value" : `p${Number(measurement) * 100}`, type: "number", values: points.map(({ value }) => value!), config: {}, labels: series.labels },
         ],
       };
     });

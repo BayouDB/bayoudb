@@ -10,7 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "bun test --pass-with-no-tests",
-    "test:integration": "bun test ./integration/*.live.ts",
+    "test:integration": "bun test ./integration/postgres.live.ts && bun test ./integration/recommendations.live.ts",
     "test:browser": "playwright test --config=playwright.config.ts",
     "test:phase4": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=4 bun run test:browser",
     "test:phase5": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser",

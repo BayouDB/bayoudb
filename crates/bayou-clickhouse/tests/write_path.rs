@@ -240,6 +240,7 @@ async fn write_groups_in_different_partitions_are_acknowledged_separately() {
     assert_eq!(outcome.groups[2].row_indices, vec![3]);
     for group in &outcome.groups {
         assert!(group.committed(), "group {} did not commit", group.id);
+        assert!(group.encoded_bytes > 0, "encoded size was discarded");
     }
 
     // And the server really did put them in three separate partitions.
@@ -676,6 +677,10 @@ async fn an_unreachable_server_commits_nothing_and_says_so() {
     assert!(outcome.nothing_committed());
     assert!(!outcome.is_partial());
     for group in &outcome.groups {
+        assert!(
+            group.encoded_bytes > 0,
+            "failed group lost its encoded size"
+        );
         let err = group.outcome.as_ref().unwrap_err();
         assert!(err.is_retryable(), "{err}");
         assert_eq!(err.kind(), "transport");
@@ -778,6 +783,53 @@ async fn a_chunked_partition_writes_every_row_exactly_once() {
         fields[2].parse::<f64>().unwrap(),
         (0..750).map(f64::from).sum::<f64>()
     );
+}
+
+/// Byte-limited groups report their actual submitted sizes, including the
+/// deliberate oversized-single-row exception.
+#[tokio::test]
+#[ignore = "requires the local stack: just up"]
+async fn encoded_group_sizes_match_byte_limit_semantics() {
+    let db = bayou_testkit::clickhouse().await;
+    let rows: Vec<_> = (0..40)
+        .map(|i| {
+            row(
+                "m",
+                JAN,
+                LabelSet::from_pairs([("series", i.to_string())]),
+                f64::from(i),
+            )
+        })
+        .collect();
+    let limit = 512;
+    let writer = MetricWriter::new(ClickHouseConfig {
+        max_rows_per_group: usize::MAX,
+        max_bytes_per_group: limit,
+        ..db.config()
+    })
+    .unwrap();
+    let outcome = writer.write(&rows).await;
+    assert!(outcome.is_complete_success(), "{outcome:?}");
+    assert!(outcome.groups.len() > 1, "fixture must split by bytes");
+    assert!(
+        outcome
+            .groups
+            .iter()
+            .all(|group| group.encoded_bytes <= limit),
+        "ordinary chunks must respect the configured byte limit: {outcome:?}"
+    );
+
+    let oversized = MetricWriter::new(ClickHouseConfig {
+        max_rows_per_group: usize::MAX,
+        max_bytes_per_group: 1,
+        ..db.config()
+    })
+    .unwrap()
+    .write(&[row("m", JAN, us_east(), 99.0)])
+    .await;
+    assert!(oversized.is_complete_success(), "{oversized:?}");
+    assert_eq!(oversized.groups.len(), 1);
+    assert!(oversized.groups[0].encoded_bytes > 1);
 }
 
 /// Two writes of the same series merge into one row, which is the entire

@@ -151,7 +151,7 @@ bun install --frozen-lockfile
 bun run check           # typecheck, unit tests, reproducible Grafana plugin build
 ```
 
-Grafana installation and `byq_` datasource credential setup are documented in [`apps/grafana-datasource/README.md`](./apps/grafana-datasource/README.md).
+Grafana installation and `byq_` datasource credential setup are documented in [`apps/grafana-datasource/README.md`](./apps/grafana-datasource/README.md). The separately deployed AI recommendation worker, privacy constraints, queue-health SQL, alerts, and recovery procedure are documented in [`docs/recommendations.md`](./docs/recommendations.md).
 
 Optional OpenTelemetry export, the ClickStack evaluation, the smaller ClickHouse
 backend, and authenticated self-ingest dogfooding are documented in

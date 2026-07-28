@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { Definition } from "@/components/control-plane/types";
-import { buildBrowserQuery, initialBrowserQuery, queryChartLines, queryTableRows } from "./query-browser";
+import { buildBrowserQuery, deriveHistoryQueryShape, initialBrowserQuery, queryChartLines, queryTableRows } from "./query-browser";
 
 const definition = {
   id: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
@@ -69,5 +69,29 @@ describe("data browser model", () => {
     });
     expect(request.groupBy).toEqual([]);
     expect(request.filters).toEqual([{ label: "platform", op: "not_like", value: "p%" }]);
+  });
+
+  test("derives a shared history shape and least common output bucket", () => {
+    const shape = deriveHistoryQueryShape([
+      definition,
+      { ...definition, metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 1, granularitySeconds: 45, labels: [...definition.labels].reverse() },
+    ]);
+    expect(shape).toEqual({
+      compatible: true,
+      valueType: "numeric",
+      granularitySeconds: 90,
+      labels: [...definition.labels].sort((left, right) => left.name.localeCompare(right.name)),
+    });
+  });
+
+  test("explains incompatible value types and labels before history submission", () => {
+    expect(deriveHistoryQueryShape([definition, { ...definition, valueType: "string", version: 1 }])).toEqual({
+      compatible: false,
+      reason: "History contains both numeric and string versions.",
+    });
+    expect(deriveHistoryQueryShape([definition, { ...definition, version: 1, labels: [{ name: "region", path: "payload.region" }] }])).toEqual({
+      compatible: false,
+      reason: "History contains incompatible label declarations.",
+    });
   });
 });

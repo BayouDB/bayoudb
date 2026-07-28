@@ -10,7 +10,7 @@ function suggestion(overrides: Partial<SuggestionView> = {}): SuggestionView {
     descriptorId: null,
     proposal: { kind: "descriptor", name: "Login", selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }] },
     evidenceSampleIds: ["one", "two"],
-    evidenceShapeHash: "a".repeat(64), provider: "openrouter", model: "model", promptVersion: "v1",
+    evidenceShapeHash: "a".repeat(64), evidenceAvailable: true, evidenceStatus: "available", provider: "openrouter", model: "model", promptVersion: "v1",
     status: "suggested", createdAt: "2026-07-30T00:00:00.000Z", acceptedAt: null, dismissedAt: null,
     ...overrides,
   };

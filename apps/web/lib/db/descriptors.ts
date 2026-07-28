@@ -37,7 +37,7 @@ export type EditDescriptor = CreateDescriptor;
 const DECIMAL_MAX_MANTISSA = BigInt("79228162514264337593543950335");
 const CANONICAL_DECIMAL = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
 
-function isCanonicalDecimal(value: string): boolean {
+export function isCanonicalDecimal(value: string): boolean {
   if (!CANONICAL_DECIMAL.test(value)) return false;
   if (value.startsWith("-0") && !/[1-9]/.test(value)) return false;
 

@@ -39,12 +39,12 @@ impl GroupId {
         self.0
     }
 
-    /// Build an id directly, for tests that construct results by hand.
+    /// Build an id for synthetic outcomes in downstream telemetry tests.
     ///
     /// The write path never uses this — [`plan`] assigns ids from the group's
     /// own position, so an id always indexes the group it names.
-    #[cfg(test)]
-    pub(crate) const fn from_index(index: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn from_index(index: usize) -> Self {
         Self(index)
     }
 }
@@ -245,6 +245,11 @@ mod tests {
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].partition, Partition::of(JAN_2026).unwrap());
         assert_eq!(plan.groups[0].row_indices, vec![0, 1]);
+        assert_eq!(
+            plan.groups[0].body.len(),
+            encode_row(&rows[0]).unwrap().bytes.len() + encode_row(&rows[1]).unwrap().bytes.len()
+        );
+        assert!(plan.groups[0].body.len() <= generous().max_bytes);
         assert!(plan.rejected.is_empty());
     }
 
@@ -340,9 +345,18 @@ mod tests {
         };
         let plan = plan(&rows, limits);
         assert_eq!(plan.groups.len(), 3);
+        assert_eq!(
+            plan.groups
+                .iter()
+                .map(|group| group.body.len())
+                .sum::<usize>(),
+            one_row_len * rows.len(),
+            "chunking must report every encoded byte exactly once"
+        );
+        assert_eq!(plan.groups[0].body.len(), limits.max_bytes);
         for group in &plan.groups {
             assert!(
-                group.body.len() <= one_row_len * 3,
+                group.body.len() <= limits.max_bytes,
                 "group body {} exceeds the byte limit",
                 group.body.len()
             );
@@ -361,6 +375,11 @@ mod tests {
         let plan = plan(&rows, limits);
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].row_indices, vec![0]);
+        assert_eq!(
+            plan.groups[0].body.len(),
+            encode_row(&rows[0]).unwrap().bytes.len()
+        );
+        assert!(plan.groups[0].body.len() > limits.max_bytes);
         assert!(plan.rejected.is_empty());
     }
 

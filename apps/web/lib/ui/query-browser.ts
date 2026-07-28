@@ -27,6 +27,42 @@ export type BrowserTableRow = {
 
 export type BrowserChartLine = { key: string; points: string; markers: Array<{ x: number; y: number }> };
 
+export type VersionQueryMetadata = Pick<Definition, "metricId" | "version" | "valueType" | "granularitySeconds" | "labels">;
+export type HistoryQueryShape =
+  | { compatible: true; valueType: "numeric" | "string"; granularitySeconds: number; labels: VersionQueryMetadata["labels"] }
+  | { compatible: false; reason: string };
+
+function greatestCommonDivisor(left: number, right: number): number {
+  while (right) [left, right] = [right, left % right];
+  return left;
+}
+
+export function deriveHistoryQueryShape(versions: VersionQueryMetadata[]): HistoryQueryShape {
+  if (!versions.length) return { compatible: false, reason: "No historical versions are available." };
+  const valueType = versions[0]!.valueType;
+  if (versions.some((version) => version.valueType !== valueType)) {
+    return { compatible: false, reason: "History contains both numeric and string versions." };
+  }
+  const labelNames = versions[0]!.labels.map(({ name }) => name).sort();
+  if (versions.some((version) => JSON.stringify(version.labels.map(({ name }) => name).sort()) !== JSON.stringify(labelNames))) {
+    return { compatible: false, reason: "History contains incompatible label declarations." };
+  }
+  const granularitySeconds = versions.reduce((bucket, version) => {
+    const divisor = greatestCommonDivisor(bucket, version.granularitySeconds);
+    return (bucket / divisor) * version.granularitySeconds;
+  }, 1);
+  if (!Number.isSafeInteger(granularitySeconds)) {
+    return { compatible: false, reason: "History has no safe shared output bucket." };
+  }
+  const declarations = new Map(versions[0]!.labels.map((label) => [label.name, label]));
+  return {
+    compatible: true,
+    valueType,
+    granularitySeconds,
+    labels: labelNames.map((name) => declarations.get(name)!),
+  };
+}
+
 export function localDateTime(date: Date): string {
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);

@@ -2,8 +2,14 @@
 
 BayouDB exports metrics over standard OTLP/HTTP only when explicitly enabled.
 There are no payloads, prompts, credentials, or event bodies in metric values or
-attributes. The engine emits 17 bounded instruments; `definition_id` remains an
+attributes. The engine emits 26 bounded instruments; `definition_id` remains an
 OTel dimension for rule diagnosis but the dogfood adapter deliberately drops it.
+Write instruments describe client write-group submissions: attempted, committed,
+and failed groups; attempted and committed rows; partition fan-out, latency,
+exact encoded body sizes, and
+stable error-kind/retryability classes. ClickHouse decides which concurrent
+`async_insert` submissions share a server flush; inspect that behavior in
+`system.asynchronous_insert_log` rather than inferring it from client groups.
 
 ## ClickStack evaluation
 
@@ -36,7 +42,7 @@ conclusion_inputs=PASS
 | Footprint | Four runtime services: MongoDB, collector, HyperDX app, and a second ClickHouse. This is materially larger than BayouDB's two-store baseline. No memory number is claimed because the evaluation did not run a representative retained-data load. |
 | Persistence | Upstream persists MongoDB and ClickHouse volumes. Backups and retention become a second stateful operating boundary. |
 | Auth/TLS | Upstream comments warn against exposing database ports; production still needs TLS termination and strong HyperDX/API credentials. BayouDB must not inherit demo network defaults. |
-| Complexity | Version upgrades, two stateful backups, collector schema ownership, and an extra UI are not justified for BayouDB's current 17 instruments. |
+| Complexity | Version upgrades, two stateful backups, collector schema ownership, and an extra UI are not justified for BayouDB's current 26 instruments. |
 
 The accepted smaller alternative is the pinned upstream OTel Collector
 ClickHouse exporter in `docker/compose.observability.yaml`. It writes its own

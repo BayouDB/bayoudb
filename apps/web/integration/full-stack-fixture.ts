@@ -136,14 +136,19 @@ export class FullStackFixture {
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
     };
     this.processEnvironment = common;
+    this.startWeb();
+    this.startEngine();
+  }
+
+  private startWeb(): void {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
     const controlPort = new URL(this.controlOrigin).port;
     this.web = startProcess(
       "node",
       ["node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", controlPort],
       webRoot,
-      common,
+      this.processEnvironment,
     );
-    this.startEngine();
   }
 
   private startEngine(): void {
@@ -233,6 +238,13 @@ export class FullStackFixture {
     this.startEngine();
   }
 
+  async restartControlPlane(environment: Record<string, string>): Promise<void> {
+    await stopProcess(this.web);
+    this.processEnvironment = { ...this.processEnvironment, ...environment } as NodeJS.ProcessEnv;
+    this.startWeb();
+    await this.waitForWeb();
+  }
+
   async ingestWhenReady(apiKey: string, eventJson = PHASE4_EVENT_JSON): Promise<Response> {
     const deadline = Date.now() + 90_000;
     let response: Response | undefined;
@@ -254,17 +266,21 @@ export class FullStackFixture {
     return response;
   }
 
-  async waitForUnmatchedSamples(sampleScopeId: string, expected: number): Promise<void> {
+  async waitForSamples(kind: "descriptor" | "unmatched", sampleScopeId: string, expected: number): Promise<void> {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       const count = Number((await this.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${sampleScopeId}' FORMAT TabSeparatedRaw`,
+        `SELECT count() FROM event_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${sampleScopeId}' FORMAT TabSeparatedRaw`,
         this.clickhouseDatabase,
       )).trim());
       if (count === expected) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error(`Expected ${expected} unmatched samples for ${sampleScopeId}`);
+    throw new Error(`Expected ${expected} ${kind} samples for ${sampleScopeId}`);
+  }
+
+  async waitForUnmatchedSamples(sampleScopeId: string, expected: number): Promise<void> {
+    return this.waitForSamples("unmatched", sampleScopeId, expected);
   }
 
   async currentSnapshotVersion(): Promise<string> {
@@ -296,6 +312,34 @@ export class FullStackFixture {
   async recommendationDiagnostics(): Promise<unknown[]> {
     if (!this.sql) throw new Error("Postgres fixture is unavailable");
     return [...await this.sql`SELECT 'setting' AS kind, scope_key AS key, enabled::text AS value FROM ai_recommendation_settings UNION ALL SELECT 'job', trigger_key, concat(status::text, ':', attempts::text, ':', coalesce(last_error_kind, '')) FROM recommendation_jobs ORDER BY kind, key`];
+  }
+
+  async descriptorRecord(name: string): Promise<{ id: string; selectors: unknown }> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [row] = await this.sql<{ id: string; selectors: unknown }[]>`SELECT id::text, selectors FROM descriptors WHERE name = ${name}`;
+    if (!row) throw new Error(`Descriptor ${name} is missing`);
+    return row;
+  }
+
+  async recommendationEvidence(name: string): Promise<string[]> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [row] = await this.sql<{ evidence_sample_ids: string[] }[]>`SELECT evidence_sample_ids FROM suggestions WHERE proposal->>'name' = ${name}`;
+    return row?.evidence_sample_ids ?? [];
+  }
+
+  async sampleIds(kind: "descriptor" | "unmatched", scopeId: string, nonExpired = false): Promise<string[]> {
+    const text = await this.clickhouse(`SELECT toString(sample_id) FROM event_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${scopeId}' ${nonExpired ? "AND expires_at > now64(3)" : ""} ORDER BY sample_id FORMAT TabSeparatedRaw`, this.clickhouseDatabase);
+    return text.trim() ? text.trimEnd().split("\n") : [];
+  }
+
+  async definitionDescriptorIds(name: string): Promise<string[]> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const rows = await this.sql<{ descriptor_id: string }[]>`SELECT mdd.descriptor_id::text
+      FROM metric_definitions md
+      JOIN metric_definition_descriptors mdd ON mdd.definition_id = md.id
+      WHERE md.name = ${name}
+      ORDER BY mdd.descriptor_id`;
+    return rows.map(({ descriptor_id }) => descriptor_id);
   }
 
   async recommendationCounts(): Promise<{ suggestions: number; dismissed: number; accepted: number; shapeDriftJobs: number }> {

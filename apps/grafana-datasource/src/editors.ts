@@ -16,8 +16,15 @@ const input = (label: string, value: string, onChange: (value: string) => void, 
 export function QueryEditor({ query, onChange, onRunQuery }: QueryEditorProps) {
   const patch = (changes: Partial<BayouQuery>) => { onChange({ ...query, ...changes }); onRunQuery(); };
   const filterJson = JSON.stringify(query.filters ?? []);
+  const version = query.version ?? { mode: "current" };
   return React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(2,minmax(220px,1fr))", gap: 12, padding: 8 } },
     input("Logical definition UUID", query.definitionId ?? "", (definitionId) => patch({ definitionId }), { placeholder: "UUID" }),
+    React.createElement("label", { style: { display: "grid", gap: 4 } }, "Version",
+      React.createElement("select", { value: version.mode, onChange: (event: InputEvent) => {
+        const mode = event.target.value as "current" | "number" | "all";
+        patch({ version: mode === "number" ? { mode, number: version.mode === "number" ? version.number : 1 } : { mode } });
+      } }, ["current", "number", "all"].map((mode) => React.createElement("option", { key: mode, value: mode }, mode === "number" ? "Specific version" : mode === "all" ? "All live history" : "Current")))),
+    ...(version.mode === "number" ? [input("Version number", String(version.number), (value) => patch({ version: { mode: "number", number: Number(value) } }), { type: "number", min: 1, step: 1 })] : []),
     React.createElement("label", { style: { display: "grid", gap: 4 } }, "Aggregation",
       React.createElement("select", { value: query.aggregation?.kind ?? "sum", onChange: (event: InputEvent) => {
         const kind = event.target.value;

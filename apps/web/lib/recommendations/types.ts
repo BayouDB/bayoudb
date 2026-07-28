@@ -44,5 +44,7 @@ export type ProviderResult = {
 };
 
 export interface RecommendationProvider {
+  /** Fail before budget reservation when deployment configuration is absent. */
+  assertConfigured?(): void;
   generate(kind: "descriptor" | "definition", context: RecommendationContext, signal: AbortSignal): Promise<ProviderResult>;
 }

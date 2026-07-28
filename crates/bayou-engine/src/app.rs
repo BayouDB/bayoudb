@@ -228,11 +228,18 @@ async fn ingest(
     // buffering, no retry loop, no silent drop — reporting it *is* the design
     // (plan.md § Delivery Semantics).
     for group in outcome.failed() {
+        let error = group
+            .outcome
+            .as_ref()
+            .expect_err("failed groups carry a write error");
         tracing::warn!(
             group = %group.id,
             partition = %group.partition,
             rows = group.row_indices.len(),
-            error = %group.outcome.as_ref().err().map_or_else(String::new, ToString::to_string),
+            encoded_bytes = group.encoded_bytes,
+            error_kind = error.kind(),
+            retryable = error.is_retryable(),
+            error = %error,
             "write group did not commit"
         );
     }
@@ -441,7 +448,9 @@ mod tests {
 
     use super::*;
     use crate::telemetry::capture::{
-        RECEIVED, REQUESTS_REJECTED, Recorder, SAMPLE_OVERSIZE_SKIPS, capture_with,
+        RECEIVED, REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_OVERSIZE_SKIPS, WRITE_DURATION,
+        WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES, WRITE_LARGEST_GROUP_BYTES,
+        capture_with,
     };
 
     // -----------------------------------------------------------------------
@@ -856,6 +865,43 @@ mod tests {
             "recorded {:?}",
             recorded.events()
         );
+    }
+
+    #[test]
+    fn a_real_failed_write_reports_encoded_bytes_and_retryability() {
+        let (recorded, status, _) = post_ingest(br#"[{"value":1},{"value":2}]"#.to_vec());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let total = recorded.u64(WRITE_ENCODED_BYTES_PER_REQUEST).unwrap();
+        let largest = recorded.u64(WRITE_LARGEST_GROUP_BYTES).unwrap();
+        assert!(total > 0);
+        assert_eq!(largest, total, "both rows share one partition and group");
+
+        let failure = recorded
+            .events()
+            .into_iter()
+            .find(|fields| fields.contains_key(WRITE_GROUP_FAILURES))
+            .expect("a classified group failure");
+        assert_eq!(failure[WRITE_GROUP_FAILURES].as_u64(), Some(1));
+        assert_eq!(failure["error_kind"].as_str(), Some("transport"));
+        assert_eq!(failure["retryability"].as_str(), Some("retryable"));
+    }
+
+    #[test]
+    fn a_zero_row_request_emits_no_write_observation() {
+        let (recorded, status, _) = post_ingest(br#"{"other":1}"#.to_vec());
+        assert_eq!(status, StatusCode::OK);
+        for instrument in [
+            ROWS_WRITTEN,
+            WRITE_DURATION,
+            WRITE_ENCODED_BYTES_PER_REQUEST,
+            WRITE_LARGEST_GROUP_BYTES,
+        ] {
+            assert!(
+                recorded.value(instrument).is_none(),
+                "zero-row request emitted {instrument}"
+            );
+        }
     }
 
     #[test]

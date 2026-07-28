@@ -351,6 +351,14 @@ benchmark-ingest-ack:
     BAYOU_ACK_RESULT="{{justfile_directory()}}/target/benchmark-results/ingest-ack-local.json" \
         cargo bench --locked -p bayou-bench --bench ingest_ack
 
+# Run the frozen authenticated Query API capacity workload (long; not a CI gate)
+benchmark-query-capacity:
+    cd {{web_dir}} && bun run scripts/query-capacity.ts
+
+# Exercise the built datasource through a real pinned Grafana proxy runtime
+test-grafana-live:
+    cd {{web_dir}} && bun run scripts/grafana-live.ts
+
 # build-web is last: it is the slowest, and typecheck/lint fail faster on the
 # same code. It is also the only check that exercises next.config.ts as it is
 # actually loaded — `tsc --noEmit` accepts things a real build rejects.

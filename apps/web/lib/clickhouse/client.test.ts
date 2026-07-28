@@ -5,17 +5,27 @@ import { clickHouseConnectionFromEnvironment, executeClickHouseQueryUsing } from
 const connection = { url: "http://clickhouse.internal:8123", database: "db", username: "reader", password: "server-secret" };
 
 describe("ClickHouse server transport", () => {
-  test("keeps credentials in Basic auth, typed values in URL parameters, and disables redirects/cache", async () => {
+  test("keeps credentials and typed values out of the URL and disables redirects/cache", async () => {
     let captured: { url: URL; init?: RequestInit } | undefined;
     await executeClickHouseQueryUsing(async (input, init) => {
       captured = { url: new URL(String(input)), init };
       return new Response("ok");
-    }, connection, "SELECT {id:UUID}", { id: { type: "UUID", value: "018f47a8-20cf-7af7-8f14-4fe57df0987a" } });
+    }, connection, "SELECT {id:UUID}, {pattern:String}", {
+      id: { type: "UUID", value: "018f47a8-20cf-7af7-8f14-4fe57df0987a" },
+      pattern: { type: "String", value: "\\%" },
+    });
+    expect(captured?.url.searchParams.get("database")).toBe("db");
+    expect(captured?.url.searchParams.get("max_execution_time")).toBe("10");
     expect(captured?.url.toString()).not.toContain("server-secret");
+    expect(captured?.url.toString()).not.toContain("018f47a8");
     expect(captured?.init?.headers).toHaveProperty("authorization");
     expect(captured?.init?.redirect).toBe("error");
     expect(captured?.init?.cache).toBe("no-store");
-    expect(captured?.init?.body).not.toContain("018f47a8");
+    const form = captured?.init?.body as FormData;
+    expect(form.get("query")).toBe("SELECT {id:UUID}, {pattern:String}");
+    expect(form.get("database")).toBeNull();
+    expect(form.get("param_id")).toBe("018f47a8-20cf-7af7-8f14-4fe57df0987a");
+    expect(form.get("param_pattern")).toBe("\\\\%");
   });
 
   test("sanitizes upstream bodies and enforces response bounds", async () => {

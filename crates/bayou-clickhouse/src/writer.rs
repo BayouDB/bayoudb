@@ -43,6 +43,11 @@ pub struct GroupResult {
     /// the `207` body is the engine's step, and it is the only party holding
     /// the information needed to do it.
     pub row_indices: Vec<usize>,
+    /// Exact encoded RowBinary body size submitted for this group.
+    ///
+    /// This may exceed the configured byte limit only for the intentional
+    /// single-oversized-row exception; the body itself is never retained.
+    pub encoded_bytes: usize,
     /// `Ok` means ClickHouse acknowledged these rows as stored.
     pub outcome: Result<(), WriteError>,
 }
@@ -306,11 +311,13 @@ impl MetricWriter {
         for group in planned.groups {
             let inner = Arc::clone(&self.inner);
             tasks.spawn(async move {
+                let encoded_bytes = group.body.len();
                 let outcome = inner.submit(group.lane, &group.body).await;
                 GroupResult {
                     id: group.id,
                     partition: group.partition,
                     row_indices: group.row_indices,
+                    encoded_bytes,
                     outcome,
                 }
             });
@@ -489,6 +496,7 @@ mod tests {
             id: GroupId::from_index(id),
             partition: Partition::of(1_767_225_600).unwrap(),
             row_indices: vec![id],
+            encoded_bytes: 100 + id,
             outcome,
         }
     }
@@ -680,9 +688,13 @@ mod tests {
     }
 
     #[test]
-    fn a_group_result_reports_whether_its_rows_are_stored() {
-        assert!(group(0, Ok(())).committed());
-        assert!(!group(0, Err(boom())).committed());
+    fn a_group_result_reports_storage_and_encoded_size_for_every_outcome() {
+        let committed = group(0, Ok(()));
+        let failed = group(1, Err(boom()));
+        assert!(committed.committed());
+        assert_eq!(committed.encoded_bytes, 100);
+        assert!(!failed.committed());
+        assert_eq!(failed.encoded_bytes, 101);
     }
 
     #[test]
