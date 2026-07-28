@@ -59,6 +59,11 @@ pub const BODY_TOO_LARGE: &str = "body_too_large";
 /// the size counter lie about how often the limit is hit.
 pub const BODY_UNREADABLE: &str = "body_unreadable";
 
+/// Internal marker used only by the OTel dogfood adapter. Requests carrying it
+/// are still authenticated and fully processed, but do not emit telemetry;
+/// otherwise exporting the ingest counters back through `/ingest` recurses.
+pub const DOGFOOD_HEADER: &str = "x-bayou-otel-dogfood";
+
 /// Everything a request handler needs. Cheap to clone.
 #[derive(Clone)]
 pub struct EngineState {
@@ -160,8 +165,10 @@ async fn health() -> &'static str {
 async fn ingest(
     State(state): State<EngineState>,
     Extension(snapshot): Extension<std::sync::Arc<crate::snapshot::RuntimeSnapshot>>,
+    dogfood: Option<Extension<crate::auth::DogfoodPrincipal>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let emit_telemetry = should_emit_telemetry(dogfood.is_some());
     let body = match body {
         Ok(body) => body,
         Err(rejection) => return body_rejection(&rejection),
@@ -175,7 +182,9 @@ async fn ingest(
             Ok(batch) => batch,
             Err(error) => return request_rejection(&error),
         };
-        telemetry::record_batch(batch.accepted(), batch.rejected());
+        if emit_telemetry {
+            telemetry::record_batch(batch.accepted(), batch.rejected());
+        }
         let accepted = batch.accepted();
         let extracted = evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000);
         let samples = plan_samples(
@@ -188,8 +197,10 @@ async fn ingest(
         let rejected = batch.into_rejected();
         (accepted, rejected, extracted, samples)
     };
-    telemetry::record_definitions(&extracted.definitions);
-    telemetry::record_index_age(snapshot.index_age());
+    if emit_telemetry {
+        telemetry::record_definitions(&extracted.definitions);
+        telemetry::record_index_age(snapshot.index_age());
+    }
 
     // The clock brackets the write and nothing else, so the histogram measures
     // ClickHouse rather than this crate's parsing. Two `Instant::now()` reads
@@ -202,7 +213,7 @@ async fn ingest(
     // A batch with no rows makes no request. Recording its ~0 ms would pull the
     // latency distribution toward zero in proportion to how many events miss
     // the rule, which says nothing about ClickHouse.
-    if !extracted.rows.is_empty() {
+    if emit_telemetry && !extracted.rows.is_empty() {
         telemetry::record_write(&outcome, write_elapsed);
     }
 
@@ -228,6 +239,10 @@ async fn ingest(
 
     let status = StatusCode::from_u16(report.http_status()).unwrap_or(StatusCode::OK);
     (status, Json(report)).into_response()
+}
+
+fn should_emit_telemetry(authenticated_dogfood: bool) -> bool {
+    !authenticated_dogfood
 }
 
 /// A whole-request rejection.
@@ -911,6 +926,15 @@ mod tests {
         // Nothing here may be mistaken for a per-element result.
         assert!(json.get("rejected").is_none());
         assert!(json.get("groups").is_none());
+    }
+
+    #[test]
+    fn dogfood_marker_suppresses_only_generated_request_telemetry() {
+        assert!(should_emit_telemetry(false));
+        assert!(!should_emit_telemetry(true));
+        // Authentication still runs in the route layer; this predicate grants
+        // no access and controls only the handler's metric callsites.
+        assert_eq!(DOGFOOD_HEADER, "x-bayou-otel-dogfood");
     }
 
     #[test]

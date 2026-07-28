@@ -16,6 +16,11 @@ use crate::snapshot::RuntimeSnapshot;
 
 pub const UNAUTHORIZED_CODE: &str = "invalid_api_key";
 
+/// Authenticated marker for the one credential allowed to suppress recursive
+/// dogfood telemetry. A request header alone never creates this marker.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DogfoodPrincipal;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IngestionApiKeyHash([u8; 32]);
 
@@ -73,13 +78,13 @@ pub(crate) async fn require_ingestion_api_key(
     next: Next,
 ) -> Response {
     let snapshot = state.snapshot_state().load();
-    let valid = request
+    let presented = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-        .is_some_and(|api_key| validates(&snapshot, api_key));
+        .filter(|value| !value.is_empty());
+    let valid = presented.is_some_and(|api_key| validates(&snapshot, api_key));
 
     if !valid {
         tracing::warn!("ingest request rejected by API-key authentication");
@@ -96,6 +101,19 @@ pub(crate) async fn require_ingestion_api_key(
             .into_response();
     }
 
+    if request.headers().contains_key(crate::app::DOGFOOD_HEADER) {
+        let is_dogfood = presented
+            .map(IngestionApiKeyHash::hash)
+            .zip(
+                std::env::var("BAYOU_DOGFOOD_INGEST_KEY_SHA256")
+                    .ok()
+                    .and_then(|value| IngestionApiKeyHash::from_hex(&value).ok()),
+            )
+            .is_some_and(|(presented, expected)| bool::from(expected.matches(&presented)));
+        if is_dogfood {
+            request.extensions_mut().insert(DogfoodPrincipal);
+        }
+    }
     // The handler consumes this exact Arc. A concurrent refresh cannot make a
     // request authenticate against one key set and evaluate another rule set.
     request.extensions_mut().insert(snapshot);

@@ -1,0 +1,36 @@
+# Opt-in OTel dogfood path. Start after the engine and after provisioning the
+# dedicated ingestion key documented in docs/observability.md:
+# docker compose -f docker/compose.observability.yaml up -d
+name: bayoudb-observability
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.136.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      OTEL_CLICKHOUSE_ENDPOINT: ${OTEL_CLICKHOUSE_ENDPOINT:-tcp://host.docker.internal:9000?dial_timeout=10s}
+      OTEL_CLICKHOUSE_USER: ${CLICKHOUSE_USER:-bayoudb}
+      OTEL_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}
+      OTEL_CLICKHOUSE_DATABASE: ${OTEL_CLICKHOUSE_DATABASE:-otel}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
+    depends_on:
+      dogfood-adapter:
+        condition: service_started
+    restart: unless-stopped
+
+  dogfood-adapter:
+    image: python:3.13.7-alpine
+    command: ["python", "/app/dogfood.py"]
+    environment:
+      BAYOU_DOGFOOD_INGEST_URL: ${BAYOU_DOGFOOD_INGEST_URL:-http://host.docker.internal:8080/ingest}
+      BAYOU_DOGFOOD_INGEST_KEY: ${BAYOU_DOGFOOD_INGEST_KEY:?set a dedicated byu_ key; see docs/observability.md}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./otel/dogfood.py:/app/dogfood.py:ro
+    restart: unless-stopped

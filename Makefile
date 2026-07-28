@@ -14,6 +14,7 @@ COMPOSE_FILE  := docker/compose.yaml
 # (docker/), so a repo-root .env is only picked up if we pass it explicitly.
 ENV_FILE_ARG  := $(if $(wildcard .env),--env-file .env,)
 COMPOSE       := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE)
+OTEL_COMPOSE  := docker compose $(ENV_FILE_ARG) -f docker/compose.observability.yaml
 
 WEB_DIR       := apps/web
 
@@ -141,6 +142,14 @@ reset: ## Stop the stack and DELETE all local database files
 logs: ## Tail stack logs
 	$(COMPOSE) logs -f
 
+.PHONY: observability-up
+observability-up: ## Start opt-in OTel backend + dogfood adapter (requires dedicated key)
+	$(OTEL_COMPOSE) up -d --wait
+
+.PHONY: observability-down
+observability-down: ## Stop the opt-in OTel backend + dogfood adapter
+	$(OTEL_COMPOSE) down
+
 # ---------------------------------------------------------------------------
 # Development
 # ---------------------------------------------------------------------------
@@ -156,6 +165,9 @@ migrate: ## Apply Postgres and ClickHouse migrations to the development database
 	ch_user=$${CLICKHOUSE_USER:-bayoudb}; ch_pass=$${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}; \
 	ch_db=$${CLICKHOUSE_DB:-bayoudb}; ch_port=$${CLICKHOUSE_HTTP_PORT:-8123}; \
 	for f in migrations/clickhouse/[0-9]*.sql; do \
+		if [ "$$(basename "$$f")" = "0008_materialize_correlated_label_index.sql" ] && [ "$${BAYOU_MATERIALIZE_LABEL_INDEX:-0}" != "1" ]; then \
+			echo "skipping one-time $$f (set BAYOU_MATERIALIZE_LABEL_INDEX=1 once per existing database)"; continue; \
+		fi; \
 		curl -sS --fail-with-body -u "$$ch_user:$$ch_pass" \
 			"http://127.0.0.1:$$ch_port/?database=$$ch_db" --data-binary "@$$f" >/dev/null; \
 	done
@@ -205,6 +217,17 @@ test: ## Run unit tests (Rust + web). Does not need the stack.
 test-integration: ## Run integration tests against the running stack. See docs/testing.md.
 	cargo test --workspace --locked -- --include-ignored
 	cd $(WEB_DIR) && bun run test:integration
+
+.PHONY: benchmark-gates
+benchmark-gates: ## Run deterministic CI benchmark regression gates
+	BAYOU_BENCH_RESULT="$(CURDIR)/target/benchmark-results/ci-gates.json" \
+		cargo bench --locked -p bayou-bench --bench ci_gate
+
+.PHONY: benchmark-ingest-ack
+benchmark-ingest-ack: ## Measure live POST-to-ack latency/throughput (not a CI gate; requires make up)
+	BAYOU_RUN_INGEST_ACK_BENCH=1 \
+	BAYOU_ACK_RESULT="$(CURDIR)/target/benchmark-results/ingest-ack-local.json" \
+		cargo bench --locked -p bayou-bench --bench ingest_ack
 
 # build-web is last: it is the slowest, and typecheck/lint fail faster on the
 # same code. It is also the only check that exercises next.config.ts as it is

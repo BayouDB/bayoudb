@@ -9,6 +9,8 @@ use bayou_engine::{
     SyncConfig, router, validate_ingress_bind,
 };
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 /// Where the server listens. IPv4 by default — the same reasoning as
 /// `bayou-clickhouse`'s host default, from the other side.
@@ -17,17 +19,21 @@ const ENV_ADDR: &str = "BAYOU_ENGINE_ADDR";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // `DEFAULT_LOG_FILTER` is `info` with the metrics target off, so an engine
-    // started with no `RUST_LOG` emits its own logs and no telemetry — no
-    // collector, no endpoint, and no per-request metric noise. Setting
-    // `RUST_LOG` replaces this wholesale, which is how metrics get turned on:
-    // `RUST_LOG=info,bayou::metrics=info`.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER)),
-        )
-        .init();
+    // Export is opt-in. Setting an OTLP endpoint installs the real OTel metrics
+    // layer; RUST_LOG still controls whether the dedicated metric callsites are
+    // enabled. The documented deployment sets both explicitly.
+    let otel =
+        bayou_engine::otel::OtelMetrics::from_env().context("configure OpenTelemetry metrics")?;
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer());
+    if let Some(otel) = otel.as_ref() {
+        subscriber.with(otel.layer()).init();
+    } else {
+        subscriber.init();
+    }
 
     let sync_config = SyncConfig::from_env().context("read engine sync configuration")?;
     let snapshot_url = sync_config.snapshot_url.clone();

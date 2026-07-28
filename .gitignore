@@ -6,6 +6,8 @@
 node_modules
 .next
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 # bun.lock is committed intentionally — do not ignore it
 
 # OS junk

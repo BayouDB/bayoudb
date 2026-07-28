@@ -54,6 +54,7 @@
 //! Phase 5 adds sampling write, failure, quota, oversize, and unmatched-event
 //! counters without putting payloads into metric fields.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bayou_clickhouse::WriteOutcome;
@@ -81,6 +82,16 @@ pub const DEFAULT_LOG_FILTER: &str = "info,bayou::metrics=off";
 
 /// The level metric events are emitted at.
 const METRICS_LEVEL: Level = Level::INFO;
+static OTEL_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Tell the lightweight callsite guards that a real metrics layer is installed.
+///
+/// `tracing-opentelemetry` uses a per-layer callsite filter. Asking
+/// `tracing::enabled!` before emitting through that layer can cache the metric
+/// event as disabled, so an installed exporter takes this direct fast path.
+pub(crate) fn mark_otel_active() {
+    OTEL_ACTIVE.store(true, Ordering::Relaxed);
+}
 
 /// Whether any subscriber is currently interested in metric events.
 ///
@@ -88,7 +99,7 @@ const METRICS_LEVEL: Level = Level::INFO;
 /// the shipped default — no counting, grouping or formatting happens at all.
 #[must_use]
 pub fn enabled() -> bool {
-    tracing::enabled!(target: METRICS_TARGET, METRICS_LEVEL)
+    OTEL_ACTIVE.load(Ordering::Relaxed) || tracing::enabled!(target: METRICS_TARGET, METRICS_LEVEL)
 }
 
 /// Record the validation outcome of one parsed request body.
@@ -109,8 +120,8 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
     let rejected_count = rejected.len() as u64;
 
     tracing::event!(
-        target: METRICS_TARGET,
-        METRICS_LEVEL,
+        target: "bayou::metrics",
+        tracing::Level::INFO,
         monotonic_counter.bayou.ingest.events.received = accepted_count + rejected_count,
         monotonic_counter.bayou.ingest.events.accepted = accepted_count,
         "batch validated",
@@ -123,8 +134,8 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
     // code does not need this file reopened.
     for (code, count) in by_code(rejected) {
         tracing::event!(
-            target: METRICS_TARGET,
-            METRICS_LEVEL,
+            target: "bayou::metrics",
+            tracing::Level::INFO,
             monotonic_counter.bayou.ingest.events.rejected = count,
             code,
             "events rejected",
@@ -135,7 +146,7 @@ pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
 /// Observe age from the last successfully installed complete snapshot.
 pub fn record_samples_written(count: usize) {
     if enabled() {
-        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.samples.written = count as u64,
             "event samples written");
     }
@@ -143,7 +154,7 @@ pub fn record_samples_written(count: usize) {
 
 pub fn record_sample_write_failure(count: usize) {
     if enabled() {
-        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.samples.write_failures = count as u64,
             "event sample write failed");
     }
@@ -151,7 +162,7 @@ pub fn record_sample_write_failure(count: usize) {
 
 pub fn record_sample_quota_skip() {
     if enabled() {
-        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.samples.quota_skips = 1_u64,
             "event sample skipped by quota");
     }
@@ -159,7 +170,7 @@ pub fn record_sample_quota_skip() {
 
 pub fn record_sample_oversize_skip() {
     if enabled() {
-        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.samples.oversize_skips = 1_u64,
             "oversize event ineligible for sampling");
     }
@@ -167,7 +178,7 @@ pub fn record_sample_oversize_skip() {
 
 pub fn record_unmatched_events(count: usize) {
     if enabled() {
-        tracing::event!(target: METRICS_TARGET, METRICS_LEVEL,
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.ingest.events.unmatched = count as u64,
             "accepted events resolved no descriptor");
     }
@@ -179,8 +190,8 @@ pub fn record_index_age(age: Duration) {
     }
 
     tracing::event!(
-        target: METRICS_TARGET,
-        METRICS_LEVEL,
+        target: "bayou::metrics",
+        tracing::Level::INFO,
         histogram.bayou.index.age_seconds = age.as_secs_f64(),
         "runtime index age observed",
     );
@@ -195,8 +206,8 @@ pub fn record_definitions(definitions: &[DefinitionStats]) {
     for stats in definitions {
         let definition_id = stats.definition_id.to_string();
         tracing::event!(
-            target: METRICS_TARGET,
-            METRICS_LEVEL,
+            target: "bayou::metrics",
+            tracing::Level::INFO,
             monotonic_counter.bayou.definitions.evaluated = stats.evaluated as u64,
             monotonic_counter.bayou.filters.passed = stats.filter_passed as u64,
             monotonic_counter.bayou.filters.skipped = stats.filter_skipped as u64,
@@ -206,8 +217,8 @@ pub fn record_definitions(definitions: &[DefinitionStats]) {
         );
         if stats.extraction_missed > 0 {
             tracing::event!(
-                target: METRICS_TARGET,
-                METRICS_LEVEL,
+                target: "bayou::metrics",
+                tracing::Level::INFO,
                 monotonic_counter.bayou.extraction.failures = stats.extraction_missed as u64,
                 definition_id,
                 reason = "value_missing",
@@ -216,8 +227,8 @@ pub fn record_definitions(definitions: &[DefinitionStats]) {
         }
         for (reason, count) in &stats.extraction_failures {
             tracing::event!(
-                target: METRICS_TARGET,
-                METRICS_LEVEL,
+                target: "bayou::metrics",
+                tracing::Level::INFO,
                 monotonic_counter.bayou.extraction.failures = *count as u64,
                 definition_id,
                 reason = *reason,
@@ -257,8 +268,8 @@ pub fn record_request_rejected(code: &'static str) {
     }
 
     tracing::event!(
-        target: METRICS_TARGET,
-        METRICS_LEVEL,
+        target: "bayou::metrics",
+        tracing::Level::INFO,
         monotonic_counter.bayou.ingest.requests.rejected = 1_u64,
         code,
         "request rejected",
@@ -287,11 +298,38 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
     }
 
     let rows_written: usize = outcome.committed().map(|g| g.row_indices.len()).sum();
+    let groups_attempted = outcome.groups.len();
+    let groups_committed = outcome.committed().count();
+    let groups_failed = outcome.failed().count();
+    let rows_attempted: usize = outcome
+        .groups
+        .iter()
+        .map(|group| group.row_indices.len())
+        .sum();
+    let largest_group_rows = outcome
+        .groups
+        .iter()
+        .map(|group| group.row_indices.len())
+        .max()
+        .unwrap_or(0);
+    let mut partitions: Vec<_> = outcome
+        .groups
+        .iter()
+        .map(|group| &group.partition)
+        .collect();
+    partitions.sort_unstable();
+    partitions.dedup();
 
     tracing::event!(
-        target: METRICS_TARGET,
-        METRICS_LEVEL,
+        target: "bayou::metrics",
+        tracing::Level::INFO,
         monotonic_counter.bayou.clickhouse.rows.written = rows_written as u64,
+        monotonic_counter.bayou.clickhouse.write.groups_attempted = groups_attempted as u64,
+        monotonic_counter.bayou.clickhouse.write.groups_committed = groups_committed as u64,
+        monotonic_counter.bayou.clickhouse.write.groups_failed = groups_failed as u64,
+        histogram.bayou.clickhouse.write.rows_per_request = rows_attempted as u64,
+        histogram.bayou.clickhouse.write.largest_group_rows = largest_group_rows as u64,
+        histogram.bayou.clickhouse.write.partition_fanout = partitions.len() as u64,
         histogram.bayou.clickhouse.write.duration_ms = elapsed.as_secs_f64() * 1_000.0,
         "clickhouse write finished",
     );
@@ -350,6 +388,18 @@ pub(crate) mod capture {
     pub(crate) const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
     pub(crate) const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
     pub(crate) const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
+    pub(crate) const WRITE_GROUPS_ATTEMPTED: &str =
+        "monotonic_counter.bayou.clickhouse.write.groups_attempted";
+    pub(crate) const WRITE_GROUPS_COMMITTED: &str =
+        "monotonic_counter.bayou.clickhouse.write.groups_committed";
+    pub(crate) const WRITE_GROUPS_FAILED: &str =
+        "monotonic_counter.bayou.clickhouse.write.groups_failed";
+    pub(crate) const WRITE_ROWS_PER_REQUEST: &str =
+        "histogram.bayou.clickhouse.write.rows_per_request";
+    pub(crate) const WRITE_LARGEST_GROUP_ROWS: &str =
+        "histogram.bayou.clickhouse.write.largest_group_rows";
+    pub(crate) const WRITE_PARTITION_FANOUT: &str =
+        "histogram.bayou.clickhouse.write.partition_fanout";
     pub(crate) const DEFINITIONS_EVALUATED: &str = "monotonic_counter.bayou.definitions.evaluated";
     pub(crate) const FILTERS_PASSED: &str = "monotonic_counter.bayou.filters.passed";
     pub(crate) const FILTERS_SKIPPED: &str = "monotonic_counter.bayou.filters.skipped";
@@ -362,13 +412,19 @@ pub(crate) mod capture {
     pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
     pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 17] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 23] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
         REQUESTS_REJECTED,
         ROWS_WRITTEN,
         WRITE_DURATION,
+        WRITE_GROUPS_ATTEMPTED,
+        WRITE_GROUPS_COMMITTED,
+        WRITE_GROUPS_FAILED,
+        WRITE_ROWS_PER_REQUEST,
+        WRITE_LARGEST_GROUP_ROWS,
+        WRITE_PARTITION_FANOUT,
         DEFINITIONS_EVALUATED,
         FILTERS_PASSED,
         FILTERS_SKIPPED,

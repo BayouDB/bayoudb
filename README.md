@@ -17,12 +17,7 @@ edited or removed without touching a producer.
 
 ## Status
 
-**Early, but end-to-end.** Phase 3 is implemented: the Rust `/ingest` endpoint
-authenticates producer keys, polls versioned definitions and descriptors from the
-Next.js control plane, resolves events through the descriptor index, evaluates
-only candidate Zen definitions, and writes aggregate states to ClickHouse. The
-authoring UI arrives in Phase 4. Read [`EXECUTION.md`](./EXECUTION.md) for the
-exact boundary.
+**Early, but end-to-end.** Phases 1–5 are accepted; Phase 6 query/Grafana acceptance and Phase 7 recommendation remediation remain in progress. The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries. Read [`EXECUTION.md`](./EXECUTION.md) for the exact boundary.
 
 ## Architecture
 
@@ -112,14 +107,25 @@ make logs         # tail stack logs
 make test              # unit tests: Rust + web. No stack needed.
 make test-integration  # adds tests that need ClickHouse/Postgres. Requires `make up`.
 make ci                # every check CI runs, except integration tests
+
+cd apps/grafana-datasource
+bun install --frozen-lockfile
+bun run check           # typecheck, unit tests, reproducible Grafana plugin build
 ```
+
+Grafana installation and `byq_` datasource credential setup are documented in [`apps/grafana-datasource/README.md`](./apps/grafana-datasource/README.md).
+
+Optional OpenTelemetry export, the ClickStack evaluation, the smaller ClickHouse
+backend, and authenticated self-ingest dogfooding are documented in
+[`docs/observability.md`](./docs/observability.md). They are off by default and
+require a dedicated ingestion key; no secret is checked into Compose.
 
 Integration tests run against the shared Compose stack and isolate themselves
 with uniquely named ephemeral databases. The Phase 3 live suite exercises
 transactional descriptor/definition mutations through the real Next.js snapshot
 route, engine polling, indexed ingestion, and ClickHouse read-back without
-restarting the engine. The strategy, focused checks, and benchmark procedure are
-in [`docs/testing.md`](./docs/testing.md).
+restarting the engine. The strategy, focused checks, benchmark regression policy, and separate live
+POST→ack operational measurement are in [`docs/testing.md`](./docs/testing.md).
 
 ### Production ingress TLS
 

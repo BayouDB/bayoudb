@@ -19,10 +19,14 @@ serde_json.workspace = true
 # and the tests that assert they still exercise the path they claim to.
 [dev-dependencies]
 bayou-core = { path = "../bayou-core" }
+bayou-clickhouse = { path = "../bayou-clickhouse" }
 bayou-engine = { path = "../bayou-engine" }
 bayou-testkit = { path = "../bayou-testkit" }
+axum.workspace = true
 criterion = "0.5"
+reqwest = { workspace = true, features = ["json"] }
 tokio.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
 zen-expression.workspace = true
 
@@ -40,4 +44,16 @@ harness = false
 
 [[bench]]
 name = "query_projection"
+harness = false
+
+[[bench]]
+name = "ci_gate"
+harness = false
+
+[[bench]]
+name = "ingest_ack"
+harness = false
+
+[[bench]]
+name = "otel_smoke"
 harness = false

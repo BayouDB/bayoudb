@@ -45,6 +45,7 @@ pub mod app;
 pub mod auth;
 pub mod batch;
 pub mod config;
+pub mod otel;
 pub mod poller;
 pub mod report;
 pub mod rule;
@@ -54,7 +55,8 @@ pub mod snapshot;
 pub mod telemetry;
 
 pub use app::{
-    BODY_TOO_LARGE, BODY_UNREADABLE, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, router,
+    BODY_TOO_LARGE, BODY_UNREADABLE, DOGFOOD_HEADER, EngineState, MAX_BODY_BYTES,
+    MAX_IN_FLIGHT_REQUESTS, router,
 };
 pub use auth::{ApiKeyHashError, IngestionApiKeyHash, UNAUTHORIZED_CODE};
 pub use batch::{

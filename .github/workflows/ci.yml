@@ -48,6 +48,22 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --locked
 
+      # Deterministic in-process paths only. Live POST->ClickHouse acknowledgement
+      # is measured separately and is intentionally not a shared-runner gate.
+      - name: benchmark regression gates
+        env:
+          BAYOU_BENCH_RESULT: ${{ github.workspace }}/target/benchmark-results/ci-gates.json
+        run: cargo bench --locked -p bayou-bench --bench ci_gate
+
+      - name: Upload benchmark gate results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-gates-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/benchmark-results/ci-gates.json
+          if-no-files-found: error
+          retention-days: 30
+
   # ---------------------------------------------------------------------------
   # Control plane. Bun is the package manager and test runner; the Next.js app
   # itself builds and serves on the Node runtime. Never `bun --bun`.
@@ -69,12 +85,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('apps/web/bun.lock') }}
+          key: bun-${{ runner.os }}-${{ hashFiles('apps/web/bun.lock', 'apps/grafana-datasource/bun.lock') }}
           restore-keys: |
             bun-${{ runner.os }}-
 
       - name: bun install
         run: bun install --frozen-lockfile
+
+      - name: dependency audit
+        run: bun audit --audit-level=low
 
       - name: typecheck
         run: bun run typecheck
@@ -93,6 +112,15 @@ jobs:
       # runner provides.
       - name: build
         run: bun run build
+
+      - name: Install Grafana datasource dependencies
+        run: cd ../grafana-datasource && bun install --frozen-lockfile
+
+      - name: Grafana datasource dependency audit
+        run: cd ../grafana-datasource && bun audit --audit-level=low
+
+      - name: Grafana datasource (typecheck, test, build)
+        run: cd ../grafana-datasource && bun run check
 
   # ---------------------------------------------------------------------------
   # Integration tests. Per docs/testing.md the strategy is a shared, already-
@@ -184,11 +212,11 @@ jobs:
       - name: cargo test --include-ignored
         run: cargo test --workspace --locked -- --include-ignored
 
-      - name: Install Chromium for Phase 4 + 5 acceptance
+      - name: Install Chromium for Phase 4 + 5 + 6 + 7 acceptance
         working-directory: apps/web
         run: bunx playwright install --with-deps chromium
 
-      - name: Phase 4 + 5 full-stack authoring and sampling acceptance
+      - name: Phase 4 + 5 + 6 + 7 full-stack acceptance
         working-directory: apps/web
         run: bun run test:acceptance
 
@@ -196,7 +224,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: phase5-playwright-${{ github.run_id }}-${{ github.run_attempt }}
+          name: acceptance-playwright-${{ github.run_id }}-${{ github.run_attempt }}
           path: apps/web/test-results/playwright
           if-no-files-found: ignore
           retention-days: 7

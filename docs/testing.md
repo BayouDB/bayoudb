@@ -55,7 +55,9 @@ Three layers, three homes, three commands.
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
 | Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
 | Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
-| Phase 4 + 5 Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
+| Phase 4 + 5 + 6 + 7 Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
+| Phase 6 aggregate route/live + Grafana frame acceptance | `apps/web/integration/postgres.live.ts` | Yes | `cd apps/web && bun run test:integration` |
+| Grafana datasource contract/build | `apps/grafana-datasource/tests/*.test.ts` | No | `cd apps/grafana-datasource && bun run check` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
@@ -104,6 +106,12 @@ definition, captures a one-time ingestion key, ingests the event, and waits for
 the definition card to show `Data received`. It then selects the retained raw
 sample as the preview source and reproduces `49.5` plus `region=us` before
 covering key revocation and definition/descriptor lifecycle confirmations.
+
+The same route/live case also exercises the Phase 6 backend through the public authenticated route. It inserts additional observations through the production `metrics_ingest` materialized lane, then proves browser and dedicated machine authentication return the same contract for base scan, 30s→5m rollup, partial/global label projection, missing-aware `not_like`, and p50+p99+p999 from one DDSketch read. The machine response is passed through the Grafana datasource's production frame mapper and asserted as labeled time-series frames. It reads immediately after acknowledged writes and uses no aggregate-query sleep.
+
+The phase-isolated `BAYOU_ACCEPTANCE_PHASE=6` Chromium journey operates the rendered data browser against that contract. It verifies the full, partial, and global label projections, stored and coarse buckets, a missing-aware negative filter, and p50+p99+p999 output; every result is exposed both as an accessible table and an SVG chart. The standalone Grafana `bun run check` typechecks the plugin, tests request/frame mapping, and reproducibly emits `dist/`. A real Grafana process is not part of CI; proxy authorization and the `byq_` principal are accepted live through the same machine API path, while Grafana runtime wiring is covered at package-build time.
+
+The Phase 7 browser mode starts from newly migrated stores and uses only a checked-in fake recommendation provider; CI never calls OpenRouter. Through the rendered UI it proves AI use is default-off and blocked until unmatched sampling is enabled, then retains two actual unmatched events across deterministic engine cold starts. An expired lease and one fake provider failure prove crash reclamation and retry before the grounded suggestions appear. The fake returns two usable descriptor proposals plus a hallucinated path; only the grounded proposals surface. Opening leaves descriptor storage unchanged until the normal editor save succeeds, which atomically records acceptance. Dismissal survives periodic and shape-drift reruns without recreating the fingerprint. A payload field named `credential` is disclosed and sent only after explicit consent, while a deployment-secret sentinel is asserted absent from the provider context. Shape drift comes from a third real unmatched event after another cold start and is deduplicated by its canonical trigger key.
 
 The route/live case uses the same processes to prove the wider sampling
 contract: disabled scopes retain nothing; a sampling mutation reaches the
@@ -283,7 +291,13 @@ bunx playwright install chromium  # once per machine
 bun run test:browser       # requires make up; rendered journey (Phase 5 mode by default)
 bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
 bun run test:phase5        # route/live sampling + real-sample browser acceptance
-bun run test:acceptance    # route/live once + phase-isolated Phase 4 and Phase 5 browsers
+bun run test:phase6        # five live query shapes + table/chart acceptance; chart lines stay series/measurement-local
+bun run test:phase7        # cold-start fake-provider recommendation, privacy, lifecycle, retry, drift
+bun run test:acceptance    # route/live once + phase-isolated Phase 4, 5, 6, and 7 browsers
+
+cd ../grafana-datasource
+bun install --frozen-lockfile
+bun run check              # typecheck + frame/contract tests + reproducible dist build
 
 # Live labels/label_hash and definition-local timestamp rejection:
 cargo test --locked -p bayou-engine --test ingest \
@@ -343,6 +357,72 @@ Separate definition evaluation was approximately 81 ns per candidate at
 resolution/direct lookup and candidate-dependent traversal on this fixture;
 the deterministic acceptance test, not timing, proves only candidates execute.
 Do not set tight thresholds from these numbers on shared CI runners.
+
+### CI benchmark regression gates
+
+`make benchmark-gates` runs a release-mode, machine-readable gate over only
+in-process deterministic paths. It records 31 medians for the 1,000-event
+parse+extract fixture and 21 medians over 20,000-iteration AOT/interpreted loops.
+The checked-in policy is deliberately broad for shared `ubuntu-latest`:
+
+| Gate | Threshold | Local M1 evidence (2026-07-28) |
+| --- | ---: | ---: |
+| Parse + extract | ≤ 10,000 ns/event | 2,343 ns/event |
+| Compiled Zen evaluation | ≤ 1,000 ns/evaluation | 41 ns/evaluation |
+| AOT advantage over interpreted | ≥ 1.20× | 1.95× |
+
+A failure prints observed and expected values and CI always uploads
+`target/benchmark-results/ci-gates.json`. The ceilings are roughly 4× and 25×
+the reference absolute measurements: large enough not to turn shared-runner
+noise into failures, but small enough to catch a changed fixture/path or an
+order-of-magnitude regression. The ratio separately catches accidental
+per-event compilation. To refresh a threshold, run the unchanged fixture on at
+least one local reference machine and three CI runs, preserve the result JSON,
+and change the threshold and this table together. Never loosen a threshold from
+a single red shared-runner sample.
+
+Criterion's live query benchmark and the POST→ack harness are excluded. Database
+flush scheduling, service-container load, and network timing make them useful
+operational evidence but poor regression gates. A deliberately injected
+`>10 µs/event` delay or loss of AOT compilation makes `ci_gate` exit non-zero;
+the comparator itself is also directly exercised on every normal run.
+
+### End-to-end ingest acknowledgement measurement
+
+`make benchmark-ingest-ack` starts the real axum router on an ephemeral TCP
+port, authenticates with a dedicated in-memory snapshot key, writes through the
+production `MetricWriter` into a migrated ephemeral ClickHouse database, warms
+five requests, then runs 25 waves of four concurrent 100-event requests. It
+asserts every response succeeds and immediately confirms the merged count with
+SQL. It reports POST-start→ack p50/p95/p99, sustained acknowledged events/s,
+failures, workload shape, OS/architecture, and a separate request-start→first
+confirming-SELECT probe. Ack itself is the product's queryability boundary; the
+extra SELECT is diagnostic and must not be conflated with the ack histogram.
+
+Environment overrides support a reproducible matrix:
+
+```sh
+BAYOU_ACK_BATCH_SIZE=100 BAYOU_ACK_CONCURRENCY=4 BAYOU_ACK_SAMPLES=25 \
+  make benchmark-ingest-ack
+```
+
+Reference run on 2026-07-28: Apple M1 MacBook Air, 8 cores/16 GB, macOS
+(aarch64), Rust 1.97.1, Docker Desktop, pinned ClickHouse 26.3.17.56; ~35-byte
+numeric events; batch 100; concurrency 4; one matching numeric definition; 100
+measured requests after warmup. Result: **1,832 acknowledged events/s**, zero
+failures, POST→ack **229 ms p50 / 243 ms p95 / 243 ms p99**. A separate probe
+measured 196 ms to ack and **206 ms request start→confirming SELECT**, with all
+10,600 acknowledged fixture rows queryable. Raw machine-readable output is
+written to `target/benchmark-results/ingest-ack-local.json` and is intentionally
+not checked in because it is host-specific.
+
+Initial evaluation targets for exactly this fixture are ≥1,500 acknowledged
+events/s/node, ≥1,000,000 compiled definition evaluations/s/core, and <500 ms
+POST-start→queryable p95. Definition throughput is isolated at `k=1`; for real
+candidate count `k`, report both events/s and evaluated definitions/s rather
+than extrapolating silently. Re-baseline with production payload size, metric
+mix, descriptor hit rate, `k`, hardware, and concurrency before treating these
+as capacity commitments.
 
 ### Phase 6 projected-label query benchmark
 
@@ -500,9 +580,10 @@ per-row expiry; it intentionally does not wait for background merges.
   `cargo test --workspace -- --include-ignored` and the Phase 4+5 full-stack
   acceptance. Because ports and credentials match local defaults, test code
   needs no CI-specific branch. The integration job installs the Playwright-
-  managed Chromium build, runs `bun run test:acceptance` so both the pasted-JSON
-  Phase 4 mode and stored-sample Phase 5 mode execute independently, and uploads
-  retained traces/screenshots only when acceptance fails.
+  managed Chromium build, runs `bun run test:acceptance` so the pasted-JSON Phase 4, stored-sample Phase 5,
+  query/chart Phase 6, and fake-provider Phase 7 modes execute independently. The web job also runs the
+  Grafana datasource typecheck, unit tests, and package build. CI uploads retained
+  traces/screenshots only when acceptance fails.
 
 Service containers are the CI expression of "a shared stack that already
 exists": GitHub starts them before the job and waits on their health checks,
