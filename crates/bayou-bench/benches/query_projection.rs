@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::env;
 use std::time::{Duration, Instant};
 
+use bayou_core::LabelSet;
 use bayou_testkit::{ClickHouseSettings, TestDatabase, clickhouse_with};
 use uuid::Uuid;
 
@@ -225,6 +226,7 @@ async fn load_fixture(db: &TestDatabase, metric_id: Uuid, series: u64) {
     // unique grouping key at once. Chunk setup only; the resulting metrics
     // table and every timed scan are identical.
     const BUCKETS_PER_INSERT: u64 = 30;
+    let canonical_label_hash = canonical_hash_sql("labels");
     for first_bucket in (0..BUCKETS_PER_DAY).step_by(BUCKETS_PER_INSERT as usize) {
         let bucket_count = BUCKETS_PER_INSERT.min(BUCKETS_PER_DAY - first_bucket);
         let offset = first_bucket * series;
@@ -235,13 +237,7 @@ SELECT
     toUUID('{metric_id}') AS metric_id,
     toDateTime('{START}', 'UTC') + toIntervalSecond(bucket * 30) AS bucket_ts,
     toUInt32(30) AS granularity_s,
-    reinterpretAsUInt128(sipHash128Reference(
-        reinterpretAsFixedString(toUInt32(length(mapKeys(labels)))) ||
-        arrayStringConcat(arrayMap(k ->
-            reinterpretAsFixedString(toUInt32(length(k))) || k ||
-            reinterpretAsFixedString(toUInt32(length(labels[k]))) || labels[k],
-            mapKeys(labels)), '')
-    )) AS label_hash,
+    {canonical_label_hash} AS label_hash,
     labels,
     1.0 AS value
 FROM
@@ -277,26 +273,61 @@ async fn validate_fixture(db: &TestDatabase, metric_id: Uuid, expected_rows: u64
         .expect("fixture row count");
     assert_eq!(count, expected_rows, "fixture row count drifted");
 
-    let mismatches = db
+    let projected = LabelSet::from_pairs([("region", "us-east"), ("platform", "pc")]);
+    let sql_hash = db
         .scalar(&format!(
-            r#"SELECT count() FROM
-(
-    SELECT label_hash, labels
-    FROM metrics
-    WHERE tenant_id = 'default' AND metric_id = toUUID('{metric_id}')
-    ORDER BY bucket_ts, label_hash
-    LIMIT 10000
-)
-WHERE label_hash != reinterpretAsUInt128(sipHash128Reference(
-    reinterpretAsFixedString(toUInt32(length(mapKeys(labels)))) ||
-    arrayStringConcat(arrayMap(k ->
-        reinterpretAsFixedString(toUInt32(length(k))) || k ||
-        reinterpretAsFixedString(toUInt32(length(labels[k]))) || labels[k],
-        mapKeys(labels)), '')
-))"#
+            "SELECT {}",
+            canonical_hash_sql("map('region', 'us-east', 'platform', 'pc')")
         ))
-        .await;
-    assert_eq!(mismatches, "0", "canonical label_hash sample mismatch");
+        .await
+        .parse::<u128>()
+        .expect("SQL canonical projected hash");
+    assert_eq!(
+        sql_hash,
+        projected.label_hash(),
+        "SQL canonical encoding differs from bayou_core::LabelSet"
+    );
+
+    let series = expected_rows / BUCKETS_PER_DAY;
+    for series_id in [0, 1, series - 1] {
+        let expected = fixture_labels(series_id).label_hash();
+        let stored = db
+            .scalar(&format!(
+                "SELECT DISTINCT label_hash FROM metrics WHERE tenant_id = 'default' AND metric_id = toUUID('{metric_id}') AND labels['host'] = 'host-{series_id}'"
+            ))
+            .await
+            .parse::<u128>()
+            .expect("fixture label_hash");
+        assert_eq!(
+            stored, expected,
+            "fixture label_hash differs from Rust for series {series_id}"
+        );
+    }
+}
+
+fn fixture_labels(series_id: u64) -> LabelSet {
+    LabelSet::from_pairs([
+        ("environment", "production".to_owned()),
+        ("host", format!("host-{series_id}")),
+        ("platform", format!("platform-{}", series_id % 8)),
+        ("region", format!("region-{}", (series_id / 8) % 32)),
+        ("service", format!("service-{}", series_id % 20)),
+        ("tier", format!("tier-{}", series_id % 4)),
+        ("version", format!("version-{}", series_id % 10)),
+        ("zone", format!("zone-{}", series_id % 16)),
+    ])
+}
+
+fn canonical_hash_sql(map_expression: &str) -> String {
+    let keys = format!("arraySort(mapKeys({map_expression}))");
+    format!(
+        "reinterpretAsUInt128(sipHash128Reference(\
+         reinterpretAsFixedString(toUInt32(length({keys}))) || \
+         arrayStringConcat(arrayMap(k -> \
+         reinterpretAsFixedString(toUInt32(length(k))) || k || \
+         reinterpretAsFixedString(toUInt32(length({map_expression}[k]))) || \
+         {map_expression}[k], {keys}), '')))"
+    )
 }
 
 async fn validate_queries(db: &TestDatabase, metric_id: Uuid, series: u64, scale: Scale) {
@@ -353,11 +384,19 @@ fn query_sql(
     null_output: bool,
     comment: Option<&str>,
 ) -> String {
-    let (projected_select, group_key) = match variant {
-        Variant::Map => ("projected_labels AS projected", "projected_labels"),
+    let (projected_select, group_key, hash_select) = match variant {
+        Variant::Map => (
+            "projected_labels AS projected",
+            "projected_labels",
+            String::new(),
+        ),
         Variant::Hash => (
             "any(projected_labels) AS projected",
-            "reinterpretAsUInt128(sipHash128Reference(projected_labels))",
+            "projected_hash",
+            format!(
+                ",\n        {} AS projected_hash",
+                canonical_hash_sql("projected_labels")
+            ),
         ),
     };
     let format = if null_output {
@@ -375,7 +414,7 @@ FROM
 (
     SELECT
         toStartOfInterval(bucket_ts, INTERVAL 5 MINUTE) AS bucket,
-        mapFilter((k, v) -> k IN ('platform', 'region'), labels) AS projected_labels,
+        mapFilter((k, v) -> k IN ('platform', 'region'), labels) AS projected_labels{hash_select},
         num_sum
     FROM metrics
     PREWHERE tenant_id = 'default' AND metric_id = toUUID('{metric_id}')
@@ -436,14 +475,10 @@ fn assert_comparable(map: &Measurement, hash: &Measurement, scale: Scale) {
         "read_rows differ at {}",
         scale.name
     );
-    let larger = map.read_bytes.max(hash.read_bytes) as f64;
-    let smaller = map.read_bytes.min(hash.read_bytes) as f64;
-    assert!(
-        smaller > 0.0 && larger / smaller <= 1.05,
-        "read_bytes differ by more than 5% at {}: map={}, hash={}",
-        scale.name,
-        map.read_bytes,
-        hash.read_bytes
+    assert_eq!(
+        map.read_bytes, hash.read_bytes,
+        "read_bytes differ at {}",
+        scale.name
     );
 }
 

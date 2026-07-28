@@ -278,7 +278,7 @@ ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom
 
 <!-- Open: retention — the metrics table carries no TTL yet. -->
 
-**Measured Phase 6 query key:** keep grouping directly by the dynamically projected `Map`. The production-shaped benchmark scanned 28.8 million migrated `metrics` rows (10,000 full series, eight labels, 256 projected `platform`/`region` series) and rolled 30-second states into 5-minute buckets. At 24 hours, direct Map grouping completed in a 2.861s median with 12.986s of server CPU and 101 MiB peak memory; hashing the same projection and retaining labels with `any(projected)` took 4.721s, 24.990s CPU, and 124 MiB. The hash path was 1.689× slower by paired median and had a worse p95. Exact ordered results, merged totals, group counts, canonical stored hashes, and equal scans were validated before timing. Dynamic projection is still required in either design, and adding a query-local collision domain bought negative performance, so the Query API will use exact `GROUP BY projected_map`. Neither path approached the 30-second/2-GiB experimental envelope, so this result does not justify a materialized view.
+**Measured Phase 6 query key:** keep grouping directly by the dynamically projected `Map`. The corrected production-shaped benchmark scanned 28.8 million migrated `metrics` rows (10,000 full series, eight labels, 256 projected `platform`/`region` series) and rolled 30-second states into 5-minute buckets. Its hash candidate sorts projected keys by UTF-8 bytes and hashes the same little-endian length-prefixed encoding as `bayou_core::LabelSet`; fixture and SQL hashes are independently cross-checked against that Rust implementation before timing. At 24 hours, direct Map grouping completed in a 2.419s median with 13.393s of server CPU and 101 MiB peak memory; canonical hashing and retaining labels with `any(projected)` took 3.597s, 21.938s CPU, and 127 MiB. The hash path was 1.474× slower by paired median and had a worse p95. Exact ordered results, merged totals, group counts, and identical scan accounting passed. Dynamic projection is required in either design, and adding a query-local collision domain bought negative performance, so the Query API will use exact `GROUP BY projected_map`. Neither path approached the 30-second/2-GiB experimental envelope, so this result does not justify a materialized view. The earlier native-`Map` hash run is retained only as rejected-candidate evidence.
 
 ## Schema Lifecycle
 
@@ -630,6 +630,7 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 - Multiple agents may work in this repository concurrently. Do not modify another agent's work — no amending, squashing, discarding, or force-pushing their commits.
 - Each agent session gets a dedicated branch; commit only what belongs to that session.
+- **Integration is direct-to-main by default.** After verification, land the branch with GitButler (`but land`) instead of opening a pull request. Create a PR only when the user explicitly requests one.
 - Unrelated changes in one file get split by hunk rather than committed together. Tests travel with the behavior they verify.
 - Small follow-up fixes get amended into the unpublished commit they belong with, rather than accumulating fixup commits.
 - Commit messages state what changed, why, and any decision worth recording.
@@ -655,7 +656,7 @@ Decisions made have moved into the sections they belong to; deliberate deferrals
 
 ### Resolved for Phase 6
 
-**Label layout cost:** measured and settled in [Static Schema](#static-schema-not-per-metric-ddl). Keep query-time `mapFilter` and group directly by the exact projected `Map`; hashing that projection was slower, used more CPU and memory, worsened p95, and would add collision semantics. Materialized views remain a later option only for a defined hot-rollup latency target, not a response to this benchmark.
+**Label layout cost:** measured and settled in [Static Schema](#static-schema-not-per-metric-ddl). Keep query-time `mapFilter` and group directly by the exact projected `Map`; canonical hashing was slower, used more CPU and memory, worsened p95, and would add collision semantics. Materialized views remain a later option only for a defined hot-rollup latency target, not a response to this benchmark.
 
 ### Specify before the relevant module is built
 
