@@ -4,6 +4,10 @@ export function queryProxyPath(uid: string): string {
   return `/api/datasources/proxy/uid/${encodeURIComponent(uid)}/bayou/api/query/v1`;
 }
 
+export function metadataProxyPath(uid: string): string {
+  return `${queryProxyPath(uid)}/metadata`;
+}
+
 export function buildApiRequest(target: BayouQuery, from: Date, to: Date): BayouApiRequest {
   if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
   const request: BayouApiRequest = {

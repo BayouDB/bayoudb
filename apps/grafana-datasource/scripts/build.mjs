@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { rollup } from "rollup";
 import { validatedApiOrigin } from "./build-config.ts";
@@ -10,7 +10,8 @@ const apiUrl = process.env.BAYOU_GRAFANA_API_URL ?? "https://bayou.invalid";
 // `just demo` explicitly permits plaintext only for a loopback/container-host
 // origin. Every distributable build remains HTTPS-only.
 const parsedApiUrl = validatedApiOrigin(apiUrl, process.env.BAYOU_GRAFANA_ALLOW_LOCAL_HTTP === "1");
-await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+await Promise.all((await readdir(outdir)).map((entry) => rm(path.join(outdir, entry), { recursive: true, force: true })));
 await mkdir(path.join(outdir, "img"), { recursive: true });
 const bundled = await Bun.build({
   entrypoints: [path.join(root, "src/module.ts")],

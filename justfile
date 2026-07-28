@@ -214,7 +214,7 @@ demo: check-tools
     node scripts/demo.mjs seed
 
     echo "==> Starting Grafana"
-    {{demo_compose}} up -d --wait --wait-timeout 180 grafana
+    {{demo_compose}} up -d --force-recreate --wait --wait-timeout 180 grafana
 
     node scripts/demo.mjs traffic >.demo/logs/traffic.log 2>&1 &
     pids+=($!)

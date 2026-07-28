@@ -222,6 +222,18 @@ Each package owns a disjoint production boundary. Later packages may consume ear
 
 ---
 
+## Phase 8 — Product Experience
+
+- [x] **P8-A — Sample-forward demo.** When retained descriptor or unmatched samples exist, select the newest automatically and render full payloads immediately. Keep authorization and retention controls; do not add redaction or a second reveal interaction.
+- [x] **P8-B — Visual Grafana query builder.** Add authenticated live-definition discovery and replace UUID, comma-separated, JSON, and free-number query inputs with compatible function, version, rollup, percentile, grouping, label, operator, and discovered-value controls. Preserve the persisted `BayouQuery` target and aggregate API contract.
+- [x] **P8-C — Sunset dark product system.** Replace the light administrative styling with one responsive, accessible dark visual system using orange/purple sunset accents across shell, forms, cards, tables, charts, auth, loading, and error states. Verify the rendered control plane in Chromium.
+
+**Done when:** an authorized sample is visible without disclosure interaction; a Grafana panel can be built without entering query text or UUIDs; the focused route/editor tests and production builds pass; and Chromium inspection confirms the dark responsive control plane.
+
+**Implementation status:** complete. The demo enables one-week retained sampling for its descriptor by default, and authoring opens the newest retained sample with its full payload. The Grafana datasource now discovers the authorized metric catalog and bounded label values, renders only visual query controls, and preserves existing dashboard targets. The control plane uses a responsive dark sunset system with no horizontal overflow at a 390px viewport. Current evidence: 111 web tests and 11 datasource tests pass; both TypeScript projects typecheck; web lint, the Next.js production build, and the Grafana SystemJS production build pass; Chromium exercised retained-sample display, a live dashboard query, discovery-backed filter values, and desktop/mobile rendering.
+
+---
+
 ## Cross-Cutting — Ongoing
 
 Not a phase. These run alongside everything.

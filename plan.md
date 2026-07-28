@@ -101,6 +101,8 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 
 **UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Login attempts are serialized through a deployment-wide Postgres singleton shared by every Next.js replica. Repeated failures trigger a progressive temporary administrator lockout with `429` and `Retry-After`; a successful login after the lockout resets the failure state. Logout expires the cookie and invalid or expired sessions fail closed.
 
+**Product visual language.** The control plane is a dark product surface, not an administrative form dump: deep ink/navy backgrounds, layered translucent panels, high-contrast type, and a restrained orange-to-purple “sunset on the bayou” accent system. Information density stays high, but hierarchy comes from spacing, type, borders, and color rather than oversized headings. Form controls, cards, charts, tables, focus rings, validation, and responsive layouts share the same tokens; accessibility contrast and keyboard-visible states are non-negotiable.
+
 #### Authoring Experience
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
@@ -111,6 +113,9 @@ A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bind
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
 Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON. Phase 4 temporarily accepts pasted JSON so authoring can ship before sampling; Phase 5 replaces that input with authorized stored samples.
+
+When an authorized retained sample exists, the authoring preview selects the newest sample and renders its full payload immediately; the paste path is a fallback only when no stored sample is available or the session lacks sample access. The demo intentionally shows available sample payloads without redaction or an extra reveal action—the point of retained samples is to make the incoming event shape obvious.
+
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
 
@@ -291,6 +296,11 @@ Ranges must use canonical ISO-8601 UTC timestamps ending in `Z`, round-trip exac
 Filters likewise name declared labels. Equality matches only a present key with the exact value. `not_equals` and `not_like` include a missing key, but an explicitly present empty string remains a value. `not_like` uses ClickHouse SQL-LIKE semantics: `%` matches any sequence, `_` one character, and backslash escapes the next wildcard/backslash. Values and patterns are typed parameters, never SQL fragments. Typed parameter values are sent as multipart POST fields rather than URL parameters, so metric IDs, ranges, labels, and filter values do not enter proxy/access-log request targets; only the database name and fixed execution settings remain in the internal URL.
 
 The stable success envelope is `{ apiVersion: "v1", definitionId, from, to, series }`; each series carries `metricId`, `version`, a deterministically ordered label object, and ascending points. Scalar points use finite JSON numbers; percentile points use an object keyed by canonical percentile text. Empty results are `series: []`, never fabricated zeros or non-finite JSON. Errors use the existing `{ error: { code, message, fields? } }` envelope, are `private, no-store`, and never expose ClickHouse hosts, bodies, credentials, or SQL. The Grafana proxy origin is compiled from an administrator-supplied HTTPS origin at plugin build time; datasource editors cannot mutate it and therefore cannot redirect the encrypted `secureJsonData` query key. HTTP origins and origins containing credentials, paths, queries, or fragments are rejected by the build.
+
+`GET /api/query/v1/metadata` is the authenticated discovery companion for visual clients. Without `definitionId` it returns the live definition catalog with current value type, stored granularity, declared labels, and available versions; with `definitionId` it retains the full version-resolution response. It never returns extraction expressions, samples, credentials, or aggregate values.
+
+The Grafana query editor is a visual builder rather than a serialization form. A user chooses a definition by name, a live version, an aggregation function, a compatible rollup, declared group-by labels, percentile presets, and label filters through selects, toggles, and removable rows. Filter values are discovered from bounded aggregate results in the panel time range. Persisted targets remain the existing `BayouQuery` contract, so old dashboards continue to execute, but the editor contains no UUID, comma-separated-list, JSON, or free-number entry fields.
+
 
 <!-- Open: retention — the metrics table carries no TTL yet. -->
 

@@ -8,9 +8,12 @@ const principal = { subject: "query-test", capabilities: ["queries:read"] as con
 test("metadata authenticates and validates UUID before Postgres access", async () => {
   let resolutions = 0;
   const resolve = async () => { resolutions += 1; return []; };
+  const list = async () => [];
+
 
   const denied = await GETUsing(new Request("http://localhost/api/query/v1/metadata?definitionId=nope"), {
     authorize: async () => { throw new ApplicationError("forbidden", "Capability required"); },
+    list,
     resolve,
   });
   expect(denied.status).toBe(403);
@@ -18,6 +21,7 @@ test("metadata authenticates and validates UUID before Postgres access", async (
 
   const malformed = await GETUsing(new Request("http://localhost/api/query/v1/metadata?definitionId=nope"), {
     authorize: async () => principal,
+    list,
     resolve,
   });
   expect(malformed.status).toBe(400);
@@ -37,6 +41,7 @@ test("authenticated metadata returns resolved versions privately", async () => {
   }];
   const response = await GETUsing(new Request(`http://localhost/api/query/v1/metadata?definitionId=${definitionId}`), {
     authorize: async () => principal,
+    list: async () => [],
     resolve: async (request) => {
       expect(request).toEqual({ definitionId, version: { mode: "all" } });
       return versions;
@@ -45,4 +50,32 @@ test("authenticated metadata returns resolved versions privately", async () => {
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("private, no-store");
   expect(await response.json()).toEqual({ definitionId, versions });
+});
+
+test("authenticated metadata lists the visual-query catalog without a definition UUID", async () => {
+  const definitions = [{
+    definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
+    name: "Login latency",
+    description: "Observed login duration",
+    currentVersion: 2,
+    versions: [{
+      definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
+      metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987b",
+      version: 2,
+      valueType: "numeric" as const,
+      granularitySeconds: 30,
+      labels: [{ name: "region", path: "context.region" }],
+    }],
+  }];
+  let resolutions = 0;
+  const response = await GETUsing(new Request("http://localhost/api/query/v1/metadata"), {
+    authorize: async () => principal,
+    list: async () => definitions,
+    resolve: async () => { resolutions += 1; return []; },
+  });
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.json()).toEqual({ definitions });
+  expect(resolutions).toBe(0);
 });

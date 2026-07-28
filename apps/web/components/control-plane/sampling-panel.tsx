@@ -10,7 +10,7 @@ function SampleList({ samples }: { samples: EventSample[] }) {
   if (!samples.length) return <p className="empty">No retained unmatched samples.</p>;
   return <div className="sample-list">{samples.map((sample) => <article key={sample.sampleId} className="sample-row">
     <div><strong>{new Date(sample.sampledAt).toLocaleString()}</strong><small>Expires {new Date(sample.expiresAt).toLocaleString()}</small></div>
-    <details><summary>View full payload</summary><pre>{samplePayload(sample)}</pre></details>
+    <details open><summary>Full payload</summary><pre>{samplePayload(sample)}</pre></details>
   </article>)}</div>;
 }
 

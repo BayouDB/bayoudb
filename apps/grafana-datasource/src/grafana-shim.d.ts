@@ -1,5 +1,10 @@
 declare module "react" {
-  const React: { createElement(type: unknown, props?: unknown, ...children: unknown[]): unknown };
+  type StateSetter<T> = (value: T | ((current: T) => T)) => void;
+  const React: {
+    createElement(type: unknown, props?: unknown, ...children: unknown[]): unknown;
+    useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+    useState<T>(initial: T | (() => T)): [T, StateSetter<T>];
+  };
   export default React;
 }
 declare module "@grafana/data" {
@@ -12,6 +17,6 @@ declare module "@grafana/data" {
 }
 declare module "@grafana/runtime" {
   export function getBackendSrv(): {
-    datasourceRequest<T = unknown>(request: { url: string; method: string; data: unknown }): Promise<{ data: T }>;
+    datasourceRequest<T = unknown>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }>;
   };
 }

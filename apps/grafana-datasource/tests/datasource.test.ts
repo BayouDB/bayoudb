@@ -93,6 +93,60 @@ describe("BayouDB Grafana datasource", () => {
     expect(result.data).toHaveLength(3);
   });
 
+  test("discovers definitions and label values through the authenticated proxy", async () => {
+    const requests: Array<{ url: string; method: string; data?: unknown }> = [];
+    const definitions = [{
+      definitionId: "definition",
+      name: "Login latency",
+      description: null,
+      currentVersion: 1,
+      versions: [{
+        definitionId: "definition",
+        metricId: "metric",
+        version: 1,
+        valueType: "numeric" as const,
+        granularitySeconds: 30,
+        labels: [{ name: "region", path: "context.region" }],
+      }],
+    }];
+    const backend = {
+      datasourceRequest: async <T>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }> => {
+        requests.push(request);
+        if (request.method === "GET") return { data: { definitions } as T };
+        return { data: {
+          apiVersion: "v1",
+          definitionId: "definition",
+          from: "2027-01-15T08:00:00Z",
+          to: "2027-01-15T09:00:00Z",
+          series: [
+            { metricId: "metric", version: 1, labels: { region: "us-west" }, points: [] },
+            { metricId: "metric", version: 1, labels: { region: "eu-west" }, points: [] },
+          ],
+        } as T };
+      },
+    };
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
+
+    expect(await datasource.getQueryDefinitions()).toEqual(definitions);
+    expect(await datasource.getLabelValues(
+      { refId: "A", definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "equals", value: "" }] },
+      "region",
+      "numeric",
+      30,
+      new Date("2027-01-15T08:00:00Z"),
+      new Date("2027-01-15T09:00:00Z"),
+    )).toEqual(["eu-west", "us-west"]);
+    expect(requests[0]).toEqual({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1/metadata", method: "GET" });
+    expect(requests[1]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
+    expect(requests[1]!.data).toMatchObject({
+      aggregation: { kind: "count" },
+      bucketSeconds: 3600,
+      groupBy: ["region"],
+      filters: [],
+    });
+  });
+
   test("health reports successful and failed proxy requests without leaking upstream detail", async () => {
     const { BayouDataSource } = await import("../src/datasource");
     let fail = false;
@@ -104,11 +158,11 @@ describe("BayouDB Grafana datasource", () => {
         return { data: {} as T };
       },
     };
-    const datasource = new BayouDataSource({ uid: "bayou", jsonData: { healthDefinitionId: "definition" } }, backend);
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
     expect(await datasource.testDatasource()).toEqual({ status: "success", message: "BayouDB Query API is reachable and the machine credential is authorized." });
     fail = true;
-    expect(await datasource.testDatasource()).toEqual({ status: "error", message: "BayouDB health query failed. Check the URL, query key, and definition UUID." });
+    expect(await datasource.testDatasource()).toEqual({ status: "error", message: "BayouDB metadata discovery failed. Check the API origin and query key." });
     expect(requests).toHaveLength(2);
-    expect(await new BayouDataSource({ uid: "bayou", jsonData: {} }, backend).testDatasource()).toEqual({ status: "error", message: "A health-check definition UUID is required." });
+    expect(requests[0]).toEqual({ url: "/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata", method: "GET" });
   });
 });

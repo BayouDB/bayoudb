@@ -143,13 +143,27 @@ async function writeState(state) {
 /** Re-running `just demo` must not pile up duplicate demo objects. */
 async function ensureDescriptor(cookie) {
   const { descriptors } = await control(cookie, "GET", "/api/control/descriptors");
-  const existing = descriptors.find((item) => item.name === DESCRIPTOR_NAME);
-  if (existing) return existing.id;
-  const created = await control(cookie, "POST", "/api/control/descriptors", {
-    name: DESCRIPTOR_NAME,
-    selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }],
-  });
-  return created.value.descriptorId;
+  let descriptor = descriptors.find((item) => item.name === DESCRIPTOR_NAME);
+  if (!descriptor) {
+    const created = await control(cookie, "POST", "/api/control/descriptors", {
+      name: DESCRIPTOR_NAME,
+      selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }],
+    });
+    descriptor = {
+      id: created.value.descriptorId,
+      revision: created.value.revision,
+      samplingEnabled: false,
+      samplingTtlHours: 168,
+    };
+  }
+  if (!descriptor.samplingEnabled || descriptor.samplingTtlHours !== 168) {
+    await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}/sampling`, {
+      enabled: true,
+      ttlHours: 168,
+      revision: descriptor.revision,
+    });
+  }
+  return descriptor.id;
 }
 
 async function ensureDefinition(cookie, descriptorId) {

@@ -21,6 +21,24 @@ export type BayouOptions = {
 
 export type BayouSecureOptions = { queryKey?: string };
 
+export type BayouLabelDeclaration = { name: string; path: string };
+export type BayouMetricVersionMetadata = {
+  definitionId: string;
+  metricId: string;
+  version: number;
+  valueType: "numeric" | "string";
+  granularitySeconds: number;
+  labels: BayouLabelDeclaration[];
+};
+export type BayouDefinitionMetadata = {
+  definitionId: string;
+  name: string;
+  description: string | null;
+  currentVersion: number;
+  versions: BayouMetricVersionMetadata[];
+};
+export type BayouMetadataCatalogResponse = { definitions: BayouDefinitionMetadata[] };
+
 export type BayouApiPoint = { bucket: string; value: number | Record<string, number> };
 export type BayouApiSeries = { metricId: string; version: number; labels: Record<string, string>; points: BayouApiPoint[] };
 export type BayouApiResponse = { apiVersion: "v1"; definitionId: string; from: string; to: string; series: BayouApiSeries[] };
