@@ -22,7 +22,10 @@ export class ClickHouseQueryError extends Error {
 
 export function clickHouseConnectionFromEnvironment(): ClickHouseConnection {
   return {
-    url: process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
+    // `||`, not `??`: .env.example ships CLICKHOUSE_URL empty and documents
+    // that as "use the local default". Treating "" as a configured origin
+    // sends every aggregate query to a relative URL and surfaces as a 502.
+    url: process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123",
     database: process.env.CLICKHOUSE_DB ?? "bayoudb",
     username: process.env.CLICKHOUSE_USER ?? "bayoudb",
     password: process.env.CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password",

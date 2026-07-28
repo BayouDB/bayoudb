@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { executeClickHouseQueryUsing } from "./client";
+import { clickHouseConnectionFromEnvironment, executeClickHouseQueryUsing } from "./client";
 
 const connection = { url: "http://clickhouse.internal:8123", database: "db", username: "reader", password: "server-secret" };
 
@@ -23,5 +23,17 @@ describe("ClickHouse server transport", () => {
       .rejects.toThrow("Aggregate query service unavailable");
     await expect(executeClickHouseQueryUsing(async () => new Response("abcdef"), connection, "SELECT 1", {}, 3))
       .rejects.toThrow("Aggregate query service unavailable");
+  });
+
+  test("reads an empty CLICKHOUSE_URL as unset, the way .env.example documents it", () => {
+    const previous = process.env.CLICKHOUSE_URL;
+    try {
+      process.env.CLICKHOUSE_URL = "";
+      expect(clickHouseConnectionFromEnvironment().url).toBe("http://127.0.0.1:8123");
+      process.env.CLICKHOUSE_URL = "https://clickhouse.example.com";
+      expect(clickHouseConnectionFromEnvironment().url).toBe("https://clickhouse.example.com");
+    } finally {
+      if (previous === undefined) delete process.env.CLICKHOUSE_URL; else process.env.CLICKHOUSE_URL = previous;
+    }
   });
 });
