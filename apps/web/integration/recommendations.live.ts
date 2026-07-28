@@ -191,7 +191,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
     })) });
     const usage = async () => Number((await sql<{ calls: number }[]>`SELECT calls FROM recommendation_usage_daily`)[0]?.calls ?? 0);
     const insertJob = async (key: string) => {
-      const [row] = await sql<{ id: string }[]>`INSERT INTO recommendation_jobs (scope_key, trigger, trigger_key) VALUES ('unmatched', 'periodic', ${key}) RETURNING id::text`;
+      const [row] = await sql<{ id: string }[]>`INSERT INTO recommendation_jobs (scope_key, trigger, trigger_key, available_at) VALUES ('unmatched', 'periodic', ${key}, now() - interval '1 second') RETURNING id::text`;
       return row!.id;
     };
 
