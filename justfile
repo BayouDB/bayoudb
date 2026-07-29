@@ -213,7 +213,7 @@ demo *args: check-tools
     echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run dev --port "$control_port") >.demo/logs/web.log 2>&1 &
     pids+=($!)
-    cargo run "${engine_cargo_args[@]}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
+    cargo run "${engine_cargo_args[@]:0}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
     pids+=($!)
 
     deadline=$((SECONDS + 600))
