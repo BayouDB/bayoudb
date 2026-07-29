@@ -559,7 +559,7 @@ bounded count query and alert when it is non-zero:
 
 ```sql
 SELECT count() AS overdue_samples
-FROM event_samples
+FROM event_key_samples
 WHERE expires_at < now64(3) - INTERVAL 24 HOUR;
 ```
 
@@ -567,7 +567,7 @@ For diagnosis, inspect the oldest overdue expiry without returning payloads:
 
 ```sql
 SELECT min(expires_at) AS oldest_overdue_expiry
-FROM event_samples
+FROM event_key_samples
 WHERE expires_at < now64(3) - INTERVAL 24 HOUR;
 ```
 

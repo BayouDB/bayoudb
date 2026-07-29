@@ -10,8 +10,14 @@
 //! path with real metric definitions evaluated by Zen; Phase 3 adds
 //! descriptors and labels drawn from paths.
 //!
-//! The load-bearing part is [`LabelSet::label_hash`]. Read its documentation
-//! before changing anything in [`labels`].
+//! Two encodings in this crate are frozen, and both are load-bearing in a way
+//! ordinary code is not. Read their documentation before changing anything in
+//! the module that owns them:
+//!
+//! * [`LabelSet::label_hash`] — identifies a series. A change forks every
+//!   stored series with no error and no artifact to debug.
+//! * [`sample_key`] — identifies an event in the sample catalog. A change
+//!   forks the catalog, which self-heals within one TTL.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +31,7 @@ pub mod labels;
 pub mod metric_id;
 pub mod path;
 pub mod row;
+pub mod sample_key;
 
 pub use bucket::{Granularity, bucket_start};
 pub use definition::{
@@ -33,6 +40,7 @@ pub use definition::{
 pub use descriptor::{
     CompiledDescriptor, DescriptorCompileError, DescriptorId, DescriptorResolver,
     DescriptorResolverError, DescriptorScalar, DescriptorScratch, DescriptorSelector,
+    SelectorMatch,
 };
 pub use extract::{JsonKind, JsonPath, NumericExtraction, PathParseError, extract_numeric};
 pub use extraction_config::{
@@ -48,6 +56,7 @@ pub use path::{StaticPath, StaticPathParseError};
 pub use row::{
     ExtractionFailure, MetricRow, MetricRowParts, MetricValue, MetricValueKind, extract_row,
 };
+pub use sample_key::{SampleKey, descriptor_sample_key, shape_sample_key};
 
 /// Relative accuracy for every `quantilesDD` sketch BayouDB writes.
 ///

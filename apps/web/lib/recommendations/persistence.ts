@@ -145,3 +145,17 @@ export async function listSuggestionsUsing(database: Database, scopeKey?: string
     .where(scopeKey ? eq(suggestions.scopeKey, scopeKey) : undefined)
     .orderBy(sql`${suggestions.createdAt} DESC`, suggestions.id);
 }
+
+/**
+ * How many suggestions still need a human decision.
+ *
+ * Read by the console rail on every navigation, so it counts in Postgres
+ * instead of loading every suggestion row to filter in memory.
+ */
+export async function countPendingSuggestionsUsing(database: Database = getDb()): Promise<number> {
+  const [row] = await database
+    .select({ pending: sql<number>`count(*)::int` })
+    .from(suggestions)
+    .where(eq(suggestions.status, "suggested"));
+  return row?.pending ?? 0;
+}

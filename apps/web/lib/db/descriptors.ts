@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { ApplicationError, conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
-import type { DescriptorSelector } from "./metadata-types";
+import { isKeySelector, type DescriptorSelector } from "./metadata-types";
 import {
   aiRecommendationSettings,
   descriptors,
@@ -55,8 +55,16 @@ function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
     throw new ApplicationError("validation", "descriptor must have at least one selector", { selectors: ["must be a non-empty array"] });
   }
 
-  const selectors = input.selectors.map((selector) => {
+  const selectors = input.selectors.map((selector): DescriptorSelector => {
+    if (!selector || typeof selector !== "object") {
+      throw new ApplicationError("validation", "descriptor selector must be an object", { selectors: ["must contain selector objects"] });
+    }
     const path = normalizeStaticPath(selector.path, "selectors.path");
+    // A key selector is the absence of `expected`, so it is persisted with no
+    // such property — not `null`, and not a key holding `undefined` that JSONB
+    // serialization would have to invent a meaning for. An explicit `null`
+    // still falls through to the tagged-scalar check below and is rejected.
+    if (!("expected" in selector) || isKeySelector(selector)) return { path };
     const expected = selector.expected;
     if (!expected || typeof expected !== "object" || !("type" in expected)) {
       throw new ApplicationError("validation", "descriptor selector must have a tagged scalar", { "selectors.expected": ["must be a tagged scalar"] });

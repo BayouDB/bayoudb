@@ -1,10 +1,11 @@
 //! Best-effort raw-event sample writes, independent of metric acknowledgements.
 
 use crate::ClickHouseConfig;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-const TABLE: &str = "event_samples";
+const TABLE: &str = "event_key_samples";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleScopeKind {
@@ -25,6 +26,20 @@ impl SampleScopeKind {
 pub struct SampleRow {
     pub scope_kind: SampleScopeKind,
     pub scope_id: Uuid,
+    /// The catalog's identity within the scope: `bayou_core::SampleKey::hash`.
+    ///
+    /// `event_key_samples` is a `ReplacingMergeTree` sorted on this column, so
+    /// it decides which rows are *the same combination* and collapse into one.
+    /// A value that is not the engine's full 128-bit hash therefore merges
+    /// unrelated event identities into one plausible-looking catalog entry —
+    /// see the encoding note on [`SampleWriter::write`].
+    pub key_hash: u128,
+    /// Key path -> JSON-encoded scalar (descriptor scope) or JSON-encoded type
+    /// name (unmatched scope): `bayou_core::SampleKey::values`.
+    ///
+    /// A `BTreeMap` because it arrives as one and the ordering is what makes
+    /// the encoded `Map(String, String)` byte-deterministic.
+    pub key_values: BTreeMap<String, String>,
     pub sampled_at_millis: i64,
     pub sample_id: Uuid,
     pub payload: String,
@@ -67,6 +82,29 @@ impl SampleWriter {
 
     /// One acknowledged insert. Callers deliberately do not couple this result
     /// to the producer-facing metric acknowledgement.
+    ///
+    /// # `key_hash` goes on the wire as a quoted decimal string
+    ///
+    /// `key_hash` is `UInt128`, and **JSON has no interoperable 128-bit
+    /// integer**. Emitting it as a bare JSON number is correct for exactly as
+    /// long as every parser between here and the server keeps it in an integer:
+    /// anything that routes the number through an IEEE-754 double — which is
+    /// what a JSON value *is* in most languages — rounds it silently, and the
+    /// result is a valid-looking hash that collides with whatever else rounded
+    /// to the same value. Because the hash is the `ReplacingMergeTree` sort
+    /// key, that collision does not error; it merges two unrelated event
+    /// identities into one catalog entry.
+    ///
+    /// So the number is never a JSON number. It is decimal text, which
+    /// ClickHouse parses into `UInt128` exactly across the full range
+    /// (verified against 26.3 with `u128::MAX`), and which is symmetric with
+    /// the read path — the catalog selects `toString(key_hash)` and hands the
+    /// control plane the same decimal string.
+    ///
+    /// `input_format_json_read_numbers_as_strings=1` is set on the request
+    /// below. It is the server default today and quoted integers parse without
+    /// it, so it is a pin rather than a fix: stating it keeps a deployment that
+    /// flipped the default from rejecting every sample write.
     pub async fn write(&self, rows: &[SampleRow]) -> Result<(), SampleWriteError> {
         if rows.is_empty() {
             return Ok(());
@@ -83,6 +121,9 @@ impl SampleWriter {
             let object = serde_json::json!({
                 "sample_scope_kind": row.scope_kind.as_str(),
                 "sample_scope_id": row.scope_id.to_string(),
+                // Decimal text, never a JSON number. See the note above.
+                "key_hash": row.key_hash.to_string(),
+                "key_values": &row.key_values,
                 "sampled_at": timestamp(row.sampled_at_millis)?,
                 "sample_id": row.sample_id.to_string(),
                 "payload": row.payload,
@@ -103,6 +144,7 @@ impl SampleWriter {
                 ("database", self.inner.config.database.as_str()),
                 ("async_insert", "1"),
                 ("wait_for_async_insert", "1"),
+                ("input_format_json_read_numbers_as_strings", "1"),
                 ("query", statement.as_str()),
             ])
             .basic_auth(&self.inner.config.user, Some(&self.inner.config.password))

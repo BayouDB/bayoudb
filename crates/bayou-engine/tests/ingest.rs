@@ -201,7 +201,7 @@ async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip
     let descriptor = CompiledDescriptor::compile(
         descriptor_id,
         vec![
-            DescriptorSelector::compile("$.kind", DescriptorScalar::String("checkout".to_owned()))
+            DescriptorSelector::exact("$.kind", DescriptorScalar::String("checkout".to_owned()))
                 .unwrap(),
         ],
     )

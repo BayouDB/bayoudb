@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { z } from "zod";
 
 import * as schema from "../lib/db/schema";
 import {
@@ -59,6 +60,31 @@ databaseUrl.pathname = `/${databaseName}`;
 const admin = postgres(maintenanceUrl, { max: 1 });
 const sql = postgres(databaseUrl.toString(), { max: 4 });
 const database = drizzle(sql, { schema });
+
+const catalogEntrySchema = z.object({
+  keyHash: z.string().regex(/^\d{1,39}$/),
+  keyValues: z.record(z.string(), z.string()),
+  lastSeenAt: z.string(),
+  expiresAt: z.string(),
+  payloadBytes: z.number().int().nonnegative(),
+});
+const catalogFacetSchema = z.object({
+  path: z.string(),
+  values: z.array(z.object({ value: z.string(), entries: z.number().int().nonnegative() })),
+});
+const catalogPageSchema = z.object({
+  entries: z.array(catalogEntrySchema),
+  facets: z.array(catalogFacetSchema),
+  limit: z.number().int().positive(),
+  truncated: z.boolean(),
+});
+const catalogPayloadSchema = z.object({
+  keyHash: z.string().regex(/^\d{1,39}$/),
+  keyValues: z.record(z.string(), z.string()),
+  sampledAt: z.string(),
+  expiresAt: z.string(),
+  payloadBase64: z.string(),
+});
 
 async function waitForValue(read: () => Promise<number>, expected: number, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -139,6 +165,7 @@ describe("live Postgres metadata boundary", () => {
     process.env.BAYOU_ADMIN_USERNAME = "admin";
     process.env.BAYOU_ADMIN_PASSWORD = "correct-password";
     process.env.BAYOU_SESSION_SECRET = "integration-session-secret-at-least-32-bytes";
+    process.env.BAYOU_PUBLIC_ORIGIN = "http://localhost";
     const { POST: login } = await import("../app/api/auth/login/route");
     const attempt = (password: string) => login(new Request("http://localhost/api/auth/login", {
       method: "POST",
@@ -427,7 +454,10 @@ describe("live Postgres metadata boundary", () => {
         value: { descriptorId: string; revision: number };
       }>(cookie, "/api/control/descriptors", {
         name: "route-authored acceptance",
-        selectors: [{ path: "acceptance", expected: { type: "boolean", value: true } }],
+        selectors: [
+          { path: "acceptance", expected: { type: "boolean", value: true } },
+          { path: "payload.region" },
+        ],
       });
       const definitionDraft = {
         name: "route-authored amount",
@@ -466,7 +496,7 @@ describe("live Postgres metadata boundary", () => {
       const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
       await fixture.ingest(key.value.apiKey, disabledEvent);
       expect(Number((await fixture.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
       )).trim())).toBe(0);
 
@@ -484,42 +514,75 @@ describe("live Postgres metadata boundary", () => {
       await fixture.ingest(key.value.apiKey, retainedEvent);
       await fixture.ingest(key.value.apiKey, disabledEvent);
       await waitForValue(async () => Number((await fixture.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
       )).trim()), 1);
 
-      const stored = JSON.parse((await fixture.clickhouse(
-        `SELECT payload, dateDiff('hour', sampled_at, expires_at) AS ttl_hours
-         FROM event_samples
+      const stored = z.object({
+        key_hash: z.string().regex(/^\d{1,39}$/),
+        key_values: z.record(z.string(), z.string()),
+        payload: z.string(),
+        ttl_hours: z.union([z.number(), z.string()]),
+      }).parse(JSON.parse((await fixture.clickhouse(
+        `SELECT
+           toString(key_hash) AS key_hash,
+           argMax(key_values, sampled_at) AS key_values,
+           argMax(payload, sampled_at) AS payload,
+           dateDiff('hour', max(sampled_at), argMax(expires_at, sampled_at)) AS ttl_hours
+         FROM event_key_samples
          WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}'
+         GROUP BY key_hash
          FORMAT JSONEachRow`,
         fixture.clickhouseDatabase,
-      )).trim()) as { payload: string; ttl_hours: string };
+      )).trim()));
+      expect(stored.key_hash).toMatch(/^\d{1,39}$/);
+      expect(stored.key_values).toEqual({ "payload.region": "\"us\"" });
       expect(stored.payload).toBe(retainedEvent);
       expect(Number(stored.ttl_hours)).toBe(48);
       expect(Number((await fixture.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
+        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
       )).trim())).toBe(1);
 
-      const unauthorizedDescriptor = await fetch(`${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`);
+      const descriptorCatalogBase = `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/catalog`;
+      const unauthorizedDescriptor = await fetch(descriptorCatalogBase);
       expect(unauthorizedDescriptor.status).toBe(401);
       expect(unauthorizedDescriptor.headers.get("cache-control")).toBe("private, no-store");
       const unmatchedOnlyCookie = await fixture.restrictedSessionCookie(["unmatched_samples:read"]);
-      const forbiddenDescriptor = await fetch(
-        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`,
-        { headers: { cookie: unmatchedOnlyCookie } },
-      );
+      const forbiddenDescriptor = await fetch(descriptorCatalogBase, {
+        headers: { cookie: unmatchedOnlyCookie },
+      });
       expect(forbiddenDescriptor.status).toBe(403);
-      const samplesResponse = await fetch(
-        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/samples`,
-        { headers: { cookie } },
-      );
-      expect(samplesResponse.status).toBe(200);
-      expect(samplesResponse.headers.get("cache-control")).toBe("private, no-store");
-      const samplePage = await samplesResponse.json() as { samples: Array<{ payloadBase64: string; expiresAt: string }> };
-      expect(samplePage.samples).toHaveLength(1);
-      const retainedPayload = Buffer.from(samplePage.samples[0]!.payloadBase64, "base64").toString("utf8");
+      expect(forbiddenDescriptor.headers.get("cache-control")).toBe("private, no-store");
+      const catalogResponse = await fetch(descriptorCatalogBase, { headers: { cookie } });
+      expect(catalogResponse.status).toBe(200);
+      expect(catalogResponse.headers.get("cache-control")).toBe("private, no-store");
+      const catalogPage = catalogPageSchema.parse(await catalogResponse.json());
+      expect(catalogPage.entries).toHaveLength(1);
+      expect(catalogPage.facets).toEqual([
+        { path: "payload.region", values: [{ value: "\"us\"", entries: 1 }] },
+      ]);
+      const descriptorEntry = catalogPage.entries[0]!;
+      expect(descriptorEntry.keyHash).toBe(stored.key_hash);
+      expect(descriptorEntry.keyValues).toEqual(stored.key_values);
+      expect(descriptorEntry.payloadBytes).toBe(Buffer.byteLength(retainedEvent));
+
+      const descriptorPayloadUrl = `${descriptorCatalogBase}/${descriptorEntry.keyHash}`;
+      const unauthorizedDescriptorPayload = await fetch(descriptorPayloadUrl);
+      expect(unauthorizedDescriptorPayload.status).toBe(401);
+      expect(unauthorizedDescriptorPayload.headers.get("cache-control")).toBe("private, no-store");
+      const forbiddenDescriptorPayload = await fetch(descriptorPayloadUrl, {
+        headers: { cookie: unmatchedOnlyCookie },
+      });
+      expect(forbiddenDescriptorPayload.status).toBe(403);
+      expect(forbiddenDescriptorPayload.headers.get("cache-control")).toBe("private, no-store");
+      const descriptorPayloadResponse = await fetch(descriptorPayloadUrl, { headers: { cookie } });
+      expect(descriptorPayloadResponse.status).toBe(200);
+      expect(descriptorPayloadResponse.headers.get("cache-control")).toBe("private, no-store");
+      const descriptorPayload = catalogPayloadSchema.parse(await descriptorPayloadResponse.json());
+      expect(descriptorPayload.keyHash).toBe(descriptorEntry.keyHash);
+      expect(descriptorPayload.keyValues).toEqual(descriptorEntry.keyValues);
+      const retainedPayload = Buffer.from(descriptorPayload.payloadBase64, "base64").toString("utf8");
       expect(retainedPayload).toBe(retainedEvent);
 
       const preview = await fixture.mutate<{
@@ -544,16 +607,19 @@ describe("live Postgres metadata boundary", () => {
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"first"}');
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"quota-skipped"}');
       await waitForValue(async () => Number((await fixture.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${unmatched.value.sampleScopeId}' FORMAT TabSeparatedRaw`,
+        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${unmatched.value.sampleScopeId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
       )).trim()), 1);
-      const unauthorizedUnmatched = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`);
+      const unmatchedCatalogBase = `${fixture.controlOrigin}/api/control/sampling/unmatched/catalog`;
+      const unauthorizedUnmatched = await fetch(unmatchedCatalogBase);
       expect(unauthorizedUnmatched.status).toBe(401);
+      expect(unauthorizedUnmatched.headers.get("cache-control")).toBe("private, no-store");
       const descriptorOnlyCookie = await fixture.restrictedSessionCookie(["descriptor_samples:read"]);
-      const forbiddenUnmatched = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`, {
+      const forbiddenUnmatched = await fetch(unmatchedCatalogBase, {
         headers: { cookie: descriptorOnlyCookie },
       });
       expect(forbiddenUnmatched.status).toBe(403);
+      expect(forbiddenUnmatched.headers.get("cache-control")).toBe("private, no-store");
       const forbiddenSamplingMutation = await fetch(
         `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/sampling`,
         {
@@ -563,10 +629,33 @@ describe("live Postgres metadata boundary", () => {
         },
       );
       expect(forbiddenSamplingMutation.status).toBe(403);
-      const unmatchedResponse = await fetch(`${fixture.controlOrigin}/api/control/sampling/unmatched/samples`, { headers: { cookie } });
+      const unmatchedResponse = await fetch(unmatchedCatalogBase, { headers: { cookie } });
       expect(unmatchedResponse.status).toBe(200);
       expect(unmatchedResponse.headers.get("cache-control")).toBe("private, no-store");
-      expect((await unmatchedResponse.json() as { samples: unknown[] }).samples).toHaveLength(1);
+      const unmatchedPage = catalogPageSchema.parse(await unmatchedResponse.json());
+      expect(unmatchedPage.entries).toHaveLength(1);
+      expect(unmatchedPage.facets).toEqual([
+        { path: "unclaimed", values: [{ value: "\"string\"", entries: 1 }] },
+      ]);
+      const unmatchedEntry = unmatchedPage.entries[0]!;
+      expect(unmatchedEntry.keyValues).toEqual({ unclaimed: "\"string\"" });
+
+      const unmatchedPayloadUrl = `${unmatchedCatalogBase}/${unmatchedEntry.keyHash}`;
+      const unauthorizedUnmatchedPayload = await fetch(unmatchedPayloadUrl);
+      expect(unauthorizedUnmatchedPayload.status).toBe(401);
+      expect(unauthorizedUnmatchedPayload.headers.get("cache-control")).toBe("private, no-store");
+      const forbiddenUnmatchedPayload = await fetch(unmatchedPayloadUrl, {
+        headers: { cookie: descriptorOnlyCookie },
+      });
+      expect(forbiddenUnmatchedPayload.status).toBe(403);
+      expect(forbiddenUnmatchedPayload.headers.get("cache-control")).toBe("private, no-store");
+      const unmatchedPayloadResponse = await fetch(unmatchedPayloadUrl, { headers: { cookie } });
+      expect(unmatchedPayloadResponse.status).toBe(200);
+      expect(unmatchedPayloadResponse.headers.get("cache-control")).toBe("private, no-store");
+      const unmatchedPayload = catalogPayloadSchema.parse(await unmatchedPayloadResponse.json());
+      expect(unmatchedPayload.keyHash).toBe(unmatchedEntry.keyHash);
+      expect(unmatchedPayload.keyValues).toEqual(unmatchedEntry.keyValues);
+      expect(Buffer.from(unmatchedPayload.payloadBase64, "base64").toString("utf8")).toBe('{"unclaimed":"first"}');
 
       const sum = await fixture.clickhouse(
         `SELECT sumMerge(num_sum) FROM metrics WHERE metric_id = '${definition.value.metricId}' FORMAT TabSeparatedRaw`,

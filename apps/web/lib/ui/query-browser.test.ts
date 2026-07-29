@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Definition } from "@/components/control-plane/types";
+import type { Definition } from "@/components/console/api";
 import { buildBrowserQuery, deriveHistoryQueryShape, initialBrowserQuery, queryChartLines, queryTableRows } from "./query-browser";
 
 const definition = {

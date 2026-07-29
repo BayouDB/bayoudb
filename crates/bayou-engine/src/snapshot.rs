@@ -8,7 +8,7 @@ use arc_swap::ArcSwap;
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration, DescriptorId,
     DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, MetricId, RuntimeIndex,
-    TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
+    StaticPath, TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -65,9 +65,22 @@ pub struct RuntimeSnapshot {
     installed_at: Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One scope's retention settings plus the key paths its samples are keyed on.
+///
+/// `key_paths` is `Arc<[StaticPath]>` and not a `Vec` because `plan_samples`
+/// reads it once per matched sampling-enabled descriptor per event and never
+/// mutates it; the snapshot owns the only copy and hands out shares.
+///
+/// Empty for a descriptor whose selectors are all match selectors, which is the
+/// correct single-empty-tuple case rather than a missing key: such a descriptor
+/// pinned every field it cares about, so every event matching it looks the same
+/// in the dimensions it declared and one catalog entry is the honest answer.
+/// Also empty for the unmatched scope, which keys on event *shape* instead and
+/// has no declared paths at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SamplingScope {
     pub ttl_hours: u16,
+    pub key_paths: Arc<[StaticPath]>,
 }
 
 #[derive(Debug, Default)]
@@ -256,10 +269,20 @@ struct WireUnmatchedSampling {
     sample_scope_id: Uuid,
 }
 
+/// A selector as the control plane stores it.
+///
+/// `expected` **absent** is a key selector: the path must hold some scalar,
+/// whatever it is, and that value joins the sample key tuple. `expected` present
+/// is a match selector. The distinction is carried by presence and nothing else,
+/// so `{"type":"null"}` remains a match on literal JSON `null` and is a
+/// different requirement from "any scalar" — which is why this is an `Option`
+/// with `#[serde(default)]` rather than, say, a `WireTaggedScalar::Any` variant
+/// that would collide with `Null` in every reader's head.
 #[derive(Debug, Deserialize)]
 struct WireDescriptorSelector {
     path: String,
-    expected: WireTaggedScalar,
+    #[serde(default)]
+    expected: Option<WireTaggedScalar>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -417,6 +440,9 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
                     unmatched.sample_scope_id,
                     SamplingScope {
                         ttl_hours: unmatched.ttl_hours,
+                        // The unmatched scope keys on event shape, which is read
+                        // off the event itself rather than from declared paths.
+                        key_paths: Arc::from([]),
                     },
                 ));
             }
@@ -424,22 +450,34 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
         let mut descriptors = Vec::with_capacity(wire_descriptors.len());
         for descriptor in wire_descriptors {
             let id = DescriptorId::from_uuid(descriptor.descriptor_id);
-            if let Some(scope) = descriptor.sampling {
-                validate_sampling_ttl(descriptor.descriptor_id, scope.ttl_hours)?;
-                if scope.enabled {
-                    sampling.descriptors.insert(
-                        id,
-                        SamplingScope {
-                            ttl_hours: scope.ttl_hours,
-                        },
-                    );
+            // Validated before the selectors are touched, so an out-of-range TTL
+            // still reports as a sampling error rather than being masked by a
+            // selector error on the same descriptor. The scope itself cannot be
+            // built until the selectors are compiled, because its key paths come
+            // from them.
+            let sampling_ttl_hours = match descriptor.sampling {
+                Some(scope) => {
+                    validate_sampling_ttl(descriptor.descriptor_id, scope.ttl_hours)?;
+                    scope.enabled.then_some(scope.ttl_hours)
                 }
-            }
+                None => None,
+            };
             let selectors = descriptor
                 .selectors
                 .into_iter()
                 .map(|selector| {
-                    let expected = match selector.expected {
+                    let selector_path = wire_static_path(&selector.path);
+                    // No `expected` on the wire is a key selector. Present is a
+                    // match selector, `{"type":"null"}` included.
+                    let Some(expected) = selector.expected else {
+                        return DescriptorSelector::key(&selector_path).map_err(|error| {
+                            SnapshotBuildError::Descriptor {
+                                descriptor_id: descriptor.descriptor_id,
+                                message: error.to_string(),
+                            }
+                        });
+                    };
+                    let expected = match expected {
                         WireTaggedScalar::String { value } => DescriptorScalar::String(value),
                         WireTaggedScalar::Number { value } => {
                             DescriptorScalar::Number(parse_canonical_decimal(&value).map_err(
@@ -452,19 +490,33 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
                         WireTaggedScalar::Boolean { value } => DescriptorScalar::Boolean(value),
                         WireTaggedScalar::Null => DescriptorScalar::Null,
                     };
-                    DescriptorSelector::compile(&wire_static_path(&selector.path), expected)
-                        .map_err(|error| SnapshotBuildError::Descriptor {
+                    DescriptorSelector::exact(&selector_path, expected).map_err(|error| {
+                        SnapshotBuildError::Descriptor {
                             descriptor_id: descriptor.descriptor_id,
                             message: error.to_string(),
-                        })
+                        }
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            descriptors.push(CompiledDescriptor::compile(id, selectors).map_err(|error| {
+            let compiled = CompiledDescriptor::compile(id, selectors).map_err(|error| {
                 SnapshotBuildError::Descriptor {
                     descriptor_id: descriptor.descriptor_id,
                     message: error.to_string(),
                 }
-            })?);
+            })?;
+            if let Some(ttl_hours) = sampling_ttl_hours {
+                // Taken from the compiled descriptor rather than re-derived from
+                // the wire, so the paths sampling keys on are literally the ones
+                // the resolver matched on — same parse, same declared order.
+                sampling.descriptors.insert(
+                    id,
+                    SamplingScope {
+                        ttl_hours,
+                        key_paths: compiled.key_paths().cloned().collect(),
+                    },
+                );
+            }
+            descriptors.push(compiled);
         }
 
         let resolver = DescriptorResolver::compile(&descriptors)
@@ -755,11 +807,26 @@ mod tests {
         assert!(absent.sampling.unmatched.is_none());
 
         let wire: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
         ).unwrap();
         let installed = RuntimeSnapshot::try_from(wire).unwrap();
-        assert_eq!(installed.sampling.descriptors.len(), 1);
-        assert_eq!(installed.sampling.unmatched.unwrap().1.ttl_hours, 24);
+        let descriptor_id = DescriptorId::from_uuid(
+            Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap(),
+        );
+        let scope = installed.sampling.descriptors.get(&descriptor_id).unwrap();
+        assert_eq!(scope.ttl_hours, 168);
+        assert_eq!(
+            scope
+                .key_paths
+                .iter()
+                .map(StaticPath::as_str)
+                .collect::<Vec<_>>(),
+            vec!["$.kind"],
+            "only absent expected fields become key selectors"
+        );
+        let unmatched = installed.sampling.unmatched.as_ref().unwrap();
+        assert_eq!(unmatched.1.ttl_hours, 24);
+        assert!(unmatched.1.key_paths.is_empty());
     }
 
     #[test]

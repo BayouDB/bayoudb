@@ -65,7 +65,7 @@ async fn a_handle_arrives_named_migrated_and_empty() {
         .await;
     assert_eq!(
         tables,
-        "['event_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier

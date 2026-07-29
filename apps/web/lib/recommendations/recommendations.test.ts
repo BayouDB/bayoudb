@@ -52,6 +52,13 @@ describe("recommendation shape and grounding", () => {
     expect(groundProposal({ kind: "definition", name: "Bad", valuePath: "platform", valueType: "numeric", labels: [] }, samples)).toBeNull();
   });
 
+  test("accepts one retained key combination as sufficient evidence", () => {
+    expect(groundProposal(
+      { kind: "definition", name: "Duration", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] },
+      samples.slice(0, 1),
+    )).not.toBeNull();
+  });
+
   test("grounds exact numeric selectors beyond JavaScript and at Decimal boundaries", () => {
     const values = [
       '{"eventName":"large","amount":9007199254740993,"maximum":79228162514264337593543950335,"fraction":0.0000000000000000000000000001}',

@@ -1,4 +1,4 @@
-import type { Definition } from "@/components/control-plane/types";
+import type { LabelDeclaration } from "@/lib/db/metadata-types";
 import type { Aggregation, LabelFilter, QueryRequest, VersionSelection } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 
@@ -26,8 +26,17 @@ export type BrowserTableRow = {
 };
 
 export type BrowserChartLine = { key: string; points: string; markers: Array<{ x: number; y: number }> };
+export type BrowserDefinitionMetadata = {
+  id: string;
+  metricId: string;
+  version: number;
+  valueType: "numeric" | "string";
+  granularitySeconds: number;
+  labels: LabelDeclaration[];
+  schedulingStatus?: "scheduled" | "unscheduled" | "disabled";
+};
 
-export type VersionQueryMetadata = Pick<Definition, "metricId" | "version" | "valueType" | "granularitySeconds" | "labels">;
+export type VersionQueryMetadata = Omit<BrowserDefinitionMetadata, "id" | "schedulingStatus">;
 export type HistoryQueryShape =
   | { compatible: true; valueType: "numeric" | "string"; granularitySeconds: number; labels: VersionQueryMetadata["labels"] }
   | { compatible: false; reason: string };
@@ -68,7 +77,7 @@ export function localDateTime(date: Date): string {
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
 }
 
-export function initialBrowserQuery(definitions: Definition[], now = new Date()): BrowserQueryState {
+export function initialBrowserQuery(definitions: BrowserDefinitionMetadata[], now = new Date()): BrowserQueryState {
   const selected = definitions.find(({ schedulingStatus }) => schedulingStatus === "scheduled") ?? definitions[0];
   return {
     definitionId: selected?.id ?? "",

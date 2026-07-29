@@ -296,7 +296,7 @@ export const suggestions = pgTable(
     unique("suggestions_scope_fingerprint_key").on(table.kind, table.scopeKey, table.fingerprint),
     check("suggestions_fingerprint_check", sql`${table.fingerprint} ~ '^[0-9a-f]{64}$'`),
     check("suggestions_shape_hash_check", sql`${table.evidenceShapeHash} ~ '^[0-9a-f]{64}$'`),
-    check("suggestions_evidence_array_check", sql`jsonb_typeof(${table.evidenceSampleIds}) = 'array' AND jsonb_array_length(${table.evidenceSampleIds}) >= 2`),
+    check("suggestions_evidence_array_check", sql`jsonb_typeof(${table.evidenceSampleIds}) = 'array' AND jsonb_array_length(${table.evidenceSampleIds}) >= 1`),
     check("suggestions_scope_check", sql`(${table.kind} = 'descriptor' AND ${table.scopeKey} = 'unmatched' AND ${table.descriptorId} IS NULL) OR (${table.kind} = 'definition' AND ${table.scopeKey} = ${table.descriptorId}::text AND ${table.descriptorId} IS NOT NULL)`),
     check("suggestions_status_timestamps_check", sql`(${table.status} = 'suggested' AND ${table.acceptedAt} IS NULL AND ${table.dismissedAt} IS NULL) OR (${table.status} = 'accepted' AND ${table.acceptedAt} IS NOT NULL AND ${table.dismissedAt} IS NULL) OR (${table.status} = 'dismissed' AND ${table.dismissedAt} IS NOT NULL AND ${table.acceptedAt} IS NULL)`),
   ],

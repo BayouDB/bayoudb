@@ -101,20 +101,33 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 
 **UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Login attempts are serialized through a deployment-wide Postgres singleton shared by every Next.js replica. Repeated failures trigger a progressive temporary administrator lockout with `429` and `Retry-After`; a successful login after the lockout resets the failure state. Logout expires the cookie and invalid or expired sessions fail closed.
 
-**Product visual language.** The control plane is a dark product surface, not an administrative form dump: deep ink/navy backgrounds, layered translucent panels, high-contrast type, and a restrained orange-to-purple “sunset on the bayou” accent system. Information density stays high, but hierarchy comes from spacing, type, borders, and color rather than oversized headings. Form controls, cards, charts, tables, focus rings, validation, and responsive layouts share the same tokens; accessibility contrast and keyboard-visible states are non-negotiable.
+**Product visual language.** The control plane is an operator console for a data system, not a website. Chrome is minimal and permanent: a fixed left rail owns navigation, each view's header owns its title, state, and primary action, and the body is a single scroll-contained work surface. Density is high and deliberate — tabular data in real tables, monospace for anything the machine also reads (identifiers, paths, expressions, values), and hierarchy from spacing, borders, and one accent rather than oversized display type. The deep ink/navy background and the restrained orange-to-purple “sunset on the bayou” accent carry over; the marketing hero, page-length prose, and single-page stack of panels do not.
+
+Three rules follow from that, and each is testable:
+
+- **No view scrolls prose.** Explanation lives in one-line captions, inline field hints, and disclosure popovers. A paragraph the user must read before they can act is a design defect: if the constraint matters, encode it in the control.
+- **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/suggestions`, `/keys`, `/settings`. Only the work surface scrolls, and it scrolls rows, not a document.
+- **A page of text boxes is the last resort.** Authoring is a guided sequence over a real event. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
 
 #### Authoring Experience
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
+
+Authoring is a **wizard over a real event**, not a form over an empty schema. The step order mirrors how the engine thinks: pick the event, pick the concrete instance of that event, then say what to pull out of it.
+
+1. **Event** — choose the descriptor. It is what the engine indexes by, so it is the first question rather than a checkbox near the end.
+2. **Instance** — choose a key combination from the [event catalog](#event-sampling): the descriptor's key fields, their observed values, and one real retained payload per unique combination. Selecting values loads that payload, and every later step is evaluated against it live.
+3. **Extraction** — value, filter, breakdown labels, and timestamp, each authored as a **path over the loaded payload with type-ahead completion** that shows the payload's value at the path as characters arrive. Paths are typed, not clicked: the completion list is keyboard-driven, so a known path costs three keystrokes and an unknown one costs a glance. A point-and-click JSON tree picker is explicitly rejected — slow for the expert, and it teaches the novice nothing about the path syntax that ends up in the saved definition.
+4. **Review** — the full extraction preview (value, labels, filter outcome, timestamp resolution, resulting bucket) against the selected real payload, then commit.
 
 - **Real-time validation.** Zen's intellisense returns the specific sections of a rule that contain errors, so the UI can surface them inline as the user types rather than failing at save time.
 - **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, whether the filter passed, and timestamp resolution plus the resulting bucket. The user commits with confidence instead of guessing and checking against live data.
 
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
-Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON. Phase 4 temporarily accepts pasted JSON so authoring can ship before sampling; Phase 5 replaces that input with authorized stored samples.
+Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback for a descriptor with no retained sample yet.
 
-When an authorized retained sample exists, the authoring preview selects the newest sample and renders its full payload immediately; the paste path is a fallback only when no stored sample is available or the session lacks sample access. The demo intentionally shows available sample payloads without redaction or an extra reveal action—the point of retained samples is to make the incoming event shape obvious.
+Descriptor authoring has the same shape one level earlier: it starts from an **unclaimed traffic shape** in the catalog, and the operator marks each observed field as ignored, a **key**, or an exact **match** (see [Data Descriptors](#data-descriptors)). Typing paths and tagged scalars into empty inputs stays available behind the advanced affordance, but the normal path is “here is traffic nobody has claimed; claim it”.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
@@ -407,7 +420,16 @@ Given an event like:
 
 a descriptor would likely be `eventName` + `appName`, or even just `eventName`. When those fields are present, we use them to identify the event so we can be highly selective about which metric definitions get scheduled for extraction.
 
-**Descriptor contract.** A descriptor has a stable UUID and a non-empty ordered conjunction of selectors. Each selector contains a static event path and one exact expected scalar: string, number, boolean, or null. Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine. Every selector must match for the descriptor to resolve. An event may resolve zero, one, or several descriptors.
+**Descriptor contract.** A descriptor has a stable UUID and a non-empty ordered conjunction of selectors. Each selector names a static event path and comes in one of two modes:
+
+- **Match** — the path must hold one exact expected scalar: string, number, boolean, or null. This is an identity constraint (`eventName == "checkout"`).
+- **Key** — the path must merely be *present with a scalar value*, whatever that value is. This is an index declaration (`index by eventName`). On the wire and in JSONB a key selector is a selector with **no `expected` field at all**; `{"type":"null"}` remains a match on exact JSON `null` and is not the same thing.
+
+A descriptor may be all match selectors, all key selectors, or a mix; the example above — index by `eventName` and `appName` — is two key selectors and no match selectors. Every selector must be satisfied for the descriptor to resolve. An event may resolve zero, one, or several descriptors.
+
+Key selectors are what make the [event catalog](#event-sampling) work: the tuple of values found at a descriptor's key paths *is* the identity of a concrete instance of that event, and the catalog holds one retained payload per distinct tuple. A descriptor with no key selectors has exactly one such tuple — the empty one — and therefore exactly one catalog entry, which is correct: it pins every field it cares about, so every event it matches looks the same in the dimensions it declared.
+
+Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine.
 
 Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Legacy unassigned enabled rows remain readable but are surfaced as prominently unscheduled. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
 
@@ -419,25 +441,62 @@ Timestamp behavior is deliberately **not descriptor context**. A metric definiti
 
 ## Event Sampling
 
-To make the authoring preview work against *real* payloads, the engine trickles a small sample of raw events into ClickHouse, keyed by descriptor. We explicitly do **not** store every event — that would defeat the point of the system. The design goal is: enough coverage to author against, at a footprint that is effectively noise.
+To make the authoring preview work against *real* payloads, the engine trickles a small sample of raw events into ClickHouse. We explicitly do **not** store every event — that would defeat the point of the system. What is stored is not a time series of samples but an **event catalog**: for each distinct event identity the system can see, one recent real payload.
 
-**Sample by per-descriptor quota, not by percentage of traffic.** A global sample rate is the wrong instrument here — it drowns in samples from hot descriptors while rare descriptors, the ones a user most needs an example of, may never get captured. Each engine replica keeps **at most one sample per descriptor per five-minute interval**. The consequence is the important part:
+**The unit of sampling is a key combination, not a descriptor and not a percentage of traffic.** A global sample rate is the wrong instrument — it drowns in samples from hot traffic while the rare shape a user most needs an example of may never get captured. Keying by descriptor alone is nearly as wrong: a descriptor that indexes by `eventName` matches many *different* events, and a time-ordered trickle of its payloads shows whichever ones happened to arrive, not one of each. So the sample scope is:
 
-> Storage scales with **descriptor cardinality × active engine replicas**, both small and known, not with **event volume**, which is unbounded.
+- **Descriptor scope** — the tuple of values found at that descriptor's [key selectors](#data-descriptors), in declared order. `eventName=checkout, appName=web` and `eventName=refund, appName=web` are separate entries with separate quotas. A descriptor with no key selectors has exactly one entry.
+- **Unmatched scope** — the event's **shape**: its top-level field names each paired with its JSON type, sorted. Before a descriptor exists there is no declared key to group by, and shape is the honest substitute — it is exactly the granularity at which “we are blind to this kind of traffic” is true.
 
-Rough footprint at 1,000 descriptors, one sample per descriptor per 5 minutes, 72h retention, ~1 KB/event: **under 1 GB per continuously running replica** — regardless of whether ingest is 1k/s or 1M/s. Fleet estimates multiply by the maximum active replica count and allow up to one extra sample per descriptor after each replica restart.
+Each replica keeps **at most one sample per key combination per five-minute interval** for descriptor scopes, and one per shape per minute for the unmatched scope. The consequence is the important part:
 
-**Engine-side mechanism.** Each replica has a small shared in-memory limiter keyed by descriptor UUID; if the interval has elapsed, it atomically reserves the scope before writing the raw payload alongside the normal metric write. This is O(1), sized by descriptor count, process-local, and safe across concurrent requests. Losing it on restart permits one early sample for each descriptor on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest. A failed sample write conditionally releases its own reservation so a later request may retry without allowing concurrent oversampling. Removed descriptors are pruned lazily.
+> Storage scales with **observed key-combination cardinality × active engine replicas** — bounded, and bounded by a quantity the operator declared — not with **event volume**, which is unbounded.
 
-Sampling reuses the descriptor-resolution result that schedules definitions; the engine must not resolve descriptors a second time. An event matching several sampling-enabled descriptors is independently eligible for each descriptor. An accepted event matching none is eligible only for unmatched sampling. Rejected elements are never sampled.
+**Combination cardinality is capped per descriptor, in the engine.** Keying on a high-cardinality field (`userId`) would otherwise turn the catalog into an event store. Each replica admits at most **512 distinct combinations per descriptor**; beyond that, samples are skipped and counted (`bayou.samples.key_cardinality_skips`), and the control plane surfaces the cap on the descriptor so the fix — key on a coarser field — is visible rather than mysterious. The cap is per replica and per descriptor, so the fleet bound is `512 × descriptors × replicas` rows of at most 1 MiB each.
+
+Rough footprint at 1,000 descriptors averaging 20 live combinations each, ~1 KB/event: **about 20 MB of live catalog per replica**, because the catalog holds one row per combination rather than one row per interval. Fleet estimates multiply by the maximum active replica count and allow up to one extra sample per combination after each replica restart.
+
+**Engine-side mechanism.** Each replica has a small shared in-memory limiter keyed by `(descriptor UUID, key hash)`; if the interval has elapsed, it atomically reserves the scope before writing the raw payload alongside the normal metric write. This is O(1) per admitted sample, sized by live combination count, process-local, and safe across concurrent requests. Losing it on restart permits one early sample for each combination on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest. A failed sample write conditionally releases its own reservation so a later request may retry without allowing concurrent oversampling. Removed descriptors are pruned lazily.
+
+Sampling reuses the descriptor-resolution result that schedules definitions; the engine must not resolve descriptors a second time. It does read each sampling-enabled matched descriptor's key paths out of the event to build the key tuple — a bounded number of direct path lookups (key selectors × sampling-enabled matched descriptors), paid only for descriptors an operator explicitly opted into retention for, and never by the general extraction path. An event matching several sampling-enabled descriptors is independently eligible for each. An accepted event matching none is eligible only for unmatched sampling. Rejected elements are never sampled.
+
+**The key hash and its encoding are frozen, for the same reason `label_hash` is.** The catalog's identity column is `key_hash UInt128`: SipHash-2-4 (128-bit *reference* construction, all-zero 16-byte key, digest read little-endian) over a length-prefixed encoding of `(path, type tag, canonical value text)` triples in the descriptor's declared selector order — the same construction as `LabelSet::label_hash`, for the same injectivity reason, and length-prefixed so no delimiter exists to forge. Values render as JSON scalars (`"checkout"`, `42.5`, `true`, `null`), so a string `"1"` and a number `1` are distinct entries rather than one plausible-looking merged one. Changing this encoding does not corrupt metrics — it forks the catalog, which self-heals within one TTL. That makes it less dangerous than `label_hash`, not safe to change casually.
 
 The sample payload is the original per-element JSON text retained from the `RawValue` boundary, never a serialization of Zen `Variable`. This preserves decimal and lexical representation and avoids the known `Variable` serde truncation trap. Events larger than **1 MiB** are not sample-eligible: metric extraction continues, the skip is instrumented, and no partial/truncated payload is retained.
 
 **Sample writes are best-effort and independently acknowledged from metric writes.** After the metric acknowledgement, planned samples and their quota reservations transfer to a bounded background worker; the producer response never waits for sample storage. The worker conditionally releases reservations and emits failure telemetry when ClickHouse rejects a write. A full or unavailable queue releases reservations immediately and is reported as a sample-write failure. Metrics and samples are separate ClickHouse writes and cannot commit atomically; delaying or failing ingestion after a metric commit would encourage a retry that duplicates metrics. Raw payloads never appear in logs, telemetry attributes, or client errors.
 
-**Storage.** A separate ClickHouse table from the metrics — different schema, retention, and access pattern. It stores `(sample_scope_kind Enum8, sample_scope_id UUID, sampled_at DateTime64(3), sample_id UUID, payload String, expires_at DateTime64(3))`, partitioned monthly by `sampled_at` and ordered by `(sample_scope_kind, sample_scope_id, sampled_at, sample_id)`. `sample_id` makes cursor pagination deterministic when replicas sample at the same timestamp. Descriptor samples use `sample_scope_kind = 'descriptor'` and the descriptor ID; unmatched samples use a deployment-wide scope ID. Expiry is driven per row (see [Retention & Opt-In](#retention--opt-in)).
+**Storage.** A separate ClickHouse table from the metrics — different schema, retention, and access pattern:
 
-Server-side reads are newest-first and cursor-based, default to 20 rows, accept at most 100, and stop before a **2 MiB fully serialized response**, including envelope and cursor. Payloads cross this API as base64 so JSON escaping has bounded expansion and authorized clients decode them locally. A row that cannot fit is reported explicitly without advancing the cursor. Inputs are strictly validated and queries parameterized. Responses are `private, no-store`; ClickHouse credentials and payloads remain server-only except for the authorized response.
+```sql
+CREATE TABLE event_key_samples (
+  sample_scope_kind Enum8('descriptor' = 1, 'unmatched' = 2),
+  sample_scope_id   UUID,
+  key_hash          UInt128,
+  key_values        Map(String, String),
+  sampled_at        DateTime64(3, 'UTC'),
+  sample_id         UUID,
+  payload           String,
+  expires_at        DateTime64(3, 'UTC')
+) ENGINE = ReplacingMergeTree(sampled_at)
+PARTITION BY sample_scope_kind
+ORDER BY (sample_scope_kind, sample_scope_id, key_hash)
+TTL expires_at DELETE
+```
+
+`ReplacingMergeTree(sampled_at)` is what makes the catalog a catalog: a newer sample for the same `(kind, scope, key_hash)` replaces the older one at merge time, so row count is live-combination cardinality rather than cardinality × time. Two consequences follow, and both are load-bearing:
+
+- **Partitioning is by scope kind, not by month.** Replacement is per-partition, so partitioning by `sampled_at` would retain one row per combination *per month* and quietly break the invariant. No monthly-drop retention story is lost, because row-level `TTL expires_at` is the retention mechanism (see [Retention & Opt-In](#retention--opt-in)).
+- **Reads never assume a merge has happened.** Every catalog query resolves duplicates explicitly with `argMax(…, sampled_at)` grouped by `key_hash` — never a bare `SELECT`, and never `FINAL`. A duplicate row is a temporary and correct state.
+
+`key_values` holds the JSON-encoded scalar for each key path (descriptor scope) or the JSON-encoded type name for each top-level field (unmatched scope). It is what lets the control plane offer “these are the key fields, these are their observed values, pick the combination you want” without reading a single payload.
+
+Server-side reads have two shapes, both authorized, parameterized, and `private, no-store`:
+
+- **Catalog** — the combinations for one scope, newest-seen first, with `key_values`, last-seen and expiry timestamps, and payload size, but **no payloads**. Default 50 entries, at most 200. Cheap enough to drive a live picker, and it doubles as the facet source: distinct key paths and their observed values are derived from the same result.
+- **Payload** — exactly one combination's newest retained payload, base64 so JSON escaping has bounded expansion, under the same **2 MiB fully serialized response** bound. A payload that cannot fit is reported explicitly rather than truncated.
+
+Cursor pagination over a mutable, dedup-on-merge table would be a lie, so the catalog endpoint does not offer one: it returns a bounded newest-first window and states its cap. ClickHouse credentials and payloads remain server-only except for the authorized response.
 
 ### Sampling Unmatched Events
 
@@ -445,9 +504,11 @@ Descriptor-keyed sampling has a bootstrapping gap: it can only show you events f
 
 Optionally sample a hard-capped trickle of events that resolved to **zero** descriptors. That set is precisely "traffic BayouDB is currently blind to," which makes it useful for two things at once: authoring new descriptors, and as an operational signal that something is arriving unclaimed.
 
-Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, and a stable `sample_scope_id`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica captures at most **one unmatched sample per minute**, independently of descriptor limiters, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
+Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, and a stable `sample_scope_id`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica captures at most **one unmatched sample per distinct shape per minute**, independently of descriptor limiters, and admits at most **512 distinct shapes**, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
 
-The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained as samples. Phase 5 surfaces unmatched sampling configuration and recent authorized samples in the UI, but does **not** label sample count as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](#observability).
+Shape keying is what makes the unmatched scope useful rather than merely present: instead of “the last 20 events nobody claimed”, the operator sees “the 6 kinds of event nobody has claimed”, each with a real payload and its field names and types already extracted into `key_values`. That is the exact input the descriptor wizard consumes — pick a shape, mark fields as key or match, and the descriptor exists.
+
+The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained in the catalog. The control plane surfaces unmatched configuration and the authorized shape catalog, but does **not** label catalog size as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](#observability).
 
 ### Retention & Opt-In
 
@@ -474,7 +535,7 @@ Also decided:
 
 Three behaviors of row-driven TTL follow from expiry being baked into each row:
 
-- **Changing a scope's TTL affects only rows written afterward.** Existing samples keep their original `expires_at`.
+- **Changing a scope's TTL affects only rows written afterward.** Existing catalog entries keep their original `expires_at` until the next sample for the same combination replaces them, at which point the new row's TTL applies. A combination that has stopped arriving therefore ages out on the TTL it was written under.
 - **Disabling sampling stops future writes; it does not purge retained rows.** The UI states this before confirmation and continues to show authorized retained samples until they expire. Phase 5 adds no purge operation; immediate erasure is a distinct future capability.
 - **TTL expiry happens during merges, so `expires_at` marks eligibility, not an exact deletion deadline.** Phase 5's operational objective is removal within 24 hours after `expires_at`, measured by a bounded health query and alerted. Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout`; do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times. CI asserts the TTL expression and stored expiry, not wall-clock deletion. A compliance-grade deadline still requires an explicit purge path and independently verified SLA.
 

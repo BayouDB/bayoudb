@@ -33,13 +33,17 @@ export function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit}>
-      <label htmlFor="username">Username</label>
-      <input id="username" name="username" autoComplete="username" required />
-      <label htmlFor="password">Password</label>
-      <input id="password" name="password" type="password" autoComplete="current-password" required />
-      {error ? <p role="alert">{error}</p> : null}
-      <button type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+    <form onSubmit={submit} className="form-rows">
+      <div className="field">
+        <label className="label" htmlFor="username">Username</label>
+        <input className="input" id="username" name="username" autoComplete="username" required />
+      </div>
+      <div className="field">
+        <label className="label" htmlFor="password">Password</label>
+        <input className="input" id="password" name="password" type="password" autoComplete="current-password" required />
+      </div>
+      {error ? <p className="notice danger" role="alert">{error}</p> : null}
+      <button className="btn primary wide" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
     </form>
   );
 }

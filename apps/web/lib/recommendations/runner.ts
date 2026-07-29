@@ -118,7 +118,7 @@ export async function executeRecommendationScopeUsing(
 
   provider.assertConfigured?.();
   const context = await corpusReader(kind, sampleScopeId, scopeKey);
-  if (context.samples.length < 2) return { shapeHash: context.shapeHash, inserted: 0 };
+  if (context.samples.length === 0) return { shapeHash: context.shapeHash, inserted: 0 };
   const inputBytes = context.samples.reduce((sum, sample) => sum + Buffer.byteLength(sample.payloadText), 0);
   const proposalKind = scopeKey === "unmatched" ? "descriptor" : "definition";
   // Hold a shared row lock from the final consent check through request dispatch.

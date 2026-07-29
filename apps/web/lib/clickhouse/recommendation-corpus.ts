@@ -17,6 +17,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Row = { sampled_at_text: string; sample_id_text: string; payload_base64: string; available_count: string };
 
+
 export async function queryRecommendationCorpusUsing(
   fetcher: ClickHouseFetcher,
   clickhouse: ClickHouseConnection,
@@ -25,19 +26,31 @@ export async function queryRecommendationCorpusUsing(
   scopeKey: string,
 ): Promise<RecommendationContext> {
   if (!UUID.test(sampleScopeId)) throw new Error("Invalid recommendation sample scope UUID");
+  // `event_key_samples` already holds one row per key combination, so the
+  // candidate window is the newest combinations rather than the newest samples.
+  // Duplicates before a merge are resolved with `argMax`, never `FINAL`.
   const text = await executeClickHouseQueryUsing(fetcher, clickhouse, `SELECT
-  concat(replaceOne(toString(sampled_at), ' ', 'T'), 'Z') AS sampled_at_text,
-  toString(sample_id) AS sample_id_text,
-  base64Encode(payload) AS payload_base64,
+  concat(replaceOne(toString(last_seen_at), ' ', 'T'), 'Z') AS sampled_at_text,
+  toString(latest_sample_id) AS sample_id_text,
+  latest_payload_base64 AS payload_base64,
   toString(count() OVER ()) AS available_count
-FROM event_samples
-WHERE sample_scope_kind = {kind:String}
-  AND sample_scope_id = {scope_id:UUID}
-  AND sampled_at >= now64(3) - INTERVAL 24 HOUR
-  AND expires_at > now64(3)
-  AND length(payload) <= {max_payload:UInt32}
-ORDER BY sampled_at DESC, sample_id DESC
-LIMIT {candidate_limit:UInt16}
+FROM (
+  SELECT
+    key_hash,
+    max(sampled_at) AS last_seen_at,
+    argMax(sample_id, sampled_at) AS latest_sample_id,
+    argMax(base64Encode(payload), sampled_at) AS latest_payload_base64,
+    argMax(length(payload), sampled_at) AS latest_payload_bytes
+  FROM event_key_samples
+  WHERE sample_scope_kind = {kind:String}
+    AND sample_scope_id = {scope_id:UUID}
+    AND sampled_at >= now64(3) - INTERVAL 24 HOUR
+    AND expires_at > now64(3)
+  GROUP BY key_hash
+  HAVING latest_payload_bytes <= {max_payload:UInt32}
+  ORDER BY last_seen_at DESC, key_hash DESC
+  LIMIT {candidate_limit:UInt16}
+)
 FORMAT JSONEachRow`, {
     kind: { type: "String", value: kind },
     scope_id: { type: "UUID", value: sampleScopeId },
@@ -64,23 +77,20 @@ FORMAT JSONEachRow`, {
     }
   }
 
+  // Rows already arrive newest-first and represent distinct key combinations.
+  // Preserve that ordering: shape promotion belonged to the old time-series
+  // sample table, where repeated hot shapes crowded out useful evidence. Doing
+  // it here would demote a newer combination merely because its payload has the
+  // same shape as another combination.
   const selected: RecommendationSample[] = [];
-  const seenShapes = new Set<string>();
   let bytes = 0;
-  const add = (sample: RecommendationSample) => {
-    if (selected.includes(sample) || selected.length >= MAX_AI_SAMPLES) return;
+  for (const sample of candidates) {
+    if (selected.length >= MAX_AI_SAMPLES) break;
     const size = Buffer.byteLength(sample.payloadText);
-    if (bytes + size > MAX_AI_CONTEXT_BYTES) return;
+    if (bytes + size > MAX_AI_CONTEXT_BYTES) continue;
     selected.push(sample);
     bytes += size;
-  };
-  for (const sample of candidates) {
-    if (!seenShapes.has(sample.shapeHash)) {
-      seenShapes.add(sample.shapeHash);
-      add(sample);
-    }
   }
-  for (const sample of candidates) add(sample);
 
   return {
     scopeKey,

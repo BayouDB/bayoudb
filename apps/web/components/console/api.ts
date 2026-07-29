@@ -1,0 +1,168 @@
+import type { DescriptorSelector, LabelDeclaration } from "@/lib/db/metadata-types";
+
+/**
+ * The client-side view of the control-plane API.
+ *
+ * These types mirror the server contracts deliberately rather than importing
+ * them: `lib/clickhouse/*` and `lib/db/*` are `server-only`, and pulling them
+ * into a client bundle would drag ClickHouse credentials' code path along with
+ * them. The mirrors below are the wire shapes, nothing more.
+ */
+
+export type DefinitionSummary = { id: string; name: string; enabled: boolean };
+export type DescriptorSummary = { id: string; name: string; enabled: boolean };
+
+export type Descriptor = {
+  id: string;
+  name: string;
+  selectors: DescriptorSelector[];
+  enabled: boolean;
+  samplingEnabled: boolean;
+  samplingTtlHours: number;
+  revision: number;
+  definitions: DefinitionSummary[];
+};
+
+export type Definition = {
+  id: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  revision: number;
+  metricId: string;
+  version: number;
+  valueExpression: string;
+  filterExpression: string | null;
+  valueType: "numeric" | "string";
+  granularitySeconds: number;
+  labels: LabelDeclaration[];
+  timestampSource: "wall_clock" | "field";
+  timestampPath: string | null;
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
+  descriptors: DescriptorSummary[];
+  schedulingStatus: "scheduled" | "unscheduled" | "disabled";
+};
+
+export type DefinitionActivity = {
+  metricId: string;
+  hasRows: boolean;
+  rowCount: number;
+  latestBucket: string | null;
+};
+
+export type IngestionKey = {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  createdAt: string;
+  revokedAt: string | null;
+};
+
+/** One distinct key combination in the event catalog. */
+export type CatalogEntry = {
+  /** `UInt128` as a decimal string; the catalog's identity. */
+  keyHash: string;
+  /** Key path -> JSON-encoded scalar (descriptor scope) or type name (shape scope). */
+  keyValues: Record<string, string>;
+  lastSeenAt: string;
+  expiresAt: string;
+  payloadBytes: number;
+};
+
+export type CatalogFacet = {
+  path: string;
+  values: Array<{ value: string; entries: number }>;
+};
+
+export type CatalogPage = {
+  entries: CatalogEntry[];
+  facets: CatalogFacet[];
+  limit: number;
+  /** More combinations exist than were returned. */
+  truncated: boolean;
+};
+
+export type CatalogPayload = {
+  keyHash: string;
+  keyValues: Record<string, string>;
+  sampledAt: string;
+  expiresAt: string;
+  payloadBase64: string;
+};
+
+export type UnmatchedSamplingConfig = { enabled: boolean; ttlHours: number; sampleScopeId: string };
+
+export type ZenDiagnostic = {
+  code: string;
+  section: "value" | "filter";
+  start: number;
+  end: number;
+  message: string;
+};
+
+export type PreviewResult = {
+  filter: { outcome: string };
+  extraction: {
+    value: { value: string; type: string };
+    labels: Array<{ name: string; value: string }>;
+    timestamp: { value: string; source: string };
+    bucket: { value: string; granularitySeconds: number };
+  } | null;
+  failure: { message: string } | null;
+};
+
+export type ApiError = { error?: { message?: string; fields?: Record<string, string[]> } };
+
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly fields?: Record<string, string[]>,
+  ) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
+export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: init?.body ? { "Content-Type": "application/json", ...init.headers } : init?.headers,
+  });
+  const body = (await response.json().catch(() => ({}))) as T & ApiError;
+  if (!response.ok) {
+    if (response.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("bayou:session-expired"));
+    }
+    throw new ApiRequestError(
+      body.error?.message ?? `Request failed (${response.status})`,
+      response.status,
+      body.error?.fields,
+    );
+  }
+  return body;
+}
+
+/** Decode a catalog payload for display. Base64 keeps JSON escaping bounded on the wire. */
+export function decodePayload(payload: Pick<CatalogPayload, "payloadBase64">): string {
+  return typeof window === "undefined"
+    ? Buffer.from(payload.payloadBase64, "base64").toString("utf8")
+    : new TextDecoder().decode(Uint8Array.from(atob(payload.payloadBase64), (c) => c.charCodeAt(0)));
+}
+
+/** `"checkout"` -> `checkout`, `42.5` -> `42.5`. Key values arrive JSON-encoded. */
+export function keyValueText(encoded: string): string {
+  try {
+    const parsed: unknown = JSON.parse(encoded);
+    return typeof parsed === "string" ? parsed : encoded;
+  } catch {
+    return encoded;
+  }
+}
+
+export function catalogBase(scope: { kind: "descriptor"; descriptorId: string } | { kind: "unmatched" }): string {
+  return scope.kind === "descriptor"
+    ? `/api/control/descriptors/${scope.descriptorId}/catalog`
+    : "/api/control/sampling/unmatched/catalog";
+}

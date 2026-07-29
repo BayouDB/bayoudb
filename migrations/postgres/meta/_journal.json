@@ -64,6 +64,13 @@
       "when": 1785228000000,
       "tag": "0008_guard_suggestion_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1785306000000,
+      "tag": "0009_allow_single_catalog_evidence",
+      "breakpoints": true
     }
   ]
 }

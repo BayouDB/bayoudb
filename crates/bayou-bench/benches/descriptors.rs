@@ -42,7 +42,7 @@ fn descriptor(id: usize, path: &str, value: String) -> CompiledDescriptor {
     CompiledDescriptor::compile(
         DescriptorId::from_u128(id as u128 + 1),
         vec![
-            DescriptorSelector::compile(path, DescriptorScalar::String(value))
+            DescriptorSelector::exact(path, DescriptorScalar::String(value))
                 .expect("benchmark selector compiles"),
         ],
     )

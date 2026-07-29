@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bayou_clickhouse::{MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
+use bayou_core::{descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 
@@ -19,7 +20,9 @@ use crate::batch::{Batch, BatchError};
 use crate::report::IngestReport;
 use crate::rule::{Extracted, evaluate_batch};
 use crate::sample_queue::SampleQueue;
-use crate::sampling::{MAX_SAMPLE_PAYLOAD_BYTES, QuotaScope, Reservation, SamplingLimiter};
+use crate::sampling::{
+    MAX_SAMPLE_PAYLOAD_BYTES, QuotaRoot, Reservation, SampleSkip, SamplingLimiter,
+};
 use crate::snapshot::{RuntimeSnapshot, SnapshotState};
 use crate::telemetry;
 
@@ -364,6 +367,18 @@ fn now_unix_seconds() -> i64 {
     now_unix_millis() / 1000
 }
 
+/// Decide which accepted events become catalog entries, and reserve their quota.
+///
+/// The sample scope is a **key combination**, not a descriptor, so this walks
+/// each event's already-computed descriptor resolution and turns it into one key
+/// per eligible scope. Descriptor resolution is never recomputed here — the
+/// resolver ran once in [`evaluate_batch`] and its result arrives in
+/// [`Extracted::resolutions`].
+///
+/// The event's Zen `Variable` is read straight off [`crate::batch::Event`],
+/// which has owned it since `Batch::parse`. Nothing is parsed a second time: the
+/// key paths are a bounded number of direct lookups into that same value, paid
+/// only for scopes an operator explicitly opted into retention for.
 fn plan_samples(
     snapshot: &RuntimeSnapshot,
     limiter: &SamplingLimiter,
@@ -385,10 +400,10 @@ fn plan_samples(
                 .iter()
                 .map(|(id, scope)| {
                     (
-                        QuotaScope::Unmatched(*id),
+                        QuotaRoot::Unmatched(*id),
                         SampleScopeKind::Unmatched,
                         *id,
-                        *scope,
+                        scope,
                     )
                 })
                 .collect()
@@ -399,10 +414,10 @@ fn plan_samples(
                 .filter_map(|id| {
                     snapshot.sampling.descriptors.get(id).map(|scope| {
                         (
-                            QuotaScope::Descriptor(*id),
+                            QuotaRoot::Descriptor(*id),
                             SampleScopeKind::Descriptor,
                             id.as_uuid(),
-                            *scope,
+                            scope,
                         )
                     })
                 })
@@ -415,10 +430,43 @@ fn plan_samples(
             telemetry::record_sample_oversize_skip();
             continue;
         }
-        for (quota, kind, scope_id, scope) in scopes {
-            let Some(reservation) = limiter.reserve_at(quota, now_millis) else {
-                telemetry::record_sample_quota_skip();
+        for (root, kind, scope_id, scope) in scopes {
+            // Which key function applies is decided by the scope kind, and this
+            // is not a stylistic match. The unmatched scope's `key_paths` is
+            // empty, so running `descriptor_sample_key` over it would return the
+            // *empty tuple* — a single hash that every shape collapses into,
+            // leaving the unmatched catalog with exactly one entry no matter how
+            // many kinds of unclaimed traffic arrive.
+            let key = match kind {
+                SampleScopeKind::Descriptor => {
+                    descriptor_sample_key(&scope.key_paths, event.value())
+                }
+                SampleScopeKind::Unmatched => Some(shape_sample_key(event.value())),
+            };
+            let Some(key) = key else {
+                // Unreachable by construction: this descriptor resolved, and it
+                // only resolves when every key selector found a scalar at its
+                // path. Logged rather than counted because a metric for an
+                // unreachable path reads as "always zero, probably broken", and
+                // if it ever does fire the descriptor id is the whole diagnosis.
+                // No payload, per plan.md § Retention & Opt-In.
+                tracing::warn!(
+                    scope_id = %scope_id,
+                    key_paths = scope.key_paths.len(),
+                    "resolved descriptor produced no sample key; skipping sample"
+                );
                 continue;
+            };
+            let reservation = match limiter.reserve_at(root, key.hash, now_millis) {
+                Ok(reservation) => reservation,
+                Err(SampleSkip::Quota) => {
+                    telemetry::record_sample_quota_skip();
+                    continue;
+                }
+                Err(SampleSkip::KeyCardinality) => {
+                    telemetry::record_sample_key_cardinality_skip();
+                    continue;
+                }
             };
             let expires_at_millis =
                 now_millis.saturating_add(i64::from(scope.ttl_hours) * 3_600_000);
@@ -426,6 +474,8 @@ fn plan_samples(
                 SampleRow {
                     scope_kind: kind,
                     scope_id,
+                    key_hash: key.hash,
+                    key_values: key.values,
                     sampled_at_millis: now_millis,
                     sample_id: uuid::Uuid::new_v4(),
                     payload: event.raw().to_owned(),
@@ -547,25 +597,15 @@ mod tests {
     #[test]
     fn sampling_planning_covers_rejections_oversize_multi_scope_and_metric_invariance() {
         use bayou_core::{
-            CompiledDescriptor, DescriptorId, DescriptorResolver, DescriptorScalar,
-            DescriptorSelector, RuntimeIndex,
+            CompiledDescriptor, DescriptorId, DescriptorResolver, DescriptorSelector, RuntimeIndex,
         };
 
         let descriptor_ids = [DescriptorId::from_u128(11), DescriptorId::from_u128(12)];
         let descriptors: Vec<_> = descriptor_ids
             .iter()
             .map(|id| {
-                CompiledDescriptor::compile(
-                    *id,
-                    vec![
-                        DescriptorSelector::compile(
-                            "$.kind",
-                            DescriptorScalar::String("shared".to_owned()),
-                        )
-                        .unwrap(),
-                    ],
-                )
-                .unwrap()
+                CompiledDescriptor::compile(*id, vec![DescriptorSelector::key("$.kind").unwrap()])
+                    .unwrap()
             })
             .collect();
         let snapshot = RuntimeSnapshot::new_indexed_with_sampling(
@@ -576,7 +616,18 @@ mod tests {
             crate::snapshot::SamplingConfiguration {
                 descriptors: descriptor_ids
                     .into_iter()
-                    .map(|id| (id, crate::snapshot::SamplingScope { ttl_hours: 24 }))
+                    .map(|id| {
+                        (
+                            id,
+                            crate::snapshot::SamplingScope {
+                                ttl_hours: 24,
+                                key_paths: std::sync::Arc::from([bayou_core::StaticPath::parse(
+                                    "$.kind",
+                                )
+                                .unwrap()]),
+                            },
+                        )
+                    })
                     .collect(),
                 unmatched: None,
             },
@@ -601,6 +652,12 @@ mod tests {
                 .iter()
                 .all(|(row, _)| row.payload == r#"{"kind":"shared"}"#)
         );
+        assert!(
+            planned.iter().all(|(row, _)| {
+                row.key_values.get("kind").map(String::as_str) == Some("\"shared\"")
+            }),
+            "descriptor samples carry their declared key values"
+        );
 
         let definition = bayou_core::CompiledDefinition::compile(
             uuid::Uuid::from_u128(21),
@@ -620,7 +677,10 @@ mod tests {
                 descriptors: std::collections::HashMap::new(),
                 unmatched: Some((
                     uuid::Uuid::from_u128(22),
-                    crate::snapshot::SamplingScope { ttl_hours: 24 },
+                    crate::snapshot::SamplingScope {
+                        ttl_hours: 24,
+                        key_paths: std::sync::Arc::from([]),
+                    },
                 )),
             },
         );
@@ -678,14 +738,14 @@ mod tests {
         let limiter = SamplingLimiter::default();
         assert!(
             limiter
-                .reserve_at(QuotaScope::Descriptor(stale), 0)
-                .is_some()
+                .reserve_at(QuotaRoot::Descriptor(stale), 0, 0)
+                .is_ok()
         );
         let _ = plan_samples(&snapshot, &limiter, batch.events(), &extracted, 2_000);
         assert!(
             limiter
-                .reserve_at(QuotaScope::Descriptor(stale), 2_001)
-                .is_some(),
+                .reserve_at(QuotaRoot::Descriptor(stale), 0, 2_001)
+                .is_ok(),
             "application planning prunes removed descriptor scopes"
         );
     }
@@ -729,7 +789,10 @@ mod tests {
                     descriptors: std::collections::HashMap::new(),
                     unmatched: Some((
                         uuid::Uuid::from_u128(2),
-                        crate::snapshot::SamplingScope { ttl_hours: 24 },
+                        crate::snapshot::SamplingScope {
+                            ttl_hours: 24,
+                            key_paths: std::sync::Arc::from([]),
+                        },
                     )),
                 },
             ));

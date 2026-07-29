@@ -216,7 +216,7 @@ mod tests {
                 CompiledDescriptor::compile(
                     DescriptorId::from_u128(id + 1),
                     vec![
-                        DescriptorSelector::compile(
+                        DescriptorSelector::exact(
                             "$.kind",
                             DescriptorScalar::Number((id as u64).into()),
                         )
@@ -276,7 +276,7 @@ mod tests {
                 CompiledDescriptor::compile(
                     DescriptorId::from_u128(id + 1),
                     vec![
-                        DescriptorSelector::compile(
+                        DescriptorSelector::exact(
                             "$.kind",
                             DescriptorScalar::Number((id as u64).into()),
                         )
@@ -289,7 +289,7 @@ mod tests {
                 CompiledDescriptor::compile(
                     DescriptorId::from_u128(100),
                     vec![
-                        DescriptorSelector::compile("$.shared", DescriptorScalar::Boolean(true))
+                        DescriptorSelector::exact("$.shared", DescriptorScalar::Boolean(true))
                             .unwrap(),
                     ],
                 )

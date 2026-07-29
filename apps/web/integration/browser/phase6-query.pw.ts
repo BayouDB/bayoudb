@@ -58,70 +58,104 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
-  const browser = page.locator("section.workspace").filter({ has: page.getByRole("heading", { name: "Data browser" }) });
-  await browser.getByLabel("Metric definition").selectOption(definitionId);
-  await browser.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
-  await browser.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
+  await page.getByRole("link", { name: "Query", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Query", level: 1 })).toBeVisible();
+
+  const query = page.getByRole("main");
+  const runQuery = () => query.getByRole("button", { name: "Run query", exact: true }).first().click();
+  const resultDisplay = query.getByRole("group", { name: "Result display" });
+  const chart = query.getByRole("img", { name: "Aggregate query chart" });
+  const table = query.getByRole("table", { name: "Aggregate query values" });
+
+  await query.getByLabel("Metric definition").selectOption(definitionId);
+  await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
+  await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
 
   // Shape 1: scan at stored granularity with the full declared-label projection.
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByRole("table", { name: "Aggregate query values" })).toBeVisible();
-  const chart = browser.getByRole("img", { name: "Aggregate query chart" });
+  await runQuery();
   await expect(chart).toBeVisible();
-  await expect(browser.getByText("4 points across 4 series")).toBeVisible();
+  await expect(query.getByText("4 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("4 series", { exact: true })).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(4);
   await expect(chart.locator("circle")).toHaveCount(4);
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  await expect(table).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(5);
+  await resultDisplay.getByRole("button", { name: "Chart" }).click();
 
   // Shape 2: partial-label rollup.
-  await browser.getByLabel("platform").uncheck();
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByText("4 points across 2 series")).toBeVisible();
+  await query.getByLabel("platform").uncheck();
+  await runQuery();
+  await expect(query.getByText("4 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(2);
+  await expect(chart.locator("circle")).toHaveCount(4);
 
   // Shape 3: coarser 5-minute output bucket.
-  await browser.getByLabel("Output bucket (seconds)").fill("300");
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByText("2 points across 2 series")).toBeVisible();
+  await query.getByLabel("Output bucket (seconds)").fill("300");
+  await runQuery();
+  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(2);
+  await expect(chart.locator("circle")).toHaveCount(2);
 
   // Global projection is also usable, not an implicit special case.
-  await browser.getByLabel("region").uncheck();
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByText("1 points across 1 series")).toBeVisible();
-  await expect(browser.getByRole("cell", { name: "All labels" })).toBeVisible();
+  await query.getByLabel("region").uncheck();
+  await runQuery();
+  await expect(query.getByText("1 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("1 series", { exact: true })).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(1);
+  await expect(chart.locator("circle")).toHaveCount(1);
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  await expect(table.getByRole("cell", { name: "All labels" })).toBeVisible();
+  await resultDisplay.getByRole("button", { name: "Chart" }).click();
 
   // Shape 4: missing-aware negative filter. Missing platform and mobile match.
-  await browser.getByLabel("region").check();
-  await browser.getByRole("button", { name: "Add filter" }).click();
-  await browser.getByLabel("Filter 1 label").selectOption("platform");
-  await browser.getByLabel("Filter 1 operator").selectOption("not_like");
-  await browser.getByLabel("Filter 1 value").fill("p%");
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByRole("cell", { name: "70" })).toBeVisible();
-  await expect(browser.getByRole("cell", { name: "20", exact: true })).toBeVisible();
+  await query.getByLabel("region").check();
+  await query.getByRole("button", { name: "Add filter" }).click();
+  await query.getByLabel("Filter 1 label").selectOption("platform");
+  await query.getByLabel("Filter 1 operator").selectOption("not_like");
+  await query.getByLabel("Filter 1 value").fill("p%");
+  await runQuery();
+  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  await expect(table.getByRole("cell", { name: "70", exact: true })).toBeVisible();
+  await expect(table.getByRole("cell", { name: "20", exact: true })).toBeVisible();
+  await resultDisplay.getByRole("button", { name: "Chart" }).click();
   await expect(chart.locator("polyline")).toHaveCount(2);
+  await expect(chart.locator("circle")).toHaveCount(2);
 
   // Shape 5: several percentiles come back from one query and remain tabular.
-  await browser.getByLabel("Aggregation").selectOption("percentiles");
-  await browser.getByRole("textbox", { name: /^Percentiles/ }).fill("0.5, 0.99, 0.999");
-  await browser.getByRole("button", { name: "Run query" }).click();
-  const table = browser.getByRole("table", { name: "Aggregate query values" });
+  await query.getByLabel("Aggregation").selectOption("percentiles");
+  await query.getByRole("textbox", { name: /^Percentiles/ }).fill("0.5, 0.99, 0.999");
+  await runQuery();
+  await expect(query.getByText("6 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table.getByText("p50", { exact: true }).first()).toBeVisible();
   await expect(table.getByText("p99", { exact: true }).first()).toBeVisible();
   await expect(table.getByText("p99.9", { exact: true }).first()).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(7);
+  await resultDisplay.getByRole("button", { name: "Chart" }).click();
   await expect(chart.locator("polyline")).toHaveCount(6);
   await expect(chart.locator("circle")).toHaveCount(6);
 
   // Compatible history uses metadata shared by both versions and a common bucket.
-  await browser.getByRole("button", { name: "Remove" }).click();
-  await browser.getByLabel("Version").selectOption("all");
-  await browser.getByLabel("Aggregation").selectOption("sum");
-  await browser.getByLabel("Output bucket (seconds)").fill("300");
-  await browser.getByRole("button", { name: "Run query" }).click();
-  await expect(browser.getByRole("cell", { name: "v1" }).first()).toBeVisible();
-  await expect(browser.getByRole("cell", { name: "v2" }).first()).toBeVisible();
-  await expect(browser.getByText("8 points across 8 series")).toBeVisible();
+  await query.getByRole("button", { name: "Remove filter 1" }).click();
+  await query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" }).click();
+  await query.getByLabel("Aggregation").selectOption("sum");
+  await query.getByLabel("Output bucket (seconds)").fill("300");
+  await runQuery();
+  await expect(query.getByText("8 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("8 series", { exact: true })).toBeVisible();
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  await expect(table.getByRole("cell", { name: "v1" }).first()).toBeVisible();
+  await expect(table.getByRole("cell", { name: "v2" }).first()).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(9);
+  await resultDisplay.getByRole("button", { name: "Chart" }).click();
   await expect(chart.locator("polyline")).toHaveCount(8);
+  await expect(chart.locator("circle")).toHaveCount(8);
 });

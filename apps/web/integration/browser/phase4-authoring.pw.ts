@@ -24,120 +24,194 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Shape the stream." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
-  const descriptorSection = page.locator("section.workspace").filter({
-    has: page.getByRole("heading", { name: "Descriptors" }),
-  });
-  await descriptorSection.getByLabel("Name", { exact: true }).fill("Browser acceptance");
-  await descriptorSection.getByLabel("Event path").fill("acceptance");
-  await descriptorSection.getByLabel("Type").selectOption("boolean");
-  await descriptorSection.getByLabel("Expected boolean").selectOption("true");
-  await descriptorSection.getByRole("button", { name: "Create descriptor" }).click();
+  await page.getByRole("link", { name: "Descriptors" }).click();
+  await expect(page.getByRole("heading", { name: "Descriptors" })).toBeVisible();
+  await page.getByRole("link", { name: "New descriptor" }).click();
+  await expect(page.getByRole("heading", { name: "New descriptor" })).toBeVisible();
 
-  let descriptorCard = descriptorSection.locator("article.card").filter({ hasText: "Browser acceptance" });
-  await expect(descriptorCard).toBeVisible();
-  await descriptorCard.getByRole("button", { name: "Edit" }).click();
-  await descriptorSection.getByLabel("Name", { exact: true }).fill("Browser acceptance edited");
-  await descriptorSection.getByRole("button", { name: "Save changes" }).click();
-  descriptorCard = descriptorSection.locator("article.card").filter({ hasText: "Browser acceptance edited" });
-  await expect(descriptorCard).toBeVisible();
+  await page.locator("summary").filter({ hasText: "Advanced: fallback event JSON" }).click();
+  await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await page.getByLabel("Descriptor name").fill("Browser acceptance");
+  await page
+    .getByRole("group", { name: "Selector mode for acceptance" })
+    .getByRole("button", { name: "Match" })
+    .click();
+  await page.getByRole("button", { name: "Continue" }).click();
+
   if (phase5) {
-    await descriptorCard.getByLabel("Retain future matching events").check();
-    await descriptorCard.getByLabel("Retention (hours)").fill("48");
-    await descriptorCard.getByRole("button", { name: "Save sampling" }).click();
-    await expect(descriptorCard.getByText("On", { exact: true })).toBeVisible();
+    await page.getByLabel("Retain future matching events").check();
+    await page.getByLabel("Retention (hours)").fill("48");
+  }
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const descriptorReview = page.getByRole("table", { name: "Ordered descriptor selectors" });
+  await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("match");
+  await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("true");
+  await page.getByRole("button", { name: "Create descriptor" }).click();
+  await page.getByRole("link", { name: "Open created descriptor" }).click();
+
+  await expect(page.getByRole("heading", { name: "Browser acceptance" })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Wizard steps" })
+    .getByRole("button", { name: "Identity" })
+    .click();
+  await page.getByLabel("Descriptor name").fill("Browser acceptance edited");
+  if (phase5) {
+    await page
+      .getByRole("navigation", { name: "Wizard steps" })
+      .getByRole("button", { name: "Retention" })
+      .click();
+    await expect(page.getByLabel("Retain future matching events")).toBeChecked();
+    await expect(page.getByLabel("Retention (hours)")).toHaveValue("48");
+  }
+  await page
+    .getByRole("navigation", { name: "Wizard steps" })
+    .getByRole("button", { name: "Review" })
+    .click();
+  await page.getByRole("button", { name: "Save descriptor" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Descriptor and retention settings saved." })).toBeVisible();
+  await page.getByRole("link", { name: "Back to descriptors" }).click();
+
+  const descriptorsTable = page.getByRole("table", { name: "Descriptors" });
+  let descriptorRow = descriptorsTable.getByRole("row").filter({ hasText: "Browser acceptance edited" });
+  await expect(descriptorRow).toBeVisible();
+  await expect(descriptorRow.getByRole("img", { name: "Active descriptor" })).toBeVisible();
+  await expect(descriptorRow).toContainText(phase5 ? "48h" : "off");
+
+  if (phase5) {
+    await page.getByRole("link", { name: "Retention & AI" }).click();
+    await expect(page.getByRole("heading", { name: "Retention & AI" })).toBeVisible();
+    await page.locator("summary").filter({ hasText: "Unmatched-event rate" }).click();
+    await expect(page.getByText("The true rate counts every accepted unmatched event", { exact: false })).toBeVisible();
+    await expect(page.getByText("Retained samples are quota-capped and are never presented as a traffic rate", { exact: false })).toBeVisible();
   }
 
-  const definitionSection = page.locator("section.workspace").filter({
-    has: page.getByRole("heading", { name: "Metric definitions" }),
-  });
-  await definitionSection.getByLabel("Name", { exact: true }).fill("Browser amount");
-  await definitionSection.getByLabel("Browser acceptance edited").check();
-  await definitionSection.getByLabel("Enable immediately").check();
+  await page.getByRole("link", { name: "Metrics" }).click();
+  await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
+  await page.locator("header").getByRole("link", { name: "New metric" }).click();
+  await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
-  const valueExpression = definitionSection.getByLabel("Value expression");
+  await page.getByLabel("Sample descriptor").selectOption({ label: "Browser acceptance edited" });
+  await page.getByLabel("Metric name").fill("Browser amount");
+  await page.locator("summary").filter({ hasText: "Advanced: scheduling across descriptors" }).click();
+  await page.getByLabel("Enable immediately").check();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const valueExpression = page.getByRole("combobox", { name: "Value path", exact: true });
   await valueExpression.fill("payload.");
   await expect(valueExpression).toHaveAttribute("aria-invalid", "true");
-  await expect(definitionSection.locator(".zen-diagnostic")).toContainText("characters");
-
   await valueExpression.fill("payload.amount");
-  await definitionSection.getByLabel("Filter expression").fill("acceptance == true");
-  await definitionSection.getByRole("button", { name: "Add label" }).click();
-  await definitionSection.getByLabel("Label 1 output name").fill("region");
-  await definitionSection.getByLabel("Label 1 event path").fill("payload.region");
-  await definitionSection.getByRole("button", { name: "Event field" }).click();
-  await definitionSection.getByLabel("Event path", { exact: true }).fill("payload.timestamp");
-  await definitionSection.getByLabel("Encoding").selectOption("epochMillis");
-  await definitionSection.getByRole("button", { name: "Paste fallback" }).click();
-  await definitionSection.getByLabel("JSON event").fill(PHASE4_EVENT_JSON);
-  await expect(definitionSection.getByText("Zen: valid", { exact: true })).toBeVisible();
-  await definitionSection.getByRole("button", { name: "Run extraction preview" }).click();
+  await valueExpression.press("Escape");
 
-  const preview = definitionSection.locator(".preview-result");
-  await expect(preview).toContainText("Filter: passed");
-  await expect(preview).toContainText("Value: 49.5 (numeric)");
-  await expect(preview).toContainText("Labels: region=us");
-  await expect(preview).toContainText("Timestamp: 1800000000 via field");
-  await expect(preview).toContainText("Bucket: 1800000000 (30s)");
+  await page.locator("summary").filter({ hasText: "Advanced: Zen value and filter expressions" }).click();
+  await page.getByLabel("Filter expression").fill("acceptance == true");
+  await page.getByRole("button", { name: "Add label" }).click();
+  await page.getByLabel("Label 1 output name").fill("region");
+  await page.getByLabel("Label 1 event path").fill("payload.region");
+  await page
+    .getByRole("group", { name: "Timestamp source" })
+    .getByRole("button", { name: "Event field" })
+    .click();
+  await page.getByLabel("Timestamp event path").fill("payload.timestamp");
+  await page.getByLabel("Timestamp encoding").selectOption("epochMillis");
+  await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
 
-  await definitionSection.getByRole("button", { name: "Create definition" }).click();
-  let definitionCard = definitionSection.locator("article.card").filter({ hasText: "Browser amount" });
-  await expect(definitionCard).toContainText("Awaiting data");
+  const preview = page.getByRole("status").filter({ hasText: "49.5 (numeric)" });
+  await expect(preview).toContainText("passed");
+  await expect(preview).toContainText("region=us");
+  await expect(preview).toContainText("1800000000 via field");
+  await expect(preview).toContainText("1800000000 (30s)");
+  await page.getByRole("button", { name: "Create definition" }).click();
 
-  const keySection = page.locator("section.workspace").filter({
-    has: page.getByRole("heading", { name: "Ingestion API keys" }),
-  });
-  await keySection.getByLabel("Name", { exact: true }).fill("Browser producer");
-  await keySection.getByRole("button", { name: "Generate key" }).click();
-  const secretPanel = keySection.getByRole("alert");
+  const metricsTable = page.getByRole("table", { name: "Metric definitions" });
+  let metricRow = metricsTable.getByRole("row").filter({ hasText: "Browser amount" });
+  await expect(metricRow).toContainText("scheduled");
+  await expect(metricRow).toContainText("v1");
+  await expect(metricRow.getByText("Awaiting data", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "Ingestion keys" }).click();
+  await expect(page.getByRole("heading", { name: "Ingestion keys" })).toBeVisible();
+  await page.getByLabel("Key name").fill("Browser producer");
+  await page.getByRole("button", { name: "Generate key" }).click();
+  const secretPanel = page.getByRole("alert").filter({ hasText: "Copy this key now" });
   await expect(secretPanel).toContainText("Copy this key now");
-  const apiKey = (await secretPanel.locator("code").textContent())?.trim();
+  const apiKey = (await secretPanel.getByText(/^byu_/).textContent())?.trim();
   expect(apiKey).toMatch(/^byu_/);
 
   await fixture.ingestWhenReady(apiKey!);
-  await expect(definitionCard.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("link", { name: "Metrics" }).click();
+  metricRow = page
+    .getByRole("table", { name: "Metric definitions" })
+    .getByRole("row")
+    .filter({ hasText: "Browser amount" });
+  await expect(metricRow.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
 
-  await definitionCard.getByRole("button", { name: "Edit" }).click();
-  if (phase5) {
-    await definitionSection.getByRole("button", { name: "Retained real sample" }).click();
-    const samplePicker = definitionSection.getByLabel("Retained sample");
-    await expect.poll(async () => {
-      await definitionSection.getByRole("button", { name: "Refresh samples" }).click();
-      await expect(definitionSection.getByText("Loading samples…")).not.toBeVisible();
-      return samplePicker.locator("option").count();
-    }, { timeout: 30_000 }).toBeGreaterThan(1);
-    await samplePicker.selectOption({ index: 1 });
-    await definitionSection.getByRole("button", { name: "Run extraction preview" }).click();
-    await expect(definitionSection.locator(".preview-result")).toContainText("Value: 49.5 (numeric)");
-    await expect(definitionSection.locator(".preview-result")).toContainText("Labels: region=us");
-  }
-
-  const samplingSection = page.locator("section.workspace").filter({ has: page.getByRole("heading", { name: "Unmatched events" }) });
-  await expect(samplingSection).toContainText("The true rate counts every accepted unmatched event");
-  await expect(samplingSection).toContainText("Retained rows, not event rate");
-
-  const keyRow = keySection.getByRole("row").filter({ hasText: "Browser producer" });
+  await page.getByRole("link", { name: "Ingestion keys" }).click();
+  const keyRow = page
+    .getByRole("table", { name: "Ingestion API keys" })
+    .getByRole("row")
+    .filter({ hasText: "Browser producer" });
   page.once("dialog", (dialog) => dialog.accept());
-  await keyRow.getByRole("button", { name: "Revoke…" }).click();
+  await keyRow.getByRole("button", { name: "Revoke ingestion key Browser producer" }).click();
   await expect(keyRow).toContainText("Revoked");
 
-  await valueExpression.fill("payload.amount + 0");
-  await expect(definitionSection.getByText("Zen: valid", { exact: true })).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
-  await definitionSection.getByRole("button", { name: "Save definition" }).click();
-  await expect(definitionSection.getByRole("status").filter({ hasText: "Saved as metric version v2" })).toBeVisible();
+  await page.getByRole("link", { name: "Metrics" }).click();
+  metricRow = page
+    .getByRole("table", { name: "Metric definitions" })
+    .getByRole("row")
+    .filter({ hasText: "Browser amount" });
+  await metricRow.getByRole("link", { name: "Edit Browser amount" }).click();
+  await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
 
-  definitionCard = definitionSection.locator("article.card").filter({ hasText: "Browser amount" });
-  await definitionCard.getByRole("button", { name: "Disable" }).click();
-  await expect(definitionCard.getByText("disabled", { exact: true })).toBeVisible();
-
-  descriptorCard = descriptorSection.locator("article.card").filter({ hasText: "Browser acceptance edited" });
+  if (phase5) {
+    await expect(page.getByLabel("Selected retained payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
+  } else {
+    await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
+  }
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.locator("summary").filter({ hasText: "Advanced: Zen value and filter expressions" }).click();
+  await page.getByLabel("Value expression").fill("payload.amount + 0");
+  await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("New metric version required.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "49.5 (numeric)" })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
-  await descriptorCard.getByRole("button", { name: "Disable" }).click();
-  await expect(descriptorCard.getByText("Disabled", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save definition" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Saved as metric version v2" })).toBeVisible();
 
+  metricRow = page
+    .getByRole("table", { name: "Metric definitions" })
+    .getByRole("row")
+    .filter({ hasText: "Browser amount" });
+  await expect(metricRow).toContainText("v2");
+  await metricRow.getByRole("button", { name: "Disable Browser amount" }).click();
+  await expect(metricRow).toContainText("disabled");
+
+  await page.getByRole("link", { name: "Descriptors" }).click();
+  descriptorRow = page
+    .getByRole("table", { name: "Descriptors" })
+    .getByRole("row")
+    .filter({ hasText: "Browser acceptance edited" });
   page.once("dialog", (dialog) => dialog.accept());
-  await definitionCard.getByRole("button", { name: "Soft-delete…" }).click();
-  await expect(definitionCard).toHaveCount(0);
+  await descriptorRow.getByRole("button", { name: "Disable descriptor Browser acceptance edited" }).click();
+  await expect(descriptorRow.getByRole("img", { name: "Disabled descriptor" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Metrics" }).click();
+  metricRow = page
+    .getByRole("table", { name: "Metric definitions" })
+    .getByRole("row")
+    .filter({ hasText: "Browser amount" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await metricRow.getByRole("button", { name: "Soft-delete Browser amount" }).click();
+  await expect(metricRow).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Definition soft-deleted" })).toBeVisible();
 });

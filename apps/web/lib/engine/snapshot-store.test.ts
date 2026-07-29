@@ -53,6 +53,7 @@ describe("PostgresSnapshotStore", () => {
           path: "orderId",
           expected: { type: "number" as const, value: "9007199254740993" },
         },
+        { path: "appName" },
       ],
       samplingEnabled: true,
       samplingTtlHours: 168,
@@ -137,5 +138,12 @@ describe("PostgresSnapshotStore", () => {
       },
     });
     expect(selects).toBe(6);
+
+    // The engine distinguishes a key selector from a match on JSON null by the
+    // absence of the property, so assert the serialized bytes rather than a
+    // structural comparison that treats `expected: undefined` as equal.
+    const serialized = JSON.parse(JSON.stringify(result));
+    expect(serialized.snapshot.descriptors[0].selectors[2]).toEqual({ path: "appName" });
+    expect(JSON.stringify(serialized.snapshot.descriptors[0].selectors[2])).toBe('{"path":"appName"}');
   });
 });

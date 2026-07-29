@@ -8,7 +8,7 @@ export async function generateGroundedProposals(
   context: RecommendationContext,
   signal = new AbortController().signal,
 ): Promise<{ proposals: RecommendationProposal[]; provider: string; model: string; requestId?: string }> {
-  if (context.samples.length < 2) return { proposals: [], provider: "none", model: "none" };
+  if (context.samples.length === 0) return { proposals: [], provider: "none", model: "none" };
   const result = await provider.generate(kind, context, signal);
   return {
     ...result,

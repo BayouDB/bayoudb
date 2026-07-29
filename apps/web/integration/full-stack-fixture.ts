@@ -266,21 +266,47 @@ export class FullStackFixture {
     return response;
   }
 
-  async waitForSamples(kind: "descriptor" | "unmatched", sampleScopeId: string, expected: number): Promise<void> {
+  async waitForCatalogEntries(kind: "descriptor" | "unmatched", sampleScopeId: string, expected: number): Promise<void> {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       const count = Number((await this.clickhouse(
-        `SELECT count() FROM event_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${sampleScopeId}' FORMAT TabSeparatedRaw`,
+        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${sampleScopeId}' FORMAT TabSeparatedRaw`,
         this.clickhouseDatabase,
       )).trim());
       if (count === expected) return;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 100);
+      await promise;
     }
-    throw new Error(`Expected ${expected} ${kind} samples for ${sampleScopeId}`);
+    throw new Error(`Expected ${expected} ${kind} catalog entries for ${sampleScopeId}`);
   }
 
-  async waitForUnmatchedSamples(sampleScopeId: string, expected: number): Promise<void> {
-    return this.waitForSamples("unmatched", sampleScopeId, expected);
+  async waitForUnmatchedCatalogEntries(sampleScopeId: string, expected: number): Promise<void> {
+    return this.waitForCatalogEntries("unmatched", sampleScopeId, expected);
+  }
+
+  async waitForCatalogPayload(kind: "descriptor" | "unmatched", sampleScopeId: string, expectedPayload: string): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const text = await this.clickhouse(
+        `SELECT argMax(payload, sampled_at) AS payload FROM event_key_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${sampleScopeId}' GROUP BY key_hash FORMAT JSONEachRow`,
+        this.clickhouseDatabase,
+      );
+      const payloads = text.trim()
+        ? text.trimEnd().split("\n").map((row) => {
+          const value: unknown = JSON.parse(row);
+          if (!value || typeof value !== "object" || !("payload" in value) || typeof value.payload !== "string") {
+            throw new Error(`Unexpected catalog payload row: ${row}`);
+          }
+          return value.payload;
+        })
+        : [];
+      if (payloads.includes(expectedPayload)) return;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 100);
+      await promise;
+    }
+    throw new Error(`Expected ${kind} catalog payload for ${sampleScopeId}`);
   }
 
   async currentSnapshotVersion(): Promise<string> {
@@ -327,8 +353,19 @@ export class FullStackFixture {
     return row?.evidence_sample_ids ?? [];
   }
 
-  async sampleIds(kind: "descriptor" | "unmatched", scopeId: string, nonExpired = false): Promise<string[]> {
-    const text = await this.clickhouse(`SELECT toString(sample_id) FROM event_samples WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${scopeId}' ${nonExpired ? "AND expires_at > now64(3)" : ""} ORDER BY sample_id FORMAT TabSeparatedRaw`, this.clickhouseDatabase);
+  async catalogSampleIds(kind: "descriptor" | "unmatched", scopeId: string, nonExpired = false): Promise<string[]> {
+    const text = await this.clickhouse(`SELECT sample_id
+      FROM (
+        SELECT
+          toString(argMax(sample_id, sampled_at)) AS sample_id,
+          argMax(expires_at, sampled_at) AS expires_at
+        FROM event_key_samples
+        WHERE sample_scope_kind = '${kind}' AND sample_scope_id = '${scopeId}'
+        GROUP BY key_hash
+      )
+      ${nonExpired ? "WHERE expires_at > now64(3)" : ""}
+      ORDER BY sample_id
+      FORMAT TabSeparatedRaw`, this.clickhouseDatabase);
     return text.trim() ? text.trimEnd().split("\n") : [];
   }
 

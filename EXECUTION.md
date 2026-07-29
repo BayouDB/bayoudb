@@ -234,6 +234,27 @@ Each package owns a disjoint production boundary. Later packages may consume ear
 
 ---
 
+## Phase 9 — Control Plane Console
+
+Phase 8 made the surface dark; it left a marketing-shaped website in front of a database. Phase 9 replaces it with an operator console, and rethinks the one data model that made the old authoring flow unavoidable: samples keyed by time instead of by identity. The design is fixed in [Product visual language](./plan.md#frontend--api-nextjs), [Authoring Experience](./plan.md#authoring-experience), [Data Descriptors](./plan.md#data-descriptors), and [Event Sampling](./plan.md#event-sampling).
+
+### Dependency-ordered implementation packages
+
+- [x] **P9-A — Key selectors.** Descriptor selectors gain a second mode: `expected` omitted means *key* (path present with any scalar) rather than *match*. Covers `bayou-core` trie resolution, the engine snapshot wire, the Postgres check constraint, control-plane validation, and the AI grounding path. A descriptor may be all key selectors.
+- [x] **P9-B — The event catalog.** Replace `event_samples` with `event_key_samples`: `ReplacingMergeTree(sampled_at)` keyed by `(scope kind, scope id, key_hash)`, partitioned by scope kind, carrying `key_values`. The engine's limiter keys on `(descriptor, key_hash)` with a 512-combination cap per descriptor, and the unmatched scope keys on event shape. `key_hash` uses the frozen SipHash-2-4 reference construction over a length-prefixed `(path, type tag, value text)` encoding.
+- [x] **P9-C — Catalog read path.** Two authorized server-side reads per scope — bounded newest-first combinations with `key_values` and no payloads, and one combination's newest payload as base64 — plus facets derived from the same result. Retire cursor pagination and the old sample routes; repoint the recommendation corpus.
+- [x] **P9-D — Console shell.** Fixed left rail, routed views (`/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/suggestions`, `/keys`, `/settings`), one scroll-contained work surface per view, and a token/primitive layer (data table, wizard chrome, popover disclosure, path type-ahead) that every view shares. No hero, no page-length prose.
+- [x] **P9-E — Catalog view.** Browse a scope's combinations, filter by key field and value, and open one real payload. This is where "what is actually arriving" is answered.
+- [x] **P9-F — Descriptor wizard.** Start from an unclaimed shape, mark each observed field ignored / key / match, set retention, review, create. Raw selector entry survives behind an advanced affordance.
+- [x] **P9-G — Metric wizard.** Event → instance (key combination from the catalog, loading its real payload) → value / filter / labels / time authored as type-ahead paths evaluated live against that payload → review with the full extraction preview. Raw Zen entry survives behind an advanced affordance.
+- [x] **P9-H — Operate views.** Query console, ingestion keys, suggestions, and a settings view owning retention and AI consent, each fitting its viewport.
+- [ ] **P9-I — Re-baseline acceptance.** Update the Playwright journeys and component tests to the console DOM, then verify against the live stack end to end: ingest traffic, watch the catalog populate per combination, author a definition through the wizard, and query the result.
+
+**Done when:** no view requires scrolling past its own content to reach a control; the catalog holds exactly one live payload per observed key combination and the count matches the combinations a producer emitted; a metric definition can be created without typing a JSON path from memory or pasting a payload; and `just ci` plus the re-baselined Playwright journeys pass against the live stack.
+
+---
+
+
 ## Cross-Cutting — Ongoing
 
 Not a phase. These run alongside everything.

@@ -213,7 +213,10 @@ impl LabelSet {
     }
 }
 
-fn write_length_prefixed(out: &mut Vec<u8>, bytes: &[u8], what: &str) {
+/// Shared with [`crate::sample_key`], which freezes the same length-prefixed
+/// discipline for the same injectivity reason. One implementation, so the two
+/// encodings cannot drift apart in how they frame a field.
+pub(crate) fn write_length_prefixed(out: &mut Vec<u8>, bytes: &[u8], what: &str) {
     let len = u32::try_from(bytes.len())
         .unwrap_or_else(|_| panic!("{what} exceeds u32::MAX bytes; refusing to truncate a length"));
     out.extend_from_slice(&len.to_le_bytes());

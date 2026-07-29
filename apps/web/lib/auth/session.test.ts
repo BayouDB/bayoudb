@@ -15,6 +15,7 @@ beforeEach(() => {
   process.env.BAYOU_SESSION_SECRET = "0123456789abcdef0123456789abcdef";
   process.env.BAYOU_ADMIN_USERNAME = "admin";
   process.env.BAYOU_ADMIN_PASSWORD = "correct horse battery staple";
+  process.env.BAYOU_PUBLIC_ORIGIN = "https://bayou.test";
 });
 
 afterEach(() => {

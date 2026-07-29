@@ -160,11 +160,33 @@ pub fn record_sample_write_failure(count: usize) {
     }
 }
 
+/// An interval rejection: this combination was already sampled this interval.
+///
+/// The steady-state signal, and the one that should be large. Kept separate from
+/// [`record_sample_key_cardinality_skip`] because "the quota is doing its job"
+/// and "this descriptor is keyed too finely to catalog" need different reactions
+/// and only the second one is a configuration problem.
 pub fn record_sample_quota_skip() {
     if enabled() {
         tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
             monotonic_counter.bayou.samples.quota_skips = 1_u64,
             "event sample skipped by quota");
+    }
+}
+
+/// A cardinality rejection: the scope already tracks
+/// [`crate::sampling::MAX_KEY_COMBINATIONS_PER_SCOPE`] live combinations.
+///
+/// Unlike a quota skip this never resolves on its own. It means the descriptor
+/// keys on a field too fine to catalog — `userId` rather than `eventName` — and
+/// the only fix is to change a key selector, which is why the control plane
+/// surfaces the cap on the descriptor rather than leaving the samples to simply
+/// stop appearing.
+pub fn record_sample_key_cardinality_skip() {
+    if enabled() {
+        tracing::event!(target: "bayou::metrics", tracing::Level::INFO,
+            monotonic_counter.bayou.samples.key_cardinality_skips = 1_u64,
+            "event sample skipped by key cardinality cap");
     }
 }
 
@@ -461,10 +483,12 @@ pub(crate) mod capture {
     pub(crate) const SAMPLES_WRITTEN: &str = "monotonic_counter.bayou.samples.written";
     pub(crate) const SAMPLE_WRITE_FAILURES: &str = "monotonic_counter.bayou.samples.write_failures";
     pub(crate) const SAMPLE_QUOTA_SKIPS: &str = "monotonic_counter.bayou.samples.quota_skips";
+    pub(crate) const SAMPLE_KEY_CARDINALITY_SKIPS: &str =
+        "monotonic_counter.bayou.samples.key_cardinality_skips";
     pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
     pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 26] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 27] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -489,6 +513,7 @@ pub(crate) mod capture {
         SAMPLES_WRITTEN,
         SAMPLE_WRITE_FAILURES,
         SAMPLE_QUOTA_SKIPS,
+        SAMPLE_KEY_CARDINALITY_SKIPS,
         SAMPLE_OVERSIZE_SKIPS,
         UNMATCHED_EVENTS,
     ];
@@ -651,11 +676,12 @@ mod tests {
     use super::capture::{
         ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
         FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
-        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS,
-        SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN, UNMATCHED_EVENTS, WRITE_DURATION,
-        WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES, WRITE_GROUPS_ATTEMPTED,
-        WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED, WRITE_LARGEST_GROUP_BYTES,
-        WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT, WRITE_ROWS_PER_REQUEST,
+        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS,
+        SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS, SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN,
+        UNMATCHED_EVENTS, WRITE_DURATION, WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES,
+        WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED,
+        WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT,
+        WRITE_ROWS_PER_REQUEST,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -1025,6 +1051,7 @@ mod tests {
             record_samples_written(2);
             record_sample_write_failure(3);
             record_sample_quota_skip();
+            record_sample_key_cardinality_skip();
             record_sample_oversize_skip();
             record_unmatched_events(4);
         });
@@ -1099,6 +1126,7 @@ mod tests {
             record_samples_written(2);
             record_sample_write_failure(3);
             record_sample_quota_skip();
+            record_sample_key_cardinality_skip();
             record_sample_oversize_skip();
             record_unmatched_events(4);
             record_group_failures([WriteError::Timeout { timeout_ms: 1 }].iter());
@@ -1143,6 +1171,7 @@ mod tests {
             record_samples_written(2);
             record_sample_write_failure(3);
             record_sample_quota_skip();
+            record_sample_key_cardinality_skip();
             record_sample_oversize_skip();
             record_unmatched_events(4);
             record_group_failures([WriteError::Timeout { timeout_ms: 1 }].iter());
@@ -1173,6 +1202,7 @@ mod tests {
         assert_eq!(recorded.u64(SAMPLES_WRITTEN), Some(2));
         assert_eq!(recorded.u64(SAMPLE_WRITE_FAILURES), Some(3));
         assert_eq!(recorded.u64(SAMPLE_QUOTA_SKIPS), Some(1));
+        assert_eq!(recorded.u64(SAMPLE_KEY_CARDINALITY_SKIPS), Some(1));
         assert_eq!(recorded.u64(SAMPLE_OVERSIZE_SKIPS), Some(1));
         assert_eq!(recorded.u64(UNMATCHED_EVENTS), Some(4));
     }

@@ -66,7 +66,8 @@ export function validateDescriptorDraft(draft: DescriptorDraft): Record<string, 
   if (!draft.selectors.length) errors.selectors = "Add at least one selector.";
   draft.selectors.forEach((selector, index) => {
     if (!normalizeStaticPath(selector.path)) errors[`selectors.${index}.path`] = "Use a dotted object path without arrays or wildcards.";
-    if (selector.expected.type === "number" && !validDecimal(selector.expected.value)) {
+    // A key selector has no expected value, so there is no decimal to check.
+    if (selector.expected?.type === "number" && !validDecimal(selector.expected.value)) {
       errors[`selectors.${index}.value`] = "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding.";
     }
   });

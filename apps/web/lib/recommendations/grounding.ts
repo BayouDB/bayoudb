@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { normalizeStaticPath } from "../validation/static-path";
 import { isCanonicalDecimal } from "../db/descriptors";
-import type { TaggedScalar } from "../db/metadata-types";
+import { isKeySelector, type DescriptorSelector, type TaggedScalar } from "../db/metadata-types";
 import type { DescriptorProposal, DefinitionProposal, RecommendationProposal, RecommendationSample } from "./types";
 import { exactNumberText, isExactJsonNumber } from "./exact-json";
 
@@ -10,7 +10,7 @@ function compareUtf8(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
 }
 
-const MIN_EVIDENCE = 2;
+const MIN_EVIDENCE = 1;
 const MIN_RATIO = 0.6;
 
 function resolve(root: unknown, path: string): unknown {
@@ -79,11 +79,18 @@ export function groundProposal(proposal: RecommendationProposal, samples: readon
 
 function groundDescriptor(proposal: DescriptorProposal, samples: readonly RecommendationSample[]): DescriptorProposal | null {
   if (!proposal.selectors.length) return null;
-  const selectors = proposal.selectors.map((selector) => ({ ...selector, path: normalizeStaticPath(selector.path, "selector.path") }));
+  const selectors = proposal.selectors.map((selector): DescriptorSelector => {
+    const path = normalizeStaticPath(selector.path, "selector.path");
+    return isKeySelector(selector) ? { path } : { path, expected: selector.expected };
+  });
   for (const selector of selectors) {
-    if (selector.expected.type === "number" && !isCanonicalDecimal(selector.expected.value)) return null;
-    const matches = samples.filter((sample) => taggedMatches(resolve(sample.value, selector.path), selector.expected)).length;
-    if (!enough(matches, samples.length)) return null;
+    if (selector.expected?.type === "number" && !isCanonicalDecimal(selector.expected.value)) return null;
+    // Grounding a key selector means the path resolves to a scalar in enough
+    // evidence, since a key selector constrains presence and type, not value.
+    const grounded = isKeySelector(selector)
+      ? (sample: RecommendationSample) => scalar(resolve(sample.value, selector.path))
+      : (sample: RecommendationSample) => taggedMatches(resolve(sample.value, selector.path), selector.expected!);
+    if (!enough(samples.filter(grounded).length, samples.length)) return null;
   }
   return { kind: "descriptor", name: proposal.name.trim() || "Suggested descriptor", selectors };
 }
@@ -114,8 +121,19 @@ function stable(value: unknown): string {
 }
 
 export function proposalFingerprint(scopeKey: string, proposal: RecommendationProposal): string {
+  // The selector mode is part of the identity: "index by amount" and "amount ==
+  // 42" are different proposals on the same path, and an absent property is too
+  // easy to serialize into the same bytes as a present-but-undefined one.
   const semantic = proposal.kind === "descriptor"
-    ? { kind: proposal.kind, scopeKey, selectors: [...proposal.selectors].sort((a, b) => compareUtf8(stable(a), stable(b))) }
+    ? {
+        kind: proposal.kind,
+        scopeKey,
+        selectors: [...proposal.selectors]
+          .map((selector) => isKeySelector(selector)
+            ? { path: selector.path, match: "key" }
+            : { path: selector.path, match: "exact", expected: selector.expected })
+          .sort((a, b) => compareUtf8(stable(a), stable(b))),
+      }
     : { kind: proposal.kind, scopeKey, valuePath: proposal.valuePath, valueType: proposal.valueType, labels: proposal.labels, timestamp: proposal.timestamp ?? null };
   return createHash("sha256").update(stable(semantic)).digest("hex");
 }

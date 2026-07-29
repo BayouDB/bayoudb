@@ -12,6 +12,8 @@ hand (or by whatever runner we eventually choose) in filename order.
 0006_create_event_samples.sql
 0007_add_correlated_label_index.sql
 0008_materialize_correlated_label_index.sql
+0009_create_event_key_samples.sql
+0010_drop_event_samples.sql
 ```
 
 ## Conventions

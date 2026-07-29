@@ -10,9 +10,10 @@ export type SnapshotVersion = string;
 
 export type TaggedScalarSnapshot = TaggedScalar;
 
+/** A key selector serializes as `{ path }`; `expected` is omitted entirely. */
 export type DescriptorSelectorSnapshot = {
   path: string;
-  expected: TaggedScalarSnapshot;
+  expected?: TaggedScalarSnapshot;
 };
 
 export type DescriptorSnapshot = {

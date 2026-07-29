@@ -42,18 +42,52 @@ pub enum DescriptorScalar {
     Null,
 }
 
+/// What a selector requires of the value at its path.
+///
+/// The two modes are deliberately not collapsed into `expected: Option<_>` at
+/// this layer: `Exact(DescriptorScalar::Null)` matches a literal JSON `null`
+/// and is a different requirement from [`SelectorMatch::AnyScalar`], which
+/// only requires *some* scalar to be there. The wire format encodes that
+/// distinction as "no `expected` property" versus `{"type":"null"}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectorMatch {
+    /// The path must hold exactly this scalar, with no type coercion.
+    Exact(DescriptorScalar),
+    /// The path must hold *any* scalar — string, number, boolean, or JSON
+    /// `null`. An object or array there does not satisfy it. The value found
+    /// becomes part of the descriptor's sample key (see
+    /// [`crate::sample_key`]).
+    AnyScalar,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DescriptorSelector {
     pub path: StaticPath,
-    pub expected: DescriptorScalar,
+    pub expected: SelectorMatch,
 }
 
 impl DescriptorSelector {
-    pub fn compile(path: &str, expected: DescriptorScalar) -> Result<Self, StaticPathParseError> {
+    /// A match selector: the path must hold exactly `expected`.
+    pub fn exact(path: &str, expected: DescriptorScalar) -> Result<Self, StaticPathParseError> {
         Ok(Self {
             path: StaticPath::parse(path)?,
-            expected,
+            expected: SelectorMatch::Exact(expected),
         })
+    }
+
+    /// A key selector: the path must hold some scalar, and that value
+    /// identifies the event instance.
+    pub fn key(path: &str) -> Result<Self, StaticPathParseError> {
+        Ok(Self {
+            path: StaticPath::parse(path)?,
+            expected: SelectorMatch::AnyScalar,
+        })
+    }
+
+    /// Whether this selector contributes to the sample key.
+    #[must_use]
+    pub const fn is_key(&self) -> bool {
+        matches!(self.expected, SelectorMatch::AnyScalar)
     }
 }
 
@@ -86,6 +120,19 @@ impl CompiledDescriptor {
     pub fn selectors(&self) -> &[DescriptorSelector] {
         &self.selectors
     }
+
+    /// The key selectors' paths, in declared order.
+    ///
+    /// Declared order, never sorted: it is the order the sample key tuple is
+    /// encoded in, so re-ordering a descriptor's selectors is a new identity
+    /// for its catalog entries. Empty when the descriptor is all-match, which
+    /// is the single-empty-tuple case rather than an error.
+    pub fn key_paths(&self) -> impl Iterator<Item = &StaticPath> + '_ {
+        self.selectors
+            .iter()
+            .filter(|selector| selector.is_key())
+            .map(|selector| &selector.path)
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -100,19 +147,36 @@ struct PathTrieNode {
     postings: TypedPostings,
 }
 
+/// Selector slots gathered for one trie path while compiling, before they are
+/// frozen into a [`TypedPostings`].
+#[derive(Debug, Default)]
+struct PathSlots {
+    values: HashMap<DescriptorScalar, Vec<usize>>,
+    any: Vec<usize>,
+}
+
 /// Typed scalar keys stay inverted at each path. Keeping separate maps avoids
 /// allocating a `DescriptorScalar::String` from every event value just to do a
 /// lookup, while preserving exact no-coercion matching.
+///
+/// `any` is the [`SelectorMatch::AnyScalar`] list for this path, and it is
+/// kept *beside* the typed maps rather than merged into each of them. Merging
+/// would be the cheaper lookup and the wrong answer: a descriptor whose only
+/// selector keys this path would then be credited by both the merged copy and
+/// the `any` list for one event, pushing its count past its selector count and
+/// silently making it unresolvable. One list, one credit per event.
 #[derive(Debug, Default)]
 struct TypedPostings {
     strings: HashMap<String, Box<[usize]>>,
     numbers: HashMap<Decimal, Box<[usize]>>,
     booleans: [Option<Box<[usize]>>; 2],
     null: Option<Box<[usize]>>,
+    any: Option<Box<[usize]>>,
 }
 
 impl TypedPostings {
-    fn from_values(values: HashMap<DescriptorScalar, Vec<usize>>) -> Self {
+    fn from_slots(slots: PathSlots) -> Self {
+        let PathSlots { values, any } = slots;
         let mut postings = Self::default();
         for (scalar, slots) in values {
             let slots = slots.into_boxed_slice();
@@ -127,16 +191,35 @@ impl TypedPostings {
                 DescriptorScalar::Null => postings.null = Some(slots),
             }
         }
+        if !any.is_empty() {
+            postings.any = Some(any.into_boxed_slice());
+        }
         postings
     }
 
-    fn matching_slots(&self, value: &Variable) -> Option<&[usize]> {
+    /// The posting lists this event value satisfies at this path: the list for
+    /// its exact typed value, and the any-scalar list. Both are credited, and
+    /// each at most once — a slot appearing in both lists holds two distinct
+    /// selectors on the same path (a match and a key), so it owes two credits.
+    ///
+    /// Objects and arrays satisfy neither: a key selector declares "this path
+    /// holds a scalar identifying the event", and a container is not one.
+    fn credited_slots(&self, value: &Variable) -> [Option<&[usize]>; 2] {
         match value {
-            Variable::String(value) => self.strings.get(value.as_ref()).map(AsRef::as_ref),
-            Variable::Number(value) => self.numbers.get(value).map(AsRef::as_ref),
-            Variable::Bool(value) => self.booleans[*value as usize].as_deref(),
-            Variable::Null => self.null.as_deref(),
-            _ => None,
+            Variable::String(value) => [
+                self.strings.get(value.as_ref()).map(AsRef::as_ref),
+                self.any.as_deref(),
+            ],
+            Variable::Number(value) => [
+                self.numbers.get(value).map(AsRef::as_ref),
+                self.any.as_deref(),
+            ],
+            Variable::Bool(value) => [
+                self.booleans[*value as usize].as_deref(),
+                self.any.as_deref(),
+            ],
+            Variable::Null => [self.null.as_deref(), self.any.as_deref()],
+            _ => [None, None],
         }
     }
 }
@@ -151,8 +234,7 @@ pub struct DescriptorResolver {
 impl DescriptorResolver {
     pub fn compile(descriptors: &[CompiledDescriptor]) -> Result<Self, DescriptorResolverError> {
         let mut ids = HashSet::with_capacity(descriptors.len());
-        let mut postings: HashMap<StaticPath, HashMap<DescriptorScalar, Vec<usize>>> =
-            HashMap::new();
+        let mut postings: HashMap<StaticPath, PathSlots> = HashMap::new();
         let mut descriptor_ids = Vec::with_capacity(descriptors.len());
         let mut selector_counts = Vec::with_capacity(descriptors.len());
 
@@ -163,22 +245,25 @@ impl DescriptorResolver {
             descriptor_ids.push(descriptor.id);
             selector_counts.push(descriptor.selectors.len());
             for selector in descriptor.selectors.iter() {
-                postings
-                    .entry(selector.path.clone())
-                    .or_default()
-                    .entry(selector.expected.clone())
-                    .or_default()
-                    .push(slot);
+                let path_slots = postings.entry(selector.path.clone()).or_default();
+                match &selector.expected {
+                    SelectorMatch::Exact(expected) => path_slots
+                        .values
+                        .entry(expected.clone())
+                        .or_default()
+                        .push(slot),
+                    SelectorMatch::AnyScalar => path_slots.any.push(slot),
+                }
             }
         }
 
         let mut root = PathTrieNode::default();
-        for (path, values) in postings {
+        for (path, slots) in postings {
             let mut node = &mut root;
             for segment in path.segments() {
                 node = node.children.entry(segment.clone()).or_default();
             }
-            node.postings = TypedPostings::from_values(values);
+            node.postings = TypedPostings::from_slots(slots);
         }
 
         Ok(Self {
@@ -188,8 +273,8 @@ impl DescriptorResolver {
         })
     }
 
-    /// Resolve all exact conjunctive matches. Only trie-relevant event branches
-    /// are read; descriptors themselves are never scanned.
+    /// Resolve all conjunctive matches. Only trie-relevant event branches are
+    /// read; descriptors themselves are never scanned.
     pub fn resolve<'a>(
         &self,
         event: &Variable,
@@ -211,7 +296,7 @@ impl DescriptorResolver {
 }
 
 fn visit(node: &PathTrieNode, value: &Variable, scratch: &mut DescriptorScratch) {
-    if let Some(slots) = node.postings.matching_slots(value) {
+    for slots in node.postings.credited_slots(value).into_iter().flatten() {
         for &slot in slots {
             if scratch.counts[slot] == 0 {
                 scratch.touched.push(slot);

@@ -103,12 +103,14 @@ impl SampleQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sampling::QuotaScope;
+    use crate::sampling::QuotaRoot;
 
     fn sample() -> SampleRow {
         SampleRow {
             scope_kind: bayou_clickhouse::SampleScopeKind::Unmatched,
             scope_id: uuid::Uuid::from_u128(1),
+            key_hash: 7,
+            key_values: std::collections::BTreeMap::new(),
             sampled_at_millis: 1,
             sample_id: uuid::Uuid::from_u128(2),
             payload: "{}".to_owned(),
@@ -123,26 +125,26 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
         let queue = SampleQueue::blocking_for_test(limiter.clone(), started_tx, release_rx);
 
-        let first_scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(10));
+        let first_scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(10));
         queue.enqueue(vec![(
             sample(),
-            limiter.reserve_at(first_scope, 1).unwrap(),
+            limiter.reserve_at(first_scope, 7, 1).unwrap(),
         )]);
         started_rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
         for id in 0..SAMPLE_QUEUE_CAPACITY as u128 {
-            let scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(id + 100));
-            queue.enqueue(vec![(sample(), limiter.reserve_at(scope, 1).unwrap())]);
+            let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(id + 100));
+            queue.enqueue(vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())]);
         }
 
-        let overflow_scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(999));
+        let overflow_scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(999));
         queue.enqueue(vec![(
             sample(),
-            limiter.reserve_at(overflow_scope, 1).unwrap(),
+            limiter.reserve_at(overflow_scope, 7, 1).unwrap(),
         )]);
         assert!(
-            limiter.reserve_at(overflow_scope, 2).is_some(),
+            limiter.reserve_at(overflow_scope, 7, 2).is_ok(),
             "queue-full path retained a reservation it did not accept"
         );
         release_tx.send(()).unwrap();
@@ -151,8 +153,8 @@ mod tests {
     #[test]
     fn failed_product_write_releases_its_actual_reservation() {
         let limiter = SamplingLimiter::default();
-        let scope = QuotaScope::Unmatched(uuid::Uuid::from_u128(1));
-        let reservation = limiter.reserve_at(scope, 1).unwrap();
+        let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(1));
+        let reservation = limiter.reserve_at(scope, 7, 1).unwrap();
         let (failed_tx, failed_rx) = std::sync::mpsc::sync_channel(1);
         let queue = SampleQueue::with_writer(limiter.clone(), move |_| {
             let _ = failed_tx.send(());
@@ -163,7 +165,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
         for _ in 0..100 {
-            if limiter.reserve_at(scope, 2).is_some() {
+            if limiter.reserve_at(scope, 7, 2).is_ok() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
