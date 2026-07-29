@@ -690,6 +690,16 @@ ul, ol { padding: 0; list-style: none; }
 .pathfield .readout .value { color: var(--green); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pathfield .readout .missing { color: var(--orange-bright); }
 
+.pathfield .zen-diagnostic .message { display: block; color: var(--danger); font-size: 11px; }
+.pathfield .zen-diagnostic .excerpt {
+  margin: 1px 0 0;
+  font: 400 11px/1.4 var(--font-mono);
+  color: var(--ink-faint);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pathfield .zen-diagnostic .excerpt .carets { color: var(--danger); }
+
 .suggest {
   position: absolute;
   z-index: 20;

@@ -124,11 +124,26 @@ status:
 # Demo — one command to see the whole product working
 # ---------------------------------------------------------------------------
 
-# Run everything (databases, control plane, engine, Grafana) with sample traffic
-demo: check-tools
+# Run everything (databases, control plane, engine, Grafana) with sample traffic.
+# Pass --release to run the Rust engine with Cargo's release profile.
+demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{justfile_directory()}}"
+    engine_cargo_args=()
+    engine_build="debug"
+    case "{{args}}" in
+        "")
+            ;;
+        "--release")
+            engine_cargo_args+=(--release)
+            engine_build="release"
+            ;;
+        *)
+            echo "usage: just demo [--release]" >&2
+            exit 2
+            ;;
+    esac
 
     # .env is written before anything reads it, and sourced here rather than
     # relying on just's dotenv-load: that runs at parse time, which is before
@@ -195,10 +210,10 @@ demo: check-tools
         BAYOU_GRAFANA_API_URL="http://host.docker.internal:${control_port}" \
         BAYOU_GRAFANA_ALLOW_LOCAL_HTTP=1 bun run build >/dev/null)
 
-    echo "==> Starting the control plane and the engine (first engine build can take a few minutes)"
+    echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run dev --port "$control_port") >.demo/logs/web.log 2>&1 &
     pids+=($!)
-    cargo run -p bayou-engine >.demo/logs/engine.log 2>&1 &
+    cargo run "${engine_cargo_args[@]}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
     pids+=($!)
 
     deadline=$((SECONDS + 600))

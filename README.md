@@ -65,6 +65,7 @@ missing Node for exactly this reason; do not work around it.
 
 ```sh
 just demo
+just demo --release
 ```
 
 That runs the entire product on your machine and puts data through it: it
@@ -74,6 +75,10 @@ engine, authors a demo descriptor and metric definition, mints an ingestion key,
 backfills an hour of `login` events, and provisions a local Grafana with the
 BayouDB datasource and a dashboard already pointed at the demo metric. Fresh
 events keep arriving every five seconds while it runs.
+
+The default runs the Rust engine with Cargo's debug profile. Use
+`just demo --release` to run it with Cargo's release profile; the Next.js
+control plane still runs in dev mode.
 
 | | |
 | --- | --- |
@@ -132,6 +137,7 @@ forward-only.
 
 ```sh
 just demo         # everything, with sample data and Grafana
+just demo --release # same demo, with the Rust engine's release build
 just dev-web      # Next.js control plane → http://localhost:3000
 just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
 just migrate      # apply Postgres + ClickHouse migrations

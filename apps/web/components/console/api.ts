@@ -107,6 +107,13 @@ export type ZenDiagnostic = {
   message: string;
 };
 
+export type ZenEvaluateResult =
+  | { outcome: "value"; kind: string; text: string }
+  | { outcome: "missing" }
+  | { outcome: "invalid"; diagnostic: ZenDiagnostic }
+  | { outcome: "error"; message: string }
+  | { outcome: "event_error"; message: string };
+
 export type PreviewResult = {
   filter: { outcome: string };
   extraction: {

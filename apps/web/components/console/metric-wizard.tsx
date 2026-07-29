@@ -15,7 +15,7 @@ import {
   validateDefinitionDraft,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
-import { payloadPaths } from "@/lib/ui/payload-paths";
+import { payloadPaths, valueAtPath } from "@/lib/ui/payload-paths";
 import { RequestSequence } from "@/lib/ui/request-sequence";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 import { definitionDraftFromSuggestion, type SuggestionView } from "@/lib/ui/suggestion-model";
@@ -32,8 +32,9 @@ import {
   type Definition,
   type Descriptor,
   type ZenDiagnostic,
+  type ZenEvaluateResult,
 } from "./api";
-import { PathField } from "./path-field";
+import { PathField, type ExpressionReadout } from "./path-field";
 import { PayloadView } from "./payload-view";
 import { Badge, Disclosure, Field, Notice, Segmented, Split, Pane, Surface, Toolbar, ViewHeader } from "./primitives";
 import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
@@ -115,8 +116,72 @@ export function previewDraftOf(draft: DefinitionDraftModel) {
   return { ...definitionPayload(draft), descriptors: draft.descriptors.map(({ descriptorId }) => descriptorId) };
 }
 
-function diagnosticText(items: readonly ZenDiagnostic[]): string | null {
-  return items.length ? items.map(({ message }) => message).join(" ") : null;
+function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
+  switch (result.outcome) {
+    case "value":
+      return { state: "value", kind: result.kind, text: result.text };
+    case "missing":
+      return { state: "missing" };
+    case "invalid":
+      return { state: "invalid", start: result.diagnostic.start, end: result.diagnostic.end, message: result.diagnostic.message };
+    default:
+      return { state: "error", message: result.message };
+  }
+}
+
+/**
+ * Live evaluation of one expression field against the grounding payload.
+ *
+ * Plain dotted paths resolve locally in PathField (exact numbers, no
+ * round-trip), so the endpoint is only called for content that is a Zen
+ * expression proper. While the expression has parser diagnostics the wizard
+ * already renders them, and evaluation would only restate them, so it stays
+ * off. Debounced like the validation call; stale responses are discarded.
+ */
+function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, section }: {
+  expression: string;
+  eventJson: string;
+  payloadError: string | null;
+  hasDiagnostics: boolean;
+  section: "value" | "filter";
+}): ExpressionReadout | null {
+  const [evaluated, setEvaluated] = useState<{ input: string; readout: ExpressionReadout } | null>(null);
+  const sequence = useRef(new RequestSequence());
+  const locallyResolved = useMemo(
+    () => (eventJson && expression.trim() ? valueAtPath(eventJson, expression).found : false),
+    [eventJson, expression],
+  );
+  const enabled = Boolean(expression.trim() && eventJson) && !payloadError && !hasDiagnostics && !locallyResolved;
+  useEffect(() => {
+    // Disabled only invalidates any in-flight request; the stale result is
+    // filtered out below rather than cleared with a cascading setState.
+    if (!enabled) {
+      sequence.current.begin();
+      return;
+    }
+    const input = expression;
+    const ticket = sequence.current.begin();
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify({ expression: input, eventJson, section }),
+        });
+        if (!sequence.current.isLatest(ticket)) return;
+        setEvaluated({ input, readout: readoutOf(result) });
+      } catch (cause) {
+        if (controller.signal.aborted || !sequence.current.isLatest(ticket)) return;
+        setEvaluated({ input, readout: { state: "error", message: cause instanceof Error ? cause.message : "Evaluation failed." } });
+      }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [enabled, expression, eventJson, section]);
+  return enabled && evaluated && evaluated.input === expression ? evaluated.readout : null;
 }
 
 export function catalogEntryForSelection(
@@ -318,6 +383,20 @@ export function MetricWizard({
       : "checking";
   const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
   const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
+  const valueReadout = useZenReadout({
+    expression: draft.valueExpression,
+    eventJson,
+    payloadError: parsedPayload.error,
+    hasDiagnostics: valueDiagnostics.length > 0,
+    section: "value",
+  });
+  const filterReadout = useZenReadout({
+    expression: draft.filterExpression,
+    eventJson,
+    payloadError: parsedPayload.error,
+    hasDiagnostics: filterDiagnostics.length > 0,
+    section: "filter",
+  });
   const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
   const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
   const shownPreview = previewInput === sourceKey ? preview : null;
@@ -730,9 +809,12 @@ export function MetricWizard({
                 onChange={(value) => setDraft({ ...draft, valueExpression: value })}
                 paths={parsedPayload.paths}
                 payload={eventJson}
+                mode="expression"
                 placeholder="payload.amount"
-                error={errors.valueExpression ?? diagnosticText(valueDiagnostics)}
+                error={errors.valueExpression ?? null}
                 invalid={Boolean(errors.valueExpression || valueDiagnostics.length)}
+                evaluation={valueReadout}
+                diagnostics={valueDiagnostics}
               />
               <Disclosure label="Advanced: Zen value and filter expressions">
                 <div className="form-rows">
@@ -745,8 +827,10 @@ export function MetricWizard({
                     payload={eventJson}
                     mode="expression"
                     placeholder="payload.amount / 100"
-                    error={errors.valueExpression ?? diagnosticText(valueDiagnostics)}
+                    error={errors.valueExpression ?? null}
                     invalid={Boolean(errors.valueExpression || valueDiagnostics.length)}
+                    evaluation={valueReadout}
+                    diagnostics={valueDiagnostics}
                   />
                   <PathField
                     id="filter-expression"
@@ -758,8 +842,9 @@ export function MetricWizard({
                     mode="expression"
                     placeholder="eventName == 'checkout'"
                     optional
-                    error={diagnosticText(filterDiagnostics)}
                     invalid={Boolean(filterDiagnostics.length)}
+                    evaluation={filterReadout}
+                    diagnostics={filterDiagnostics}
                   />
                 </div>
               </Disclosure>

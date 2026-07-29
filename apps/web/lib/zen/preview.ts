@@ -51,11 +51,11 @@ function decimalFits(token: string): boolean {
   return magnitude <= DECIMAL_MAX && magnitude <= MAX_SAFE;
 }
 
-function isPreviewFailure(value: Record<string, unknown> | PreviewFailure): value is PreviewFailure {
+export function isPreviewFailure(value: Record<string, unknown> | PreviewFailure): value is PreviewFailure {
   return "code" in value && "section" in value && "message" in value;
 }
 
-function parseEvent(eventJson: string): Record<string, unknown> | PreviewFailure {
+export function parseEvent(eventJson: string): Record<string, unknown> | PreviewFailure {
   let value: unknown;
   try { value = JSON.parse(eventJson); }
   catch { return { code: "event_not_json", section: "event", message: "Paste valid JSON." }; }
