@@ -63,7 +63,7 @@ pub(crate) struct WriteGroup {
     /// Indices into the slice the caller passed to
     /// [`crate::MetricWriter::write`], in the order they appeared.
     pub(crate) row_indices: Vec<usize>,
-    pub(crate) body: Vec<u8>,
+    pub(crate) encoded_bytes: usize,
 }
 
 /// A row that never reached a group because it cannot be written at all.
@@ -122,8 +122,8 @@ pub(crate) struct GroupLimits {
 struct PartitionBucket {
     partition: Partition,
     lane: IngestLane,
-    /// `(index into the caller's slice, that row's RowBinary encoding)`.
-    rows: Vec<(usize, Vec<u8>)>,
+    /// `(index into the caller's slice, that row's RowBinary encoded length)`.
+    rows: Vec<(usize, usize)>,
 }
 
 /// The result of splitting a batch: groups to send, plus rows that cannot be.
@@ -159,7 +159,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
                         buckets.last_mut().expect("just pushed")
                     }
                 };
-                bucket.rows.push((row_index, encoded.bytes));
+                bucket.rows.push((row_index, encoded.byte_len));
             }
             Err(reason) => rejected.push(RejectedRow {
                 row_index,
@@ -176,7 +176,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
     } in buckets
     {
         let mut row_indices = Vec::new();
-        let mut body: Vec<u8> = Vec::new();
+        let mut encoded_bytes: usize = 0;
 
         for (row_index, bytes) in rows {
             // Close the current group before it would exceed either limit —
@@ -184,18 +184,19 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
             // `max_bytes` still gets its own group and its own honest error
             // from the server rather than being silently dropped here.
             let would_exceed =
-                row_indices.len() >= limits.max_rows || body.len() + bytes.len() > limits.max_bytes;
+                row_indices.len() >= limits.max_rows || encoded_bytes + bytes > limits.max_bytes;
             if would_exceed && !row_indices.is_empty() {
                 groups.push(WriteGroup {
                     id: GroupId(groups.len()),
                     partition,
                     lane,
                     row_indices: std::mem::take(&mut row_indices),
-                    body: std::mem::take(&mut body),
+                    encoded_bytes,
                 });
+                encoded_bytes = 0;
             }
             row_indices.push(row_index);
-            body.extend_from_slice(&bytes);
+            encoded_bytes += bytes;
         }
 
         if !row_indices.is_empty() {
@@ -204,7 +205,7 @@ pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
                 partition,
                 lane,
                 row_indices,
-                body,
+                encoded_bytes,
             });
         }
     }
@@ -246,10 +247,10 @@ mod tests {
         assert_eq!(plan.groups[0].partition, Partition::of(JAN_2026).unwrap());
         assert_eq!(plan.groups[0].row_indices, vec![0, 1]);
         assert_eq!(
-            plan.groups[0].body.len(),
-            encode_row(&rows[0]).unwrap().bytes.len() + encode_row(&rows[1]).unwrap().bytes.len()
+            plan.groups[0].encoded_bytes,
+            encode_row(&rows[0]).unwrap().byte_len + encode_row(&rows[1]).unwrap().byte_len
         );
-        assert!(plan.groups[0].body.len() <= generous().max_bytes);
+        assert!(plan.groups[0].encoded_bytes <= generous().max_bytes);
         assert!(plan.rejected.is_empty());
     }
 
@@ -338,7 +339,7 @@ mod tests {
     #[test]
     fn a_partition_is_chunked_when_it_exceeds_the_byte_limit() {
         let rows: Vec<_> = (0..8).map(|i| row(JAN_2026, f64::from(i))).collect();
-        let one_row_len = encode_row(&rows[0]).unwrap().bytes.len();
+        let one_row_len = encode_row(&rows[0]).unwrap().byte_len;
         let limits = GroupLimits {
             max_rows: usize::MAX,
             max_bytes: one_row_len * 3,
@@ -348,17 +349,17 @@ mod tests {
         assert_eq!(
             plan.groups
                 .iter()
-                .map(|group| group.body.len())
+                .map(|group| group.encoded_bytes)
                 .sum::<usize>(),
             one_row_len * rows.len(),
             "chunking must report every encoded byte exactly once"
         );
-        assert_eq!(plan.groups[0].body.len(), limits.max_bytes);
+        assert_eq!(plan.groups[0].encoded_bytes, limits.max_bytes);
         for group in &plan.groups {
             assert!(
-                group.body.len() <= limits.max_bytes,
+                group.encoded_bytes <= limits.max_bytes,
                 "group body {} exceeds the byte limit",
-                group.body.len()
+                group.encoded_bytes
             );
         }
     }
@@ -376,10 +377,10 @@ mod tests {
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].row_indices, vec![0]);
         assert_eq!(
-            plan.groups[0].body.len(),
-            encode_row(&rows[0]).unwrap().bytes.len()
+            plan.groups[0].encoded_bytes,
+            encode_row(&rows[0]).unwrap().byte_len
         );
-        assert!(plan.groups[0].body.len() > limits.max_bytes);
+        assert!(plan.groups[0].encoded_bytes > limits.max_bytes);
         assert!(plan.rejected.is_empty());
     }
 
@@ -387,9 +388,10 @@ mod tests {
     fn a_group_body_is_the_concatenation_of_its_rows_encodings() {
         let rows = vec![row(JAN_2026, 1.0), row(JAN_2026, 2.0)];
         let plan = plan(&rows, generous());
-        let mut expected = encode_row(&rows[0]).unwrap().bytes;
-        expected.extend_from_slice(&encode_row(&rows[1]).unwrap().bytes);
-        assert_eq!(plan.groups[0].body, expected);
+        assert_eq!(
+            plan.groups[0].encoded_bytes,
+            encode_row(&rows[0]).unwrap().byte_len + encode_row(&rows[1]).unwrap().byte_len
+        );
     }
 
     #[test]

@@ -12,7 +12,9 @@ path = "src/lib.rs"
 [dependencies]
 bayou-core = { path = "../bayou-core" }
 chrono.workspace = true
+clickhouse = { workspace = true, features = ["uuid", "rustls-tls-ring", "rustls-tls-webpki-roots"] }
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

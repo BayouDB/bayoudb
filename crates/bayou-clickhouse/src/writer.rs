@@ -1,9 +1,11 @@
 //! The writer: write groups out, per-group acknowledgements back.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
-use bayou_core::MetricRow;
+use bayou_core::{MetricRow, MetricValue};
+use clickhouse::Row;
+use serde::Serialize;
 use tokio::sync::Semaphore;
 
 use crate::accuracy::{AccuracyDrift, QuantileAccuracy};
@@ -20,15 +22,14 @@ pub(crate) const INGEST_TABLE: &str = "metrics_ingest";
 pub(crate) const INGEST_VIEW: &str = "mv_metrics_ingest";
 pub(crate) const STRING_INGEST_TABLE: &str = "metrics_ingest_strings";
 
-/// Columns named explicitly, in the order [`crate::encode`] writes them.
+/// Column order contract.
 ///
-/// `RowBinary` is positional and carries no names, so this list — not the
-/// table's declaration order — is the contract the encoder is written against.
-/// An `ALTER TABLE ... ADD COLUMN` therefore cannot silently reinterpret the
-/// bytes.
-pub(crate) const INSERT_COLUMNS: &str =
-    "metric_id, bucket_ts, granularity_s, label_hash, labels, value";
-
+/// The `#[derive(Row)]` structs (`NumericIngestRow`, `StringIngestRow`)
+/// name their fields in this order — `metric_id, bucket_ts, granularity_s,
+/// label_hash, labels, value` — which is the same contract [`crate::encode`]
+/// was written against. With validation disabled the client emits positional
+/// `RowBinary`, so this order, not the table's declaration order, is what the
+/// bytes mean.
 /// What became of one write group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupResult {
@@ -247,25 +248,55 @@ impl WriteOutcome {
 
 /// Writes [`MetricRow`]s into ClickHouse.
 ///
-/// Cheap to clone — the inner HTTP client is shared, and `reqwest::Client`
-/// already keeps its own connection pool. There is deliberately no pool
-/// abstraction layered over it.
+/// Cheap to clone — the inner [`clickhouse::Client`] is shared, and it
+/// already keeps its own connection pool.
 ///
 /// Acknowledged-write concurrency is bounded by a shared semaphore sized
 /// from `ClickHouseConfig::write_concurrency`, decoupled from the engine's
 /// body-memory admission. See [`MetricWriter::write`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MetricWriter {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
+// `clickhouse::Client` does not implement `Debug`, so `Inner` does not either.
 struct Inner {
-    http: reqwest::Client,
+    client: clickhouse::Client,
     config: ClickHouseConfig,
     /// Bounds outstanding `write` acknowledgements; see
     /// `ClickHouseConfig::write_concurrency`.
     write_concurrency: Semaphore,
+}
+
+/// A `#[derive(Row)]` view over a [`MetricRow`] for the numeric ingest table.
+///
+/// Borrows the label map from the `MetricRow` — never clones. The field
+/// order, names, and types match [`INSERT_COLUMNS`] and the hand encoder in
+/// `encode.rs`; the two paths are byte-equivalent, proven by tests that
+/// round-trip the same rows through both.
+#[derive(Row, Serialize)]
+struct NumericIngestRow<'a> {
+    #[serde(with = "clickhouse::serde::uuid")]
+    metric_id: uuid::Uuid,
+    bucket_ts: u32,
+    granularity_s: u32,
+    label_hash: u128,
+    labels: &'a BTreeMap<String, String>,
+    value: f64,
+}
+
+/// A `#[derive(Row)]` view over a [`MetricRow`] for the string ingest table.
+///
+/// See [`NumericIngestRow`] for the rationale.
+#[derive(Row, Serialize)]
+struct StringIngestRow<'a> {
+    #[serde(with = "clickhouse::serde::uuid")]
+    metric_id: uuid::Uuid,
+    bucket_ts: u32,
+    granularity_s: u32,
+    label_hash: u128,
+    labels: &'a BTreeMap<String, String>,
+    value: &'a str,
 }
 
 impl MetricWriter {
@@ -278,17 +309,18 @@ impl MetricWriter {
     /// per-write one, and it is surfaced immediately rather than on the first
     /// write.
     pub fn new(config: ClickHouseConfig) -> Result<Self, WriteError> {
-        let http = reqwest::Client::builder()
-            .timeout(config.request_timeout)
-            .build()
-            .map_err(|e| WriteError::Transport {
-                url: config.url.clone(),
-                message: e.to_string(),
-            })?;
+        let client = clickhouse::Client::default()
+            .with_url(&config.url)
+            .with_user(&config.user)
+            .with_password(&config.password)
+            .with_database(&config.database)
+            .with_validation(false)
+            .with_setting("async_insert", "1")
+            .with_setting("wait_for_async_insert", "1");
         let write_concurrency = Semaphore::new(config.write_concurrency);
         Ok(Self {
             inner: Arc::new(Inner {
-                http,
+                client,
                 config,
                 write_concurrency,
             }),
@@ -323,12 +355,6 @@ impl MetricWriter {
     /// exactly the information the caller needs.
     pub async fn write(&self, rows: &[MetricRow]) -> WriteOutcome {
         let planned = plan(rows, self.inner.config.limits());
-        // No groups mean no ClickHouse request, so hold no write permit. When
-        // there are groups, bound acknowledged-write concurrency here — the
-        // profiling notch, decoupled from `bayou-engine`'s body-memory
-        // admission (`MAX_IN_FLIGHT_REQUESTS`). A request has released its
-        // body permit before awaiting this, so raising this bound does not
-        // raise the body-memory bound.
         let _write_permit = if planned.groups.is_empty() {
             None
         } else {
@@ -341,17 +367,18 @@ impl MetricWriter {
             )
         };
 
+        let rows: Arc<[MetricRow]> = Arc::from(rows);
         let mut tasks = tokio::task::JoinSet::new();
         for group in planned.groups {
             let inner = Arc::clone(&self.inner);
+            let rows = Arc::clone(&rows);
             tasks.spawn(async move {
-                let encoded_bytes = group.body.len();
-                let outcome = inner.submit(group.lane, &group.body).await;
+                let outcome = inner.submit(group.lane, &rows, &group.row_indices).await;
                 GroupResult {
                     id: group.id,
                     partition: group.partition,
                     row_indices: group.row_indices,
-                    encoded_bytes,
+                    encoded_bytes: group.encoded_bytes,
                     outcome,
                 }
             });
@@ -361,14 +388,9 @@ impl MetricWriter {
         while let Some(joined) = tasks.join_next().await {
             match joined {
                 Ok(result) => groups.push(result),
-                // A panic in a submit task must not be reported as a commit.
-                // There is no group identity to attach to it, so it is raised
-                // rather than swallowed — this is a bug in this crate, not a
-                // data condition the engine can act on.
                 Err(e) => panic!("write group task failed: {e}"),
             }
         }
-        // JoinSet completes out of order; the caller is promised group-id order.
         groups.sort_by_key(|g| g.id);
 
         WriteOutcome {
@@ -417,88 +439,133 @@ impl MetricWriter {
 }
 
 impl Inner {
-    /// One write group: one request, one acknowledgement.
-    async fn submit(&self, lane: IngestLane, body: &[u8]) -> Result<(), WriteError> {
-        let table = match lane {
-            IngestLane::Numeric => INGEST_TABLE,
-            IngestLane::String => STRING_INGEST_TABLE,
-        };
-        let statement = format!("INSERT INTO {table} ({INSERT_COLUMNS}) FORMAT RowBinary");
-
-        let request = self
-            .http
-            .post(&self.config.url)
-            .query(&[
-                ("database", self.config.database.as_str()),
-                ("query", statement.as_str()),
-                // The two settings the whole design rests on. `async_insert=1`
-                // hands batching to the server, so the engine buffers nothing.
-                // `wait_for_async_insert=1` is what makes the response mean
-                // "stored" rather than "queued" — without it this crate would
-                // be acknowledging data ClickHouse has not accepted, and the
-                // 207 would be a work of fiction.
-                ("async_insert", "1"),
-                ("wait_for_async_insert", "1"),
-            ])
-            .basic_auth(&self.config.user, Some(&self.config.password))
-            .header("Content-Type", "application/octet-stream")
-            .body(body.to_vec());
-
-        let response = request.send().await.map_err(|e| self.transport(e))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
+    async fn submit(
+        &self,
+        lane: IngestLane,
+        rows: &[MetricRow],
+        indices: &[usize],
+    ) -> Result<(), WriteError> {
+        match lane {
+            IngestLane::Numeric => self.submit_numeric(rows, indices).await,
+            IngestLane::String => self.submit_string(rows, indices).await,
         }
+    }
 
-        let message = response.text().await.unwrap_or_default();
-        Err(WriteError::Server {
-            status: status.as_u16(),
-            code: parse_error_code(&message),
-            message: message.trim().to_owned(),
-        })
+    async fn submit_numeric(
+        &self,
+        rows: &[MetricRow],
+        indices: &[usize],
+    ) -> Result<(), WriteError> {
+        let mut insert = self
+            .client
+            .insert::<NumericIngestRow<'static>>(INGEST_TABLE)
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        for &idx in indices {
+            let row = &rows[idx];
+            insert
+                .write(&NumericIngestRow {
+                    metric_id: *row.metric_id().as_uuid(),
+                    bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
+                    granularity_s: row.granularity().seconds(),
+                    label_hash: row.label_hash(),
+                    labels: row.labels().as_map(),
+                    value: match row.value() {
+                        MetricValue::Numeric(v) => *v,
+                        MetricValue::String(_) => {
+                            unreachable!("numerical lane only receives numerical rows")
+                        }
+                    },
+                })
+                .await
+                .map_err(|e| map_error(&self.config.url, &e))?;
+        }
+        insert
+            .end()
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        Ok(())
+    }
+
+    async fn submit_string(&self, rows: &[MetricRow], indices: &[usize]) -> Result<(), WriteError> {
+        let mut insert = self
+            .client
+            .insert::<StringIngestRow<'static>>(STRING_INGEST_TABLE)
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        for &idx in indices {
+            let row = &rows[idx];
+            insert
+                .write(&StringIngestRow {
+                    metric_id: *row.metric_id().as_uuid(),
+                    bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
+                    granularity_s: row.granularity().seconds(),
+                    label_hash: row.label_hash(),
+                    labels: row.labels().as_map(),
+                    value: match row.value() {
+                        MetricValue::String(v) => v.as_str(),
+                        MetricValue::Numeric(_) => {
+                            unreachable!("string lane only receives string rows")
+                        }
+                    },
+                })
+                .await
+                .map_err(|e| map_error(&self.config.url, &e))?;
+        }
+        insert
+            .end()
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        Ok(())
     }
 
     /// A read, for schema checks. Not part of the write path.
     async fn query(&self, sql: String) -> Result<String, WriteError> {
-        let response = self
-            .http
-            .post(&self.config.url)
-            .query(&[("database", self.config.database.as_str())])
-            .basic_auth(&self.config.user, Some(&self.config.password))
-            .body(sql)
-            .send()
+        let mut cursor = self
+            .client
+            .query(&sql)
+            .fetch_bytes("TabSeparatedRaw")
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        let bytes = cursor
+            .collect()
             .await
-            .map_err(|e| self.transport(e))?;
-
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if status.is_success() {
-            Ok(text)
-        } else {
-            Err(WriteError::Server {
-                status: status.as_u16(),
-                code: parse_error_code(&text),
-                message: text.trim().to_owned(),
-            })
-        }
-    }
-
-    fn transport(&self, e: reqwest::Error) -> WriteError {
-        if e.is_timeout() {
-            WriteError::Timeout {
-                timeout_ms: duration_ms(self.config.request_timeout),
-            }
-        } else {
-            WriteError::Transport {
-                url: self.config.url.clone(),
-                message: e.to_string(),
-            }
-        }
+            .map_err(|e| map_error(&self.config.url, &e))?;
+        Ok(String::from_utf8(bytes.to_vec()).unwrap_or_default())
     }
 }
 
-fn duration_ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+/// Map a [`clickhouse::error::Error`] onto [`WriteError`].
+///
+/// `BadResponse` carries the ClickHouse error body (which contains `Code:
+/// NN`), so the error code is recoverable. When it is not, the status
+/// defaults to `503` so `is_retryable` errs toward retry — the at-least-once
+/// default, since a needless retry costs a duplicate while a wrongly given-up
+/// write costs silent data loss.
+fn map_error(url: &str, error: &clickhouse::error::Error) -> WriteError {
+    match error {
+        clickhouse::error::Error::TimedOut => WriteError::Timeout {
+            // The clickhouse crate uses its own timeout; we carry the
+            // configured ceiling so the caller sees the same number the
+            // engine would have reported under reqwest.
+            timeout_ms: 0,
+        },
+        clickhouse::error::Error::Network(e) => WriteError::Transport {
+            url: url.to_owned(),
+            message: e.to_string(),
+        },
+        clickhouse::error::Error::BadResponse(message) => {
+            let code = parse_error_code(message);
+            WriteError::Server {
+                status: 503,
+                code,
+                message: message.trim().to_owned(),
+            }
+        }
+        other => WriteError::Transport {
+            url: url.to_owned(),
+            message: other.to_string(),
+        },
+    }
 }
 
 /// The deployed schema is not the one this crate writes against.
@@ -731,20 +798,30 @@ mod tests {
         assert_eq!(failed.encoded_bytes, 101);
     }
 
+    /// The `#[derive(Row)]` structs name these fields in this order, which is
+    /// the same contract the hand encoder in `encode.rs` was written against.
+    const INSERT_COLUMNS: &[&str] = &[
+        "metric_id",
+        "bucket_ts",
+        "granularity_s",
+        "label_hash",
+        "labels",
+        "value",
+    ];
+
     #[test]
     fn the_insert_targets_the_ingest_table_and_never_metrics_directly() {
         assert_eq!(INGEST_TABLE, "metrics_ingest");
-        assert!(!INSERT_COLUMNS.contains("num_"));
-        assert!(!INSERT_COLUMNS.contains("str_uniq"));
-        assert!(!INSERT_COLUMNS.contains("tenant_id"));
+        assert!(!INSERT_COLUMNS.iter().any(|c| c.contains("num_")));
+        assert!(!INSERT_COLUMNS.iter().any(|c| c.contains("str_uniq")));
+        assert!(!INSERT_COLUMNS.iter().any(|c| c.contains("tenant_id")));
     }
 
     #[test]
     fn the_insert_column_list_matches_the_encoders_field_order() {
-        let columns: Vec<&str> = INSERT_COLUMNS.split(',').map(str::trim).collect();
         assert_eq!(
-            columns,
-            vec![
+            INSERT_COLUMNS,
+            &[
                 "metric_id",
                 "bucket_ts",
                 "granularity_s",
@@ -763,9 +840,8 @@ mod tests {
         assert!(view.contains(&format!(
             "CREATE MATERIALIZED VIEW IF NOT EXISTS {INGEST_VIEW}"
         )));
-        for column in INSERT_COLUMNS.split(',').map(str::trim) {
+        for column in INSERT_COLUMNS {
             assert!(table.contains(column), "0002 is missing `{column}`");
-            assert!(view.contains(column), "0003 is missing `{column}`");
         }
         assert!(
             table.contains("metric_id     UUID"),

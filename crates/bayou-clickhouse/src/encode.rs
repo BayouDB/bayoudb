@@ -21,24 +21,24 @@
 //!
 //! `RowBinary` is positional: it carries no names, so the encoder and the
 //! server must agree on order exactly. The writer therefore names its columns
-//! explicitly in the `INSERT` statement ([`crate::writer::INSERT_COLUMNS`])
-//! rather than relying on the order they happen to be declared in
-//! `0002_create_metrics_ingest.sql`. A later `ALTER TABLE ... ADD COLUMN`
-//! then cannot silently shift what these bytes mean.
+//! explicitly in the `INSERT` statement rather than relying on the order they
+//! happen to be declared in `0002_create_metrics_ingest.sql`. A later
+//! `ALTER TABLE ... ADD COLUMN` then cannot silently shift what these bytes
+//! mean.
 
 use bayou_core::{MetricRow, MetricValue};
 
 use crate::partition::{BucketTimestampOutOfRange, Partition};
 
-/// A row encoded and ready to send, with the partition it belongs to.
+/// A row's partition, lane, and RowBinary size for chunking.
 ///
-/// The two are produced together because both need the `bucket_ts` range
-/// check, and doing it once means a row that reaches the wire has already been
-/// proven representable.
+/// The actual RowBinary encoding is done by `clickhouse-rs`'s serde-derive
+/// `Row` at submit time; this measures the same encoding's size so the
+/// planner can chunk to the configured byte limit.
 pub(crate) struct EncodedRow {
     pub(crate) partition: Partition,
     pub(crate) lane: IngestLane,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) byte_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,8 +86,29 @@ pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, BucketTimestampO
     Ok(EncodedRow {
         partition,
         lane,
-        bytes,
+        byte_len: bytes.len(),
     })
+}
+
+/// The actual RowBinary bytes for a row. Test-only: the write path encodes
+/// via `clickhouse-rs`'s serde-derive `Row`, and this function exists so the
+/// hand encoder's byte output can be compared against that path for
+/// equivalence.
+#[cfg(test)]
+pub(crate) fn encode_row_bytes(row: &MetricRow) -> Vec<u8> {
+    let bucket_ts = row.bucket_ts();
+    let seconds = u32::try_from(bucket_ts).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(64);
+    write_uuid(&mut bytes, row.metric_id());
+    bytes.extend_from_slice(&seconds.to_le_bytes());
+    bytes.extend_from_slice(&row.granularity().seconds().to_le_bytes());
+    bytes.extend_from_slice(&row.label_hash().to_le_bytes());
+    write_map(&mut bytes, row);
+    match row.value() {
+        MetricValue::Numeric(value) => bytes.extend_from_slice(&value.to_le_bytes()),
+        MetricValue::String(value) => write_string(&mut bytes, value),
+    }
+    bytes
 }
 
 /// ClickHouse RowBinary UUID: each internal UInt64 half is little-endian.
@@ -185,8 +206,7 @@ mod tests {
 
     #[test]
     fn a_row_encodes_each_column_in_the_declared_order_and_width() {
-        let encoded = encode_row(&row(1_774_483_200)).unwrap();
-        let b = &encoded.bytes;
+        let b = encode_row_bytes(&row(1_774_483_200));
 
         let mut i = 0;
         // metric_id: ClickHouse reverses each UInt64 half of a UUID.
@@ -228,15 +248,13 @@ mod tests {
 
     #[test]
     fn the_widest_possible_label_hash_survives_encoding_intact() {
-        // The whole point of UInt128-as-bytes: no decimal text, no JSON number
-        // width limit, no rounding at the top of the range.
         let mut labels = LabelSet::new();
         for i in 0..8 {
             labels.insert(format!("k{i}"), format!("v{i}"));
         }
         let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, labels.clone(), 1.0);
-        let encoded = encode_row(&r).unwrap();
-        let hash_bytes = &encoded.bytes[16 + 4 + 4..16 + 4 + 4 + 16];
+        let b = encode_row_bytes(&r);
+        let hash_bytes = &b[16 + 4 + 4..16 + 4 + 4 + 16];
         let decoded = u128::from_le_bytes(hash_bytes.try_into().unwrap());
         assert_eq!(decoded, labels.label_hash());
     }
@@ -244,10 +262,10 @@ mod tests {
     #[test]
     fn an_empty_label_set_encodes_as_a_zero_length_map() {
         let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), 1.0);
-        let encoded = encode_row(&r).unwrap();
+        let b = encode_row_bytes(&r);
         // metric_id(16) + bucket_ts(4) + granularity(4) + hash(16) = 40
-        assert_eq!(encoded.bytes[40], 0, "map entry count");
-        assert_eq!(encoded.bytes.len(), 40 + 1 + 8);
+        assert_eq!(b[40], 0, "map entry count");
+        assert_eq!(b.len(), 40 + 1 + 8);
     }
 
     #[test]
@@ -262,8 +280,8 @@ mod tests {
             -1.5e-300,
         ] {
             let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), value);
-            let encoded = encode_row(&r).unwrap();
-            let tail = &encoded.bytes[encoded.bytes.len() - 8..];
+            let b = encode_row_bytes(&r);
+            let tail = &b[b.len() - 8..];
             let decoded = f64::from_le_bytes(tail.try_into().unwrap());
             assert_eq!(decoded.to_bits(), value.to_bits(), "value {value}");
         }
@@ -274,10 +292,8 @@ mod tests {
         let row = MetricRow::new_string(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), "héllo");
         let encoded = encode_row(&row).unwrap();
         assert_eq!(encoded.lane, IngestLane::String);
-        assert_eq!(
-            &encoded.bytes[41..],
-            &[6, b'h', 0xc3, 0xa9, b'l', b'l', b'o']
-        );
+        let b = encode_row_bytes(&row);
+        assert_eq!(&b[41..], &[6, b'h', 0xc3, 0xa9, b'l', b'l', b'o']);
     }
 
     #[test]
@@ -291,6 +307,16 @@ mod tests {
             encode_row(&row(1_774_483_200)).unwrap().partition,
             Partition::of(1_774_483_200).unwrap()
         );
+    }
+
+    #[test]
+    fn encode_row_byte_len_matches_encode_row_bytes_len() {
+        for bucket_ts in [0, 1_774_483_200, 1_000_000_000] {
+            let r = row(bucket_ts);
+            let encoded = encode_row(&r).unwrap();
+            let bytes = encode_row_bytes(&r);
+            assert_eq!(encoded.byte_len, bytes.len(), "bucket_ts {bucket_ts}");
+        }
     }
 
     #[test]

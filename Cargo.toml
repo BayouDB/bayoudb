@@ -55,6 +55,16 @@ reqwest = { version = "0.12", default-features = false, features = [
     "charset",
     "http2",
 ] }
+# Official ClickHouse Rust client for the write path. Uses RowBinary format
+# with transparent LZ4 compression over HTTP. The `uuid` feature covers the
+# `metric_id` column; `rustls-tls-ring` matches the TLS stack the engine's
+# own `reqwest` client uses. `with_validation(false)` switches to positional
+# `RowBinary` (no schema round-trip), matching the hand encoder's contract.
+clickhouse = { version = "0.15", default-features = false, features = [
+    "lz4",
+    "uuid",
+    "rustls-tls-ring",
+] }
 # HTTP server for the ingest path. hyper + tower on the same tokio runtime as
 # the ClickHouse client, so there is one runtime and no bridging. See plan.md
 # § Engine / Core — chosen for ecosystem fit, not throughput, since per-request
