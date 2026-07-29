@@ -1,41 +1,36 @@
 ## Target
 
-- `apps/web/components/control-plane/definition-panel.tsx` and `sampling-panel.tsx`: retained-sample presentation.
-- `apps/grafana-datasource/src/editors.ts`, `datasource.ts`, and the query metadata route: visual Grafana query construction and metadata discovery.
-- `apps/web/app/globals.css` plus the control-plane shell: application-wide visual system.
+- `apps/web/components/console/descriptor-wizard-view.tsx`: distinguish creation-time field classification from the persisted descriptor identity shown during edits.
+- `apps/web/components/console/metric-wizard.tsx`: collapse descriptor and index-value selection into one event step, load the grounding payload automatically, and defer metric naming/value type until review.
 
-## Dependents (8)
+## Dependents (6)
 
-- `apps/web/components/control-plane/control-plane.tsx`: mounts all affected control-plane panels.
-- `apps/web/app/page.tsx`: server entry for the control plane.
-- `apps/web/app/api/query/v1/metadata/route.ts`: authenticated Grafana metadata surface.
-- `apps/web/lib/query/metadata.ts`: definition/version metadata resolution.
-- `apps/grafana-datasource/src/module.ts`: registers the query editor.
-- `apps/grafana-datasource/src/datasource.ts`: owns proxy access used by the editor.
-- `apps/grafana-datasource/src/contract.ts`: builds proxy and aggregate-query requests.
-- `apps/grafana-datasource/src/types.ts`: persisted dashboard query contract.
+- `apps/web/app/(console)/descriptors/new/page.tsx`: mounts descriptor creation.
+- `apps/web/app/(console)/descriptors/[id]/page.tsx`: mounts descriptor editing.
+- `apps/web/app/(console)/metrics/new/page.tsx`: mounts metric creation.
+- `apps/web/app/(console)/metrics/[id]/page.tsx`: mounts metric editing.
+- `apps/web/integration/browser/phase4-authoring.pw.ts`: addresses the old metric field and step order.
+- `apps/web/integration/browser/phase7-recommendations.pw.ts`: addresses the old metric field and step order for suggestion drafts.
 
 ## Affected Stories
 
-- Phase 5 P5-F/P5-G: retained-sample UI and acceptance.
-- Phase 6 P6-E/P6-F/P6-H: query metadata, browser controls, and Grafana datasource.
-- Phase 7 P7-H: recommendation preview still uses the shared authoring surface.
+- Phase 9 P9-F: ignored observed fields are creation scaffolding, not descriptor state.
+- Phase 9 P9-G/P9-J: descriptor selection, index binding, retained-payload grounding, and metric review order.
+- Phase 9 P9-I: browser acceptance must exercise the corrected console flow.
 
 ## Test Coverage
 
-- `apps/web/app/api/query/v1/metadata/route.test.ts`: authentication, validation, and metadata response behavior.
-- `apps/web/components/control-plane/definition-panel.test.tsx`: stored-sample selection and preview behavior.
-- `apps/web/components/control-plane/suggestion-panel.test.tsx`: shared card/status styling remains structurally covered.
-- `apps/grafana-datasource/tests/editors.test.ts`: query-editor controls.
-- `apps/grafana-datasource/tests/datasource.test.ts`: proxy request and frame behavior.
-- `apps/web/integration/browser/control-plane.spec.ts`: rendered control-plane journey.
-- `apps/web/scripts/grafana-live.ts`: real Grafana provisioning and panel acceptance.
-- Gap: visual quality and responsive behavior require browser inspection; unit tests cannot prove the theme.
+- `apps/web/components/console/metric-wizard.test.tsx`: draft and binding model invariants.
+- `apps/web/components/console/key-combination-picker.test.tsx`: catalog value filtering, but not the revised dialog interaction.
+- `apps/web/integration/browser/phase4-authoring.pw.ts`: rendered metric creation and extraction.
+- `apps/web/integration/browser/phase7-recommendations.pw.ts`: suggestion-backed metric creation.
+- Gap: descriptor editing has no focused component test.
+- Gap: the descriptor/index dialog and automatic payload load require Chromium verification.
 
-## Risk: High
+## Risk: Medium
 
-The change touches the global visual system, a persisted Grafana query model, and a shared authenticated metadata API; regressions can affect every control-plane screen or existing dashboards.
+The persistence and snapshot contracts stay unchanged, but navigation gates, preview invalidation, binding selection, and two browser journeys depend on the current step order.
 
 ## Recommended action
 
-Proceed with a clean additive metadata catalog, preserve the existing aggregate request contract and stored dashboard query shape, replace only manual Grafana query inputs, then verify focused tests, production builds, and the rendered UI in Chromium.
+Keep descriptor selectors and index-binding wire formats unchanged. Change only authoring presentation and sequencing, preserve advanced multi-descriptor scheduling, then verify focused Bun tests and the rendered create/edit flows in Chromium.

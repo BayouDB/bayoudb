@@ -18,7 +18,7 @@ test.beforeAll(async () => {
   const draft = {
     name: "Query acceptance amount",
     enabled: true,
-    descriptorIds: [descriptor.value.descriptorId],
+    descriptors: [{ descriptorId: descriptor.value.descriptorId }],
     valueExpression: "amount",
     filterExpression: null,
     valueType: "numeric" as const,

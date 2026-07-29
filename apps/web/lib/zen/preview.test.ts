@@ -4,7 +4,7 @@ import type { DefinitionDraft } from "../db/definition-commands";
 import { previewDefinition } from "./preview";
 
 const draft: DefinitionDraft = {
-  name: "checkout", enabled: false, descriptorIds: [], valueExpression: "payload.amount",
+  name: "checkout", enabled: false, descriptors: [], valueExpression: "payload.amount",
   filterExpression: "payload.accepted == true", valueType: "numeric", granularitySeconds: 30,
   labels: [{ name: "region", path: "payload.region" }],
   timestampSource: { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "rejectOutput" },

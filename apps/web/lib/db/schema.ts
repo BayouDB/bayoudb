@@ -17,7 +17,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import type { DescriptorSelector, LabelDeclaration } from "./metadata-types";
+import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "./metadata-types";
 
 export const metricValueType = pgEnum("metric_value_type", [
   "numeric",
@@ -371,6 +371,14 @@ export const metricDefinitionDescriptors = pgTable(
   {
     definitionId: uuid("definition_id").notNull(),
     descriptorId: uuid("descriptor_id").notNull(),
+    /**
+     * Which values on the descriptor's index this definition applies to, or SQL
+     * NULL for every value. The row CHECK only proves "NULL or a non-empty
+     * array": the load-bearing rule — a bound path must be a *key* selector of
+     * this descriptor — needs `descriptors.selectors`, which a row constraint
+     * cannot join against, so it lives in the application layer.
+     */
+    keyBinding: jsonb("key_binding").$type<KeyBindingEntry[]>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -390,5 +398,9 @@ export const metricDefinitionDescriptors = pgTable(
       columns: [table.descriptorId],
       foreignColumns: [descriptors.id],
     }).onDelete("restrict"),
+    check(
+      "metric_definition_descriptors_key_binding_array_check",
+      sql`${table.keyBinding} IS NULL OR (jsonb_typeof(${table.keyBinding}) = 'array' AND jsonb_array_length(${table.keyBinding}) >= 1)`,
+    ),
   ],
 );

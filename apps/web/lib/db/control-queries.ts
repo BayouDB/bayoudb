@@ -3,6 +3,7 @@ import "server-only";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
+import type { KeyBindingEntry } from "./metadata-types";
 import {
   descriptors,
   ingestionApiKeys,
@@ -72,6 +73,7 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
       descriptorId: descriptors.id,
       descriptorName: descriptors.name,
       descriptorEnabled: descriptors.enabled,
+      descriptorKeyBinding: metricDefinitionDescriptors.keyBinding,
     })
     .from(metricDefinitions)
     .innerJoin(metricDefinitionVersions, and(
@@ -86,13 +88,21 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
     .where(isNull(metricDefinitions.deletedAt))
     .orderBy(asc(metricDefinitions.name), asc(metricDefinitions.id), asc(metricDefinitionVersions.version), asc(descriptors.name));
 
-  const result = new Map<string, Record<string, unknown> & { descriptors: Array<{ id: string; name: string; enabled: boolean }> }>();
+  const result = new Map<string, Record<string, unknown> & { descriptors: Array<{ id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] }> }>();
   for (const row of rows) {
     const key = `${row.id}:${row.metricId}`;
-    const { descriptorId, descriptorName, descriptorEnabled, ...definition } = row;
+    const { descriptorId, descriptorName, descriptorEnabled, descriptorKeyBinding, ...definition } = row;
     const item = result.get(key) ?? { ...definition, descriptors: [] };
     if (descriptorId && descriptorName && descriptorEnabled !== null) {
-      item.descriptors.push({ id: descriptorId, name: descriptorName, enabled: descriptorEnabled });
+      // An unbound association leaves `keyBinding` absent rather than null, so the
+      // console renders "every value on this index" from a missing property and
+      // never has to distinguish null from an empty binding.
+      item.descriptors.push({
+        id: descriptorId,
+        name: descriptorName,
+        enabled: descriptorEnabled,
+        ...(descriptorKeyBinding ? { keyBinding: descriptorKeyBinding } : {}),
+      });
     }
     item.schedulingStatus = !row.enabled
       ? "disabled"

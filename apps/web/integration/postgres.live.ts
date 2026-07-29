@@ -185,7 +185,7 @@ describe("live Postgres metadata boundary", () => {
 
   test("schema-contract migrations invalidate prior snapshots before metadata changes", async () => {
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(2));
+    expect(state?.snapshotVersion).toBe(BigInt(3));
   });
 
   test("breaking edits mint an identity and direct identity reuse is rejected", async () => {
@@ -197,7 +197,7 @@ describe("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("3");
+    expect(created.snapshotVersion).toBe("4");
 
     const nonBreaking = await editMetricDefinitionNonBreakingUsing(
       database,
@@ -210,7 +210,7 @@ describe("live Postgres metadata boundary", () => {
       },
     );
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
-    expect(nonBreaking.snapshotVersion).toBe("4");
+    expect(nonBreaking.snapshotVersion).toBe("5");
 
     const breaking = await editMetricDefinitionBreakingUsing(database, created.value.definitionId, {
       name: "checkout amount",
@@ -229,7 +229,7 @@ describe("live Postgres metadata boundary", () => {
     });
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("5");
+    expect(breaking.snapshotVersion).toBe("6");
 
     const policyOnly = await editMetricDefinitionNonBreakingUsing(
       database,
@@ -243,7 +243,7 @@ describe("live Postgres metadata boundary", () => {
       },
     );
     expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
-    expect(policyOnly.snapshotVersion).toBe("6");
+    expect(policyOnly.snapshotVersion).toBe("7");
 
     let directUpdateError: unknown;
     try {
@@ -261,7 +261,7 @@ describe("live Postgres metadata boundary", () => {
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(6));
+    expect(state?.snapshotVersion).toBe(BigInt(7));
   });
 
   test("descriptor changes and associations bump once and serialize deterministically", async () => {
@@ -272,7 +272,7 @@ describe("live Postgres metadata boundary", () => {
         { path: "production", expected: { type: "boolean", value: true } },
       ],
     });
-    expect(created.snapshotVersion).toBe("7");
+    expect(created.snapshotVersion).toBe("8");
 
     const [definition] = await database.select({ id: metricDefinitions.id }).from(metricDefinitions);
     if (!definition) throw new Error("test definition is missing");
@@ -281,7 +281,7 @@ describe("live Postgres metadata boundary", () => {
       definition.id,
       created.value.descriptorId,
     );
-    expect(assigned.snapshotVersion).toBe("8");
+    expect(assigned.snapshotVersion).toBe("9");
 
     expect((await editDescriptorUsing(database, created.value.descriptorId, {
       name: "checkout event",
@@ -289,7 +289,7 @@ describe("live Postgres metadata boundary", () => {
         { path: "eventName", expected: { type: "string", value: "checkout" } },
         { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
       ],
-    })).snapshotVersion).toBe("9");
+    })).snapshotVersion).toBe("10");
     await expect(setDescriptorEnabledUsing(database, created.value.descriptorId, false))
       .rejects.toThrow("unschedule enabled definitions");
 
@@ -297,21 +297,21 @@ describe("live Postgres metadata boundary", () => {
       name: "nullable source",
       selectors: [{ path: "source", expected: { type: "null" } }],
     });
-    expect(second.snapshotVersion).toBe("10");
+    expect(second.snapshotVersion).toBe("11");
     expect((await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       second.value.descriptorId,
-    )).snapshotVersion).toBe("11");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("12");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("13");
+    )).snapshotVersion).toBe("12");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("13");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("14");
 
     await expect(
       assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
     ).rejects.toThrow();
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(13));
+    expect(state?.snapshotVersion).toBe(BigInt(14));
 
     await expect(
       createDescriptorUsing(database, {
@@ -323,7 +323,7 @@ describe("live Postgres metadata boundary", () => {
       }),
     ).rejects.toThrow("does not match its scalar tag");
     const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
-    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(13));
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(14));
 
     let restrictedDeleteError: unknown;
     try {
@@ -340,15 +340,15 @@ describe("live Postgres metadata boundary", () => {
       new Request("http://localhost/api/engine/snapshot", {
         headers: {
           authorization: "Bearer live-test-sync-token",
-          "if-none-match": '"bayou-snapshot-12"',
+          "if-none-match": '"bayou-snapshot-13"',
         },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe('"bayou-snapshot-13"');
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-14"');
     const body = await response.json();
     expect(body.schemaVersion).toBe(2);
-    expect(body.snapshotVersion).toBe("13");
+    expect(body.snapshotVersion).toBe("14");
     expect(body.descriptors).toHaveLength(2);
     const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
     expect(descriptorIds).toEqual(descriptorIds.toSorted());
@@ -361,7 +361,7 @@ describe("live Postgres metadata boundary", () => {
       version: 2,
       valueExpression: "payload.total",
       valueType: "numeric",
-      descriptorIds,
+      descriptors: descriptorIds.map((descriptorId: string) => ({ descriptorId })),
       labels: [{ name: "region", path: "payload.region" }],
       timestampSource: {
         kind: "field",
@@ -462,7 +462,13 @@ describe("live Postgres metadata boundary", () => {
       const definitionDraft = {
         name: "route-authored amount",
         enabled: true,
-        descriptorIds: [descriptor.value.descriptorId],
+        descriptors: [{
+          descriptorId: descriptor.value.descriptorId,
+          keyBinding: [{
+            path: "payload.region",
+            values: [{ type: "string" as const, value: "us" }],
+          }],
+        }],
         valueExpression: "payload.amount",
         filterExpression: "retain == true",
         valueType: "numeric" as const,
@@ -495,6 +501,15 @@ describe("live Postgres metadata boundary", () => {
 
       const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
       await fixture.ingest(key.value.apiKey, disabledEvent);
+      // The descriptor still resolves (`acceptance` matches and
+      // `payload.region` is scalar), while the definition binding does not.
+      // Without the bound-index lookup both definitions would evaluate and
+      // emit rows because `retain` is true.
+      const outsideBinding = await fixture.ingest(
+        key.value.apiKey,
+        '{"acceptance":true,"retain":true,"payload":{"amount":999,"region":"eu","platform":"pc","timestamp":1800000000000}}',
+      );
+      expect((await outsideBinding.json() as { rows: number }).rows).toBe(0);
       expect(Number((await fixture.clickhouse(
         `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
@@ -910,7 +925,7 @@ describe("live Postgres metadata boundary", () => {
     const created = await createDefinitionAggregateUsing(database, {
       name: "aggregate lifecycle",
       enabled: true,
-      descriptorIds: [descriptor.id],
+      descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
       valueType: "numeric",
       granularitySeconds: 30,
@@ -922,7 +937,7 @@ describe("live Postgres metadata boundary", () => {
     const coarsened = await editDefinitionAggregateUsing(database, created.value.definitionId, 1, {
       name: "aggregate lifecycle",
       enabled: true,
-      descriptorIds: [descriptor.id],
+      descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
       valueType: "numeric",
       granularitySeconds: 60,
@@ -947,7 +962,7 @@ describe("live Postgres metadata boundary", () => {
     const refined = await editDefinitionAggregateUsing(database, created.value.definitionId, 2, {
       name: "aggregate lifecycle",
       enabled: true,
-      descriptorIds: [descriptor.id],
+      descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
       valueType: "numeric",
       granularitySeconds: 5,
@@ -959,14 +974,14 @@ describe("live Postgres metadata boundary", () => {
     expect(refined.value.version).toBe(2);
 
     const relabeled = await editDefinitionAggregateUsing(database, created.value.definitionId, refined.value.revision, {
-      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.total",
+      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }], timestampSource: { kind: "wallClock" },
     }, validator);
     expect(relabeled.value.breaking).toBeTrue();
     expect(relabeled.value.metricId).not.toBe(refined.value.metricId);
 
     const retimestamped = await editDefinitionAggregateUsing(database, created.value.definitionId, relabeled.value.revision, {
-      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.total",
+      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
     }, validator);
@@ -974,7 +989,7 @@ describe("live Postgres metadata boundary", () => {
     expect(retimestamped.value.metricId).not.toBe(relabeled.value.metricId);
 
     const retyped = await editDefinitionAggregateUsing(database, created.value.definitionId, retimestamped.value.revision, {
-      name: "aggregate lifecycle", enabled: true, descriptorIds: [descriptor.id], valueExpression: "payload.region",
+      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.region",
       valueType: "string", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
     }, validator);
@@ -998,7 +1013,7 @@ describe("live Postgres metadata boundary", () => {
     await expect(createDefinitionAggregateUsing(database, {
       name: "invalid scheduled draft",
       enabled: true,
-      descriptorIds: [],
+      descriptors: [],
       valueExpression: "payload.total",
       valueType: "numeric",
       granularitySeconds: 30,
@@ -1008,7 +1023,7 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
 
     await expect(createDefinitionAggregateUsing(database, {
-      name: "invalid Zen draft", enabled: false, descriptorIds: [], valueExpression: "payload.",
+      name: "invalid Zen draft", enabled: false, descriptors: [], valueExpression: "payload.",
       valueType: "numeric", granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" },
     }, assertValidZenExpressions)).rejects.toThrow("Request validation failed");
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
@@ -1022,7 +1037,7 @@ describe("live Postgres metadata boundary", () => {
     const directDefinition = await createDefinitionAggregateUsing(database, {
       name: "direct invariant",
       enabled: true,
-      descriptorIds: [onlyDescriptor.value.descriptorId],
+      descriptors: [{ descriptorId: onlyDescriptor.value.descriptorId }],
       valueExpression: "payload.value",
       valueType: "numeric",
       granularitySeconds: 30,
@@ -1045,7 +1060,7 @@ describe("live Postgres metadata boundary", () => {
     const raceDefinition = await createDefinitionAggregateUsing(database, {
       name: "race invariant",
       enabled: false,
-      descriptorIds: [raceDescriptor.value.descriptorId],
+      descriptors: [{ descriptorId: raceDescriptor.value.descriptorId }],
       valueExpression: "payload.value",
       valueType: "numeric",
       granularitySeconds: 30,

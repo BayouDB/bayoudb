@@ -227,8 +227,9 @@ export function CatalogView({
                 entries={page?.entries ?? []}
                 selectedKeyHash={selected?.keyHash ?? null}
                 onSelect={(entry) => { if (base) void loadPayload(entry, base); }}
-                filters={filters}
-                onFilters={setFilters}
+                selection={filters}
+                onSelection={setFilters}
+                caption="Choosing values narrows this page to the matching combinations."
                 truncated={page?.truncated}
               />
             </Pane>

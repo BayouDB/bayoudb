@@ -70,7 +70,7 @@ export function PathField({
 
   const matches = useMemo(() => rankPaths(paths, fragment, 40), [paths, fragment]);
   const readout = useMemo(
-    () => (mode === "path" && value.trim() ? valueAtPath(payload, value) : null),
+    () => (payload && mode === "path" && value.trim() ? valueAtPath(payload, value) : null),
     [mode, payload, value],
   );
 

@@ -5,7 +5,17 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { conflict, lifecycleConflict, notFound, validationError } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import type { Database, DatabaseTransaction } from "./client";
-import type { LabelDeclaration, TimestampSource } from "./metadata-types";
+import { isTaggedScalar } from "./descriptors";
+import {
+  isKeySelector,
+  MAX_BINDING_COMBINATIONS,
+  type DefinitionDescriptor,
+  type DescriptorSelector,
+  type KeyBindingEntry,
+  type LabelDeclaration,
+  type TaggedScalar,
+  type TimestampSource,
+} from "./metadata-types";
 import {
   descriptors,
   metricDefinitionDescriptors,
@@ -19,7 +29,7 @@ export type DefinitionDraft = {
   name: string;
   description?: string | null;
   enabled: boolean;
-  descriptorIds: string[];
+  descriptors: DefinitionDescriptor[];
   valueExpression: string;
   filterExpression?: string | null;
   valueType: "numeric" | "string";
@@ -38,6 +48,86 @@ export type DefinitionSaveResult = {
 
 export type ExpressionValidator = (valueExpression: string, filterExpression: string | null) => void | Promise<void>;
 
+/**
+ * A stable identity for one tagged scalar, used only to detect duplicates
+ * within a value set. Type-tagged so `{"type":"string","value":"1"}` and
+ * `{"type":"number","value":"1"}` stay two distinct bindings, exactly as they
+ * are two distinct entries in the event catalog and two distinct sample keys.
+ */
+function scalarIdentity(scalar: TaggedScalar): string {
+  return scalar.type === "null" ? "null" : `${scalar.type}:${JSON.stringify(scalar.value)}`;
+}
+
+/**
+ * Normalize one association's optional index binding.
+ *
+ * Absence is the encoding for "every value on that descriptor's index", so a
+ * missing or explicitly null `keyBinding` returns a bare `{ descriptorId }`
+ * rather than a property holding null — the same reason a key selector persists
+ * with no `expected` property at all.
+ *
+ * Whether each bound path is a *key* selector of that descriptor cannot be
+ * answered here; it needs the descriptor row and is enforced in
+ * `assertScheduling`, inside the mutation transaction.
+ */
+function normalizeAssociation(
+  input: DefinitionDescriptor,
+  index: number,
+  fields: Record<string, string[]>,
+): DefinitionDescriptor {
+  const key = `descriptors.${index}`;
+  if (!input || typeof input !== "object" || typeof input.descriptorId !== "string" || !input.descriptorId) {
+    fields[`${key}.descriptorId`] = ["must be a descriptor ID"];
+    return { descriptorId: "" };
+  }
+  const descriptorId = input.descriptorId;
+  if (input.keyBinding === undefined || input.keyBinding === null) return { descriptorId };
+  if (!Array.isArray(input.keyBinding) || input.keyBinding.length === 0) {
+    fields[`${key}.keyBinding`] = ["must be a non-empty array of bound paths"];
+    return { descriptorId };
+  }
+
+  const paths = new Set<string>();
+  let combinations = 1;
+  const keyBinding = input.keyBinding.map((entry, entryIndex): KeyBindingEntry => {
+    const entryKey = `${key}.keyBinding.${entryIndex}`;
+    if (!entry || typeof entry !== "object") {
+      fields[entryKey] = ["must be a bound path object"];
+      return { path: "", values: [] };
+    }
+    const path = normalizeStaticPath(entry.path, `${entryKey}.path`);
+    if (paths.has(path)) fields[`${entryKey}.path`] = ["must be bound at most once"];
+    paths.add(path);
+    if (!Array.isArray(entry.values) || entry.values.length === 0) {
+      fields[`${entryKey}.values`] = ["must be a non-empty array of tagged scalars"];
+      return { path, values: [] };
+    }
+    const seen = new Set<string>();
+    const values = entry.values.map((value, valueIndex): TaggedScalar => {
+      if (!isTaggedScalar(value)) {
+        // Numbers arrive as canonical decimal text; a JavaScript number here
+        // would have already lost digits before validation could object.
+        fields[`${entryKey}.values.${valueIndex}`] = ["must be a tagged scalar with a canonical value"];
+        return { type: "null" };
+      }
+      const identity = scalarIdentity(value);
+      if (seen.has(identity)) fields[`${entryKey}.values.${valueIndex}`] = ["must be unique within the path"];
+      seen.add(identity);
+      return value;
+    });
+    combinations *= values.length;
+    return { path, values };
+  });
+
+  // The engine expands this cross product into one hash per accepted
+  // combination at index build time, so the cap is what keeps index
+  // construction bounded rather than a matter of taste.
+  if (combinations > MAX_BINDING_COMBINATIONS) {
+    fields[`${key}.keyBinding`] = [`must not exceed ${MAX_BINDING_COMBINATIONS} value combinations`];
+  }
+  return { descriptorId, keyBinding };
+}
+
 function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   const fields: Record<string, string[]> = {};
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -47,8 +137,13 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   }
   const valueExpression = typeof input.valueExpression === "string" ? input.valueExpression.trim() : "";
   if (!valueExpression) fields.valueExpression = ["must be a non-empty expression"];
-  if (!Array.isArray(input.descriptorIds) || new Set(input.descriptorIds).size !== input.descriptorIds.length) {
-    fields.descriptorIds = ["must contain unique descriptor IDs"];
+  const associations = Array.isArray(input.descriptors)
+    ? input.descriptors.map((association, index) => normalizeAssociation(association, index, fields))
+    : [];
+  if (!Array.isArray(input.descriptors)) {
+    fields.descriptors = ["must be an array of descriptor associations"];
+  } else if (new Set(associations.map(({ descriptorId }) => descriptorId)).size !== associations.length) {
+    fields.descriptors = ["must associate each descriptor at most once"];
   }
   const names = new Set<string>();
   const labels = Array.isArray(input.labels) ? input.labels.map((label, index) => {
@@ -71,7 +166,7 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
     name,
     valueExpression,
     filterExpression: input.filterExpression?.trim() || null,
-    descriptorIds: [...input.descriptorIds],
+    descriptors: associations,
     labels,
     timestampSource,
   };
@@ -92,23 +187,67 @@ function timestampColumns(source: TimestampSource) {
   };
 }
 
+/**
+ * Reject any bound path that is not a **key** selector of its descriptor.
+ *
+ * Binding a match selector is never harmless: the selector already pins that
+ * path to one value, so a binding can only agree redundantly or contradict and
+ * silently schedule nothing — a metric that stays permanently empty with no
+ * error anywhere. A path the descriptor does not declare at all is the same
+ * failure with less excuse.
+ */
+function assertBindingsMatchSelectors(
+  associations: DefinitionDescriptor[],
+  selectorsById: Map<string, DescriptorSelector[]>,
+) {
+  const fields: Record<string, string[]> = {};
+  associations.forEach(({ descriptorId, keyBinding }, index) => {
+    if (!keyBinding) return;
+    const selectors = selectorsById.get(descriptorId);
+    if (!selectors) {
+      throw lifecycleConflict("Cannot bind an index on a descriptor that is missing or deleted");
+    }
+    keyBinding.forEach(({ path }, entryIndex) => {
+      const selector = selectors.find((candidate) => candidate.path === path);
+      if (!selector) {
+        fields[`descriptors.${index}.keyBinding.${entryIndex}.path`] = ["is not a selector of that descriptor"];
+      } else if (!isKeySelector(selector)) {
+        fields[`descriptors.${index}.keyBinding.${entryIndex}.path`] = ["is a match selector, whose value is already pinned"];
+      }
+    });
+  });
+  if (Object.keys(fields).length) throw validationError(fields);
+}
+
 async function assertScheduling(tx: Parameters<Parameters<Database["transaction"]>[0]>[0], draft: DefinitionDraft) {
+  const descriptorIds = draft.descriptors.map(({ descriptorId }) => descriptorId);
+  // One round trip covers both rules below. `selectors` rides along because
+  // binding validation needs it and a second query would only widen the window
+  // in which a descriptor edit could interleave.
+  const rows = descriptorIds.length
+    ? await tx
+      .select({ id: descriptors.id, selectors: descriptors.selectors, enabled: descriptors.enabled })
+      .from(descriptors)
+      .where(and(
+        inArray(descriptors.id, descriptorIds),
+        isNull(descriptors.deletedAt),
+      ))
+    : [];
+
+  // Deliberately before the `enabled` early return: a disabled draft carrying an
+  // invalid binding would otherwise pass here and fail only when someone later
+  // flips it on, far from the authoring that produced it.
+  assertBindingsMatchSelectors(draft.descriptors, new Map(rows.map((row) => [row.id, row.selectors])));
+
   if (!draft.enabled) return;
-  if (draft.descriptorIds.length === 0) {
+  if (descriptorIds.length === 0) {
     throw lifecycleConflict("Enabled definitions require at least one active descriptor");
   }
-  const active = await tx
-    .select({ id: descriptors.id })
-    .from(descriptors)
-    .where(and(
-      inArray(descriptors.id, draft.descriptorIds),
-      eq(descriptors.enabled, true),
-      isNull(descriptors.deletedAt),
-    ));
+  const active = rows.filter((row) => row.enabled);
   if (active.length === 0) {
     throw lifecycleConflict("Enabled definitions require at least one active descriptor");
   }
-  if (active.length !== new Set(draft.descriptorIds).size) {
+  if (active.length !== new Set(descriptorIds).size) {
     throw lifecycleConflict("One or more selected descriptors are missing or disabled");
   }
 }
@@ -132,11 +271,18 @@ function identityChanged(current: {
     || draft.granularitySeconds < current.granularitySeconds;
 }
 
-async function replaceAssociations(tx: Parameters<Parameters<Database["transaction"]>[0]>[0], definitionId: string, descriptorIds: string[]) {
+async function replaceAssociations(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  definitionId: string,
+  associations: DefinitionDescriptor[],
+) {
   await tx.delete(metricDefinitionDescriptors).where(eq(metricDefinitionDescriptors.definitionId, definitionId));
-  if (descriptorIds.length) {
+  if (associations.length) {
     await tx.insert(metricDefinitionDescriptors).values(
-      descriptorIds.map((descriptorId) => ({ definitionId, descriptorId })),
+      // An unbound association stores SQL NULL, not a JSON null and not an empty
+      // array: the check constraint rejects an empty array precisely so "no
+      // binding" has exactly one representation.
+      associations.map(({ descriptorId, keyBinding }) => ({ definitionId, descriptorId, keyBinding: keyBinding ?? null })),
     );
   }
 }
@@ -169,7 +315,7 @@ export async function createDefinitionAggregateUsing(
       ...timestampColumns(draft.timestampSource),
     }).returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });
     if (!version) throw new Error("failed to create metric definition version");
-    await replaceAssociations(tx, definition.id, draft.descriptorIds);
+    await replaceAssociations(tx, definition.id, draft.descriptors);
     const result = { definitionId: definition.id, metricId: version.id, version: 1, revision: definition.revision, breaking: false };
     await afterCreate?.(tx, draft, result);
     return result;
@@ -252,7 +398,7 @@ export async function editDefinitionAggregateUsing(
         updatedAt: new Date(),
       }).where(eq(metricDefinitionVersions.id, current.id));
     }
-    await replaceAssociations(tx, definitionId, draft.descriptorIds);
+    await replaceAssociations(tx, definitionId, draft.descriptors);
     return { definitionId, metricId, version, revision: definition.revision, breaking };
   });
 }

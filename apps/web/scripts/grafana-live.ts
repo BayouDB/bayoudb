@@ -36,7 +36,7 @@ async function main(): Promise<void> {
     const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       name: "Grafana runtime numeric",
       enabled: true,
-      descriptorIds: [descriptor.value.descriptorId],
+      descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: "value",
       filterExpression: null,
       valueType: "numeric",

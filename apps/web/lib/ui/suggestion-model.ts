@@ -56,13 +56,19 @@ export function descriptorDraftFromSuggestion(suggestion: SuggestionView): Descr
 export function definitionDraftFromSuggestion(suggestion: SuggestionView): DefinitionSuggestionDraft | null {
   if (suggestion.status !== "suggested" || suggestion.proposal.kind !== "definition" || !suggestion.descriptorId) return null;
   const timestamp = suggestion.proposal.timestamp;
+  // The association is deliberately unbound. A definition suggestion is scoped
+  // to a whole descriptor and its evidence corpus spans that descriptor's key
+  // combinations, so no single combination is the one it is "about"; binding
+  // one would narrow the metric on evidence the proposal does not carry. The
+  // operator picks the values in the wizard's Instance step, where the catalog
+  // shows what was actually observed.
   return {
     suggestionId: suggestion.id,
     draft: {
       name: suggestion.proposal.name,
       description: "",
       enabled: false,
-      descriptorIds: [suggestion.descriptorId],
+      descriptors: [{ descriptorId: suggestion.descriptorId }],
       valueExpression: suggestion.proposal.valuePath,
       filterExpression: "",
       valueType: suggestion.proposal.valueType,

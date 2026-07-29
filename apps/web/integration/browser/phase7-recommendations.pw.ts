@@ -223,13 +223,13 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await expect(metricAuthoring.getByRole("status").filter({
     hasText: "Suggestion opened as an editable draft. Nothing has been applied.",
   })).toBeVisible();
-  await expect(metricAuthoring.getByLabel("Sample descriptor")).toHaveValue(loginDescriptor.id);
-  await expect(metricAuthoring.getByLabel("Metric name")).toHaveValue("Login duration");
+  await expect(metricAuthoring.getByLabel("Descriptor / index")).toHaveValue(loginDescriptor.id);
+  await expect(metricAuthoring.getByLabel("Metric name")).toHaveCount(0);
 
-  await metricAuthoring.getByRole("button", { name: "Continue" }).click();
-  const retainedPayload = metricAuthoring.getByLabel("Selected retained payload");
+  const retainedPayload = metricAuthoring.getByLabel("Automatically loaded grounding payload");
   await expect(retainedPayload).toBeVisible();
   await expect(retainedPayload).toContainText(/"duration": 52/);
+  await metricAuthoring.getByRole("button", { name: "Use this index" }).click();
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 
   await expect(metricAuthoring.getByLabel("Value path")).toHaveValue("duration");
@@ -238,6 +238,8 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await expect(metricAuthoring.getByLabel("Filter expression")).toHaveValue("");
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 
+  await expect(metricAuthoring.getByLabel("Metric name")).toHaveValue("Login duration");
+  await metricAuthoring.getByRole("button", { name: "Run preview" }).click();
   const preview = metricAuthoring.getByRole("status").filter({ hasText: "Value" });
   await expect(preview).toContainText("52 (numeric)");
   await expect(preview).toContainText("source=mobile");

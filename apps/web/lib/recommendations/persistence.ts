@@ -5,6 +5,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { conflict, notFound, validationError } from "../errors/application-error";
 import { getDb, type Database, type DatabaseTransaction } from "../db/client";
 import { aiRecommendationSettings, descriptors, recommendationJobs, suggestions } from "../db/schema";
+import type { DefinitionDescriptor } from "../db/metadata-types";
 import { DISCLOSURE_VERSION, PROMPT_VERSION, type RecommendationProposal } from "./types";
 import { proposalFingerprint } from "./grounding";
 
@@ -122,13 +123,18 @@ export async function acceptSuggestionForAuthoringUsing(
   tx: DatabaseTransaction,
   id: string,
   savedProposal: RecommendationProposal,
-  descriptorIds: string[] = [],
+  savedDescriptors: DefinitionDescriptor[] = [],
 ): Promise<SuggestionRecord> {
   const [existing] = await tx.select().from(suggestions).where(eq(suggestions.id, id)).for("update");
   if (!existing) throw notFound("suggestion");
   if (existing.status !== "suggested") throw conflict("Suggestion already has a terminal status");
   if (existing.kind !== savedProposal.kind) throw conflict("Suggestion does not match the saved authoring kind");
-  if (savedProposal.kind === "definition" && (!existing.descriptorId || !descriptorIds.includes(existing.descriptorId))) {
+  // The suggestion is verified against the *set* of descriptors the definition
+  // was saved against; a per-association index binding narrows which events
+  // reach the definition and says nothing about which descriptor the suggestion
+  // was drawn from, so the IDs are derived here rather than changing the match.
+  const savedDescriptorIds = savedDescriptors.map(({ descriptorId }) => descriptorId);
+  if (savedProposal.kind === "definition" && (!existing.descriptorId || !savedDescriptorIds.includes(existing.descriptorId))) {
     throw conflict("Suggestion does not match the saved authoring target");
   }
   if (proposalFingerprint(existing.scopeKey, savedProposal) !== existing.fingerprint) {

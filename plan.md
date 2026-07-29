@@ -113,21 +113,20 @@ Three rules follow from that, and each is testable:
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
 
-Authoring is a **wizard over a real event**, not a form over an empty schema. The step order mirrors how the engine thinks: pick the event, pick the concrete instance of that event, then say what to pull out of it.
+Authoring is a **wizard over a real event**, not a form over an empty schema. The step order follows the operator's discovery process: choose the index and its concrete values, inspect what can be extracted from the resulting payload, then name and commit the metric.
 
-1. **Event** — choose the descriptor. It is what the engine indexes by, so it is the first question rather than a checkbox near the end.
-2. **Instance** — choose a key combination from the [event catalog](#event-sampling): the descriptor's key fields, their observed values, and one real retained payload per unique combination. Selecting values loads that payload, and every later step is evaluated against it live.
-3. **Extraction** — value, filter, breakdown labels, and timestamp, each authored as a **path over the loaded payload with type-ahead completion** that shows the payload's value at the path as characters arrive. Paths are typed, not clicked: the completion list is keyboard-driven, so a known path costs three keystrokes and an unknown one costs a glance. A point-and-click JSON tree picker is explicitly rejected — slow for the expert, and it teaches the novice nothing about the path syntax that ends up in the saved definition.
-4. **Review** — the full extraction preview (value, labels, filter outcome, timestamp resolution, resulting bucket) against the selected real payload, then commit.
+1. **Event** — choose the descriptor. Selecting it immediately opens an index-value dialog populated only from that descriptor's key selectors and observed catalog facets; it never starts with a sample list. Choosing one value for each key establishes the association's [index binding](#index-bindings), automatically loads the retained payload for that exact key combination, and returns a compact descriptor/value summary before the operator continues. Match selectors are already fixed by the descriptor and are shown as context, not editable binding controls. An all-match descriptor has no value questions and loads its single retained instance directly. Advanced scheduling may widen a key to several or every observed value, but the normal path is one concrete indexed instance.
+2. **Extraction** — value, filter, breakdown labels, and timestamp are authored as **paths over the loaded payload with type-ahead completion** that shows the payload's value as characters arrive. Paths are typed, not clicked: the completion list is keyboard-driven, so a known path costs three keystrokes and an unknown one costs a glance. A point-and-click JSON tree picker is explicitly rejected — slow for the expert, and it teaches the novice nothing about the path syntax that ends up in the saved definition.
+3. **Review and identity** — only after the operator has understood the payload and extraction do they name the metric, add its optional description, choose or confirm its value type, decide whether to enable it, review the bound values and full extraction preview (value, labels, filter outcome, timestamp resolution, resulting bucket), and commit.
 
 - **Real-time validation.** Zen's intellisense returns the specific sections of a rule that contain errors, so the UI can surface them inline as the user types rather than failing at save time.
 - **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, whether the filter passed, and timestamp resolution plus the resulting bucket. The user commits with confidence instead of guessing and checking against live data.
 
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
-Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for that descriptor, not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback for a descriptor with no retained sample yet.
+Sample events for the preview come from [Event Sampling](#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
 
-Descriptor authoring has the same shape one level earlier: it starts from an **unclaimed traffic shape** in the catalog, and the operator marks each observed field as ignored, a **key**, or an exact **match** (see [Data Descriptors](#data-descriptors)). Typing paths and tagged scalars into empty inputs stays available behind the advanced affordance, but the normal path is “here is traffic nobody has claimed; claim it”.
+Descriptor creation starts from an **unclaimed traffic shape** in the catalog, where the operator classifies observed fields as ignored, a **key**, or an exact **match** (see [Data Descriptors](#data-descriptors)). `Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Saved descriptor surfaces show only the ordered key and match selectors. Typing paths and tagged scalars remains available behind the advanced affordance.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
@@ -433,6 +432,31 @@ Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` ar
 
 Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Legacy unassigned enabled rows remain readable but are surfaced as prominently unscheduled. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
 
+#### Index Bindings
+
+**An association carries an optional index binding, and this is what makes one descriptor enough.**
+
+A descriptor with key selectors is an *index declaration*, not a filter: `index by eventName` resolves for every event carrying a scalar `eventName`, whatever its value. So a bare `(definition, descriptor)` association means "evaluate this definition for every event on that index" — which is correct for a descriptor that pins its fields with match selectors, and useless for one that keys them. Under the intended shape of the product, where a deployment has *very few* descriptors and often exactly one, every definition on the single `eventName` index would be a candidate for every event. Selectivity would collapse to a full scan and the `filter_expression` would be doing the discriminating work, per definition, per event. That is the O(N) the descriptor exists to avoid.
+
+An **index binding** closes that. Alongside the descriptor ID, an association may declare, for a subset of that descriptor's key paths, the exact scalar values this definition applies to:
+
+```
+definition "login latency"  ->  descriptor "by eventName"  binding { eventName in ["login", "logout"] }
+```
+
+Semantics:
+
+- **Absent binding means every value on that index** — the pre-binding behaviour, and the right default for an all-match descriptor, which has no key paths to bind.
+- **A bound path must be a key selector of that descriptor.** Binding a match selector is rejected: its value is already pinned, so a binding could only agree redundantly or contradict and silently schedule nothing.
+- **Values are tagged scalars under the same rules as match selectors** — no coercion, canonical decimal strings for numbers. `"1"` and `1` are different bindings.
+- **Unbound key paths of the same descriptor stay wildcards.** A descriptor keyed by `eventName` and `appName` may carry a definition bound on `eventName` alone.
+- **A binding is not a filter, and does not replace one.** It selects *which events reach the definition at all*, by index lookup, before any expression runs. `filter_expression` remains for conditions over the payload's content (`payload.amount > 100`) that no index can answer.
+- **Editing a binding is non-breaking.** It changes which events feed the metric, not the meaning, type, or label shape of what is extracted — the same reasoning that makes a filter edit non-breaking. It does not mint a new metric version.
+
+**Bindings are resolved by hash lookup, not by comparison.** The engine reuses the frozen sample-key construction (see [Event Sampling](#event-sampling)): the values at an ordered path subset encode to length-prefixed `(path, type tag, canonical value text)` triples and hash to a `u128`. At index build time each association expands its binding's cross product into one hash per accepted combination; at event time the engine computes one hash per distinct bound path subset per matched descriptor and does a map lookup. The cross product is capped at **1,024 combinations per association** so a binding cannot make index construction unbounded.
+
+That the binding and the [event catalog](#event-sampling) share one hash construction is the point rather than a convenience: the catalog's key values are exactly the menu a binding is chosen from, so the values an operator clicks are values the system has provably observed, and the hash they produce is the hash the engine will compute on the next matching event.
+
 Selectors and associations are authored through the Postgres control plane. Descriptor deletion remains restricted while associations exist; deciding a user-facing delete/cascade policy belongs to Phase 4.
 
 A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](#event-sampling)). Those fields arrive in Phase 5 and are not part of the Phase 3 schema.
@@ -611,20 +635,22 @@ The rounding happens in the engine, so the metric that arrives at ClickHouse **a
 
 ### Scheduling & Indexing
 
-One event may have zero or more metric definitions scheduled against it. To scale, we index definitions by descriptor: resolve the event's descriptors, then look up which definitions match.
+One event may have zero or more metric definitions scheduled against it. To scale, we index definitions by descriptor **and by index binding**: resolve the event's descriptors, compute the binding hashes, then look up which definitions match.
 
 Target complexity:
 
-- **O(1)** to find definitions from a descriptor.
-- **O(k)** where *k* is the number of metric definitions matching that descriptor.
+- **O(1)** to find definitions from a descriptor and a bound key combination.
+- **O(k)** where *k* is the number of metric definitions matching that descriptor *and applicable to that key combination*.
 
 This avoids scheduling definitions that have no business touching the event, saving a large number of CPU cycles.
+
+**The binding is what keeps *k* small when the descriptor count is small.** Descriptor resolution narrows to "events on this index"; the binding narrows to "events on this index with these values". Without the second step, a deployment holding one `eventName` index has *k* = every definition, and the plan's whole selectivity claim would rest on operators creating one descriptor per event value — the opposite of the intended usage. Per matched descriptor the engine pays one hash per distinct bound path subset among that descriptor's associations, which is normally exactly one, plus one map lookup each. Definitions with no binding are held in a separate unconditional list per descriptor and cost nothing to include.
 
 **Fan-out across descriptors is by design.** When an event resolves to several descriptors, each independently contributes its definitions — that is intended, not a bug to be suppressed with precedence rules.
 
 **The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but all execution policy — including timestamp source and parse-failure handling — lives on the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
 
-**Acceptance proof separates selectivity from deduplication.** With 1,000 definitions spread evenly over ten descriptors, the selectivity fixture resolves exactly one descriptor and proves at the engine scheduling layer that only its 100 definitions produce statistics and rows. A separate overlap fixture resolves two descriptors and proves a definition associated with both still executes once. Combining both claims into only an overlap fixture would leave the literal one-descriptor scaling claim untested.
+**Acceptance proof separates selectivity from deduplication, and proves both at one descriptor.** With 1,000 definitions on a *single* key-selector descriptor spread evenly over ten bound `eventName` values, the selectivity fixture proves at the engine scheduling layer that only the 100 definitions bound to the event's value produce statistics and rows. This is the fixture that matters, because it is the shape the product is designed around; a fixture using ten match-selector descriptors proves the index map works but says nothing about whether bindings narrow, and passed for both before bindings existed. A separate overlap fixture resolves two descriptors and proves a definition associated with both still executes once, and a third proves an unbound association still receives every value on its index.
 
 ## AI-Assisted Recommendations
 

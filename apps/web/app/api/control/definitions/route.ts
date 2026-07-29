@@ -35,7 +35,7 @@ export async function POST(request: Request): Promise<Response> {
           path: saved.timestampSource.path,
           encoding: saved.timestampSource.encoding,
         } } : {}),
-      }, saved.descriptorIds);
+      }, saved.descriptors);
     } : undefined);
     return { ...result, ...(suggestionId ? { suggestionTransition: "accepted" as const } : {}) };
   });

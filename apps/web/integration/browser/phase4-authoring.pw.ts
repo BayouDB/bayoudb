@@ -95,13 +95,9 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.locator("header").getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
-  await page.getByLabel("Sample descriptor").selectOption({ label: "Browser acceptance edited" });
-  await page.getByLabel("Metric name").fill("Browser amount");
-  await page.locator("summary").filter({ hasText: "Advanced: scheduling across descriptors" }).click();
-  await page.getByLabel("Enable immediately").check();
-  await page.getByRole("button", { name: "Continue" }).click();
-
+  await page.getByLabel("Descriptor / index").selectOption({ label: "Browser acceptance edited" });
   await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
+  await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
 
   const valueExpression = page.getByRole("combobox", { name: "Value path", exact: true });
@@ -124,6 +120,10 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
+  await page.getByLabel("Metric name").fill("Browser amount");
+  await page.locator("summary").filter({ hasText: "Advanced: scheduling across descriptors" }).click();
+  await page.getByLabel("Enable immediately").check();
+  await page.getByRole("button", { name: "Run preview" }).click();
   const preview = page.getByRole("status").filter({ hasText: "49.5 (numeric)" });
   await expect(preview).toContainText("passed");
   await expect(preview).toContainText("region=us");

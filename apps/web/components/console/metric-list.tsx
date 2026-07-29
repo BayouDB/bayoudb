@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { granularityPreset } from "@/lib/ui/authoring-model";
+import { granularityPreset, keyBindingLines } from "@/lib/ui/authoring-model";
 
 import { api, ApiRequestError, type Definition, type DefinitionActivity } from "./api";
 import { DataTable, type Column } from "./data-table";
@@ -133,6 +133,25 @@ export function MetricList({
       ),
     },
     { header: "Value", cell: (definition) => <code>{definition.valueType}</code> },
+    {
+      // Which events a metric actually fires on is not visible from its
+      // descriptors alone: an unbound association means every value on that
+      // index, a bound one means only the values listed. Showing both side by
+      // side is how an operator spots the metric that is wider than intended.
+      header: "Index",
+      cell: (definition) => definition.descriptors.length ? (
+        <ul>
+          {definition.descriptors.map(({ id, name, keyBinding }) => (
+            <li key={id} className="nowrap">
+              {name}{" "}
+              {keyBinding?.length
+                ? <code>{keyBindingLines(keyBinding).join(" · ")}</code>
+                : <span className="faint">every value</span>}
+            </li>
+          ))}
+        </ul>
+      ) : <span className="faint">—</span>,
+    },
     {
       header: "Bucket",
       numeric: true,

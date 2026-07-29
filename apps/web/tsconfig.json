@@ -35,7 +35,13 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
     "**/*.mts",
-    ".next/dev/dev/types/**/*.ts"
+    ".next/dev/dev/types/**/*.ts",
+    ".next-test-local_54382_10cbed25/dev/types/**/*.ts",
+    ".next-test-local_54382_10cbed25/dev/dev/types/**/*.ts",
+    ".next-test-local_55013_0f95d000/dev/types/**/*.ts",
+    ".next-test-local_55013_0f95d000/dev/dev/types/**/*.ts",
+    ".next-ui-verify/types/**/*.ts",
+    ".next-ui-verify/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

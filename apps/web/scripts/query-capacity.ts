@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     const draft = (expression: string) => ({
       name: "Query capacity numeric",
       enabled: true,
-      descriptorIds: [descriptor.value.descriptorId],
+      descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: expression,
       filterExpression: null,
       valueType: "numeric" as const,

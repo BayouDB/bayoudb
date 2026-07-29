@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
+use bayou_core::DescriptorId;
 use bayou_engine::snapshot::SnapshotState;
 use bayou_engine::{EngineState, PollOutcome, SnapshotClient, SyncConfig, router};
 use reqwest::Url;
@@ -61,8 +62,20 @@ fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
 }
 
 fn valid_v2_snapshot(version: u64) -> String {
+    v2_snapshot(
+        version,
+        r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
+        "",
+    )
+}
+
+/// `selectors_json` is the descriptor's selector list; `association_suffix` is
+/// spliced inside the definition's single association object, so `""` is the
+/// unbound association ("every value on that index") and `,"keyBinding":[…]`
+/// is a bound one.
+fn v2_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
     format!(
-        r#"{{"schemaVersion":2,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"kind","expected":{{"type":"string","value":"checkout"}}}}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptorIds":["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"],"labels":[{{"name":"region","path":"payload.region"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
+        r#"{{"schemaVersion":2,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
     )
 }
 
@@ -378,4 +391,81 @@ async fn a_control_plane_outage_preserves_last_known_good() {
     assert!(client.poll_once(&state).await.is_err());
     assert_eq!(state.load().version.get(), 1);
     assert_eq!(state.load().schedule.definition_count(), 1);
+}
+
+#[tokio::test]
+async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-9\"".to_owned(),
+        v2_snapshot(
+            9,
+            r#"{"path":"kind"}"#,
+            r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"},{"type":"string","value":"refund"}]}]"#,
+        ),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+
+    assert_eq!(
+        client.poll_once(&state).await.unwrap(),
+        PollOutcome::Swapped { version: 9 }
+    );
+    let loaded = state.load();
+    assert_eq!(loaded.schedule.definition_count(), 1);
+    let bayou_engine::RuntimeSchedule::Indexed { index, .. } = loaded.schedule.as_ref() else {
+        panic!("schema v2 must install an indexed schedule");
+    };
+    // A binding that failed to survive the wire seam would degrade to "every
+    // value on this index" — `(1, 0)` — which is silent and exactly the bug
+    // index bindings exist to prevent.
+    assert_eq!(
+        index.descriptor_fan_out(DescriptorId::from_u128(u128::from_be_bytes([0xaa; 16]))),
+        (0, 1),
+        "the association must install as a bound group"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_binding_on_a_match_selector_preserves_last_known_good() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-1\"".to_owned(),
+        valid_v2_snapshot(1),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    client.poll_once(&state).await.unwrap();
+    // `kind` is a match selector here, so the definition's value for it is
+    // already pinned. A binding on it could only agree redundantly or
+    // contradict and silently schedule nothing, so the refresh must be refused
+    // outright rather than installed as a definition that never fires.
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".to_owned(),
+        v2_snapshot(
+            2,
+            r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
+            r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"}]}]"#,
+        ),
+    );
+
+    assert!(client.poll_once(&state).await.is_err());
+    let retained = state.load();
+    assert_eq!(retained.version.get(), 1);
+    assert_eq!(retained.schedule.definition_count(), 1);
+    assert!(matches!(
+        retained.schedule.as_ref(),
+        bayou_engine::RuntimeSchedule::Indexed { .. }
+    ));
+    task.abort();
 }

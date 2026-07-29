@@ -20,8 +20,8 @@ use std::hash::Hasher as _;
 use siphasher::sip128::{Hasher128 as _, SipHasher24};
 use zen_types::variable::Variable;
 
-use crate::StaticPath;
 use crate::labels::write_length_prefixed;
+use crate::{DescriptorScalar, StaticPath};
 
 /// The 16-byte SipHash key used for every sample key hash, forever.
 ///
@@ -33,13 +33,20 @@ use crate::labels::write_length_prefixed;
 const SAMPLE_KEY_HASH_KEY: [u8; 16] = [0u8; 16];
 
 /// Type tag for a JSON string value. Frozen.
-const TAG_STRING: u8 = b's';
+///
+/// The four scalar tags are visible to the crate rather than private because
+/// [`DescriptorScalar::key_encoding`] must emit, for a *declared* scalar, the
+/// same tag [`scalar_value_text`] emits for the equal *observed* one — that
+/// pairing is what lets an index binding be resolved by hash lookup. Two
+/// hand-written spellings of `b's'` would be two places to get it wrong, with
+/// no symptom but a definition that is never scheduled.
+pub(crate) const TAG_STRING: u8 = b's';
 /// Type tag for a JSON number value. Frozen.
-const TAG_NUMBER: u8 = b'n';
+pub(crate) const TAG_NUMBER: u8 = b'n';
 /// Type tag for a JSON boolean value. Frozen.
-const TAG_BOOLEAN: u8 = b'b';
+pub(crate) const TAG_BOOLEAN: u8 = b'b';
 /// Type tag for a JSON `null` value. Frozen.
-const TAG_NULL: u8 = b'z';
+pub(crate) const TAG_NULL: u8 = b'z';
 /// Type tag for a shape entry, whose "value" is a JSON type *name* rather than
 /// a value. Frozen, and only ever emitted by [`shape_sample_key`].
 const TAG_TYPE_NAME: u8 = b't';
@@ -87,6 +94,51 @@ pub fn descriptor_sample_key(key_paths: &[StaticPath], event: &Variable) -> Opti
     Some(finish(triples))
 }
 
+/// The hash a bound key combination must produce, computed from **declared**
+/// scalars rather than from an event.
+///
+/// This is the index-binding half of [`descriptor_sample_key`]. At snapshot
+/// build time an association expands its binding's cross product and stores one
+/// of these hashes per accepted combination; at event time the engine computes
+/// [`descriptor_sample_key`] over the same paths and looks the hash up. So the
+/// two must agree byte for byte whenever the event holds equal values, and they
+/// do so by construction rather than by care: the triples go through the same
+/// `canonical_bytes` encoder and the same `hash_triples`, and the
+/// `(tag, text)` pair comes from [`DescriptorScalar::key_encoding`], which is
+/// pinned against `scalar_value_text` by test.
+///
+/// Only the hash is returned. A binding has no `values` map to report: the
+/// catalog's `key_values` column describes a combination the system observed,
+/// and a binding is a declaration about events it has not seen yet.
+///
+/// `paths` must already be in the owning descriptor's declared key-selector
+/// order, because that order is part of the encoding — the same two values
+/// under swapped paths hash differently, exactly as they do in the catalog.
+///
+/// # Panics
+///
+/// If `paths.len() != values.len()`. The two slices are one zipped list of
+/// `(path, value)` pairs the caller happens to hold separately; zipping a
+/// mismatch would silently drop the tail and mint a hash no event can produce,
+/// which is indistinguishable from a binding that simply never matches.
+#[must_use]
+pub fn binding_key_hash(paths: &[StaticPath], values: &[DescriptorScalar]) -> u128 {
+    assert_eq!(
+        paths.len(),
+        values.len(),
+        "binding key paths and values must zip exactly",
+    );
+    let triples: Vec<(String, u8, String)> = paths
+        .iter()
+        .zip(values)
+        .map(|(path, value)| {
+            let (tag, text) = value.key_encoding();
+            (dotted(path), tag, text)
+        })
+        .collect();
+    hash_triples(&triples)
+}
+
 /// The event's shape: top-level field names paired with their JSON type names,
 /// sorted by the name's raw UTF-8 bytes.
 ///
@@ -128,15 +180,26 @@ pub fn shape_sample_key(event: &Variable) -> SampleKey {
 
 /// Encode the triples, hash them, and pair the hash with the `values` map.
 fn finish(triples: Vec<(String, u8, String)>) -> SampleKey {
-    let mut hasher = SipHasher24::new_with_key(&SAMPLE_KEY_HASH_KEY);
-    hasher.write(&canonical_bytes(&triples));
     SampleKey {
-        hash: u128::from_le_bytes(hasher.finish128().as_bytes()),
+        hash: hash_triples(&triples),
         values: triples
             .into_iter()
             .map(|(path, _tag, value)| (path, value))
             .collect(),
     }
+}
+
+/// SipHash-2-4 over [the frozen encoding](self#the-frozen-encoding), digest
+/// read little-endian.
+///
+/// The one place the hash is computed. A sample key and an index binding build
+/// their triples from different sources — an observed event and a declared
+/// value — and this is what guarantees they cannot drift apart in the *hasher*
+/// even so, leaving only the `(tag, text)` pair to keep aligned.
+fn hash_triples(triples: &[(String, u8, String)]) -> u128 {
+    let mut hasher = SipHasher24::new_with_key(&SAMPLE_KEY_HASH_KEY);
+    hasher.write(&canonical_bytes(triples));
+    u128::from_le_bytes(hasher.finish128().as_bytes())
 }
 
 /// The canonical byte string a sample key hashes.
@@ -177,6 +240,18 @@ fn finish(triples: Vec<(String, u8, String)>) -> SampleKey {
 /// in the control plane and every recommendation corpus row until the TTL
 /// passes, so it should be a deliberate versioned decision rather than a
 /// refactor.
+///
+/// ## Index bindings raised the stakes
+///
+/// Since [`binding_key_hash`] exists, a change here also stops **scheduling**
+/// working, and that failure is not self-healing. An association's binding is
+/// expanded to hashes when a snapshot is built, so a moved encoder leaves every
+/// snapshot still resident holding hashes from the old encoding while the engine
+/// computes the new one for each arriving event. Bound definitions then match
+/// nothing at all: no error, no unmatched-event counter, no rejected request —
+/// just a metric that silently stops receiving data until every replica has
+/// rebuilt its snapshot. Fork the catalog knowingly; do not fork it as a side
+/// effect of tidying this encoder.
 ///
 /// ## Why length prefixes rather than delimiters
 ///
@@ -289,6 +364,8 @@ fn dotted(path: &StaticPath) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rust_decimal::Decimal;
+
     use super::*;
 
     fn event(json: &str) -> Variable {
@@ -448,6 +525,119 @@ mod tests {
         // merge combinations that differ in the missing dimension.
         let two = [path("$.kind"), path("$.app")];
         assert!(descriptor_sample_key(&two, &event(r#"{"kind":"a"}"#)).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Index bindings
+    //
+    // A declared scalar and an observed one go through different encoders over
+    // different types. Nothing but these assertions stops the two drifting, and
+    // drift has no symptom other than a bound definition that is never
+    // scheduled: no error, no counter, an empty series. Pair-level first, so a
+    // failure says whether the encoder or the hasher moved.
+    // -----------------------------------------------------------------------
+
+    /// Every scalar shape, as an event JSON body keying `$.v` paired with the
+    /// declared scalar a binding would spell for it.
+    fn scalar_pairs() -> Vec<(&'static str, DescriptorScalar)> {
+        vec![
+            (r#"{"v":"login"}"#, DescriptorScalar::String("login".into())),
+            // A quote and a backslash: the value text is JSON-*encoded*, so both
+            // sides must escape identically or even the lengths diverge.
+            (
+                r#"{"v":"a\"b\\c"}"#,
+                DescriptorScalar::String("a\"b\\c".into()),
+            ),
+            // Beyond 2^53, which is exactly why the wire format carries numbers
+            // as canonical decimal strings and never as a JavaScript `number`.
+            (
+                r#"{"v":9007199254740993}"#,
+                DescriptorScalar::Number(Decimal::from_str_exact("9007199254740993").unwrap()),
+            ),
+            (
+                r#"{"v":42.5}"#,
+                DescriptorScalar::Number(Decimal::from_str_exact("42.5").unwrap()),
+            ),
+            // Both sides normalise, so a trailing zero on either one is not a
+            // different number.
+            (
+                r#"{"v":42.50}"#,
+                DescriptorScalar::Number(Decimal::from_str_exact("42.5").unwrap()),
+            ),
+            (r#"{"v":0}"#, DescriptorScalar::Number(Decimal::ZERO)),
+            (
+                r#"{"v":-7}"#,
+                DescriptorScalar::Number(Decimal::from_str_exact("-7").unwrap()),
+            ),
+            (r#"{"v":true}"#, DescriptorScalar::Boolean(true)),
+            (r#"{"v":false}"#, DescriptorScalar::Boolean(false)),
+            (r#"{"v":null}"#, DescriptorScalar::Null),
+        ]
+    }
+
+    #[test]
+    fn key_encoding_agrees_with_scalar_value_text_pair_for_pair() {
+        for (json, declared) in scalar_pairs() {
+            let observed = path("$.v")
+                .read(&event(json))
+                .and_then(|value| scalar_value_text(&value))
+                .expect("the event holds a scalar at $.v");
+            assert_eq!(
+                declared.key_encoding(),
+                observed,
+                "{json} and {declared:?} must encode identically",
+            );
+        }
+    }
+
+    #[test]
+    fn a_binding_hash_equals_the_sample_key_of_a_matching_event() {
+        let paths = [path("$.v")];
+        for (json, declared) in scalar_pairs() {
+            assert_eq!(
+                binding_key_hash(&paths, std::slice::from_ref(&declared)),
+                descriptor_sample_key(&paths, &event(json))
+                    .expect("the event holds a scalar at $.v")
+                    .hash,
+                "an event {json} must be reachable by a binding on {declared:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_binding_hash_follows_the_path_order_it_is_given() {
+        let values = [
+            DescriptorScalar::String("checkout".into()),
+            DescriptorScalar::String("web".into()),
+        ];
+        let declared = [path("$.eventName"), path("$.appName")];
+        let reversed = [path("$.appName"), path("$.eventName")];
+
+        // The same two (path, value) pairs in a different order are a different
+        // identity, which is why the caller must canonicalize into declared
+        // selector order before building a binding.
+        assert_ne!(
+            binding_key_hash(&declared, &values),
+            binding_key_hash(&reversed, &values),
+        );
+        assert_eq!(
+            binding_key_hash(&declared, &values),
+            descriptor_sample_key(
+                &declared,
+                &event(r#"{"eventName":"checkout","appName":"web"}"#)
+            )
+            .unwrap()
+            .hash,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "must zip exactly")]
+    fn a_binding_hash_refuses_a_length_mismatch() {
+        let _ = binding_key_hash(
+            &[path("$.a"), path("$.b")],
+            &[DescriptorScalar::String("only-one".into())],
+        );
     }
 
     // -----------------------------------------------------------------------

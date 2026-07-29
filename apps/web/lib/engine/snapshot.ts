@@ -1,4 +1,6 @@
 import type {
+  DefinitionDescriptor,
+  KeyBindingEntry,
   LabelDeclaration,
   TaggedScalar,
   TimestampSource,
@@ -31,6 +33,16 @@ export type UnmatchedSamplingSnapshot = {
 export type LabelSnapshot = LabelDeclaration;
 export type TimestampSourceSnapshot = TimestampSource;
 
+export type KeyBindingEntrySnapshot = KeyBindingEntry;
+
+/**
+ * One scheduling association. `keyBinding` is omitted entirely — never `null` —
+ * when the association is unbound, so the engine reads "every value on this
+ * index" from the absent property, mirroring how a key selector is the absence
+ * of `expected`.
+ */
+export type DefinitionDescriptorSnapshot = DefinitionDescriptor;
+
 export type DefinitionSnapshot = {
   definitionId: string;
   metricId: string;
@@ -39,7 +51,7 @@ export type DefinitionSnapshot = {
   filterExpression: string | null;
   valueType: "numeric" | "string";
   granularitySeconds: number;
-  descriptorIds: string[];
+  descriptors: DefinitionDescriptorSnapshot[];
   labels: LabelSnapshot[];
   timestampSource: TimestampSourceSnapshot;
 };

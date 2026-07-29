@@ -182,7 +182,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 		const draft = {
 			name: "Metric",
 			enabled: false,
-			descriptorIds: [descriptorB.value.descriptorId],
+			descriptors: [{ descriptorId: descriptorB.value.descriptorId }],
 			valueExpression: "duration",
 			valueType: "numeric" as const,
 			granularitySeconds: 30,
@@ -206,7 +206,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 							valueType: "numeric",
 							labels: [],
 						},
-						draft.descriptorIds,
+						draft.descriptors,
 					);
 				},
 			),
@@ -240,7 +240,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 						tx,
 						targeted.id,
 						targeted.proposal as never,
-						draft.descriptorIds,
+						draft.descriptors,
 					);
 				},
 			),

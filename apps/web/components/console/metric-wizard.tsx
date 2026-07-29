@@ -1,13 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
+import { isKeySelector } from "@/lib/db/metadata-types";
 import {
   definitionPayload,
   GRANULARITY_PRESETS,
   isBreakingDefinitionEdit,
+  keyBindingFromSelection,
+  keyBindingLines,
   moveItem,
+  selectionFromKeyBinding,
   validateDefinitionDraft,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
@@ -20,14 +24,15 @@ import {
   api,
   catalogBase,
   decodePayload,
+  keyValueText,
   type CatalogEntry,
+  type CatalogFacet,
   type CatalogPage,
   type CatalogPayload,
   type Definition,
   type Descriptor,
   type ZenDiagnostic,
 } from "./api";
-import { KeyCombinationPicker } from "./key-combination-picker";
 import { PathField } from "./path-field";
 import { PayloadView } from "./payload-view";
 import { Badge, Disclosure, Field, Notice, Segmented, Split, Pane, Surface, Toolbar, ViewHeader } from "./primitives";
@@ -50,13 +55,13 @@ type PreviewResult = {
 };
 
 type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
-type StepId = "event" | "instance" | "extraction" | "review";
+type StepId = "event" | "extraction" | "review";
 
 const blankDraft = (): DefinitionDraftModel => ({
   name: "",
   description: "",
   enabled: false,
-  descriptorIds: [],
+  descriptors: [],
   valueExpression: "",
   filterExpression: "",
   valueType: "numeric",
@@ -65,7 +70,8 @@ const blankDraft = (): DefinitionDraftModel => ({
   timestampSource: { kind: "wallClock" },
 });
 
-function fromDefinition(definition: Definition): DefinitionDraftModel {
+/** A saved definition reopened as an editable draft, bindings and all. */
+export function fromDefinition(definition: Definition): DefinitionDraftModel {
   const encoding = definition.timestampEncoding === "epoch_seconds"
     ? "epochSeconds"
     : definition.timestampEncoding === "epoch_millis"
@@ -76,7 +82,12 @@ function fromDefinition(definition: Definition): DefinitionDraftModel {
     name: definition.name,
     description: definition.description ?? "",
     enabled: definition.enabled,
-    descriptorIds: definition.descriptors.map(({ id }) => id),
+    descriptors: definition.descriptors.map(({ id, keyBinding }) => ({
+      descriptorId: id,
+      // Reopening a bound definition must not silently widen it back to every
+      // value; the binding is part of the draft, not a view preference.
+      ...(keyBinding?.length ? { keyBinding: structuredClone(keyBinding) } : {}),
+    })),
     valueExpression: definition.valueExpression,
     filterExpression: definition.filterExpression ?? "",
     valueType: definition.valueType,
@@ -88,8 +99,175 @@ function fromDefinition(definition: Definition): DefinitionDraftModel {
   };
 }
 
+/**
+ * The part of a draft an extraction preview actually depends on.
+ *
+ * A preview runs the definition against one concrete payload. An index binding
+ * decides which events reach the definition *at all*, by index lookup before
+ * any expression runs, so narrowing or widening it cannot change a result
+ * already produced from that payload. Keying the preview cache on the binding
+ * would therefore discard a good preview and re-block save every time a chip
+ * is clicked. Descriptor identity is kept because the wizard's grounding
+ * payload comes from that descriptor's catalog; everything else is verbatim,
+ * so every real extraction edit still invalidates.
+ */
+export function previewDraftOf(draft: DefinitionDraftModel) {
+  return { ...definitionPayload(draft), descriptors: draft.descriptors.map(({ descriptorId }) => descriptorId) };
+}
+
 function diagnosticText(items: readonly ZenDiagnostic[]): string | null {
   return items.length ? items.map(({ message }) => message).join(" ") : null;
+}
+
+export function catalogEntryForSelection(
+  entries: readonly CatalogEntry[],
+  keyPaths: readonly string[],
+  selection: Readonly<Record<string, readonly string[]>>,
+): CatalogEntry | null {
+  if (keyPaths.some((path) => !(selection[path]?.length))) return null;
+  return entries.find((entry) => keyPaths.every((path) => selection[path]!.includes(entry.keyValues[path] ?? ""))) ?? null;
+}
+
+function expectedText(selector: Descriptor["selectors"][number]): string {
+  if (!selector.expected) return "any scalar";
+  if (selector.expected.type === "string") return JSON.stringify(selector.expected.value);
+  if (selector.expected.type === "null") return "null";
+  return String(selector.expected.value);
+}
+
+function IndexValueDialog({
+  descriptor,
+  facets,
+  entries,
+  keyPaths,
+  selection,
+  eventJson,
+  loading,
+  error,
+  onSelection,
+  onFallback,
+  onClose,
+}: {
+  descriptor: Descriptor;
+  facets: readonly CatalogFacet[];
+  entries: readonly CatalogEntry[];
+  keyPaths: readonly string[];
+  selection: Record<string, string[]>;
+  eventJson: string;
+  loading: boolean;
+  error: string | null;
+  onSelection: (selection: Record<string, string[]>) => void;
+  onFallback: (json: string) => void;
+  onClose: () => void;
+}) {
+  const matches = descriptor.selectors.filter((selector) => !isKeySelector(selector));
+  const concrete = keyPaths.length === 0 || keyPaths.every((path) => selection[path]?.length);
+  const ready = Boolean(eventJson) && (entries.length === 0 || concrete);
+
+  return (
+    <div className="dialog-backdrop">
+      <section className="index-dialog" role="dialog" aria-modal="true" aria-labelledby="index-dialog-title">
+        <div className="dialog-head">
+          <div>
+            <h2 id="index-dialog-title">{descriptor.name}</h2>
+            <p className="faint">Choose the indexed values this metric applies to. The matching retained payload loads automatically.</p>
+          </div>
+          <button className="btn sm" type="button" aria-label="Close index selection" onClick={onClose}>Close</button>
+        </div>
+
+        {matches.length ? (
+          <dl className="kv">
+            {matches.map((selector, index) => (
+              <Fragment key={`${selector.path}-${index}`}>
+                <dt>{selector.path}</dt>
+                <dd className="mono">matches {expectedText(selector)}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        ) : null}
+
+        {keyPaths.length ? (
+          <div className="form-cols">
+            {keyPaths.map((path) => {
+              const facet = facets.find((item) => item.path === path);
+              const chosen = selection[path] ?? [];
+              const current = chosen.length > 1 ? "__multiple__" : chosen[0] ?? "";
+              const observed = new Set(facet?.values.map(({ value }) => value) ?? []);
+              const values = [
+                ...(facet?.values ?? []),
+                ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
+              ];
+              return (
+                <Field key={path} label={path} htmlFor={`index-value-${path}`} hint="The saved index binding for this descriptor key.">
+                  <select
+                    id={`index-value-${path}`}
+                    className="select mono"
+                    aria-label={`Index value for ${path}`}
+                    value={current}
+                    onChange={(event) => onSelection({
+                      ...selection,
+                      [path]: event.target.value ? [event.target.value] : [],
+                    })}
+                  >
+                    <option value="">Choose a value</option>
+                    {chosen.length > 1 ? <option value="__multiple__" disabled>{chosen.length} values selected</option> : null}
+                    {values.map(({ value, entries: count }) => (
+                      <option key={value} value={value}>{keyValueText(value)} ({count})</option>
+                    ))}
+                  </select>
+                </Field>
+              );
+            })}
+          </div>
+        ) : <Notice>This descriptor has no variable keys. Its exact matches identify one index.</Notice>}
+
+        {keyPaths.length ? (
+          <Disclosure label="Advanced: apply to multiple values">
+            <div className="form-rows">
+              {keyPaths.map((path) => {
+                const facet = facets.find((item) => item.path === path);
+                const chosen = selection[path] ?? [];
+                return (
+                  <Field key={path} label={path} hint={chosen.length ? `${chosen.length} selected` : "No values selected"}>
+                    <div className="check-grid">
+                      {(facet?.values ?? []).map(({ value, entries: count }) => (
+                        <label key={value}>
+                          <input
+                            type="checkbox"
+                            checked={chosen.includes(value)}
+                            onChange={(event) => onSelection({
+                              ...selection,
+                              [path]: event.target.checked
+                                ? [...chosen, value]
+                                : chosen.filter((item) => item !== value),
+                            })}
+                          />{" "}
+                          <span className="mono">{keyValueText(value)}</span> <span className="faint">({count})</span>
+                        </label>
+                      ))}
+                    </div>
+                  </Field>
+                );
+              })}
+            </div>
+          </Disclosure>
+        ) : null}
+
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {loading ? <Notice>Loading the matching retained payload…</Notice> : null}
+        {!entries.length && !loading ? (
+          <Field label="Fallback JSON event" htmlFor="fallback-event" hint="Available only because this descriptor has no retained index values.">
+            <textarea id="fallback-event" className="textarea mono" rows={10} value={eventJson} onChange={(event) => onFallback(event.target.value)} spellCheck={false} />
+          </Field>
+        ) : eventJson ? <PayloadView json={eventJson} label="Automatically loaded grounding payload" /> : null}
+
+        <div className="dialog-actions">
+          <span className="faint">{ready ? "Grounding payload ready." : "Choose a value for every key."}</span>
+          <button className="btn primary" type="button" disabled={!ready || loading} onClick={onClose}>Use this index</button>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 export function MetricWizard({
@@ -109,13 +287,12 @@ export function MetricWizard({
   const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
   const [catalog, setCatalog] = useState<CatalogPage>({ entries: [], facets: [], limit: 200, truncated: false });
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogFilters, setCatalogFilters] = useState<Record<string, string[]>>({});
   const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(null);
   const [source, setSource] = useState<"stored" | "pasted">("stored");
   const [eventJson, setEventJson] = useState("");
   const [payloadLoading, setPayloadLoading] = useState(false);
+  const [instanceOpen, setInstanceOpen] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [validatedDiagnostics, setValidatedDiagnostics] = useState<ZenDiagnostic[]>([]);
   const [validatedZenState, setValidatedZenState] = useState<"valid" | "invalid">("invalid");
@@ -141,8 +318,51 @@ export function MetricWizard({
       : "checking";
   const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
   const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
-  const sourceKey = previewSourceKey(definitionPayload(draft), source, eventJson, selectedKeyHash);
+  const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
+  const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
   const shownPreview = previewInput === sourceKey ? preview : null;
+
+  /** The key-selector paths of the descriptor being authored against. */
+  const sampleKeyPaths = useMemo(
+    () => descriptors.find(({ id }) => id === sampleDescriptorId)?.selectors.filter(isKeySelector).map(({ path }) => path) ?? [],
+    [descriptors, sampleDescriptorId],
+  );
+  const selectedDescriptor = useMemo(
+    () => descriptors.find(({ id }) => id === sampleDescriptorId) ?? null,
+    [descriptors, sampleDescriptorId],
+  );
+  /**
+   * The index-value selection is derived from the saved binding rather than
+   * held beside it. The dialog therefore edits the scheduling contract itself;
+   * it is not a disposable sample filter.
+   */
+  const bindingSelection = useMemo(
+    () => selectionFromKeyBinding(draft.descriptors.find(({ descriptorId }) => descriptorId === sampleDescriptorId)?.keyBinding),
+    [draft.descriptors, sampleDescriptorId],
+  );
+  // Catalog fetches depend only on descriptor identity. A ref lets the
+  // completion callback ground an existing binding without refetching while
+  // index values are edited.
+  const bindingSelectionRef = useRef(bindingSelection);
+  useEffect(() => {
+    bindingSelectionRef.current = bindingSelection;
+  }, [bindingSelection]);
+  const bindableFacets = useMemo(
+    () => draft.descriptors.some(({ descriptorId }) => descriptorId === sampleDescriptorId)
+      ? catalog.facets.filter(({ path }) => sampleKeyPaths.includes(path))
+      : [],
+    [catalog.facets, draft.descriptors, sampleDescriptorId, sampleKeyPaths],
+  );
+
+  function bindValues(selection: Record<string, string[]>) {
+    const keyBinding = keyBindingFromSelection(selection);
+    setDraft((currentDraft) => ({
+      ...currentDraft,
+      descriptors: currentDraft.descriptors.map((association) => association.descriptorId === sampleDescriptorId
+        ? { descriptorId: association.descriptorId, ...(keyBinding ? { keyBinding } : {}) }
+        : association),
+    }));
+  }
 
   useEffect(() => {
     if (!initialSuggestionId || definition) return;
@@ -154,8 +374,9 @@ export function MetricWizard({
         const suggested = suggestion ? definitionDraftFromSuggestion(suggestion) : null;
         if (!suggested) throw new Error("That metric suggestion is no longer available as an editable draft.");
         setDraft(suggested.draft);
-        setSampleDescriptorId(suggested.draft.descriptorIds[0] ?? "");
+        setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
         setSuggestionId(suggested.suggestionId);
+        setInstanceOpen(true);
         setMessage("Suggestion opened as an editable draft. Nothing has been applied.");
       })
       .catch((cause) => {
@@ -166,7 +387,7 @@ export function MetricWizard({
 
   useEffect(() => {
     previewSequence.current.begin();
-  }, [draft, eventJson, selectedKeyHash, source]);
+  }, [sourceKey]);
 
   useEffect(() => {
     if (!draft.valueExpression.trim()) {
@@ -209,14 +430,11 @@ export function MetricWizard({
       setCatalogLoading(false);
       setPayloadLoading(false);
       setCatalog({ entries: [], facets: [], limit: 200, truncated: false });
-      setCatalogFilters({});
       setSelectedKeyHash(null);
       setEventJson("");
       setCatalogError(null);
-      setCatalogLoaded(false);
       if (!sampleDescriptorId || !canReadSamples) {
         setSource("pasted");
-        setCatalogLoaded(true);
         return;
       }
 
@@ -226,8 +444,14 @@ export function MetricWizard({
         .then(async (page) => {
           if (controller.signal.aborted || !catalogSequence.current.isLatest(sequence)) return;
           setCatalog(page);
-          setCatalogLoaded(true);
-          const first = page.entries[0];
+          const bound = Object.entries(bindingSelectionRef.current).filter(([, values]) => values.length);
+          // A new keyed definition must choose its index values before a
+          // payload is selected. Existing bindings, including partial ones,
+          // reopen on the first payload they already admit. All-match
+          // descriptors have one logical instance and need no value dialog.
+          if (sampleKeyPaths.length > 0 && bound.length === 0) return;
+          const first = page.entries.find((entry) =>
+            bound.every(([path, values]) => values.includes(entry.keyValues[path] ?? ""))) ?? page.entries[0];
           if (!first) {
             setSource("pasted");
             return;
@@ -250,7 +474,6 @@ export function MetricWizard({
           if (!controller.signal.aborted && catalogSequence.current.isLatest(sequence)) {
             setCatalogLoading(false);
             setPayloadLoading(false);
-            setCatalogLoaded(true);
           }
         });
     }, 0);
@@ -258,12 +481,13 @@ export function MetricWizard({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [canReadSamples, sampleDescriptorId]);
+  }, [canReadSamples, sampleDescriptorId, sampleKeyPaths]);
 
   function chooseSampleDescriptor(id: string) {
     setSampleDescriptorId(id);
-    if (id && !draft.descriptorIds.includes(id)) {
-      setDraft((currentDraft) => ({ ...currentDraft, descriptorIds: [...currentDraft.descriptorIds, id] }));
+    setInstanceOpen(Boolean(id));
+    if (id && !draft.descriptors.some(({ descriptorId }) => descriptorId === id)) {
+      setDraft((currentDraft) => ({ ...currentDraft, descriptors: [...currentDraft.descriptors, { descriptorId: id }] }));
     }
   }
 
@@ -291,6 +515,23 @@ export function MetricWizard({
     } finally {
       if (catalogSequence.current.isLatest(sequence)) setPayloadLoading(false);
     }
+  }
+
+  function selectIndexValues(selection: Record<string, string[]>) {
+    bindValues(selection);
+    const entry = catalogEntryForSelection(catalog.entries, sampleKeyPaths, selection);
+    if (entry) {
+      void selectCombination(entry);
+    } else {
+      setSelectedKeyHash(null);
+      setEventJson("");
+    }
+  }
+
+  function setFallbackEvent(json: string) {
+    setSource("pasted");
+    setSelectedKeyHash(null);
+    setEventJson(json);
   }
 
   async function runPreview(): Promise<boolean> {
@@ -368,32 +609,32 @@ export function MetricWizard({
   }
 
   const eventBlocked = !sampleDescriptorId
-    ? "Choose the descriptor whose retained traffic will ground this definition."
-    : structuralErrors.name
-      ? structuralErrors.name
-      : structuralErrors.descriptorIds ?? null;
-  const instanceBlocked = catalogLoading || payloadLoading
-    ? "Wait for the retained event instance to load."
-    : !eventJson
-      ? "Choose a retained key combination or paste a fallback event."
-      : parsedPayload.error;
-  const extractionBlocked = Object.keys(structuralErrors).length
-    ? "Resolve the highlighted definition fields."
+    ? "Choose the descriptor/index this metric applies to."
+    : catalogLoading || payloadLoading
+      ? "Wait for the selected index payload to load."
+      : !eventJson
+        ? "Choose index values and load their retained payload."
+        : parsedPayload.error;
+  const extractionStructuralError = Object.entries(structuralErrors)
+    .find(([field]) => field !== "name")?.[1] ?? null;
+  const extractionBlocked = extractionStructuralError
+    ? "Resolve the highlighted extraction fields."
     : zenState === "checking"
       ? "Zen expressions are still being checked."
       : zenState !== "valid" || diagnostics.length
         ? "Resolve the Zen expression errors."
         : null;
-  const reviewBlocked = !shownPreview
-    ? "Run extraction preview before saving."
-    : shownPreview.failure || shownPreview.filter.outcome === "error"
-      ? "Resolve the preview failure before saving."
-      : null;
+  const reviewBlocked = structuralErrors.name
+    ?? structuralErrors.descriptors
+    ?? (!shownPreview
+      ? "Run extraction preview before saving."
+      : shownPreview.failure || shownPreview.filter.outcome === "error"
+        ? "Resolve the preview failure before saving."
+        : null);
   const steps: WizardStep[] = [
     { id: "event", label: "Event", blocked: eventBlocked },
-    { id: "instance", label: "Instance", blocked: instanceBlocked },
     { id: "extraction", label: "Extraction", blocked: extractionBlocked },
-    { id: "review", label: "Review", blocked: reviewBlocked },
+    { id: "review", label: "Review & save", blocked: reviewBlocked },
   ];
   const stepIndex = steps.findIndex(({ id }) => id === current);
 
@@ -401,7 +642,6 @@ export function MetricWizard({
     const next = steps[stepIndex + 1];
     if (!next || steps[stepIndex]?.blocked) return;
     setCurrent(next.id as StepId);
-    if (next.id === "review") void runPreview();
   }
 
   return (
@@ -417,6 +657,21 @@ export function MetricWizard({
         <span className="spacer" />
         {message ? <span role="status">{message}</span> : <span className="faint">Preview and commit use the same server-side Zen evaluator.</span>}
       </Toolbar>
+      {instanceOpen && selectedDescriptor ? (
+        <IndexValueDialog
+          descriptor={selectedDescriptor}
+          facets={bindableFacets}
+          entries={catalog.entries}
+          keyPaths={sampleKeyPaths}
+          selection={bindingSelection}
+          eventJson={eventJson}
+          loading={catalogLoading || payloadLoading}
+          error={catalogError ?? parsedPayload.error}
+          onSelection={selectIndexValues}
+          onFallback={setFallbackEvent}
+          onClose={() => setInstanceOpen(false)}
+        />
+      ) : null}
       <Surface label="Metric authoring wizard">
         <Wizard
           steps={steps}
@@ -428,83 +683,41 @@ export function MetricWizard({
           commit={current === "review" ? <button className="btn primary" type="button" disabled={pending || Boolean(reviewBlocked)} onClick={() => void save()}>{pending ? "Saving…" : definition ? "Save definition" : "Create definition"}</button> : undefined}
         >
           {current === "event" ? (
-            <WizardStepBody lede="Start with the descriptor the engine will use to schedule this extraction.">
-              <Field label="Sample descriptor" htmlFor="sample-descriptor" hint="The next step loads this descriptor's distinct retained key combinations." error={!sampleDescriptorId ? eventBlocked : null}>
+            <WizardStepBody lede="Choose the descriptor and indexed values before looking at extraction fields.">
+              <Field label="Descriptor / index" htmlFor="sample-descriptor" hint="Selecting a descriptor opens its key-value dialog and loads the matching retained payload." error={!sampleDescriptorId ? eventBlocked : null}>
                 <select id="sample-descriptor" className="select" value={sampleDescriptorId} onChange={(event) => chooseSampleDescriptor(event.target.value)}>
                   <option value="">Choose a descriptor</option>
                   {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <option key={descriptor.id} value={descriptor.id}>{descriptor.name}</option>)}
                 </select>
               </Field>
-              <div className="form-cols">
-                <Field label="Metric name" htmlFor="metric-name" error={errors.name ?? null}>
-                  <input id="metric-name" className="input" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name)} />
-                </Field>
-                <Field label="Value type" htmlFor="metric-value-type">
-                  <select id="metric-value-type" className="select" value={draft.valueType} onChange={(event) => setDraft({ ...draft, valueType: event.target.value as "numeric" | "string" })}>
-                    <option value="numeric">Numeric</option>
-                    <option value="string">String</option>
-                  </select>
-                </Field>
-              </div>
-              <Field label="Description" htmlFor="metric-description" optional>
-                <textarea id="metric-description" className="textarea" rows={2} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
-              </Field>
-              <Disclosure label="Advanced: scheduling across descriptors">
+              {selectedDescriptor ? (
                 <div className="form-rows">
-                  {descriptors.map((descriptor) => (
-                    <label key={descriptor.id} className={descriptor.enabled ? "" : "faint"}>
-                      <input
-                        type="checkbox"
-                        disabled={!descriptor.enabled}
-                        checked={draft.descriptorIds.includes(descriptor.id)}
-                        onChange={(event) => setDraft({
-                          ...draft,
-                          descriptorIds: event.target.checked
-                            ? [...draft.descriptorIds, descriptor.id]
-                            : draft.descriptorIds.filter((id) => id !== descriptor.id),
-                        })}
-                      />{" "}{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}
-                    </label>
-                  ))}
-                  {errors.descriptorIds ? <span className="error">{errors.descriptorIds}</span> : null}
-                  <label><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enable immediately</label>
-                </div>
-              </Disclosure>
-            </WizardStepBody>
-          ) : null}
-
-          {current === "instance" ? (
-            <WizardStepBody full lede="Choose one observed key combination; every extraction field is evaluated against its retained payload.">
-              {catalogError ? <Notice tone="danger">{catalogError}</Notice> : null}
-              {catalogLoading ? <Notice>Loading retained key combinations…</Notice> : null}
-              {source === "stored" && catalog.entries.length ? (
-                <Split weight="wide-left">
-                  <Pane title="Key combinations" aside={<Badge tone="info">{catalog.entries.length}</Badge>}>
-                    <KeyCombinationPicker
-                      facets={catalog.facets}
-                      entries={catalog.entries}
-                      selectedKeyHash={selectedKeyHash}
-                      onSelect={(entry) => void selectCombination(entry)}
-                      filters={catalogFilters}
-                      onFilters={setCatalogFilters}
-                      truncated={catalog.truncated}
-                    />
-                  </Pane>
-                  <Pane title="Selected payload">
-                    <PayloadView json={eventJson} label="Selected retained payload" />
-                  </Pane>
-                </Split>
-              ) : catalogLoaded ? (
-                <div className="form-rows">
-                  <Notice tone="warn">No retained combination is available for this descriptor. Paste fallback is enabled until one arrives.</Notice>
-                  <Field label="Fallback JSON event" htmlFor="fallback-event" hint="Setup fallback only; retained real traffic remains the source of truth." error={parsedPayload.error}>
-                    <textarea id="fallback-event" className="textarea" rows={12} value={eventJson} onChange={(event) => { setSource("pasted"); setSelectedKeyHash(null); setEventJson(event.target.value); }} spellCheck={false} aria-invalid={Boolean(parsedPayload.error)} />
+                  <Field label="Selected index">
+                    <dl className="kv">
+                      <dt>Descriptor</dt><dd>{selectedDescriptor.name}</dd>
+                      {selectedDescriptor.selectors.filter((selector) => !isKeySelector(selector)).map((selector, index) => (
+                        <Fragment key={`${selector.path}-${index}`}>
+                          <dt>{selector.path}</dt><dd className="mono">matches {expectedText(selector)}</dd>
+                        </Fragment>
+                      ))}
+                      {sampleKeyPaths.map((path) => (
+                        <Fragment key={path}>
+                          <dt>{path}</dt>
+                          <dd className="mono">{bindingSelection[path]?.length
+                            ? bindingSelection[path]!.map(keyValueText).join(" | ")
+                            : "not selected"}</dd>
+                        </Fragment>
+                      ))}
+                      <dt>Grounding payload</dt>
+                      <dd>{eventJson ? "Loaded automatically" : catalogLoading || payloadLoading ? "Loading…" : "Not loaded"}</dd>
+                    </dl>
                   </Field>
+                  <button className="btn" type="button" onClick={() => setInstanceOpen(true)}>Change index values</button>
+                  <Disclosure label="Payload privacy">
+                    <p><strong>Unredacted payload.</strong> Viewing requires descriptor sample access. Payloads may contain sensitive fields.</p>
+                  </Disclosure>
                 </div>
               ) : null}
-              <Disclosure label="Payload privacy">
-                <p><strong>Unredacted payload.</strong> Viewing requires descriptor sample access. Payloads may contain sensitive fields.</p>
-              </Disclosure>
             </WizardStepBody>
           ) : null}
 
@@ -624,8 +837,57 @@ export function MetricWizard({
           ) : null}
 
           {current === "review" ? (
-            <WizardStepBody full lede="Review the exact extraction result and the payload that produced it before committing.">
+            <WizardStepBody full lede="Now that the extraction is understood, name the metric, confirm its type, preview, and save.">
               {definition && isBreakingDefinitionEdit(definition, draft) ? <Notice tone="warn"><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</Notice> : null}
+              <div className="form-cols">
+                <Field label="Metric name" htmlFor="metric-name" error={errors.name ?? structuralErrors.name ?? null}>
+                  <input id="metric-name" className="input" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name || structuralErrors.name)} />
+                </Field>
+                <Field label="Value type" htmlFor="metric-value-type" hint="Confirm the type you observed during extraction.">
+                  <select id="metric-value-type" className="select" value={draft.valueType} onChange={(event) => setDraft({ ...draft, valueType: event.target.value as "numeric" | "string" })}>
+                    <option value="numeric">Numeric</option>
+                    <option value="string">String</option>
+                  </select>
+                </Field>
+              </div>
+              <Field label="Description" htmlFor="metric-description" optional>
+                <textarea id="metric-description" className="textarea" rows={2} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
+              </Field>
+              <label><input aria-label="Enable immediately" type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enable immediately</label>
+              <Disclosure label="Advanced: scheduling across descriptors">
+                <div className="form-rows">
+                  {descriptors.map((descriptor) => (
+                    <label key={descriptor.id} className={descriptor.enabled ? "" : "faint"}>
+                      <input
+                        type="checkbox"
+                        disabled={!descriptor.enabled}
+                        checked={draft.descriptors.some(({ descriptorId }) => descriptorId === descriptor.id)}
+                        onChange={(event) => setDraft({
+                          ...draft,
+                          descriptors: event.target.checked
+                            ? [...draft.descriptors, { descriptorId: descriptor.id }]
+                            : draft.descriptors.filter(({ descriptorId }) => descriptorId !== descriptor.id),
+                        })}
+                      />{" "}{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}
+                    </label>
+                  ))}
+                  {errors.descriptors ? <span className="error">{errors.descriptors}</span> : null}
+                </div>
+              </Disclosure>
+              <Field label="Scheduled for">
+                <dl className="kv">
+                  {draft.descriptors.length ? draft.descriptors.map(({ descriptorId, keyBinding }) => (
+                    <Fragment key={descriptorId}>
+                      <dt>{descriptors.find(({ id }) => id === descriptorId)?.name ?? descriptorId}</dt>
+                      <dd>
+                        {keyBinding?.length
+                          ? <span className="mono">{keyBindingLines(keyBinding).join(" · ")}</span>
+                          : "every value on this index"}
+                      </dd>
+                    </Fragment>
+                  )) : <><dt>Descriptors</dt><dd>none — this definition will not be evaluated</dd></>}
+                </dl>
+              </Field>
               <Split weight="wide-left">
                 <Pane title="Extraction preview" aside={<button className="btn sm" type="button" disabled={pending} onClick={() => void runPreview()}>{pending ? "Previewing…" : "Run preview"}</button>} pad>
                   {shownPreview ? (
@@ -645,7 +907,7 @@ export function MetricWizard({
                       <dt>Name</dt><dd>{draft.name}</dd>
                       <dt>Value</dt><dd>{draft.valueExpression}</dd>
                       <dt>Filter</dt><dd>{draft.filterExpression || "none"}</dd>
-                      <dt>Descriptors</dt><dd>{draft.descriptorIds.join(", ") || "none"}</dd>
+                      <dt>Descriptors</dt><dd>{draft.descriptors.map(({ descriptorId }) => descriptorId).join(", ") || "none"}</dd>
                       <dt>Bucket</dt><dd>{draft.granularitySeconds}s</dd>
                     </dl>
                   </Disclosure>

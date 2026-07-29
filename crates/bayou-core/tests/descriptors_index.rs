@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use bayou_core::{
-    CandidateScratch, CompiledDefinition, CompiledDescriptor, DefinitionRegistration, DescriptorId,
-    DescriptorResolver, DescriptorScalar, DescriptorScratch, DescriptorSelector, Granularity,
-    MetricId, RuntimeIndex, StaticPath, ValueType, descriptor_sample_key,
+    CandidateScratch, CompiledDefinition, CompiledDescriptor, DefinitionRegistration,
+    DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorScratch,
+    DescriptorSelector, Granularity, KeyBinding, KeyBindingError, MAX_BINDING_COMBINATIONS,
+    MetricId, RuntimeIndex, RuntimeIndexBuildError, StaticPath, ValueType, binding_key_hash,
+    descriptor_sample_key,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -34,6 +38,48 @@ fn definition(id: u128) -> CompiledDefinition {
         Granularity::BAYOU,
     )
     .unwrap()
+}
+
+fn text(value: &str) -> DescriptorScalar {
+    DescriptorScalar::String(value.to_owned())
+}
+
+fn number(value: &str) -> DescriptorScalar {
+    DescriptorScalar::Number(Decimal::from_str_exact(value).unwrap())
+}
+
+/// A binding over dotted-with-`$.` paths, in the order given — which every
+/// caller here writes in the owning descriptor's declared key-selector order,
+/// because that is what the engine guarantees.
+fn binding(entries: Vec<(&str, Vec<DescriptorScalar>)>) -> KeyBinding {
+    KeyBinding::new(
+        entries
+            .into_iter()
+            .map(|(path, values)| (StaticPath::parse(path).unwrap(), values))
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn bound(descriptor_id: DescriptorId, binding: KeyBinding) -> DescriptorAssociation {
+    DescriptorAssociation {
+        descriptor_id,
+        binding: Some(binding),
+    }
+}
+
+/// The logical definition IDs one event schedules, reusing `scratch` so the
+/// per-event reset is exercised alongside whatever the caller is asserting.
+fn candidate_ids(
+    index: &RuntimeIndex,
+    descriptor_ids: &[DescriptorId],
+    json: &str,
+    scratch: &mut CandidateScratch,
+) -> Vec<Uuid> {
+    index
+        .candidates(descriptor_ids, &event(json), scratch)
+        .map(CompiledDefinition::definition_id)
+        .collect()
 }
 
 #[test]
@@ -102,27 +148,26 @@ fn fan_out_dedupes_by_logical_definition_and_returns_snapshot_order() {
         vec![
             DefinitionRegistration {
                 definition: definition(1),
-                descriptor_ids: vec![b],
+                associations: vec![DescriptorAssociation::every(b)],
             },
             DefinitionRegistration {
                 definition: definition(2),
-                descriptor_ids: vec![a, b],
+                associations: vec![
+                    DescriptorAssociation::every(a),
+                    DescriptorAssociation::every(b),
+                ],
             },
             DefinitionRegistration {
                 definition: definition(3),
-                descriptor_ids: vec![a],
+                associations: vec![DescriptorAssociation::every(a)],
             },
         ],
     )
     .unwrap();
     let mut scratch = CandidateScratch::new();
-    let ids = index
-        .candidates(&[b, a], &mut scratch)
-        .map(CompiledDefinition::definition_id)
-        .collect::<Vec<_>>();
 
     assert_eq!(
-        ids,
+        candidate_ids(&index, &[b, a], "{}", &mut scratch),
         vec![Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)]
     );
 }
@@ -137,20 +182,520 @@ fn one_descriptor_among_one_thousand_definitions_only_returns_its_candidates() {
     let registrations = (1..=DEFINITIONS)
         .map(|id| DefinitionRegistration {
             definition: definition(id),
-            descriptor_ids: vec![descriptor_ids[((id - 1) % DESCRIPTORS) as usize]],
+            associations: vec![DescriptorAssociation::every(
+                descriptor_ids[((id - 1) % DESCRIPTORS) as usize],
+            )],
         })
         .collect();
     let index = RuntimeIndex::build(descriptor_ids.clone(), registrations).unwrap();
     let mut scratch = CandidateScratch::new();
 
-    let evaluated = index
-        .candidates(&[descriptor_ids[3]], &mut scratch)
-        .map(CompiledDefinition::definition_id)
-        .collect::<Vec<_>>();
+    let evaluated = candidate_ids(&index, &[descriptor_ids[3]], "{}", &mut scratch);
 
     assert_eq!(index.definition_count(), 1_000);
     assert_eq!(evaluated.len(), 100);
     assert!(evaluated.iter().all(|id| (id.as_u128() - 4) % 10 == 0));
+}
+
+#[test]
+fn one_key_selector_descriptor_narrows_one_thousand_bound_definitions_to_the_arriving_value() {
+    // The selectivity claim, in the shape the product is actually designed for:
+    // **one** descriptor, keyed rather than matched, carrying every definition.
+    // Ten match descriptors (one per event value) would prove nothing here —
+    // resolution would do the narrowing and the bindings would be decoration.
+    // With a single key-selector descriptor, resolution narrows nothing at all,
+    // so any selectivity observed below is the binding index's alone.
+    const DEFINITIONS: u128 = 1_000;
+    const VALUES: u128 = 10;
+    let names: Vec<String> = (0..VALUES).map(|nth| format!("event-{nth}")).collect();
+    let subject = descriptor(1, vec![key("$.eventName")]);
+    let id = subject.id();
+
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&subject)).unwrap();
+    let mut descriptor_scratch = DescriptorScratch::new();
+    let registrations = (1..=DEFINITIONS)
+        .map(|definition_id| DefinitionRegistration {
+            definition: definition(definition_id),
+            associations: vec![bound(
+                id,
+                binding(vec![(
+                    "$.eventName",
+                    vec![text(&names[((definition_id - 1) % VALUES) as usize])],
+                )]),
+            )],
+        })
+        .collect();
+    let index = RuntimeIndex::build([id], registrations).unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    let arriving = r#"{"eventName":"event-3"}"#;
+    assert_eq!(
+        resolver.resolve(&event(arriving), &mut descriptor_scratch),
+        &[id],
+        "a key selector resolves for every scalar value, so resolution cannot narrow",
+    );
+    // Nothing is scheduled unconditionally, and one event costs exactly one
+    // sample-key hash however many definitions hang off the index.
+    assert_eq!(index.descriptor_fan_out(id), (0, 1));
+
+    let evaluated = candidate_ids(&index, &[id], arriving, &mut scratch);
+
+    assert_eq!(index.definition_count(), 1_000);
+    // Definition n is bound to `event-((n - 1) % 10)`, so `event-3` is exactly
+    // definitions 4, 14, 24, … 994 — in snapshot definition order.
+    assert_eq!(
+        evaluated,
+        (0..100)
+            .map(|nth| Uuid::from_u128(4 + nth * 10))
+            .collect::<Vec<_>>(),
+    );
+    // Every other value is equally selective, and a value nothing is bound to
+    // schedules nothing rather than everything.
+    for nth in 0..VALUES {
+        assert_eq!(
+            candidate_ids(
+                &index,
+                &[id],
+                &format!(r#"{{"eventName":"event-{nth}"}}"#),
+                &mut scratch,
+            )
+            .len(),
+            100,
+        );
+    }
+    assert!(
+        candidate_ids(&index, &[id], r#"{"eventName":"unbound"}"#, &mut scratch).is_empty(),
+        "an unbound value on the index must schedule nothing, not everything",
+    );
+}
+
+#[test]
+fn an_unbound_association_is_a_candidate_for_every_value_on_the_index() {
+    let subject = descriptor(1, vec![key("$.eventName")]);
+    let id = subject.id();
+    let index = RuntimeIndex::build(
+        [id],
+        vec![
+            DefinitionRegistration {
+                definition: definition(1),
+                associations: vec![bound(
+                    id,
+                    binding(vec![("$.eventName", vec![text("login")])]),
+                )],
+            },
+            DefinitionRegistration {
+                definition: definition(2),
+                associations: vec![DescriptorAssociation::every(id)],
+            },
+            DefinitionRegistration {
+                definition: definition(3),
+                associations: vec![bound(
+                    id,
+                    binding(vec![("$.eventName", vec![text("logout")])]),
+                )],
+            },
+            // Both at once: the unbound association already admits every event,
+            // and the binding must not make the definition arrive twice.
+            DefinitionRegistration {
+                definition: definition(4),
+                associations: vec![
+                    DescriptorAssociation::every(id),
+                    bound(id, binding(vec![("$.eventName", vec![text("login")])])),
+                ],
+            },
+        ],
+    )
+    .unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    assert_eq!(index.descriptor_fan_out(id), (2, 1));
+    assert_eq!(
+        candidate_ids(&index, &[id], r#"{"eventName":"login"}"#, &mut scratch),
+        vec![Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(4)],
+    );
+    assert_eq!(
+        candidate_ids(&index, &[id], r#"{"eventName":"logout"}"#, &mut scratch),
+        vec![Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4)],
+    );
+    // A value nothing is bound to still reaches the unbound definitions, and
+    // only those.
+    assert_eq!(
+        candidate_ids(&index, &[id], r#"{"eventName":"checkout"}"#, &mut scratch),
+        vec![Uuid::from_u128(2), Uuid::from_u128(4)],
+    );
+}
+
+#[test]
+fn a_binding_on_a_subset_of_the_key_paths_leaves_the_rest_wildcards() {
+    let subject = descriptor(1, vec![key("$.eventName"), key("$.appName")]);
+    let id = subject.id();
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&subject)).unwrap();
+    let mut descriptor_scratch = DescriptorScratch::new();
+    let index = RuntimeIndex::build(
+        [id],
+        vec![DefinitionRegistration {
+            definition: definition(1),
+            associations: vec![bound(
+                id,
+                binding(vec![("$.eventName", vec![text("login")])]),
+            )],
+        }],
+    )
+    .unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    for json in [
+        r#"{"eventName":"login","appName":"web"}"#,
+        r#"{"eventName":"login","appName":"ios"}"#,
+        r#"{"eventName":"login","appName":7}"#,
+        r#"{"eventName":"login","appName":null}"#,
+    ] {
+        assert_eq!(
+            resolver.resolve(&event(json), &mut descriptor_scratch),
+            &[id],
+        );
+        assert_eq!(
+            candidate_ids(&index, &[id], json, &mut scratch),
+            vec![Uuid::from_u128(1)],
+            "{json}: appName is unbound and must stay a wildcard",
+        );
+    }
+    assert!(
+        candidate_ids(
+            &index,
+            &[id],
+            r#"{"eventName":"logout","appName":"web"}"#,
+            &mut scratch,
+        )
+        .is_empty(),
+        "the bound path still discriminates",
+    );
+}
+
+#[test]
+fn two_bound_path_subsets_on_one_descriptor_are_both_consulted() {
+    let subject = descriptor(1, vec![key("$.eventName"), key("$.appName")]);
+    let id = subject.id();
+    let index = RuntimeIndex::build(
+        [id],
+        vec![
+            DefinitionRegistration {
+                definition: definition(1),
+                associations: vec![bound(
+                    id,
+                    binding(vec![("$.eventName", vec![text("login")])]),
+                )],
+            },
+            DefinitionRegistration {
+                definition: definition(2),
+                associations: vec![bound(id, binding(vec![("$.appName", vec![text("web")])]))],
+            },
+            DefinitionRegistration {
+                definition: definition(3),
+                associations: vec![bound(
+                    id,
+                    binding(vec![
+                        ("$.eventName", vec![text("login")]),
+                        ("$.appName", vec![text("web")]),
+                    ]),
+                )],
+            },
+        ],
+    )
+    .unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    // Three distinct bound path subsets, so three groups and three hashes per
+    // event — a cost in the number of *subsets*, not of definitions.
+    assert_eq!(index.descriptor_fan_out(id), (0, 3));
+    assert_eq!(
+        candidate_ids(
+            &index,
+            &[id],
+            r#"{"eventName":"login","appName":"web"}"#,
+            &mut scratch,
+        ),
+        vec![Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)],
+    );
+    assert_eq!(
+        candidate_ids(
+            &index,
+            &[id],
+            r#"{"eventName":"login","appName":"ios"}"#,
+            &mut scratch,
+        ),
+        vec![Uuid::from_u128(1)],
+    );
+    assert_eq!(
+        candidate_ids(
+            &index,
+            &[id],
+            r#"{"eventName":"logout","appName":"web"}"#,
+            &mut scratch,
+        ),
+        vec![Uuid::from_u128(2)],
+    );
+}
+
+#[test]
+fn a_definition_bound_through_two_descriptors_still_yields_once() {
+    let first = DescriptorId::from_u128(1);
+    let second = DescriptorId::from_u128(2);
+    let index = RuntimeIndex::build(
+        [first, second],
+        vec![DefinitionRegistration {
+            definition: definition(1),
+            associations: vec![
+                bound(first, binding(vec![("$.eventName", vec![text("login")])])),
+                bound(second, binding(vec![("$.eventName", vec![text("login")])])),
+            ],
+        }],
+    )
+    .unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    // Two descriptors, two groups, two hits on the same slot — one evaluation.
+    // Candidate fan-out deduplicates by logical definition, never by the
+    // version UUID written as `metric_id`.
+    assert_eq!(
+        candidate_ids(
+            &index,
+            &[first, second],
+            r#"{"eventName":"login"}"#,
+            &mut scratch,
+        ),
+        vec![Uuid::from_u128(1)],
+    );
+    // And a binding accepting several values on one path is still one
+    // evaluation, not one per accepted value.
+    let many = RuntimeIndex::build(
+        [first],
+        vec![DefinitionRegistration {
+            definition: definition(1),
+            associations: vec![bound(
+                first,
+                binding(vec![(
+                    "$.eventName",
+                    vec![text("login"), text("logout"), text("checkout")],
+                )]),
+            )],
+        }],
+    )
+    .unwrap();
+    for json in [
+        r#"{"eventName":"login"}"#,
+        r#"{"eventName":"logout"}"#,
+        r#"{"eventName":"checkout"}"#,
+    ] {
+        assert_eq!(
+            candidate_ids(&many, &[first], json, &mut scratch),
+            vec![Uuid::from_u128(1)],
+        );
+    }
+}
+
+#[test]
+fn a_binding_never_coerces_a_string_to_a_number_or_back() {
+    let subject = descriptor(1, vec![key("$.id")]);
+    let id = subject.id();
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&subject)).unwrap();
+    let mut descriptor_scratch = DescriptorScratch::new();
+    let index = RuntimeIndex::build(
+        [id],
+        vec![
+            DefinitionRegistration {
+                definition: definition(1),
+                associations: vec![bound(id, binding(vec![("$.id", vec![text("1")])]))],
+            },
+            DefinitionRegistration {
+                definition: definition(2),
+                associations: vec![bound(id, binding(vec![("$.id", vec![number("1")])]))],
+            },
+        ],
+    )
+    .unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    // Both events resolve the descriptor — a key selector takes any scalar — so
+    // every bit of the discrimination below belongs to the binding.
+    for json in [r#"{"id":"1"}"#, r#"{"id":1}"#, r#"{"id":true}"#] {
+        assert_eq!(
+            resolver.resolve(&event(json), &mut descriptor_scratch),
+            &[id]
+        );
+    }
+    assert_eq!(
+        candidate_ids(&index, &[id], r#"{"id":"1"}"#, &mut scratch),
+        vec![Uuid::from_u128(1)],
+    );
+    assert_eq!(
+        candidate_ids(&index, &[id], r#"{"id":1}"#, &mut scratch),
+        vec![Uuid::from_u128(2)],
+    );
+    assert!(
+        candidate_ids(&index, &[id], r#"{"id":true}"#, &mut scratch).is_empty(),
+        "`true` is neither the string \"1\" nor the number 1",
+    );
+}
+
+#[test]
+fn bindings_match_every_scalar_type_including_numbers_javascript_cannot_hold() {
+    let subject = descriptor(1, vec![key("$.v")]);
+    let id = subject.id();
+    let key_paths: Vec<StaticPath> = subject.key_paths().cloned().collect();
+    let cases: Vec<(&str, DescriptorScalar)> = vec![
+        (r#"{"v":"login"}"#, text("login")),
+        // Beyond 2^53. A JavaScript `number` cannot round-trip this, which is
+        // why the wire format carries numbers as canonical decimal strings; a
+        // rounded binding value would hash to something no event produces.
+        (r#"{"v":9007199254740993}"#, number("9007199254740993")),
+        // A fraction, written with a trailing zero on the event side: both sides
+        // normalise, so `42.50` and `42.5` are one identity.
+        (r#"{"v":42.50}"#, number("42.5")),
+        (r#"{"v":true}"#, DescriptorScalar::Boolean(true)),
+        (r#"{"v":null}"#, DescriptorScalar::Null),
+    ];
+    let registrations = cases
+        .iter()
+        .enumerate()
+        .map(|(nth, (_, declared))| DefinitionRegistration {
+            definition: definition(nth as u128 + 1),
+            associations: vec![bound(id, binding(vec![("$.v", vec![declared.clone()])]))],
+        })
+        .collect();
+    let index = RuntimeIndex::build([id], registrations).unwrap();
+    let mut scratch = CandidateScratch::new();
+
+    for (nth, (json, declared)) in cases.iter().enumerate() {
+        // The whole mechanism in one assertion: the hash the index stored from a
+        // declared value is the hash the arriving event computes. If these two
+        // encodings ever drift, bound definitions silently stop being scheduled.
+        assert_eq!(
+            binding_key_hash(&key_paths, std::slice::from_ref(declared)),
+            descriptor_sample_key(&key_paths, &event(json))
+                .unwrap()
+                .hash,
+            "{json} must hash to the binding on {declared:?}",
+        );
+        assert_eq!(
+            candidate_ids(&index, &[id], json, &mut scratch),
+            vec![Uuid::from_u128(nth as u128 + 1)],
+            "{json} must schedule exactly the definition bound to it",
+        );
+    }
+}
+
+#[test]
+fn key_hashes_expand_the_cross_product_with_the_last_path_varying_fastest() {
+    let subject = binding(vec![
+        ("$.eventName", vec![text("login"), text("logout")]),
+        ("$.appName", vec![text("web"), text("ios")]),
+    ]);
+    let paths = subject.paths().to_vec();
+    let expected: Vec<u128> = [
+        ["login", "web"],
+        ["login", "ios"],
+        ["logout", "web"],
+        ["logout", "ios"],
+    ]
+    .into_iter()
+    .map(|[first, second]| binding_key_hash(&paths, &[text(first), text(second)]))
+    .collect();
+
+    assert_eq!(
+        paths.iter().map(StaticPath::as_str).collect::<Vec<_>>(),
+        vec!["$.eventName", "$.appName"],
+        "`new` must not reorder: declared order is part of the hash",
+    );
+    assert_eq!(subject.key_hashes().unwrap(), expected);
+}
+
+#[test]
+fn key_binding_declarations_are_validated() {
+    let event_name = StaticPath::parse("$.eventName").unwrap();
+
+    assert_eq!(
+        KeyBinding::new(Vec::new()).unwrap_err(),
+        KeyBindingError::Empty,
+    );
+    assert_eq!(
+        KeyBinding::new(vec![(event_name.clone(), Vec::new())]).unwrap_err(),
+        KeyBindingError::EmptyValues("$.eventName".to_owned()),
+    );
+    assert_eq!(
+        KeyBinding::new(vec![
+            (event_name.clone(), vec![text("login")]),
+            (event_name.clone(), vec![text("logout")]),
+        ])
+        .unwrap_err(),
+        KeyBindingError::DuplicatePath("$.eventName".to_owned()),
+    );
+    assert_eq!(
+        KeyBinding::new(vec![(
+            event_name.clone(),
+            vec![text("login"), text("login")],
+        )])
+        .unwrap_err(),
+        KeyBindingError::DuplicateValue("$.eventName".to_owned()),
+    );
+    // `"1"` and `1` are two different bindings, not a repeat: scalar types are
+    // tagged and never coerced.
+    assert!(KeyBinding::new(vec![(event_name.clone(), vec![text("1"), number("1")],)]).is_ok());
+}
+
+#[test]
+fn the_binding_cross_product_is_capped_at_the_documented_boundary() {
+    let event_name = StaticPath::parse("$.eventName").unwrap();
+    let app_name = StaticPath::parse("$.appName").unwrap();
+    let values = |count: usize| (0..count).map(|nth| text(&format!("v{nth}"))).collect();
+
+    // Exactly at the cap, as a real cross product rather than one long list.
+    let at_cap = KeyBinding::new(vec![
+        (event_name.clone(), values(32)),
+        (app_name.clone(), values(32)),
+    ])
+    .unwrap();
+    let hashes = at_cap.key_hashes().unwrap();
+    assert_eq!(hashes.len(), MAX_BINDING_COMBINATIONS);
+    assert_eq!(
+        hashes.iter().collect::<HashSet<_>>().len(),
+        MAX_BINDING_COMBINATIONS,
+        "every accepted combination needs its own index entry",
+    );
+
+    // One over, on a single path, so the count is unambiguous.
+    let over_cap = KeyBinding::new(vec![(
+        event_name.clone(),
+        values(MAX_BINDING_COMBINATIONS + 1),
+    )])
+    .unwrap();
+    assert_eq!(
+        over_cap.key_hashes().unwrap_err(),
+        KeyBindingError::TooManyCombinations {
+            combinations: MAX_BINDING_COMBINATIONS + 1,
+        },
+    );
+
+    // And `build` reports it against the offending (definition, descriptor)
+    // rather than expanding it and running the replica out of memory.
+    let id = DescriptorId::from_u128(1);
+    assert_eq!(
+        RuntimeIndex::build(
+            [id],
+            vec![DefinitionRegistration {
+                definition: definition(1),
+                associations: vec![bound(id, over_cap)],
+            }],
+        )
+        .unwrap_err(),
+        RuntimeIndexBuildError::Binding {
+            definition_id: Uuid::from_u128(1),
+            descriptor_id: Uuid::from_u128(1),
+            source: KeyBindingError::TooManyCombinations {
+                combinations: MAX_BINDING_COMBINATIONS + 1,
+            },
+        },
+    );
 }
 
 #[test]
@@ -349,7 +894,21 @@ fn index_rejects_dangling_associations_and_duplicate_identities() {
             [known],
             vec![DefinitionRegistration {
                 definition: definition(1),
-                descriptor_ids: vec![unknown],
+                associations: vec![DescriptorAssociation::every(unknown)],
+            }]
+        )
+        .is_err()
+    );
+    // A binding does not make an unknown descriptor known.
+    assert!(
+        RuntimeIndex::build(
+            [known],
+            vec![DefinitionRegistration {
+                definition: definition(1),
+                associations: vec![bound(
+                    unknown,
+                    binding(vec![("$.eventName", vec![text("login")])]),
+                )],
             }]
         )
         .is_err()
@@ -361,11 +920,11 @@ fn index_rejects_dangling_associations_and_duplicate_identities() {
             vec![
                 DefinitionRegistration {
                     definition: definition(1),
-                    descriptor_ids: vec![known],
+                    associations: vec![DescriptorAssociation::every(known)],
                 },
                 DefinitionRegistration {
                     definition: definition(1),
-                    descriptor_ids: vec![known],
+                    associations: vec![DescriptorAssociation::every(known)],
                 },
             ]
         )

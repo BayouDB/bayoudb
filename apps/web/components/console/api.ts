@@ -1,4 +1,4 @@
-import type { DescriptorSelector, LabelDeclaration } from "@/lib/db/metadata-types";
+import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "@/lib/db/metadata-types";
 
 /**
  * The client-side view of the control-plane API.
@@ -10,7 +10,13 @@ import type { DescriptorSelector, LabelDeclaration } from "@/lib/db/metadata-typ
  */
 
 export type DefinitionSummary = { id: string; name: string; enabled: boolean };
-export type DescriptorSummary = { id: string; name: string; enabled: boolean };
+/**
+ * One scheduling association on a definition. `keyBinding` is absent — never
+ * null — when the association is unbound, which means every value on that
+ * descriptor's index (plan.md § Index Bindings); the column it comes from is
+ * SQL NULL.
+ */
+export type DefinitionAssociation = { id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] };
 
 export type Descriptor = {
   id: string;
@@ -40,7 +46,7 @@ export type Definition = {
   timestampPath: string | null;
   timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
   timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
-  descriptors: DescriptorSummary[];
+  descriptors: DefinitionAssociation[];
   schedulingStatus: "scheduled" | "unscheduled" | "disabled";
 };
 

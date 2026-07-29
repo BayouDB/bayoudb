@@ -96,7 +96,14 @@ pub fn evaluate_batch(
                     event_index: event.index(),
                     descriptor_ids: descriptor_ids.to_vec(),
                 });
-                for definition in index.candidates(descriptor_ids, &mut candidate_scratch) {
+                // The event is handed to the index, not just the matched
+                // descriptor IDs: a bound association is resolved by hashing
+                // the event's values at its bound key paths, which is the whole
+                // reason one key-selector descriptor can carry a deployment's
+                // definitions without every one of them becoming a candidate.
+                for definition in
+                    index.candidates(descriptor_ids, event.value(), &mut candidate_scratch)
+                {
                     evaluate_definition(
                         definition,
                         event,
@@ -161,9 +168,9 @@ fn evaluate_definition(
 #[cfg(test)]
 mod tests {
     use bayou_core::{
-        CompiledDescriptor, DefinitionRegistration, DescriptorId, DescriptorResolver,
-        DescriptorScalar, DescriptorSelector, Granularity, MetricId, MetricValue, RuntimeIndex,
-        ValueType,
+        CompiledDescriptor, DefinitionRegistration, DescriptorAssociation, DescriptorId,
+        DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, KeyBinding,
+        MetricId, MetricValue, RuntimeIndex, StaticPath, ValueType,
     };
 
     use super::*;
@@ -180,6 +187,38 @@ mod tests {
             Granularity::from_seconds(seconds).unwrap(),
         )
         .unwrap()
+    }
+
+    /// Ten distinct `eventName` values, so a thousand definitions can be bound
+    /// a hundred to a value.
+    const EVENT_NAMES: [&str; 10] = [
+        "login", "logout", "checkout", "refund", "signup", "search", "view", "click", "purchase",
+        "cancel",
+    ];
+
+    fn key_binding(path: &str, values: &[&str]) -> KeyBinding {
+        KeyBinding::new(vec![(
+            StaticPath::parse(path).unwrap(),
+            values
+                .iter()
+                .map(|value| DescriptorScalar::String((*value).to_owned()))
+                .collect(),
+        )])
+        .unwrap()
+    }
+
+    /// The shape this product is actually designed around: **one** descriptor
+    /// that declares an index (`index by eventName`) rather than pinning a
+    /// value, carrying every definition in the deployment.
+    fn one_key_descriptor_schedule(registrations: Vec<DefinitionRegistration>) -> RuntimeSchedule {
+        let descriptor = CompiledDescriptor::compile(
+            DescriptorId::from_u128(1),
+            vec![DescriptorSelector::key("$.eventName").unwrap()],
+        )
+        .unwrap();
+        let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = RuntimeIndex::build([descriptor.id()], registrations).unwrap();
+        RuntimeSchedule::Indexed { resolver, index }
     }
 
     #[test]
@@ -209,8 +248,15 @@ mod tests {
         );
     }
 
+    /// Ten **match** descriptors, one per `kind` value, each owning a hundred
+    /// definitions. This proves the descriptor-to-definition map routes an
+    /// event to its own block and nothing more: every descriptor here pins its
+    /// field, so the narrowing is done by descriptor resolution and the index
+    /// map alone. It passed before index bindings existed and would pass again
+    /// if they were deleted, which is why it is not the selectivity proof —
+    /// see `one_key_descriptor_evaluates_only_the_definitions_bound_to_the_arriving_value`.
     #[test]
-    fn one_descriptor_event_evaluates_only_its_definitions_end_to_end() {
+    fn ten_match_descriptors_route_an_event_to_its_own_definition_block() {
         let descriptors: Vec<_> = (0..10_u128)
             .map(|id| {
                 CompiledDescriptor::compile(
@@ -231,7 +277,9 @@ mod tests {
         let registrations = (0..1_000_u128)
             .map(|id| DefinitionRegistration {
                 definition: definition(id + 1_000, "value", ValueType::Numeric, 30),
-                descriptor_ids: vec![DescriptorId::from_u128((id / 100) + 1)],
+                associations: vec![DescriptorAssociation::every(DescriptorId::from_u128(
+                    (id / 100) + 1,
+                ))],
             })
             .collect();
         let index = RuntimeIndex::build(descriptor_ids, registrations).unwrap();
@@ -300,15 +348,16 @@ mod tests {
         let resolver = DescriptorResolver::compile(&descriptors).unwrap();
         let registrations = (0..1_000_u128)
             .map(|id| {
-                let primary = DescriptorId::from_u128((id / 100) + 1);
-                let mut associations = vec![primary];
+                let mut associations = vec![DescriptorAssociation::every(DescriptorId::from_u128(
+                    (id / 100) + 1,
+                ))];
                 // This candidate is reached through both matched descriptors.
                 if id == 0 {
-                    associations.push(DescriptorId::from_u128(100));
+                    associations.push(DescriptorAssociation::every(DescriptorId::from_u128(100)));
                 }
                 DefinitionRegistration {
                     definition: definition(id + 1_000, "value", ValueType::Numeric, 30),
-                    descriptor_ids: associations,
+                    associations,
                 }
             })
             .collect();
@@ -357,5 +406,189 @@ mod tests {
                 .all(|stats| stats.evaluated == 1),
             "cross-descriptor candidate evaluated more than once"
         );
+    }
+
+    /// The Phase 9 acceptance fixture. One key-selector descriptor, a thousand
+    /// definitions on it, bound evenly over ten `eventName` values — the layout
+    /// where a bare association would make all thousand candidates for every
+    /// event and hand the discriminating work to a thousand filter expressions.
+    #[test]
+    fn one_key_descriptor_evaluates_only_the_definitions_bound_to_the_arriving_value() {
+        let registrations = (0..1_000_u128)
+            .map(|id| DefinitionRegistration {
+                definition: definition(id + 1_000, "value", ValueType::Numeric, 30),
+                associations: vec![DescriptorAssociation {
+                    descriptor_id: DescriptorId::from_u128(1),
+                    // Interleaved rather than blocked, so a candidate set that
+                    // happened to be a contiguous run of definition slots could
+                    // not pass this by accident.
+                    binding: Some(key_binding(
+                        "$.eventName",
+                        &[EVENT_NAMES[(id % 10) as usize]],
+                    )),
+                }],
+            })
+            .collect();
+        let schedule = one_key_descriptor_schedule(registrations);
+        let batch = Batch::parse(br#"{"eventName":"login","value":7}"#).unwrap();
+
+        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+
+        assert_eq!(extracted.rows.len(), 100);
+        assert_eq!(extracted.definitions.len(), 100);
+        assert!(
+            extracted
+                .definitions
+                .iter()
+                .all(|stats| stats.evaluated == 1),
+            "a bound definition is scheduled once per matching event"
+        );
+        assert_eq!(
+            extracted
+                .definitions
+                .iter()
+                .map(|stats| stats.definition_id)
+                .collect::<Vec<_>>(),
+            (0..1_000_u128)
+                .filter(|id| id % 10 == 0)
+                .map(|id| Uuid::from_u128(id + 1_000))
+                .collect::<Vec<_>>(),
+            "exactly the definitions bound to \"login\", in snapshot order"
+        );
+        assert_eq!(
+            extracted
+                .rows
+                .iter()
+                .map(MetricRow::metric_id)
+                .collect::<Vec<_>>(),
+            (0..1_000_u128)
+                .filter(|id| id % 10 == 0)
+                .map(|id| MetricId::from_u128(id + 11_000))
+                .collect::<Vec<_>>()
+        );
+
+        // The sharp end of the claim. `index by eventName` resolves for *any*
+        // scalar at that path, so the descriptor still matches an event whose
+        // value nothing is bound to — and an unbound association would make all
+        // one thousand definitions candidates for it. Zero definitions here,
+        // with the descriptor confirmed resolved, is the narrowing.
+        let unbound_value =
+            Batch::parse(br#"{"eventName":"nothing-binds-this","value":7}"#).unwrap();
+        let extracted = evaluate_batch(&schedule, unbound_value.events(), 100);
+        assert_eq!(
+            extracted.resolutions[0].descriptor_ids,
+            vec![DescriptorId::from_u128(1)],
+            "the key selector must still resolve; only the binding narrows"
+        );
+        assert!(extracted.definitions.is_empty());
+        assert!(extracted.rows.is_empty());
+    }
+
+    #[test]
+    fn an_unbound_association_on_a_key_descriptor_is_evaluated_for_every_value() {
+        let schedule = one_key_descriptor_schedule(vec![
+            DefinitionRegistration {
+                definition: definition(1, "value", ValueType::Numeric, 30),
+                associations: vec![DescriptorAssociation::every(DescriptorId::from_u128(1))],
+            },
+            DefinitionRegistration {
+                definition: definition(2, "value", ValueType::Numeric, 30),
+                associations: vec![DescriptorAssociation {
+                    descriptor_id: DescriptorId::from_u128(1),
+                    binding: Some(key_binding("$.eventName", &["login", "logout"])),
+                }],
+            },
+        ]);
+
+        for (event, expected) in [
+            (
+                &br#"{"eventName":"login","value":7}"#[..],
+                vec![Uuid::from_u128(1), Uuid::from_u128(2)],
+            ),
+            (
+                &br#"{"eventName":"logout","value":7}"#[..],
+                vec![Uuid::from_u128(1), Uuid::from_u128(2)],
+            ),
+            (
+                &br#"{"eventName":"refund","value":7}"#[..],
+                vec![Uuid::from_u128(1)],
+            ),
+        ] {
+            let batch = Batch::parse(event).unwrap();
+            let extracted = evaluate_batch(&schedule, batch.events(), 100);
+            assert_eq!(
+                extracted
+                    .definitions
+                    .iter()
+                    .map(|stats| stats.definition_id)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{}",
+                String::from_utf8_lossy(event)
+            );
+        }
+    }
+
+    #[test]
+    fn a_definition_bound_on_two_matched_descriptors_is_still_evaluated_once() {
+        let descriptors = vec![
+            CompiledDescriptor::compile(
+                DescriptorId::from_u128(1),
+                vec![DescriptorSelector::key("$.eventName").unwrap()],
+            )
+            .unwrap(),
+            CompiledDescriptor::compile(
+                DescriptorId::from_u128(2),
+                vec![DescriptorSelector::key("$.appName").unwrap()],
+            )
+            .unwrap(),
+        ];
+        let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+        let resolver = DescriptorResolver::compile(&descriptors).unwrap();
+        let registrations = vec![
+            DefinitionRegistration {
+                definition: definition(1, "value", ValueType::Numeric, 30),
+                associations: vec![
+                    DescriptorAssociation {
+                        descriptor_id: DescriptorId::from_u128(1),
+                        binding: Some(key_binding("$.eventName", &["login"])),
+                    },
+                    DescriptorAssociation {
+                        descriptor_id: DescriptorId::from_u128(2),
+                        binding: Some(key_binding("$.appName", &["web"])),
+                    },
+                ],
+            },
+            // Reached through the second matched descriptor, but bound to an
+            // `appName` this event does not carry.
+            DefinitionRegistration {
+                definition: definition(2, "value", ValueType::Numeric, 30),
+                associations: vec![DescriptorAssociation {
+                    descriptor_id: DescriptorId::from_u128(2),
+                    binding: Some(key_binding("$.appName", &["mobile"])),
+                }],
+            },
+        ];
+        let index = RuntimeIndex::build(descriptor_ids, registrations).unwrap();
+        let batch = Batch::parse(br#"{"eventName":"login","appName":"web","value":7}"#).unwrap();
+        let mut descriptor_scratch = DescriptorScratch::new();
+        assert_eq!(
+            resolver.resolve(batch.events()[0].value(), &mut descriptor_scratch),
+            &[DescriptorId::from_u128(1), DescriptorId::from_u128(2)]
+        );
+        let schedule = RuntimeSchedule::Indexed { resolver, index };
+
+        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+
+        assert_eq!(
+            extracted
+                .definitions
+                .iter()
+                .map(|stats| (stats.definition_id, stats.evaluated))
+                .collect::<Vec<_>>(),
+            vec![(Uuid::from_u128(1), 1)],
+            "a candidate reached through two bound associations dedupes by definition slot"
+        );
+        assert_eq!(extracted.rows.len(), 1);
     }
 }

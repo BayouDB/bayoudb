@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 use zen_types::variable::Variable;
 
+use crate::sample_key::{TAG_BOOLEAN, TAG_NULL, TAG_NUMBER, TAG_STRING};
 use crate::{StaticPath, StaticPathParseError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,6 +41,46 @@ pub enum DescriptorScalar {
     Number(Decimal),
     Boolean(bool),
     Null,
+}
+
+impl DescriptorScalar {
+    /// The frozen sample-key `(type tag, canonical value text)` pair for this
+    /// declared scalar.
+    ///
+    /// This is the bridge between a declaration and an observation. An index
+    /// binding says "this definition applies when `eventName` is `"login"`";
+    /// the engine answers that not by comparing values but by hashing the
+    /// event's *actual* values with [`crate::descriptor_sample_key`] and looking
+    /// the result up. The lookup can only succeed if the bytes produced here are
+    /// the bytes `sample_key`'s private `scalar_value_text` produces for the
+    /// equal [`Variable`] — same tag, same value text, byte for byte.
+    ///
+    /// Divergence has no symptom. A binding whose text differs by a trailing
+    /// zero, an unescaped quote, or a different tag hashes to something no event
+    /// can ever produce, so the definition is simply never scheduled: no error,
+    /// no log line, an empty series that looks like traffic nobody sent. That
+    /// silence is why the two functions are pinned against each other by test
+    /// rather than merely reviewed side by side, and why the tag bytes are
+    /// shared constants from [`crate::sample_key`] instead of a second spelling
+    /// of `b's'` here.
+    ///
+    /// Numbers are normalised (`Decimal::normalize().to_string()`) for the same
+    /// reason the event side normalises: `42.50` and `42.5` are one number, and
+    /// a binding written either way must match an event written either way.
+    #[must_use]
+    pub fn key_encoding(&self) -> (u8, String) {
+        match self {
+            Self::String(text) => (
+                TAG_STRING,
+                serde_json::to_string(text.as_str())
+                    .expect("serialising a &str to JSON cannot fail"),
+            ),
+            Self::Number(number) => (TAG_NUMBER, number.normalize().to_string()),
+            Self::Boolean(true) => (TAG_BOOLEAN, "true".to_owned()),
+            Self::Boolean(false) => (TAG_BOOLEAN, "false".to_owned()),
+            Self::Null => (TAG_NULL, "null".to_owned()),
+        }
+    }
 }
 
 /// What a selector requires of the value at its path.

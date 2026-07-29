@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { SignJWT } from "jose";
@@ -67,6 +67,7 @@ export class FullStackFixture {
   private readonly clickhouseBase: string;
   private readonly clickhouseUser: string;
   private readonly clickhousePassword: string;
+  private readonly nextDistDir: string;
   private admin?: Sql;
   private sql?: Sql;
   private web?: ProcessRecord;
@@ -85,6 +86,7 @@ export class FullStackFixture {
     this.clickhouseBase = process.env.BAYOU_TEST_CLICKHOUSE_URL ?? "http://127.0.0.1:8123";
     this.clickhouseUser = process.env.BAYOU_TEST_CLICKHOUSE_USER ?? "bayoudb";
     this.clickhousePassword = process.env.BAYOU_TEST_CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password";
+    this.nextDistDir = `.next-test-${token}`;
   }
 
   static async start(): Promise<FullStackFixture> {
@@ -134,6 +136,7 @@ export class FullStackFixture {
       CLICKHOUSE_DB: this.clickhouseDatabase,
       CLICKHOUSE_USER: this.clickhouseUser,
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
+      BAYOU_NEXT_DIST_DIR: this.nextDistDir,
     };
     this.processEnvironment = common;
     this.startWeb();
@@ -433,6 +436,7 @@ export class FullStackFixture {
 
   async stop(): Promise<void> {
     await Promise.all([stopProcess(this.web), stopProcess(this.engine)]);
+    await rm(path.join(webRoot, this.nextDistDir), { force: true, recursive: true });
     if (this.sql) await this.sql.end();
     try { await this.clickhouse(`DROP DATABASE IF EXISTS ${this.clickhouseDatabase}`); } catch { /* preserve the original failure */ }
     if (this.admin) {

@@ -1,11 +1,19 @@
-import type { DescriptorSelector, LabelDeclaration, TaggedScalar, TimestampSource } from "../db/metadata-types";
+import type {
+  DefinitionDescriptor,
+  DescriptorSelector,
+  KeyBindingEntry,
+  LabelDeclaration,
+  TaggedScalar,
+  TimestampSource,
+} from "../db/metadata-types";
 
 export type DescriptorDraft = { name: string; selectors: DescriptorSelector[] };
 export type DefinitionDraftModel = {
   name: string;
   description: string;
   enabled: boolean;
-  descriptorIds: string[];
+  /** Scheduling associations, each optionally narrowed to an index binding. */
+  descriptors: DefinitionDescriptor[];
   valueExpression: string;
   filterExpression: string;
   valueType: "numeric" | "string";
@@ -60,6 +68,83 @@ function validDecimal(value: string): boolean {
   return BigInt(`${integer}${fraction ?? ""}`) <= DECIMAL_MAX_MANTISSA;
 }
 
+/**
+ * A catalog `key_values` entry (JSON-encoded scalar text) as a tagged scalar.
+ *
+ * Strings, `true`/`false`, and `null` round-trip through `JSON.parse` exactly.
+ * **Numbers keep their verbatim text.** The catalog's number text is already
+ * canonical — the engine writes `Decimal::normalize().to_string()` — and it can
+ * hold integers past 2^53 and decimals JavaScript cannot represent, so
+ * `String(JSON.parse(text))` would round the value. A rounded binding value is
+ * the worst kind of wrong: it commits cleanly, hashes to a combination no event
+ * ever produces, and the metric silently never fires. Returns `null` for text
+ * no tagged scalar can carry, so an unrepresentable value is dropped at the
+ * source rather than widening a binding later.
+ */
+export function taggedScalarFromKeyValue(text: string): TaggedScalar | null {
+  if (text === "null") return { type: "null" };
+  if (text === "true") return { type: "boolean", value: true };
+  if (text === "false") return { type: "boolean", value: false };
+  if (text.startsWith("\"")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return typeof parsed === "string" ? { type: "string", value: parsed } : null;
+    } catch {
+      return null;
+    }
+  }
+  return validDecimal(text) ? { type: "number", value: text } : null;
+}
+
+/** Inverse of `taggedScalarFromKeyValue`: the catalog `key_values` text for a bound scalar. */
+export function keyValueFromTaggedScalar(scalar: TaggedScalar): string {
+  switch (scalar.type) {
+    case "string": return JSON.stringify(scalar.value);
+    // Verbatim, for the same reason the forward direction never parses it.
+    case "number": return scalar.value;
+    case "boolean": return scalar.value ? "true" : "false";
+    case "null": return "null";
+  }
+}
+
+/**
+ * A wizard value selection (key path -> chosen catalog value texts) as an
+ * association's index binding.
+ *
+ * A path with an empty selection is not a binding on the empty set; it means
+ * "every value of this key" (plan.md § Index Bindings), so it is dropped and
+ * stays a wildcard. When nothing at all is selected the association must
+ * serialize with no `keyBinding` rather than an empty array, hence `undefined`.
+ * Values the catalog rendered in a form no tagged scalar can carry are skipped;
+ * callers offer only representable values, so this is a guard, not a path.
+ */
+export function keyBindingFromSelection(selection: Record<string, readonly string[]>): KeyBindingEntry[] | undefined {
+  const entries: KeyBindingEntry[] = [];
+  for (const [path, texts] of Object.entries(selection)) {
+    const values = texts.map(taggedScalarFromKeyValue).filter((scalar) => scalar !== null);
+    if (values.length) entries.push({ path, values });
+  }
+  return entries.length ? entries : undefined;
+}
+
+/** Reopen a saved binding as the wizard's per-path value selection. */
+export function selectionFromKeyBinding(binding: readonly KeyBindingEntry[] | undefined): Record<string, string[]> {
+  const selection: Record<string, string[]> = {};
+  for (const { path, values } of binding ?? []) selection[path] = values.map(keyValueFromTaggedScalar);
+  return selection;
+}
+
+/**
+ * A binding rendered for people: one `path = value | value` line per bound
+ * path, values as they read rather than as they are encoded (`login`, not
+ * `"login"`). An absent binding produces no lines at all; whether that reads
+ * as "every value" is the view's phrasing to choose, not the model's.
+ */
+export function keyBindingLines(binding: readonly KeyBindingEntry[] | undefined): string[] {
+  return (binding ?? []).map(({ path, values }) =>
+    `${path} = ${values.map((scalar) => scalar.type === "null" ? "null" : String(scalar.value)).join(" | ")}`);
+}
+
 export function validateDescriptorDraft(draft: DescriptorDraft): Record<string, string> {
   const errors: Record<string, string> = {};
   if (!draft.name.trim()) errors.name = "Enter a descriptor name.";
@@ -93,9 +178,14 @@ export function validateDefinitionDraft(draft: DefinitionDraftModel): Record<str
   if (draft.timestampSource.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
     errors["timestampSource.path"] = "Use a dotted object path.";
   }
-  if (draft.enabled && draft.descriptorIds.length === 0) {
-    errors.descriptorIds = "Enabled definitions require an active descriptor.";
+  if (draft.enabled && draft.descriptors.length === 0) {
+    errors.descriptors = "Enabled definitions require an active descriptor.";
   }
+  const associated = new Set<string>();
+  draft.descriptors.forEach(({ descriptorId }) => {
+    if (associated.has(descriptorId)) errors.descriptors = "Associate each descriptor at most once.";
+    associated.add(descriptorId);
+  });
   return errors;
 }
 
@@ -108,6 +198,18 @@ export function definitionPayload(draft: DefinitionDraftModel) {
   return { ...draft, granularitySeconds: Number(draft.granularitySeconds) };
 }
 
+/**
+ * Whether an edit changes metric *identity* and therefore has to mint a new
+ * version rather than continue the existing series.
+ *
+ * Deliberately blind to descriptor associations and their index bindings, and
+ * to `filter_expression`, for one shared reason: those decide *which events
+ * feed* the metric, not the meaning, type, or label shape of what is extracted
+ * from them (plan.md § Index Bindings). Narrowing a binding from every
+ * `eventName` to `login` leaves every already-stored point still meaning what
+ * it meant. Coarsening granularity is likewise continuous; refining it is not,
+ * because old buckets cannot be split.
+ */
 export function isBreakingDefinitionEdit(current: {
   valueExpression: string;
   valueType: "numeric" | "string";

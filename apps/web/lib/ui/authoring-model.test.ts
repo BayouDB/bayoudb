@@ -4,7 +4,10 @@ import {
   GRANULARITY_PRESETS,
   granularityPreset,
   isBreakingDefinitionEdit,
+  keyBindingFromSelection,
   moveItem,
+  selectionFromKeyBinding,
+  taggedScalarFromKeyValue,
   validateDefinitionDraft,
   validateDescriptorDraft,
   type DefinitionDraftModel,
@@ -14,7 +17,7 @@ const definition: DefinitionDraftModel = {
   name: "Latency",
   description: "",
   enabled: true,
-  descriptorIds: ["descriptor"],
+  descriptors: [{ descriptorId: "descriptor" }],
   valueExpression: "duration_ms",
   filterExpression: "",
   valueType: "numeric",
@@ -71,18 +74,59 @@ describe("authoring form model", () => {
     expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone" }] })).toBeTrue();
   });
 
+  test("treats a binding change as continuous because it selects events, not meaning", () => {
+    const current = {
+      valueExpression: "duration_ms", valueType: "numeric" as const,
+      labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
+      timestampSource: "wall_clock" as const, timestampPath: null, timestampEncoding: null,
+    };
+    const bound: DefinitionDraftModel = {
+      ...definition,
+      descriptors: [{ descriptorId: "descriptor", keyBinding: [{ path: "eventName", values: [{ type: "string", value: "login" }] }] }],
+    };
+    expect(isBreakingDefinitionEdit(current, bound)).toBeFalse();
+  });
+
+  test("keeps catalog number text verbatim so unsafe integers and decimals survive", () => {
+    expect(taggedScalarFromKeyValue("9007199254740993")).toEqual({ type: "number", value: "9007199254740993" });
+    expect(taggedScalarFromKeyValue("42.5")).toEqual({ type: "number", value: "42.5" });
+    expect(taggedScalarFromKeyValue("\"login\"")).toEqual({ type: "string", value: "login" });
+    expect(taggedScalarFromKeyValue("true")).toEqual({ type: "boolean", value: true });
+    expect(taggedScalarFromKeyValue("null")).toEqual({ type: "null" });
+    expect(taggedScalarFromKeyValue("1.0")).toBeNull();
+    expect(taggedScalarFromKeyValue("{\"a\":1}")).toBeNull();
+  });
+
+  test("binds only the paths an operator narrowed and round-trips them back", () => {
+    expect(keyBindingFromSelection({ eventName: [], appName: [] })).toBeUndefined();
+    const binding = keyBindingFromSelection({ eventName: ["\"login\"", "\"logout\""], appName: [], orderId: ["9007199254740993"] });
+    expect(binding).toEqual([
+      { path: "eventName", values: [{ type: "string", value: "login" }, { type: "string", value: "logout" }] },
+      { path: "orderId", values: [{ type: "number", value: "9007199254740993" }] },
+    ]);
+    expect(selectionFromKeyBinding(binding)).toEqual({ eventName: ["\"login\"", "\"logout\""], orderId: ["9007199254740993"] });
+    expect(selectionFromKeyBinding(undefined)).toEqual({});
+  });
+
   test("validates ordered unique labels, custom granularity, timestamp path, and scheduling", () => {
     const errors = validateDefinitionDraft({
       ...definition,
-      descriptorIds: [],
+      descriptors: [],
       granularitySeconds: "2.5",
       labels: [{ name: "region", path: "region" }, { name: "region", path: "items[*]" }],
       timestampSource: { kind: "field", path: "events[0].at", encoding: "iso8601", onFailure: "rejectOutput" },
     });
-    expect(errors.descriptorIds).toContain("active descriptor");
+    expect(errors.descriptors).toContain("active descriptor");
     expect(errors.granularitySeconds).toContain("whole number");
     expect(errors["labels.1.name"]).toContain("unique");
     expect(errors["labels.1.path"]).toContain("dotted");
     expect(errors["timestampSource.path"]).toContain("dotted");
+  });
+
+  test("rejects associating one descriptor twice", () => {
+    expect(validateDefinitionDraft({
+      ...definition,
+      descriptors: [{ descriptorId: "descriptor" }, { descriptorId: "descriptor", keyBinding: [{ path: "eventName", values: [{ type: "string", value: "login" }] }] }],
+    }).descriptors).toContain("at most once");
   });
 });

@@ -47,8 +47,8 @@ pub use extraction_config::{
     CompiledLabel, LabelCompileError, TimestampEncoding, TimestampFailurePolicy, TimestampSource,
 };
 pub use index::{
-    CandidateDefinitions, CandidateScratch, DefinitionRegistration, RuntimeIndex,
-    RuntimeIndexBuildError,
+    CandidateDefinitions, CandidateScratch, DefinitionRegistration, DescriptorAssociation,
+    KeyBinding, KeyBindingError, MAX_BINDING_COMBINATIONS, RuntimeIndex, RuntimeIndexBuildError,
 };
 pub use labels::LabelSet;
 pub use metric_id::MetricId;
@@ -56,7 +56,7 @@ pub use path::{StaticPath, StaticPathParseError};
 pub use row::{
     ExtractionFailure, MetricRow, MetricRowParts, MetricValue, MetricValueKind, extract_row,
 };
-pub use sample_key::{SampleKey, descriptor_sample_key, shape_sample_key};
+pub use sample_key::{SampleKey, binding_key_hash, descriptor_sample_key, shape_sample_key};
 
 /// Relative accuracy for every `quantilesDD` sketch BayouDB writes.
 ///

@@ -152,9 +152,21 @@ async function ensureDescriptor(cookie) {
     descriptor = {
       id: created.value.descriptorId,
       revision: created.value.revision,
+      enabled: true,
       samplingEnabled: false,
       samplingTtlHours: 168,
     };
+  }
+  // The demo object is user-manageable. Restore it when a previous run's
+  // descriptor was disabled, otherwise creating the enabled metric below is
+  // correctly rejected as unscheduled.
+  if (!descriptor.enabled) {
+    const enabled = await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}`, {
+      enabled: true,
+      revision: descriptor.revision,
+    });
+    descriptor.revision = enabled.value.revision;
+    descriptor.enabled = true;
   }
   if (!descriptor.samplingEnabled || descriptor.samplingTtlHours !== 168) {
     await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}/sampling`, {
@@ -167,14 +179,11 @@ async function ensureDescriptor(cookie) {
 }
 
 async function ensureDefinition(cookie, descriptorId) {
-  const { definitions } = await control(cookie, "GET", "/api/control/definitions");
-  const existing = definitions.find((item) => item.name === DEFINITION_NAME);
-  if (existing) return existing.id;
-  const created = await control(cookie, "POST", "/api/control/definitions", {
+  const draft = {
     name: DEFINITION_NAME,
     description: "Created by 'just demo'. Delete it freely — the demo recreates it.",
     enabled: true,
-    descriptorIds: [descriptorId],
+    descriptors: [{ descriptorId }],
     valueExpression: "duration_ms",
     filterExpression: null,
     valueType: "numeric",
@@ -186,8 +195,23 @@ async function ensureDefinition(cookie, descriptorId) {
     // Field timestamps let the demo backfill an hour of history in one POST;
     // wall-clock events would all land in the current bucket.
     timestampSource: { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "wallClockFallback" },
-  });
-  return created.value.definitionId;
+  };
+  const { definitions } = await control(cookie, "GET", "/api/control/definitions");
+  const existing = definitions.find((item) => item.name === DEFINITION_NAME);
+  if (!existing) {
+    const created = await control(cookie, "POST", "/api/control/definitions", draft);
+    return created.value.definitionId;
+  }
+  const scheduledOnDemoDescriptor = existing.descriptors.some((descriptor) => (
+    descriptor.id === descriptorId && descriptor.enabled
+  ));
+  if (!existing.enabled || !scheduledOnDemoDescriptor) {
+    await control(cookie, "PATCH", `/api/control/definitions/${existing.id}`, {
+      ...draft,
+      revision: existing.revision,
+    });
+  }
+  return existing.id;
 }
 
 async function ensureIngestionKey(cookie) {

@@ -75,6 +75,7 @@ describe("PostgresSnapshotStore", () => {
     const association = {
       definitionId: definitionRow.definitionId,
       descriptorId: descriptor.descriptorId,
+      keyBinding: null,
     };
     const unmatchedSampling = {
       enabled: false,
@@ -123,7 +124,7 @@ describe("PostgresSnapshotStore", () => {
             filterExpression: null,
             valueType: "numeric",
             granularitySeconds: 30,
-            descriptorIds: [descriptor.descriptorId],
+            descriptors: [{ descriptorId: descriptor.descriptorId }],
             labels: [{ name: "region", path: "payload.region" }],
             timestampSource: {
               kind: "field",
@@ -145,5 +146,87 @@ describe("PostgresSnapshotStore", () => {
     const serialized = JSON.parse(JSON.stringify(result));
     expect(serialized.snapshot.descriptors[0].selectors[2]).toEqual({ path: "appName" });
     expect(JSON.stringify(serialized.snapshot.descriptors[0].selectors[2])).toBe('{"path":"appName"}');
+    // An unbound association is the absent property, never `"keyBinding":null`.
+    expect(JSON.stringify(serialized.snapshot.definitions[0].descriptors)).toBe(
+      `[{"descriptorId":"${descriptor.descriptorId}"}]`,
+    );
+  });
+
+  test("serializes a bound association as an ordered keyBinding on the wire", async () => {
+    const boundDescriptorId = "00000000-0000-0000-0000-0000000000aa";
+    const unboundDescriptorId = "00000000-0000-0000-0000-0000000000bb";
+    const definitionRow = {
+      definitionId: "11111111-1111-1111-1111-111111111111",
+      metricId: "22222222-2222-2222-2222-222222222222",
+      version: 3,
+      valueExpression: "payload.amount",
+      filterExpression: null,
+      valueType: "numeric" as const,
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: "wall_clock" as const,
+      timestampPath: null,
+      timestampEncoding: null,
+      timestampFailurePolicy: null,
+    };
+    const keyBinding = [
+      {
+        path: "eventName",
+        values: [
+          { type: "string" as const, value: "login" },
+          { type: "string" as const, value: "logout" },
+        ],
+      },
+      // A number rides through as canonical decimal text. Round-tripping it as a
+      // JavaScript number would round it and the binding would then never match
+      // the event whose value produced it.
+      { path: "payload.orderId", values: [{ type: "number" as const, value: "9007199254740993" }] },
+    ];
+    // The store orders associations by `(definitionId, descriptorId)`, and the
+    // rows arrive in that order; the snapshot must preserve it so identical
+    // content keeps producing identical bytes and therefore a stable ETag.
+    const associationRows = [
+      { definitionId: definitionRow.definitionId, descriptorId: boundDescriptorId, keyBinding },
+      { definitionId: definitionRow.definitionId, descriptorId: unboundDescriptorId, keyBinding: null },
+    ];
+    let selects = 0;
+    const tx = {
+      select: () => {
+        selects += 1;
+        if (selects === 1) return query([{ snapshotVersion: BigInt(21) }]);
+        if (selects === 2) return query([]);
+        if (selects === 3) return query([definitionRow]);
+        if (selects === 4) return query(associationRows);
+        if (selects === 5) {
+          return query([{ enabled: false, ttlHours: 24, sampleScopeId: "44444444-4444-4444-4444-444444444444" }]);
+        }
+        return query([]);
+      },
+    } as unknown as DatabaseTransaction;
+    const database = {
+      transaction: async (callback: (value: DatabaseTransaction) => Promise<unknown>) => callback(tx),
+    } as unknown as Database;
+
+    const result = await readSnapshotUsing(database, "20");
+
+    expect(result).toMatchObject({
+      kind: "snapshot",
+      snapshot: {
+        definitions: [{
+          descriptors: [
+            { descriptorId: boundDescriptorId, keyBinding },
+            { descriptorId: unboundDescriptorId },
+          ],
+        }],
+      },
+    });
+
+    if (result.kind !== "snapshot") throw new Error("expected a full snapshot read");
+    expect(JSON.stringify(result.snapshot.definitions[0]?.descriptors)).toBe(
+      `[{"descriptorId":"${boundDescriptorId}","keyBinding":[`
+      + '{"path":"eventName","values":[{"type":"string","value":"login"},{"type":"string","value":"logout"}]},'
+      + '{"path":"payload.orderId","values":[{"type":"number","value":"9007199254740993"}]}]},'
+      + `{"descriptorId":"${unboundDescriptorId}"}]`,
+    );
   });
 });

@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bayou_core::{
-    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration, DescriptorId,
-    DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, MetricId, RuntimeIndex,
-    StaticPath, TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
+    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
+    DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
+    Granularity, KeyBinding, MetricId, RuntimeIndex, StaticPath, TimestampEncoding,
+    TimestampFailurePolicy, TimestampSource, ValueType,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -294,6 +295,25 @@ enum WireTaggedScalar {
     Null,
 }
 
+impl WireTaggedScalar {
+    /// Shared by descriptor match selectors and association index bindings.
+    ///
+    /// One implementation, deliberately: a binding value is chosen from the
+    /// menu of values a *selector* observed, and the engine resolves it by
+    /// hashing the canonical value text rather than by comparing. A second
+    /// decoder that accepted `1.0` where the selector path insists on `1`, or
+    /// that coerced `"1"` to `1`, would produce a binding hash no event can
+    /// ever produce — a definition that silently never fires.
+    fn into_scalar(self) -> Result<DescriptorScalar, String> {
+        Ok(match self {
+            Self::String { value } => DescriptorScalar::String(value),
+            Self::Number { value } => DescriptorScalar::Number(parse_canonical_decimal(&value)?),
+            Self::Boolean { value } => DescriptorScalar::Boolean(value),
+            Self::Null => DescriptorScalar::Null,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireDefinition {
@@ -305,11 +325,32 @@ struct WireDefinition {
     value_type: WireValueType,
     granularity_seconds: u32,
     #[serde(default)]
-    descriptor_ids: Option<Vec<Uuid>>,
+    descriptors: Option<Vec<WireDefinitionDescriptor>>,
     #[serde(default)]
     labels: Option<Vec<WireLabel>>,
     #[serde(default)]
     timestamp_source: Option<WireTimestampSource>,
+}
+
+/// One `(definition, descriptor)` association as the control plane stores it.
+///
+/// `keyBinding` **absent or null** means every value on that descriptor's
+/// index. That is the pre-binding behaviour and the only sensible reading for
+/// an all-match descriptor, which has no key paths to bind. A present binding
+/// narrows a subset of the descriptor's key paths to exact tagged scalars;
+/// unbound key paths of the same descriptor stay wildcards.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireDefinitionDescriptor {
+    descriptor_id: Uuid,
+    #[serde(default)]
+    key_binding: Option<Vec<WireKeyBindingEntry>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireKeyBindingEntry {
+    path: String,
+    values: Vec<WireTaggedScalar>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -391,6 +432,14 @@ pub enum SnapshotBuildError {
     #[error("definition {definition_id} expression compilation failed: {message}")]
     Expression {
         definition_id: Uuid,
+        message: String,
+    },
+    #[error(
+        "definition {definition_id} index binding on descriptor {descriptor_id} is invalid: {message}"
+    )]
+    Binding {
+        definition_id: Uuid,
+        descriptor_id: Uuid,
         message: String,
     },
     #[error("runtime index is invalid: {0}")]
@@ -477,19 +526,12 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
                             }
                         });
                     };
-                    let expected = match expected {
-                        WireTaggedScalar::String { value } => DescriptorScalar::String(value),
-                        WireTaggedScalar::Number { value } => {
-                            DescriptorScalar::Number(parse_canonical_decimal(&value).map_err(
-                                |message| SnapshotBuildError::Descriptor {
-                                    descriptor_id: descriptor.descriptor_id,
-                                    message,
-                                },
-                            )?)
+                    let expected = expected.into_scalar().map_err(|message| {
+                        SnapshotBuildError::Descriptor {
+                            descriptor_id: descriptor.descriptor_id,
+                            message,
                         }
-                        WireTaggedScalar::Boolean { value } => DescriptorScalar::Boolean(value),
-                        WireTaggedScalar::Null => DescriptorScalar::Null,
-                    };
+                    })?;
                     DescriptorSelector::exact(&selector_path, expected).map_err(|error| {
                         SnapshotBuildError::Descriptor {
                             descriptor_id: descriptor.descriptor_id,
@@ -522,10 +564,18 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
         let resolver = DescriptorResolver::compile(&descriptors)
             .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
         let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+        // Built once for the whole definition list, never per definition: every
+        // index binding is checked against its descriptor's declared key
+        // selectors, and this product is designed for far more definitions than
+        // descriptors — often exactly one descriptor.
+        let descriptors_by_id: HashMap<_, _> = descriptors
+            .iter()
+            .map(|descriptor| (descriptor.id(), descriptor))
+            .collect();
         let registrations = wire
             .definitions
             .into_iter()
-            .map(compile_indexed_definition)
+            .map(|definition| compile_indexed_definition(definition, &descriptors_by_id))
             .collect::<Result<Vec<_>, _>>()?;
         let index = RuntimeIndex::build(descriptor_ids, registrations)
             .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
@@ -616,16 +666,18 @@ fn compile_legacy_definition(
 
 fn compile_indexed_definition(
     definition: WireDefinition,
+    descriptors_by_id: &HashMap<DescriptorId, &CompiledDescriptor>,
 ) -> Result<DefinitionRegistration, SnapshotBuildError> {
     let (granularity, value_type) = definition_basics(&definition)?;
-    let descriptor_ids = definition
-        .descriptor_ids
-        .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
-            definition.definition_id,
-        ))?
-        .into_iter()
-        .map(DescriptorId::from_uuid)
-        .collect();
+    let associations = definition_associations(
+        definition.definition_id,
+        definition
+            .descriptors
+            .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
+                definition.definition_id,
+            ))?,
+        descriptors_by_id,
+    )?;
     let labels = definition
         .labels
         .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
@@ -685,8 +737,104 @@ fn compile_indexed_definition(
     })?;
     Ok(DefinitionRegistration {
         definition: compiled,
-        descriptor_ids,
+        associations,
     })
+}
+
+/// Turn one definition's wire associations into [`DescriptorAssociation`]s,
+/// validating and canonicalizing each index binding.
+///
+/// Two rules live here and nowhere else:
+///
+/// * **A bound path must be a key selector of that descriptor.** A match
+///   selector already pins its value, so binding it could only agree
+///   redundantly or contradict and schedule nothing at all. A rejected
+///   snapshot is far kinder than a definition that never fires.
+/// * **Entries are reordered into the descriptor's declared key-selector
+///   order before [`KeyBinding::new`].** This is the non-obvious invariant:
+///   [`RuntimeIndex::build`] groups associations by their bound path
+///   *sequence* and computes one hash per group per matching event, and it
+///   never sees the descriptors, so it cannot canonicalize for itself.
+///   `KeyBinding::new` takes the order it is given because the sample-key
+///   encoding is order-sensitive by design. Without this sort, two
+///   definitions binding `[appName, eventName]` and `[eventName, appName]`
+///   land in two groups that each cost an event-time hash, so wire ordering
+///   — an artifact of whichever field the operator clicked first — would
+///   silently multiply the per-event work this whole mechanism exists to
+///   remove.
+fn definition_associations(
+    definition_id: Uuid,
+    wire_descriptors: Vec<WireDefinitionDescriptor>,
+    descriptors_by_id: &HashMap<DescriptorId, &CompiledDescriptor>,
+) -> Result<Vec<DescriptorAssociation>, SnapshotBuildError> {
+    let mut associations = Vec::with_capacity(wire_descriptors.len());
+    for wire in wire_descriptors {
+        let descriptor_id = wire.descriptor_id;
+        let id = DescriptorId::from_uuid(descriptor_id);
+        let Some(wire_entries) = wire.key_binding else {
+            associations.push(DescriptorAssociation::every(id));
+            continue;
+        };
+        let binding_error = |message: String| SnapshotBuildError::Binding {
+            definition_id,
+            descriptor_id,
+            message,
+        };
+        // An association naming a descriptor this snapshot does not carry is
+        // already rejected by `RuntimeIndex::build`. Its binding is carried
+        // through in wire order rather than reported as an unknown-path error
+        // that would name the path instead of the real cause.
+        let declared = descriptors_by_id.get(&id);
+        let key_paths: Vec<&StaticPath> = declared
+            .map(|descriptor| descriptor.key_paths().collect())
+            .unwrap_or_default();
+        let mut entries = Vec::with_capacity(wire_entries.len());
+        for (wire_position, entry) in wire_entries.into_iter().enumerate() {
+            let path = wire_static_path(&entry.path);
+            let rank = match declared {
+                Some(descriptor) => key_paths
+                    .iter()
+                    .position(|key| key.as_str() == path)
+                    .ok_or_else(|| {
+                        binding_error(
+                            if descriptor
+                                .selectors()
+                                .iter()
+                                .any(|selector| selector.path.as_str() == path)
+                            {
+                                format!("path {path} is a match selector, not a key selector")
+                            } else {
+                                format!("path {path} is not a selector of this descriptor")
+                            },
+                        )
+                    })?,
+                None => wire_position,
+            };
+            let values = entry
+                .values
+                .into_iter()
+                .map(|value| value.into_scalar().map_err(binding_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            let path =
+                StaticPath::parse(&path).map_err(|error| binding_error(error.to_string()))?;
+            entries.push((rank, path, values));
+        }
+        // Stable, so two entries on the same path keep wire order and surface
+        // from `KeyBinding::new` as a duplicate rather than as a silent merge.
+        entries.sort_by_key(|(rank, ..)| *rank);
+        let binding = KeyBinding::new(
+            entries
+                .into_iter()
+                .map(|(_, path, values)| (path, values))
+                .collect(),
+        )
+        .map_err(|error| binding_error(error.to_string()))?;
+        associations.push(DescriptorAssociation {
+            descriptor_id: id,
+            binding: Some(binding),
+        });
+    }
+    Ok(associations)
 }
 
 /// The control plane stores static paths in the same unrooted dotted notation
@@ -756,6 +904,147 @@ mod tests {
         format!(
             r#"{{"schemaVersion":2,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
         )
+    }
+
+    /// One descriptor keyed by `eventName` then `appName`, with a `tenant`
+    /// match selector alongside them. The declared key order is deliberately
+    /// not the order every binding fixture below uses on the wire.
+    fn keyed_descriptor_snapshot(definitions_json: &str) -> String {
+        format!(
+            r#"{{"schemaVersion":2,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
+        )
+    }
+
+    /// `association_suffix` is spliced inside the association object, so `""`
+    /// is the unbound association and `,"keyBinding":[…]` is a bound one.
+    fn keyed_definition(id: u128, association_suffix: &str) -> String {
+        format!(
+            r#"{{"definitionId":"{definition}","metricId":"{metric}","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[],"timestampSource":{{"kind":"wallClock"}}}}"#,
+            definition = Uuid::from_u128(id),
+            metric = Uuid::from_u128(id + 10_000),
+        )
+    }
+
+    fn scheduled_definitions(snapshot: &RuntimeSnapshot, event: &[u8]) -> Vec<Uuid> {
+        let batch = crate::batch::Batch::parse(event).unwrap();
+        crate::rule::evaluate_batch(snapshot.schedule.as_ref(), batch.events(), 100)
+            .definitions
+            .iter()
+            .map(|stats| stats.definition_id)
+            .collect()
+    }
+
+    #[test]
+    fn wire_key_bindings_narrow_by_value_whatever_order_the_entries_arrive_in() {
+        let event_first = keyed_definition(
+            1,
+            r#","keyBinding":[{"path":"eventName","values":[{"type":"string","value":"login"}]},{"path":"appName","values":[{"type":"string","value":"web"}]}]"#,
+        );
+        let app_first = keyed_definition(
+            2,
+            r#","keyBinding":[{"path":"appName","values":[{"type":"string","value":"web"}]},{"path":"eventName","values":[{"type":"string","value":"login"}]}]"#,
+        );
+        let unbound = keyed_definition(3, "");
+        let wire: WireSnapshot = serde_json::from_str(&keyed_descriptor_snapshot(&format!(
+            "{event_first},{app_first},{unbound}"
+        )))
+        .unwrap();
+        let snapshot = RuntimeSnapshot::try_from(wire).unwrap();
+
+        assert_eq!(
+            scheduled_definitions(
+                &snapshot,
+                br#"{"eventName":"login","appName":"web","tenant":"acme","value":7}"#
+            ),
+            vec![Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)],
+            "wire entry order must not change which events reach a definition"
+        );
+        assert_eq!(
+            scheduled_definitions(
+                &snapshot,
+                br#"{"eventName":"login","appName":"mobile","tenant":"acme","value":7}"#
+            ),
+            vec![Uuid::from_u128(3)],
+            "an unbound association alone means every value on the index"
+        );
+    }
+
+    #[test]
+    fn a_binding_must_name_a_key_selector_of_its_own_descriptor() {
+        for (case, suffix) in [
+            (
+                "match selector, whose value is already pinned",
+                r#","keyBinding":[{"path":"tenant","values":[{"type":"string","value":"acme"}]}]"#,
+            ),
+            (
+                "path the descriptor does not declare at all",
+                r#","keyBinding":[{"path":"region","values":[{"type":"string","value":"us"}]}]"#,
+            ),
+        ] {
+            let wire: WireSnapshot =
+                serde_json::from_str(&keyed_descriptor_snapshot(&keyed_definition(1, suffix)))
+                    .unwrap();
+            assert!(
+                matches!(
+                    RuntimeSnapshot::try_from(wire),
+                    Err(SnapshotBuildError::Binding { .. })
+                ),
+                "accepted a binding on a {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_binding_rejects_the_whole_refresh() {
+        let values = |count: usize, prefix: &str| {
+            (0..count)
+                .map(|value| format!(r#"{{"type":"string","value":"{prefix}-{value}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        // 33 x 32 = 1,056 accepted combinations, just past the 1,024 cap.
+        let over_cap = format!(
+            r#","keyBinding":[{{"path":"eventName","values":[{}]}},{{"path":"appName","values":[{}]}}]"#,
+            values(33, "event"),
+            values(32, "app"),
+        );
+        for suffix in [
+            r#","keyBinding":[]"#,
+            r#","keyBinding":[{"path":"eventName","values":[]}]"#,
+            r#","keyBinding":[{"path":"eventName","values":[{"type":"string","value":"login"}]},{"path":"eventName","values":[{"type":"string","value":"logout"}]}]"#,
+            r#","keyBinding":[{"path":"eventName","values":[{"type":"string","value":"login"},{"type":"string","value":"login"}]}]"#,
+            r#","keyBinding":[{"path":"eventName","values":[{"type":"number","value":"1.0"}]}]"#,
+            &over_cap,
+        ] {
+            let wire: WireSnapshot =
+                serde_json::from_str(&keyed_descriptor_snapshot(&keyed_definition(1, suffix)))
+                    .unwrap();
+            assert!(
+                RuntimeSnapshot::try_from(wire).is_err(),
+                "accepted binding {suffix}"
+            );
+        }
+
+        assert!(
+            serde_json::from_str::<WireSnapshot>(&keyed_descriptor_snapshot(&keyed_definition(
+                1,
+                r#","keyBinding":[{"path":"eventName","values":[{"type":"number","value":9007199254740993}]}]"#,
+            )))
+            .is_err(),
+            "binding values must use the decimal string wire representation"
+        );
+    }
+
+    #[test]
+    fn a_definition_without_associations_is_not_scheduled_in_schema_v2() {
+        let wire: WireSnapshot = serde_json::from_str(&keyed_descriptor_snapshot(
+            r#"{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"labels":[],"timestampSource":{"kind":"wallClock"}}"#,
+        ))
+        .unwrap();
+        assert!(matches!(
+            RuntimeSnapshot::try_from(wire),
+            Err(SnapshotBuildError::MissingExtractionConfiguration(_))
+        ));
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { ApplicationError, conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
-import { isKeySelector, type DescriptorSelector } from "./metadata-types";
+import { isKeySelector, type DescriptorSelector, type TaggedScalar } from "./metadata-types";
 import {
   aiRecommendationSettings,
   descriptors,
@@ -48,6 +48,35 @@ export function isCanonicalDecimal(value: string): boolean {
   return BigInt(`${integer}${fraction ?? ""}`) <= DECIMAL_MAX_MANTISSA;
 }
 
+/**
+ * Whether `value` is a tagged scalar in the single form the control plane,
+ * Postgres JSONB, and the engine snapshot all agree on.
+ *
+ * Numbers are canonical decimal *text*; a JavaScript `number` is never
+ * accepted. The catalog holds integers beyond 2^53 and decimals JS cannot
+ * round-trip, and a rounded scalar is worse than a rejected one — it looks
+ * saved and then silently never matches the event that produced it.
+ *
+ * Shared by descriptor match selectors and association index bindings so the
+ * two cannot drift on what `{"type":"number"}` is allowed to hold.
+ */
+export function isTaggedScalar(value: unknown): value is TaggedScalar {
+  if (!value || typeof value !== "object" || !("type" in value)) return false;
+  const scalar = value as { type: unknown; value?: unknown };
+  switch (scalar.type) {
+    case "null":
+      return true;
+    case "string":
+      return typeof scalar.value === "string";
+    case "boolean":
+      return typeof scalar.value === "boolean";
+    case "number":
+      return typeof scalar.value === "string" && isCanonicalDecimal(scalar.value);
+    default:
+      return false;
+  }
+}
+
 function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name) throw new ApplicationError("validation", "descriptor name must not be empty", { name: ["must be a non-empty string"] });
@@ -69,21 +98,10 @@ function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
     if (!expected || typeof expected !== "object" || !("type" in expected)) {
       throw new ApplicationError("validation", "descriptor selector must have a tagged scalar", { "selectors.expected": ["must be a tagged scalar"] });
     }
-    if (expected.type === "null") return { path, expected };
-    if (expected.type === "string" && typeof expected.value === "string") {
-      return { path, expected };
+    if (!isTaggedScalar(expected)) {
+      throw new ApplicationError("validation", "descriptor selector expected value does not match its scalar tag", { "selectors.expected": ["value does not match its scalar tag"] });
     }
-    if (expected.type === "boolean" && typeof expected.value === "boolean") {
-      return { path, expected };
-    }
-    if (
-      expected.type === "number" &&
-      typeof expected.value === "string" &&
-      isCanonicalDecimal(expected.value)
-    ) {
-      return { path, expected };
-    }
-    throw new ApplicationError("validation", "descriptor selector expected value does not match its scalar tag", { "selectors.expected": ["value does not match its scalar tag"] });
+    return { path, expected };
   });
 
   return { name, selectors };

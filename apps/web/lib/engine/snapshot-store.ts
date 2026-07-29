@@ -12,6 +12,7 @@ import {
 } from "../db/schema";
 import {
   SNAPSHOT_SCHEMA_VERSION,
+  type DefinitionDescriptorSnapshot,
   type DefinitionSnapshot,
   type DescriptorSnapshot,
   type SnapshotReadResult,
@@ -107,6 +108,7 @@ async function readInTransaction(
     .select({
       definitionId: metricDefinitionDescriptors.definitionId,
       descriptorId: metricDefinitionDescriptors.descriptorId,
+      keyBinding: metricDefinitionDescriptors.keyBinding,
     })
     .from(metricDefinitionDescriptors)
     .innerJoin(
@@ -130,11 +132,20 @@ async function readInTransaction(
       asc(metricDefinitionDescriptors.descriptorId),
     );
 
-  const descriptorIdsByDefinition = new Map<string, string[]>();
-  for (const association of associationRows) {
-    const descriptorIds = descriptorIdsByDefinition.get(association.definitionId);
-    if (descriptorIds) descriptorIds.push(association.descriptorId);
-    else descriptorIdsByDefinition.set(association.definitionId, [association.descriptorId]);
+  // Ordered by `(definitionId, descriptorId)` above, so the array a definition
+  // gets here is a pure function of the rows — a snapshot with the same content
+  // serializes to the same bytes and therefore keeps its ETag stable.
+  const associationsByDefinition = new Map<string, DefinitionDescriptorSnapshot[]>();
+  for (const { definitionId, descriptorId, keyBinding } of associationRows) {
+    // SQL NULL means unbound, and the wire spells that as an absent property
+    // rather than `"keyBinding": null` — one representation, mirroring how a key
+    // selector is the absence of `expected`.
+    const association: DefinitionDescriptorSnapshot = keyBinding
+      ? { descriptorId, keyBinding }
+      : { descriptorId };
+    const existing = associationsByDefinition.get(definitionId);
+    if (existing) existing.push(association);
+    else associationsByDefinition.set(definitionId, [association]);
   }
 
   const definitions: DefinitionSnapshot[] = definitionRows.map((row) => ({
@@ -145,7 +156,7 @@ async function readInTransaction(
     filterExpression: row.filterExpression,
     valueType: row.valueType,
     granularitySeconds: row.granularitySeconds,
-    descriptorIds: descriptorIdsByDefinition.get(row.definitionId) ?? [],
+    descriptors: associationsByDefinition.get(row.definitionId) ?? [],
     labels: row.labels,
     timestampSource: timestampSource(row),
   }));

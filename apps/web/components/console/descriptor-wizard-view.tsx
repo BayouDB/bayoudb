@@ -185,7 +185,7 @@ export function DescriptorWizardView({
     : structuredClone(BLANK_DRAFT));
   const [samplingEnabled, setSamplingEnabled] = useState(initialDescriptor?.samplingEnabled ?? false);
   const [ttlHours, setTtlHours] = useState(String(initialDescriptor?.samplingTtlHours ?? DEFAULT_DESCRIPTOR_TTL_HOURS));
-  const [current, setCurrent] = useState<StepId>("source");
+  const [current, setCurrent] = useState<StepId>(editing ? "identity" : "source");
   const [catalog, setCatalog] = useState<CatalogPage | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<CatalogEntry | null>(null);
   const [sourcePayload, setSourcePayload] = useState("");
@@ -239,7 +239,7 @@ export function DescriptorWizardView({
   }, []);
 
   useEffect(() => {
-    if (!canRead || !canReadSamples || initialSuggestion) return;
+    if (editing || !canRead || !canReadSamples || initialSuggestion) return;
     const request = ++sourceRequest.current;
     payloadRequest.current += 1;
     void Promise.resolve().then(() => {
@@ -268,7 +268,7 @@ export function DescriptorWizardView({
       .finally(() => {
         if (request === sourceRequest.current) setSourceLoading(false);
       });
-  }, [canRead, canReadSamples, initialKeyHash, initialSuggestion, loadPayload, sourceBase]);
+  }, [canRead, canReadSamples, editing, initialKeyHash, initialSuggestion, loadPayload, sourceBase]);
 
   useEffect(() => {
     if (editing || !initialSuggestion) return;
@@ -338,7 +338,7 @@ export function DescriptorWizardView({
     }));
   }
 
-  const sourceBlocked = !editing && !suggestionId && !sourcePayload
+  const sourceBlocked = !suggestionId && !sourcePayload
     ? "Choose an unclaimed event or provide fallback JSON."
     : pathsResult.error
       ? "Provide valid event JSON before continuing."
@@ -349,7 +349,7 @@ export function DescriptorWizardView({
     ?? null;
   const retentionBlocked = ttlError;
   const steps: WizardStep[] = [
-    { id: "source", label: "Source", blocked: sourceBlocked },
+    ...(!editing ? [{ id: "source", label: "Source", blocked: sourceBlocked } satisfies WizardStep] : []),
     { id: "identity", label: "Identity", blocked: identityBlocked },
     { id: "retention", label: "Retention", blocked: retentionBlocked },
     { id: "review", label: "Review", blocked: null },
@@ -608,8 +608,9 @@ export function DescriptorWizardView({
                 entries={catalog.entries}
                 selectedKeyHash={selectedEntry?.keyHash ?? null}
                 onSelect={(entry) => void loadPayload(entry, sourceBase)}
-                filters={sourceFilters}
-                onFilters={setSourceFilters}
+                selection={sourceFilters}
+                onSelection={setSourceFilters}
+                caption="Choosing values narrows this list to the matching combinations."
                 truncated={catalog.truncated}
               />
             ) : !sourceLoading ? (
@@ -650,7 +651,9 @@ export function DescriptorWizardView({
         ) : current === "identity" ? (
           <WizardStepBody
             full
-            lede="A key accepts any scalar and adds it to the catalog identity; a match requires one exact tagged scalar."
+            lede={editing
+              ? "This saved identity contains only the fields the engine keys or matches."
+              : "A key accepts any scalar and adds it to the catalog identity; a match requires one exact tagged scalar."}
           >
             <Field label="Descriptor name" htmlFor="descriptor-name" error={draftErrors.name}>
               <input
@@ -662,17 +665,27 @@ export function DescriptorWizardView({
                 onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))}
               />
             </Field>
-            <DataTable
-              columns={guidedColumns}
-              rows={scalarPaths}
-              rowKey={(path) => path.path}
-              empty="Load a source payload to classify observed scalar fields."
-              label="Observed scalar fields"
-            />
+            {editing ? (
+              <DataTable
+                columns={reviewColumns}
+                rows={draft.selectors.map((selector, index) => ({ selector, index }))}
+                rowKey={({ index }) => String(index)}
+                empty="Add at least one selector."
+                label="Saved descriptor selectors"
+              />
+            ) : (
+              <DataTable
+                columns={guidedColumns}
+                rows={scalarPaths}
+                rowKey={(path) => path.path}
+                empty="Load a source payload to classify observed scalar fields."
+                label="Observed scalar fields"
+              />
+            )}
             {draft.selectors.some((selector, index) => draft.selectors.findIndex((item) => item.path === selector.path) !== index) ? (
               <Notice tone="warn">This descriptor intentionally uses the same path in more than one selector. Preserve that ordering in Advanced.</Notice>
             ) : null}
-            <Disclosure label="Advanced: ordered selector editor" open={scalarPaths.length === 0}>
+            <Disclosure label={editing ? "Edit ordered selectors" : "Advanced: ordered selector editor"} open={editing || scalarPaths.length === 0}>
               <div className="form-rows">
                 {draft.selectors.map((selector, index) => (
                   <div className="form-rows" key={index}>

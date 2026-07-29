@@ -16,9 +16,10 @@ mod support;
 
 use bayou_clickhouse::{ClickHouseConfig, WriteError};
 use bayou_core::{
-    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration, DescriptorId,
-    DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, LabelSet, MetricId,
-    MetricRow, RuntimeIndex, TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
+    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
+    DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
+    Granularity, LabelSet, MetricId, MetricRow, RuntimeIndex, TimestampEncoding,
+    TimestampFailurePolicy, TimestampSource, ValueType,
 };
 use bayou_engine::snapshot::RuntimeSnapshot;
 use bayou_engine::{IngestReport, IngestionApiKeyHash, MAX_EVENTS_PER_REQUEST, METRIC_ID};
@@ -223,11 +224,11 @@ async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip
     let registrations = vec![
         DefinitionRegistration {
             definition: compile(1, TimestampFailurePolicy::RejectOutput),
-            descriptor_ids: vec![descriptor_id],
+            associations: vec![DescriptorAssociation::every(descriptor_id)],
         },
         DefinitionRegistration {
             definition: compile(2, TimestampFailurePolicy::WallClockFallback),
-            descriptor_ids: vec![descriptor_id],
+            associations: vec![DescriptorAssociation::every(descriptor_id)],
         },
     ];
     let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
