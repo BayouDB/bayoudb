@@ -1,0 +1,149 @@
+BayouDB heavy-write performance findings
+========================================
+
+Date: 2026-07-29
+Environment: Apple M1 MacBook Air, macOS, release Bayou engine, local Docker Desktop ClickHouse
+Workload: scripts/ingest-load.k6.js, MODE=max, batch size 1,000 unless stated otherwise
+
+Conclusion
+----------
+
+The Grafana estimate is correct:
+
+    1.0–1.2 million events / 5 seconds = 200–240 thousand events/second
+
+The profile reproduced that range. The current ceiling is not engine CPU. It is the interaction between:
+
+- MAX_IN_FLIGHT_REQUESTS = 64
+- the global concurrency permit being held through the ClickHouse acknowledgement
+- ClickHouse's adaptive async-insert flush timeout, normally about 200 ms
+
+At 200 k6 VUs, roughly 64 requests perform work while the rest wait at the tower limit. That queueing inflates response latency without increasing throughput.
+
+Measurements
+------------
+
+Configuration                              Throughput       p95 response/ack    Failures
+200 VUs, batch 1,000, default              214.6k events/s  1,165.7 ms          0
+64 VUs, batch 1,000, default               217.4k events/s    416.3 ms          0
+200 VUs, ClickHouse timeout 50 ms          291.6k events/s    883.4 ms          0
+Two engines, 100 VUs each                  311.0k events/s  1,011.9 ms          0
+200 VUs, sampling disabled                 207.3k events/s  1,194.9 ms          0
+
+Repeated default runs ranged from 200.6k to 214.6k events/s.
+
+Immediate free win for load testing
+-----------------------------------
+
+Use 64 VUs, not 200, with the current single engine:
+
+- Throughput was effectively unchanged: 214.6k -> 217.4k events/s.
+- p95 fell 64%: 1,165.7 -> 416.3 ms.
+- k6 RSS fell from roughly 519 MiB to 237 MiB.
+- All requests remained successful.
+
+The k6 metric named ingest_commit_ms is total HTTP response duration, not isolated ClickHouse commit time. It includes tower queueing, parsing, extraction, ClickHouse acknowledgement, and response serialization.
+
+Bottleneck evidence
+-------------------
+
+A representative default ClickHouse window showed:
+
+- Async-insert adaptive timeout: p50 199 ms, p95 200 ms
+- Client inserts per server flush: p50 64, p95 64
+- Average flush: 44.8k rows
+- Failures: 0
+
+The exact 64-entry flush size matches MAX_IN_FLIGHT_REQUESTS in crates/bayou-engine/src/app.rs:46. GlobalConcurrencyLimitLayer wraps the complete request at app.rs:143, including writer.write(...).await.
+
+The two-engine experiment doubled available request permits from 64 to 128 without changing total k6 VUs. Throughput increased 44.9% to 311k events/s. ClickHouse flush p95 rose to 125 client inserts, demonstrating downstream headroom.
+
+Inference: A single engine allowed more than 64 concurrent acknowledged writes should approach the dual-engine result because each engine used only about half a CPU core during that experiment. Simply increasing the constant is unsafe, however: the current limit also establishes a worst-case body-memory bound of:
+
+    64 * 16 MiB = 1 GiB
+
+Raising it to 128 doubles that bound to 2 GiB.
+
+The right design is to decouple body admission/memory protection from ClickHouse write concurrency, or expose an explicitly memory-budgeted concurrency setting.
+
+ClickHouse timeout experiment
+-----------------------------
+
+Fixing async-insert busy timeout at 50 ms produced:
+
+- 291.6k events/s, +35.9%
+- p95 883 ms, -24.2%
+- zero failures
+- average flush size 22.9k rows
+
+It was not free:
+
+30-second window                           Default           50 ms
+Async flushes                             136               385
+NewPart events                            138               391
+MergeParts events                          28                77
+New-part duration                         3.9 s             31.4 s
+Merge duration                            3.1 s             17.1 s
+
+ClickHouse caught up afterward—three active metric parts and no active merges—but the 50 ms setting increases part and merge work materially. It needs a longer soak before production use. Increasing acknowledged-write concurrency is the cleaner lever because it creates larger flushes rather than many more flushes.
+
+Engine CPU profile
+------------------
+
+The release engine averaged roughly 71% of one CPU core and about 150 MiB RSS under the 200-VU load. It was not CPU-saturated.
+
+Among non-idle/contended leaf samples:
+
+- allocator/free paths: 30.6%
+- mutex waiting: 22.4%
+- memory operations: 4.7%
+- StaticPath::read: 2.5%
+- Zen VariableVisitor deserialization: 2.2%
+- descriptor traversal: 2.1%
+- SipHash paths: about 2%
+- ClickHouse write-group planning: 1.2%
+- runtime index candidates: 1.1%
+
+A sampling-disabled profile reduced mutex waiting from 22.4% to 0.6%, but throughput did not improve. Sampling's global limiter mutex burns CPU and causes contention, but the acknowledged-write ceiling hides that cost at current throughput.
+
+The isolated 1,000-event benchmark measured:
+
+- parse: 2.553 ms/batch, 391.7k events/s/core
+- extract: 126 microseconds/batch, 7.92 million events/s/core
+
+Parsing is about 95% of in-process parse-plus-extract time on that larger realistic-event fixture. The k6 event is smaller, so these absolute rates are not directly interchangeable.
+
+Ranked recommendations
+----------------------
+
+1. Use 64 k6 VUs for current single-engine tests. It provides the same throughput with far less queue latency and client memory.
+
+2. Decouple body-memory admission from acknowledged-write concurrency. This is the highest-confidence engine change. Then sweep write concurrency across 64, 96, 128, and 192.
+
+3. Prefer additional write concurrency over a 50 ms ClickHouse timeout. It delivered more throughput with far less part amplification.
+
+4. Run k6 on another host—or prebuild most of the request body—when finding the true ceiling. Same-host k6 consumed around one CPU core and 500 MiB at 200 VUs.
+
+5. Profile these small CPU wins after lifting the write ceiling:
+
+   - Store the existing Box<RawValue> in Event instead of copying raw.get() into a new Box<str> at crates/bayou-engine/src/batch.rs:89-94.
+   - Move the encoded write-group Vec<u8> directly into reqwest instead of body.to_vec() at crates/bayou-clickhouse/src/writer.rs:411.
+   - Cache sampling decisions per (QuotaRoot, key_hash) within a request so a 1,000-event identical batch does not lock SamplingLimiter 1,000 times.
+
+These three micro-optimizations are inferred opportunities until individually benchmarked. They are visible waste, but they are not the present throughput limiter.
+
+Artifacts and cleanup
+---------------------
+
+Profiles are retained under target/profiles/, including:
+
+- baseline.json
+- baseline.sample.txt
+- no-sampling.sample.txt
+- timeout50.json
+- dual-a.json and dual-b.json
+- vus64.json
+
+No source files changed during profiling. The demo and containers were stopped. storeFront sampling was restored to enabled with its original 168-hour TTL; the two valid control-plane mutations advanced its revision from 2 to 4.
+
+The retained local ClickHouse data contains at least 62.1 million additional profiling events. It was not deleted because deletion would be destructive and cannot be isolated cleanly from other rows in the same aggregate buckets.

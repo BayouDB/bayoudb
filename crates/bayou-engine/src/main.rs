@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
     let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
     let clickhouse_url = config.url.clone();
     let database = config.database.clone();
+    let write_concurrency = config.write_concurrency;
     let writer = MetricWriter::new(config).context("build the ClickHouse writer")?;
 
     check_schema(&writer).await?;
@@ -68,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
         snapshot = %snapshot_url,
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
+        write_concurrency = write_concurrency,
         "bayou-engine listening"
     );
 

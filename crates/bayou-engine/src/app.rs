@@ -1,19 +1,20 @@
 //! The axum application: two routes, two layers, one handler that matters.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
-use axum::extract::{DefaultBodyLimit, Extension, State};
+use axum::extract::{DefaultBodyLimit, Extension, Request, State};
 use axum::http::StatusCode;
-use axum::middleware;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bayou_clickhouse::{MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
 use bayou_core::{descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
-use tower::limit::GlobalConcurrencyLimitLayer;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::auth::require_ingestion_api_key;
 use crate::batch::{Batch, BatchError};
@@ -74,6 +75,9 @@ pub struct EngineState {
     sample_queue: SampleQueue,
     sample_limiter: SamplingLimiter,
     snapshot: SnapshotState,
+    /// Permits bounding body-buffering concurrency (`× MAX_BODY_BYTES`).
+    /// Released before the ClickHouse write; see [`body_admission`].
+    body_admission: Arc<Semaphore>,
 }
 
 impl EngineState {
@@ -89,6 +93,7 @@ impl EngineState {
             sample_queue,
             sample_limiter,
             snapshot: SnapshotState::empty(),
+            body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
     }
 
@@ -109,13 +114,59 @@ impl EngineState {
             sample_queue,
             sample_limiter,
             snapshot: SnapshotState::empty(),
+            body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
     }
 }
 
+/// A transferable body-admission permit, carried in request extensions.
+///
+/// `GlobalConcurrencyLimitLayer` holds its permit for the whole request —
+/// including `writer.write().await` — which forced the body-memory bound and
+/// the acknowledged-write bound to be the *same* number and capped throughput
+/// at `MAX_IN_FLIGHT_REQUESTS`. The [`body_admission`] layer instead acquires
+/// one permit per request and hands ownership to a `BodyAdmission` guard in
+/// request extensions; `ingest` drops the guard after parsing, so a request
+/// still waiting on ClickHouse no longer holds a body permit. The guard is
+/// also dropped when the request's extensions are torn down on any early
+/// return, so a permit is never leaked.
+///
+/// The bound enforced here is still `MAX_IN_FLIGHT_REQUESTS × MAX_BODY_BYTES`;
+/// the acknowledged-write bound moved to `bayou-clickhouse`'s
+/// `write_concurrency`.
+#[derive(Clone)]
+struct BodyAdmission(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
+
+impl BodyAdmission {
+    fn new(permit: OwnedSemaphorePermit) -> Self {
+        Self(Arc::new(Mutex::new(Some(permit))))
+    }
+
+    /// Take and drop the permit, returning it to the admissions semaphore.
+    fn release(&self) {
+        self.0.lock().expect("body admission lock poisoned").take();
+    }
+}
+
+/// Acquire one body-admission permit per request and hand it to the handler.
+async fn body_admission(
+    State(state): State<EngineState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let permit = state
+        .body_admission
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("body admission semaphore closed");
+    request.extensions_mut().insert(BodyAdmission::new(permit));
+    next.run(request).await
+}
+
 /// The router. `/health` is public; `/ingest` authenticates before its body
-/// extractor runs, while the global body and concurrency bounds cover both
-/// routes.
+/// extractor runs. The body-memory admission layer and the body cap cover
+/// both routes.
 pub fn router(state: EngineState) -> Router {
     let ingest = post(ingest).route_layer(middleware::from_fn_with_state(
         state.clone(),
@@ -129,18 +180,26 @@ pub fn router(state: EngineState) -> Router {
         // the oversized-body counter lives in the handler — see
         // [`body_rejection`].
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        // `Global`, not `ConcurrencyLimitLayer`: the latter mints a fresh
-        // semaphore per `layer()` call, which would give each route its own
-        // independent limit and defeat the memory bound this exists for.
+        // Body-memory admission: a `from_fn` layer, not
+        // `GlobalConcurrencyLimitLayer`. The tower layer holds its permit for
+        // the whole request — including `writer.write().await` — which made
+        // the body-memory bound and the acknowledged-write bound the same
+        // number and capped throughput at `MAX_IN_FLIGHT_REQUESTS`. Instead
+        // this acquires one permit per request and hands ownership to a
+        // [`BodyAdmission`] guard in extensions; `ingest` drops that guard
+        // after parsing, so an in-flight write no longer holds a body permit.
+        // The acknowledged-write bound lives separately in `bayou-clickhouse`
+        // (`ClickHouseConfig::write_concurrency`). The bound here is still
+        // `MAX_IN_FLIGHT_REQUESTS × MAX_BODY_BYTES`.
         //
-        // This one refuses nothing either. `tower`'s `ConcurrencyLimit`
-        // acquires its permit in `poll_ready` and only then calls the inner
-        // service, so the 65th concurrent request **waits** for a permit and is
-        // then served — there is no rejection response on this path and so no
-        // rejection to count. Shedding instead of queueing would need
-        // `tower::load_shed` on top, which this engine does not use; the day it
-        // does is the day a `too_many_in_flight` code has a subject.
-        .layer(GlobalConcurrencyLimitLayer::new(MAX_IN_FLIGHT_REQUESTS))
+        // Nothing is rejected: the 65th concurrent request waits for a permit
+        // and is then served. Shedding instead of queueing would need
+        // `tower::load_shed`, which this engine does not use; the day it does
+        // is the day a `too_many_in_flight` code has a subject.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            body_admission,
+        ))
         .with_state(state)
 }
 
@@ -169,6 +228,7 @@ async fn ingest(
     State(state): State<EngineState>,
     Extension(snapshot): Extension<std::sync::Arc<crate::snapshot::RuntimeSnapshot>>,
     dogfood: Option<Extension<crate::auth::DogfoodPrincipal>>,
+    body_admission: Option<Extension<BodyAdmission>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let emit_telemetry = should_emit_telemetry(dogfood.is_some());
@@ -200,6 +260,16 @@ async fn ingest(
         let rejected = batch.into_rejected();
         (accepted, rejected, extracted, samples)
     };
+    // Body buffered and parsed; the `Variable` intermediates are already gone
+    // (the block above scoped them out). Release the body-memory admission
+    // permit now, before `writer.write().await`, so an in-flight write no
+    // longer holds a body permit — the decoupling the profiling asked for.
+    // `None` only when `ingest` is reached outside the router's admission layer
+    // (unit calls); releasing nothing then is correct.
+    if let Some(admission) = &body_admission {
+        admission.0.release();
+    }
+    drop(body);
     if emit_telemetry {
         telemetry::record_definitions(&extracted.definitions);
         telemetry::record_index_age(snapshot.index_age());
@@ -1005,8 +1075,13 @@ mod tests {
     }
 
     #[test]
-    fn the_concurrency_limit_bounds_peak_body_memory() {
-        // The property that matters is that the product is bounded at all.
+    fn the_body_admission_bound_counts_peak_body_memory() {
+        // Body admission caps the *body-buffering* phase only (`ingest`
+        // releases its permit before the ClickHouse write), so this product is
+        // still the peak buffered-body memory. Acknowledged-write concurrency
+        // is notched separately in `bayou-clickhouse`
+        // (`ClickHouseConfig::write_concurrency`) and is not part of this
+        // product.
         assert_eq!(MAX_BODY_BYTES * MAX_IN_FLIGHT_REQUESTS, 1024 * 1024 * 1024);
         // Zero would deadlock every request rather than limiting anything.
         const { assert!(MAX_IN_FLIGHT_REQUESTS > 0) }

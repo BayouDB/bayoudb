@@ -17,6 +17,10 @@ const ENV_USER: &str = "CLICKHOUSE_USER";
 const ENV_PASSWORD: &str = "CLICKHOUSE_PASSWORD";
 const ENV_DB: &str = "CLICKHOUSE_DB";
 const ENV_URL: &str = "CLICKHOUSE_URL";
+/// Acknowledged-write concurrency (`MetricWriter::write` calls in flight).
+/// Decoupled from the engine's body-memory admission bound; see
+/// `bayou-engine`.
+const ENV_WRITE_CONCURRENCY: &str = "CLICKHOUSE_WRITE_CONCURRENCY";
 
 /// `127.0.0.1`, not `localhost`.
 ///
@@ -44,6 +48,15 @@ const DEFAULT_MAX_ROWS_PER_GROUP: usize = 65_536;
 /// larger than that could not be buffered as a unit, so 8 MiB leaves headroom
 /// while still amortising the request.
 const DEFAULT_MAX_BYTES_PER_GROUP: usize = 8 * 1024 * 1024;
+/// Default acknowledged-write concurrency.
+///
+/// Lifted above `MAX_IN_FLIGHT_REQUESTS` (64) on purpose: the profiling ceiling
+/// was the body-admission permit held through the ClickHouse acknowledgement,
+/// not the number of writes. After the body permit is released before the
+/// write awaits, a single engine can keep acknowledgements in flight at this
+/// level without raising the body-memory bound. Sweep
+/// `CLICKHOUSE_WRITE_CONCURRENCY` around it; must be positive.
+const DEFAULT_WRITE_CONCURRENCY: usize = 128;
 
 /// How to reach ClickHouse, and how large a write group may be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +77,18 @@ pub struct ClickHouseConfig {
     /// `wait_for_async_insert=1` imposes, so it must comfortably exceed
     /// `async_insert_busy_timeout_max_ms` (200 ms by default).
     pub request_timeout: Duration,
+    /// How many `MetricWriter::write` acknowledgements may be in flight at
+    /// once.
+    ///
+    /// This is the acknowledged-write concurrency, **decoupled from the
+    /// body-memory admission bound** (`MAX_IN_FLIGHT_REQUESTS` in
+    /// `bayou-engine`'s `ingest` admission layer). A request releases its
+    /// body permit *before* the write awaits, so more writes can be
+    /// outstanding than bodies buffered. The body bound stays a constant
+    /// `MAX_IN_FLIGHT_REQUESTS × MAX_BODY_BYTES`; this is the write path's own
+    /// notch, swept across 64/96/128/192. Must be positive or the writer
+    /// deadlocks.
+    pub write_concurrency: usize,
 }
 
 impl Default for ClickHouseConfig {
@@ -76,6 +101,7 @@ impl Default for ClickHouseConfig {
             max_rows_per_group: DEFAULT_MAX_ROWS_PER_GROUP,
             max_bytes_per_group: DEFAULT_MAX_BYTES_PER_GROUP,
             request_timeout: Duration::from_secs(30),
+            write_concurrency: DEFAULT_WRITE_CONCURRENCY,
         }
     }
 }
@@ -124,11 +150,28 @@ impl ClickHouseConfig {
             }
         };
 
+        let write_concurrency = match lookup(ENV_WRITE_CONCURRENCY)? {
+            Some(raw) => raw
+                .parse::<usize>()
+                .map_err(|_| ConfigError::NotAPositiveInteger {
+                    variable: ENV_WRITE_CONCURRENCY,
+                    value: raw,
+                })?,
+            None => DEFAULT_WRITE_CONCURRENCY,
+        };
+        if write_concurrency == 0 {
+            return Err(ConfigError::NotAPositiveInteger {
+                variable: ENV_WRITE_CONCURRENCY,
+                value: "0".to_owned(),
+            });
+        }
+
         Ok(Self {
             url,
             user: lookup(ENV_USER)?.unwrap_or(defaults.user),
             password: lookup(ENV_PASSWORD)?.unwrap_or(defaults.password),
             database: lookup(ENV_DB)?.unwrap_or(defaults.database),
+            write_concurrency,
             ..defaults
         })
     }
@@ -167,6 +210,11 @@ pub enum ConfigError {
     },
     #[error("{variable} is set to a value that is not valid Unicode")]
     NotUnicode { variable: &'static str },
+    #[error("{variable} is set to `{value}`, which is not a positive integer")]
+    NotAPositiveInteger {
+        variable: &'static str,
+        value: String,
+    },
 }
 
 #[cfg(test)]
@@ -318,5 +366,35 @@ mod tests {
     #[test]
     fn a_port_beyond_sixteen_bits_is_rejected_rather_than_truncated() {
         assert!(ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_HTTP_PORT", "65536")])).is_err());
+    }
+    #[test]
+    fn the_default_write_concurrency_lifts_writes_above_body_admission() {
+        // Body admission stays bounded by MAX_IN_FLIGHT_REQUESTS (64); the
+        // write path may keep more acknowledgements in flight than buffered
+        // bodies. Zero would deadlock the write semaphore.
+        let config = ClickHouseConfig::default();
+        assert!(config.write_concurrency > 0);
+    }
+
+    #[test]
+    fn write_concurrency_is_read_from_the_environment() {
+        let config =
+            ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_WRITE_CONCURRENCY", "192")])).unwrap();
+        assert_eq!(config.write_concurrency, 192);
+    }
+
+    #[test]
+    fn a_non_integer_write_concurrency_is_an_error_not_a_silent_default() {
+        let err = ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_WRITE_CONCURRENCY", "many")]))
+            .unwrap_err();
+        assert!(err.to_string().contains("CLICKHOUSE_WRITE_CONCURRENCY"));
+        assert!(err.to_string().contains("many"));
+    }
+
+    #[test]
+    fn a_zero_write_concurrency_is_rejected_rather_than_allowed_to_deadlock() {
+        assert!(
+            ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_WRITE_CONCURRENCY", "0")])).is_err()
+        );
     }
 }

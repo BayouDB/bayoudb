@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bayou_core::MetricRow;
+use tokio::sync::Semaphore;
 
 use crate::accuracy::{AccuracyDrift, QuantileAccuracy};
 use crate::config::ClickHouseConfig;
@@ -249,6 +250,10 @@ impl WriteOutcome {
 /// Cheap to clone — the inner HTTP client is shared, and `reqwest::Client`
 /// already keeps its own connection pool. There is deliberately no pool
 /// abstraction layered over it.
+///
+/// Acknowledged-write concurrency is bounded by a shared semaphore sized
+/// from `ClickHouseConfig::write_concurrency`, decoupled from the engine's
+/// body-memory admission. See [`MetricWriter::write`].
 #[derive(Debug, Clone)]
 pub struct MetricWriter {
     inner: Arc<Inner>,
@@ -258,6 +263,9 @@ pub struct MetricWriter {
 struct Inner {
     http: reqwest::Client,
     config: ClickHouseConfig,
+    /// Bounds outstanding `write` acknowledgements; see
+    /// `ClickHouseConfig::write_concurrency`.
+    write_concurrency: Semaphore,
 }
 
 impl MetricWriter {
@@ -277,8 +285,13 @@ impl MetricWriter {
                 url: config.url.clone(),
                 message: e.to_string(),
             })?;
+        let write_concurrency = Semaphore::new(config.write_concurrency);
         Ok(Self {
-            inner: Arc::new(Inner { http, config }),
+            inner: Arc::new(Inner {
+                http,
+                config,
+                write_concurrency,
+            }),
         })
     }
 
@@ -301,11 +314,32 @@ impl MetricWriter {
     /// engine's runtime keeps serving other requests while a batch is in
     /// flight.
     ///
+    /// One call holds one write-concurrency permit, so the number of
+    /// acknowledged writes in flight is notched here rather than at the HTTP
+    /// body and is independent of the engine's body-memory admission bound.
+    ///
     /// This never returns `Err`. A failure belongs to a group, not to the
     /// call, and hoisting one group's error into the return type would erase
     /// exactly the information the caller needs.
     pub async fn write(&self, rows: &[MetricRow]) -> WriteOutcome {
         let planned = plan(rows, self.inner.config.limits());
+        // No groups mean no ClickHouse request, so hold no write permit. When
+        // there are groups, bound acknowledged-write concurrency here — the
+        // profiling notch, decoupled from `bayou-engine`'s body-memory
+        // admission (`MAX_IN_FLIGHT_REQUESTS`). A request has released its
+        // body permit before awaiting this, so raising this bound does not
+        // raise the body-memory bound.
+        let _write_permit = if planned.groups.is_empty() {
+            None
+        } else {
+            Some(
+                self.inner
+                    .write_concurrency
+                    .acquire()
+                    .await
+                    .expect("write-concurrency semaphore closed"),
+            )
+        };
 
         let mut tasks = tokio::task::JoinSet::new();
         for group in planned.groups {
