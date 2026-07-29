@@ -230,9 +230,13 @@ demo: check-tools
     echo ""
     wait
 
-# Stop the demo containers, including Grafana
-demo-down:
-    {{demo_compose}} down
+# Stop demo containers, including Grafana. Pass --volumes (or -v) to also
+# delete Postgres/ClickHouse storage under docker/data.
+demo-down storage="":
+    {{ if storage == "" { ":" } else if storage == "--volumes" { ":" } else if storage == "-v" { ":" } else { "echo \"usage: just demo-down [--volumes|-v]\" >&2; exit 2" } }}
+    {{ if storage == "--volumes" { demo_compose + " down --volumes" } else if storage == "-v" { demo_compose + " down --volumes" } else { demo_compose + " down" } }}
+    {{ if storage == "--volumes" { "rm -rf docker/data/postgres docker/data/clickhouse" } else if storage == "-v" { "rm -rf docker/data/postgres docker/data/clickhouse" } else { ":" } }}
+    {{ if storage == "--volumes" { "echo \"==> Demo containers and local database storage removed.\"" } else if storage == "-v" { "echo \"==> Demo containers and local database storage removed.\"" } else { "echo \"==> Demo containers stopped; local database storage kept.\"" } }}
 
 # ---------------------------------------------------------------------------
 # Stack lifecycle

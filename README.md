@@ -82,11 +82,13 @@ events keep arriving every five seconds while it runs.
 | Ingest engine | `http://127.0.0.1:8080/ingest` |
 
 Ctrl-C stops the control plane, engine, and traffic generator; the containers
-keep running so a re-run is fast. `just demo-down` stops those too, and
-`just reset` additionally deletes the database files. Process logs are in
-`.demo/logs/`, and the demo's authored IDs and ingestion key in `.demo/state.json`
-(both git-ignored). Re-running reuses the demo descriptor, definition, and key
-rather than creating duplicates — delete them in the UI and they come back.
+keep running so a re-run is fast. `just demo-down` stops those too while
+preserving Postgres and ClickHouse data. `just demo-down --volumes` also
+permanently deletes their storage under `docker/data`; `-v` is the short form.
+Process logs are in `.demo/logs/`, and the demo's authored IDs and ingestion key
+in `.demo/state.json` (both git-ignored). Re-running reuses the demo descriptor,
+definition, and key rather than creating duplicates — delete them in the UI and
+they come back.
 
 Everything the demo creates is ordinary configuration: edit the definition in
 the UI, and the engine picks the change up on its next poll, within seconds.
@@ -136,7 +138,7 @@ just migrate      # apply Postgres + ClickHouse migrations
 just up           # stack only
 just status       # what's running, and where
 just logs         # tail stack logs
-just demo-down    # stop the demo containers, Grafana included
+just demo-down    # stop demo containers; add --volumes to delete database storage
 ```
 
 ### Tests
