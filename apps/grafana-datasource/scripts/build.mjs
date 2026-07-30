@@ -43,13 +43,20 @@ await Promise.all([
   cp(path.join(root, "src/logo.svg"), path.join(outdir, "img/logo.svg")),
   cp(path.join(root, "README.md"), path.join(outdir, "README.md")),
 ]);
+const output = await readFile(path.join(outdir, "module.js"), "utf8");
+if (!output.startsWith("System.register(")) throw new Error("Grafana bundle must use System.register format");
 const pluginJson = (await readFile(path.join(root, "src/plugin.json"), "utf8")).replace("__BAYOU_API_URL__", parsedApiUrl.origin);
 const parsedPlugin = JSON.parse(pluginJson);
 const proxyRoute = parsedPlugin.routes?.find((route) => route.path === "bayou");
 if (proxyRoute?.url !== parsedApiUrl.origin || proxyRoute.headers?.[0]?.name !== "Authorization" || proxyRoute.headers?.[0]?.content !== "Bearer {{ .SecureJsonData.queryKey }}") {
   throw new Error("Generated plugin proxy route must pin the origin and secure Authorization template");
 }
+// Grafana loads `module.js?_cache=<info.version>` under `max-age=3600`, so a
+// fixed version serves a stale bundle for an hour after every rebuild — and
+// forever across rebuilds at the same version. Semver build metadata carrying
+// the bundle digest makes the URL change exactly when the bundle changes, and
+// keeps the build reproducible: identical input yields an identical version.
+const digest = new Bun.CryptoHasher("sha256").update(output).digest("hex").slice(0, 12);
+parsedPlugin.info.version = `${parsedPlugin.info.version}+${digest}`;
 await Bun.write(path.join(outdir, "plugin.json"), `${JSON.stringify(parsedPlugin, null, 2)}\n`);
-const output = await readFile(path.join(outdir, "module.js"), "utf8");
-if (!output.startsWith("System.register(")) throw new Error("Grafana bundle must use System.register format");
-console.log(`Built Grafana SystemJS plugin at ${outdir}`);
+console.log(`Built Grafana SystemJS plugin at ${outdir} (version ${parsedPlugin.info.version})`);

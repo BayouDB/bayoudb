@@ -261,6 +261,27 @@ Phase 8 made the surface dark; it left a marketing-shaped website in front of a 
 ---
 
 
+## Phase 10 — Grafana Panel Parity
+
+Phase 8 made the Grafana query editor visual; it left it noticeably behind a top-shelf Prometheus/InfluxDB editor. The design is fixed in [Query API v1 contract](./plan.md#query-api-v1-contract).
+
+- [x] **P10-A — Multi-function targets.** `BayouQuery.aggregations` replaces `aggregation`; functions are added from a dropdown and removed from the resulting chips; a target charts every selected function as its own bounded request and merges frames whose pinned `displayName` leads with the function.
+- [x] **P10-B — Metric explorer.** The metric select's last entry opens a searchable catalog modal listing name, description, current version, value type, stored granularity, and declared labels.
+- [x] **P10-C — Repair the filter row.** An unfinished row no longer reaches the API and blanks the panel; value discovery is driven by the rows themselves rather than a focus event on a disabled control; label-free metrics disable the group-by and filter controls.
+- [x] **P10-D — Compact layout.** Inline label/control rows, chip toggles, and a one-line query expression replace the stacked card layout.
+- [x] **P10-E — Set-membership filters.** `LabelFilter` becomes `{ label, op: "in" | "not_in" | "not_like", values }` across the Query API, SQL builder, console, and plugin. Positive membership keeps granule skipping through `hasAny` over the correlated pair index. The editor authors value sets as removable chips plus a picker of the not-yet-chosen discovered values, and omits `not_like` because a discovered literal must never widen into a wildcard.
+- [x] **P10-F — Make a rebuilt plugin actually load.** Grafana requests `module.js?_cache=<info.version>` under `Cache-Control: max-age=3600`, so a fixed version served a stale editor after every rebuild. The build stamps semver build metadata carrying the bundle digest into the generated `plugin.json`, and the demo dashboard generator emits the current target shape instead of the retired `aggregation` field.
+
+**Done when:** one panel charts several functions from one target, a metric is findable by description, adding a filter never blanks the chart, a filter reads as `in`/`not in` over a set of discovered values, and the editor fits a narrow panel without horizontal overflow.
+
+**Implementation status:** complete. Nothing is deployed, so `aggregation` and scalar `equals`/`not_equals` were removed outright rather than shimmed. The Query API request body gains multi-value `filters[].values` (1–50 unique, empty rejected) but still takes exactly one aggregation per request, since one target fans out into one single-aggregation request per function. Plugin: typecheck, 16 tests, reproducible build. Web: typecheck, ESLint, 169 tests.
+
+Live evidence against the running stack. ClickHouse `EXPLAIN indexes = 1` shows `idx_label_pairs` pruning 4/4 → 0/4 granules for a `hasAny` membership value present in no granule, so positive membership is still index-served. Through the authenticated route on real data, `in ["us"]` (138,328) and `not_in ["us"]` (184,110) sum exactly to the unfiltered total (322,438); `not_like ["u%"]` equals `not_in ["us"]`; and empty sets, the retired `equals`, undeclared labels, and 51 values all return clean validation errors. In pinned Grafana 12.4.6, the real plugin charted `sum` + `max` × `region=eu`/`region=us` as four lines from one target with legends reading exactly `sum v1 region=eu` (the `displayName` pin — without it Grafana rendered `sum v1 region=eu sum eu`); a filter row arrived with `eu`/`us` already discovered; `{region in ("us")}` narrowed the panel to two lines; and flipping to `not in ("eu", "us")` correctly produced "No data" with the picker reporting "All values selected". Chromium on the isolated editor additionally confirmed the last function chip is unremovable, a string metric offers only `approx_distinct`, label-free metrics disable group-by and filter controls, and no horizontal overflow at a 500px panel width. Live acceptance (`just test-grafana-live`) provisions a two-function panel and asserts `sum`/`max`/`p50`/`p99` legends.
+
+Cache/staleness evidence. Grafana requested `module.js?_cache=0.1.0` before the change and `module.js?_cache=0.1.0+9565fd7471ec` after it, and the regenerated demo dashboard rendered `avg v1 region=eu` / `avg v1 region=us` / `max v1 region=eu` in one panel and `p50 v1 global` / `p99 v1 global` in another **with browser caching enabled** — previously an identical URL under `max-age=3600` served the pre-change editor, which is indistinguishable from "the changes did nothing". A build-test assertion ties the generated `info.version` to the SHA-256 digest of `dist/module.js`, so the cache key cannot silently freeze again.
+
+---
+
 ## Cross-Cutting — Ongoing
 
 Not a phase. These run alongside everything.

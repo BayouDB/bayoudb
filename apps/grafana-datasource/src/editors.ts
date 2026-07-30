@@ -1,6 +1,7 @@
 import React from "react";
 
 import type { BayouDataSource } from "./datasource";
+import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import type {
   BayouAggregation,
   BayouDefinitionMetadata,
@@ -19,6 +20,8 @@ type QueryEditorProps = {
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
+/** Browsing state for the metric explorer, owned by the stateful wrapper so the form stays a pure render. */
+export type ExplorerState = { open: boolean; search: string };
 type QueryEditorFormProps = {
   query: BayouQuery;
   definitions: BayouDefinitionMetadata[];
@@ -26,8 +29,10 @@ type QueryEditorFormProps = {
   error: string | null;
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
+  explorer: ExplorerState;
   onPatch(changes: Partial<BayouQuery>): void;
   onLoadLabelValues(label: string): void;
+  onExplorer(changes: Partial<ExplorerState>): void;
 };
 type ConfigEditorProps = {
   options: { jsonData: BayouOptions; secureJsonData?: BayouSecureOptions; secureJsonFields?: { queryKey?: boolean } };
@@ -48,51 +53,61 @@ const NUMERIC_FUNCTIONS: SelectOption[] = [
 ];
 const STRING_FUNCTIONS: SelectOption[] = [{ value: "approx_distinct", label: "approx_distinct()" }];
 const PERCENTILES = [0.5, 0.75, 0.9, 0.95, 0.99, 0.999] as const;
+// The editor authors values by picking discovered ones, so it never offers
+// `not_like`: a discovered literal containing `%` or `_` would silently widen
+// into a wildcard. Pattern filters remain available through the Query API.
 const FILTER_OPERATORS: SelectOption[] = [
-  { value: "equals", label: "is" },
-  { value: "not_equals", label: "is not" },
-  { value: "not_like", label: "does not match" },
+  { value: "in", label: "in" },
+  { value: "not_in", label: "not in" },
 ];
 const COMMON_ROLLUPS = [10, 30, 60, 300, 900, 3_600, 21_600, 86_400, 604_800, 2_678_400];
 const MAX_ROLLUP_SECONDS = 31 * 24 * 60 * 60;
+const EXPLORER_OPTION = "\u0000explorer";
 
+const ACCENT = "#ff7849";
+const BORDER = "var(--border-weak, rgba(170,170,190,.24))";
+const SURFACE = "var(--background-secondary, rgba(170,170,190,.07))";
 const STYLES: Record<string, Style> = {
-  root: { display: "grid", gap: 14, padding: 12, color: "inherit" },
-  summary: {
-    alignItems: "center", background: "linear-gradient(110deg, rgba(255,120,73,.14), rgba(169,112,255,.12))",
-    border: "1px solid rgba(181,148,255,.28)", borderRadius: 8, display: "flex", flexWrap: "wrap", gap: 8, padding: "10px 12px",
+  root: { display: "grid", fontSize: 12, gap: 6 },
+  row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 },
+  rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 62 },
+  group: { alignItems: "stretch", border: `1px solid ${BORDER}`, borderRadius: 3, display: "flex", minWidth: 0, overflow: "hidden" },
+  groupLabel: { background: SURFACE, borderRight: `1px solid ${BORDER}`, fontSize: 11, lineHeight: "26px", opacity: 0.72, padding: "0 7px", whiteSpace: "nowrap" },
+  groupSelect: { background: "transparent", border: "none", color: "inherit", fontSize: 12, height: 26, maxWidth: 280, padding: "0 4px" },
+  chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
+  chipOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
+  chipOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 26, opacity: 0.75, padding: "0 8px" },
+  divider: { alignSelf: "stretch", borderLeft: `1px solid ${BORDER}`, margin: "2px 3px" },
+  filterRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
+  picker: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 11, height: 26, padding: "0 4px", width: "auto" },
+  select: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 12, height: 26, minWidth: 0, padding: "0 4px", width: "100%" },
+  remove: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", height: 26, lineHeight: "24px", opacity: 0.7, padding: 0, width: 26 },
+  expression: { background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 3, fontFamily: "monospace", fontSize: 12, margin: 0, overflowX: "auto", padding: "5px 8px", whiteSpace: "nowrap" },
+  warning: { background: "rgba(255,120,73,.1)", borderLeft: `3px solid ${ACCENT}`, fontSize: 12, margin: 0, padding: "6px 9px" },
+  muted: { fontSize: 11, margin: 0, opacity: 0.55 },
+  overlay: { alignItems: "flex-start", background: "rgba(0,0,0,.6)", display: "flex", inset: 0, justifyContent: "center", padding: "7vh 16px", position: "fixed", zIndex: 1050 },
+  modal: {
+    background: "var(--background-primary, #16171d)", border: `1px solid ${BORDER}`, borderRadius: 6, boxShadow: "0 12px 40px rgba(0,0,0,.5)",
+    display: "flex", flexDirection: "column", maxHeight: "72vh", overflow: "hidden", width: "min(760px,100%)",
   },
-  functionPill: { background: "#ff7849", borderRadius: 999, color: "#1d1110", fontFamily: "monospace", fontWeight: 700, padding: "4px 9px" },
-  summaryText: { opacity: 0.82 },
-  grid: { display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))" },
+  modalHead: { alignItems: "center", borderBottom: `1px solid ${BORDER}`, display: "flex", gap: 10, justifyContent: "space-between", padding: "10px 12px" },
+  modalTitle: { fontSize: 14, fontWeight: 600, margin: 0 },
+  modalSearch: { borderBottom: `1px solid ${BORDER}`, display: "grid", gap: 4, padding: "8px 12px" },
+  input: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 13, height: 30, padding: "0 8px", width: "100%" },
+  list: { display: "grid", gap: 2, overflowY: "auto", padding: 6 },
+  item: { background: "transparent", border: "1px solid transparent", borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "7px 9px", textAlign: "left", width: "100%" },
+  itemOn: { background: "rgba(255,120,73,.14)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "7px 9px", textAlign: "left", width: "100%" },
+  itemName: { fontSize: 13, fontWeight: 600 },
+  itemDescription: { fontSize: 12, opacity: 0.7 },
+  itemMeta: { fontFamily: "monospace", fontSize: 11, opacity: 0.55 },
+  close: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontSize: 12, height: 26, padding: "0 9px" },
+  config: { display: "grid", gap: 16, maxWidth: 720 },
   field: { display: "grid", gap: 6, minWidth: 0 },
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
-  control: {
-    background: "var(--background-primary, rgba(17,18,24,.68))", border: "1px solid var(--border-medium, rgba(170,170,190,.28))",
-    borderRadius: 6, color: "inherit", minHeight: 34, padding: "6px 9px", width: "100%",
-  },
-  section: { borderTop: "1px solid rgba(170,170,190,.18)", display: "grid", gap: 10, paddingTop: 12 },
-  sectionHeading: { alignItems: "center", display: "flex", justifyContent: "space-between", gap: 10 },
-  heading: { fontSize: 12, fontWeight: 700, letterSpacing: ".04em", margin: 0, textTransform: "uppercase" },
-  chipList: { display: "flex", flexWrap: "wrap", gap: 7 },
-  chip: {
-    background: "rgba(169,112,255,.14)", border: "1px solid rgba(169,112,255,.42)", borderRadius: 999,
-    color: "inherit", fontSize: 12, padding: "5px 9px",
-  },
-  chipSelected: { background: "rgba(255,120,73,.2)", border: "1px solid #ff7849", color: "inherit", borderRadius: 999, fontSize: 12, padding: "5px 9px" },
-  addButton: { background: "transparent", border: "1px solid rgba(169,112,255,.55)", borderRadius: 6, color: "inherit", fontSize: 12, padding: "6px 9px" },
-  filterRow: {
-    alignItems: "end", background: "rgba(170,170,190,.06)", border: "1px solid rgba(170,170,190,.16)", borderRadius: 8,
-    display: "grid", gap: 8, gridTemplateColumns: "minmax(140px,1fr) minmax(130px,.8fr) minmax(160px,1fr) auto", padding: 10,
-  },
-  removeButton: { background: "transparent", border: "1px solid rgba(255,120,73,.45)", borderRadius: 6, color: "#ff9a78", minHeight: 34, padding: "6px 10px" },
-  warning: { background: "rgba(255,120,73,.1)", borderLeft: "3px solid #ff7849", margin: 0, padding: "9px 11px" },
-  muted: { fontSize: 12, margin: 0, opacity: 0.62 },
-  config: { display: "grid", gap: 16, maxWidth: 720 },
 };
 
-function defaultAggregation(valueType: "numeric" | "string"): BayouAggregation {
-  return valueType === "string" ? { kind: "approx_distinct" } : { kind: "sum" };
+function defaultAggregations(valueType: "numeric" | "string"): BayouAggregation[] {
+  return [valueType === "string" ? { kind: "approx_distinct" } : { kind: "sum" }];
 }
 
 function greatestCommonDivisor(left: number, right: number): number {
@@ -145,22 +160,93 @@ function rollupOptions(granularitySeconds: number): SelectOption[] {
   return values.map((seconds) => ({ value: String(seconds), label: formatDuration(seconds) }));
 }
 
-function SelectControl({ label, value, options, disabled, onChange }: {
+/** Keeps legends stable by charting functions in menu order rather than click order. */
+function orderedAggregations(aggregations: BayouAggregation[], options: SelectOption[]): BayouAggregation[] {
+  return options
+    .map(({ value }) => aggregations.find((aggregation) => aggregation.kind === value))
+    .filter((aggregation): aggregation is BayouAggregation => aggregation !== undefined);
+}
+
+function InlineSelect({ label, value, options, disabled, title, ariaLabel, onChange }: {
   label: string;
   value: string;
   options: SelectOption[];
   disabled?: boolean;
+  title?: string;
+  ariaLabel?: string;
   onChange(value: string): void;
 }) {
-  return h("label", { style: STYLES.field },
-    h("span", { style: STYLES.fieldLabel }, label),
+  return h("div", { style: disabled ? { ...STYLES.group, opacity: 0.55 } : STYLES.group, title },
+    h("span", { style: STYLES.groupLabel }, label),
     h("select", {
-      style: STYLES.control,
+      style: STYLES.groupSelect,
       value,
       disabled,
+      "aria-label": ariaLabel ?? label,
       onChange: (event: InputEvent) => onChange(event.target.value),
     }, options.map((option) => h("option", { key: option.value, value: option.value, disabled: option.disabled }, option.label))),
   );
+}
+
+function MetricExplorer({ definitions, selectedId, search, onSearch, onSelect, onClose }: {
+  definitions: BayouDefinitionMetadata[];
+  selectedId: string;
+  search: string;
+  onSearch(search: string): void;
+  onSelect(definitionId: string): void;
+  onClose(): void;
+}) {
+  const needle = search.trim().toLowerCase();
+  const matches = needle
+    ? definitions.filter((definition) =>
+      definition.name.toLowerCase().includes(needle) || (definition.description ?? "").toLowerCase().includes(needle))
+    : definitions;
+  return h("div", {
+    style: STYLES.overlay,
+    role: "dialog",
+    "aria-modal": true,
+    "aria-label": "Metric explorer",
+    onClick: onClose,
+  }, h("div", {
+    style: STYLES.modal,
+    onClick: (event: { stopPropagation(): void }) => event.stopPropagation(),
+    onKeyDown: (event: { key: string }) => { if (event.key === "Escape") onClose(); },
+  },
+    h("div", { style: STYLES.modalHead },
+      h("h3", { style: STYLES.modalTitle }, "Metric explorer"),
+      h("button", { type: "button", style: STYLES.close, onClick: onClose }, "Close"),
+    ),
+    h("div", { style: STYLES.modalSearch },
+      h("input", {
+        style: STYLES.input,
+        type: "search",
+        value: search,
+        autoFocus: true,
+        placeholder: "Search metrics by name or description",
+        "aria-label": "Search metrics",
+        onChange: (event: InputEvent) => onSearch(event.target.value),
+      }),
+      h("p", { style: STYLES.muted }, `${matches.length} of ${definitions.length} metrics`),
+    ),
+    h("div", { style: STYLES.list },
+      matches.length === 0 ? h("p", { style: STYLES.muted }, "No metric matches this search.") : null,
+      ...matches.map((definition) => {
+        const current = definition.versions.find((item) => item.version === definition.currentVersion);
+        const labels = current?.labels.map(({ name }) => name) ?? [];
+        return h("button", {
+          key: definition.definitionId,
+          type: "button",
+          style: definition.definitionId === selectedId ? STYLES.itemOn : STYLES.item,
+          onClick: () => onSelect(definition.definitionId),
+        },
+          h("span", { style: STYLES.itemName }, definition.name),
+          definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
+          h("span", { style: STYLES.itemMeta },
+            `v${definition.currentVersion} · ${current?.valueType ?? "unknown"} · ${current ? formatDuration(current.granularitySeconds) : "?"} · ${labels.length ? labels.join(" ") : "no labels"}`),
+        );
+      }),
+    ),
+  ));
 }
 
 export function QueryEditorForm({
@@ -170,8 +256,10 @@ export function QueryEditorForm({
   error,
   labelValues,
   loadingLabels,
+  explorer,
   onPatch,
   onLoadLabelValues,
+  onExplorer,
 }: QueryEditorFormProps) {
   const definition = definitions.find((item) => item.definitionId === query.definitionId);
   const version = query.version ?? { mode: "current" as const };
@@ -180,9 +268,10 @@ export function QueryEditorForm({
   const metadata = versions[0];
   const labels = metadataCompatible ? (metadata?.labels ?? []) : [];
   const granularitySeconds = compatibleGranularity(versions);
-  const aggregationOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
-  const aggregation = query.aggregation ?? (metadata ? defaultAggregation(metadata.valueType) : { kind: "sum" as const });
-  const selectedPercentiles = aggregation.kind === "percentiles" ? aggregation.values : [0.5, 0.99];
+  const functionOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
+  const aggregations = targetAggregations(query);
+  const percentiles = aggregations.find((item) => item.kind === "percentiles");
+  const selectedPercentiles = percentiles?.kind === "percentiles" ? percentiles.values : DEFAULT_PERCENTILES;
   const definitionOptions: SelectOption[] = [
     { value: "", label: loading ? "Discovering definitions…" : "Choose a metric definition", disabled: true },
     ...definitions.map((item) => ({ value: item.definitionId, label: item.name })),
@@ -190,6 +279,7 @@ export function QueryEditorForm({
   if (query.definitionId && !definition) {
     definitionOptions.push({ value: query.definitionId, label: "Saved definition is unavailable", disabled: true });
   }
+  definitionOptions.push({ value: EXPLORER_OPTION, label: "⌕ Metric explorer…" });
   const allCompatible = definition ? versionsAreCompatible(definition.versions) : true;
   const versionOptions: SelectOption[] = definition ? [
     { value: "current", label: `Current · v${definition.currentVersion}` },
@@ -197,11 +287,29 @@ export function QueryEditorForm({
     { value: "all", label: "All compatible history", disabled: !allCompatible },
   ] : [{ value: "current", label: "Current", disabled: true }];
   const versionValue = version.mode === "number" ? `v:${version.number}` : version.mode;
+  const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
   const availableGroupLabels = labels.filter(({ name }) => !(query.groupBy ?? []).includes(name));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
   const rollupValue = query.bucketSeconds === undefined ? "" : String(query.bucketSeconds);
-  const definitionName = definition?.name ?? "Choose a definition";
+  const filters = query.filters ?? [];
+  const filtersUsable = labels.length > 0 && metadataCompatible;
+  const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
+  const charted = aggregations.flatMap((item) =>
+    item.kind === "percentiles" ? item.values.map((value) => `p${value * 100}`) : [item.kind]);
+  const complete = filters.filter((filter) => filter.values.length > 0);
+  const expression = [
+    charted.join(", ") || "sum",
+    definition ? `"${definition.name}"` : "«choose a metric»",
+    version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
+    (query.groupBy ?? []).length ? `by (${query.groupBy!.join(", ")})` : "",
+    complete.length
+      ? `{${complete
+        .map((filter) => `${filter.label} ${FILTER_OPERATORS.find(({ value }) => value === filter.op)?.label ?? filter.op} (${filter.values.map((value) => `"${value}"`).join(", ")})`)
+        .join(", ")}}`
+      : "",
+    `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
+  ].filter(Boolean).join(" ");
 
   function changeDefinition(definitionId: string) {
     const nextDefinition = definitions.find((item) => item.definitionId === definitionId);
@@ -210,7 +318,7 @@ export function QueryEditorForm({
     onPatch({
       definitionId,
       version: { mode: "current" },
-      aggregation: defaultAggregation(current.valueType),
+      aggregations: defaultAggregations(current.valueType),
       bucketSeconds: undefined,
       groupBy: [],
       filters: [],
@@ -229,43 +337,42 @@ export function QueryEditorForm({
     if (!nextMetadata || !versionsAreCompatible(nextVersions)) return;
     const nextLabels = new Set(nextMetadata.labels.map(({ name }) => name));
     const differentGranularities = new Set(nextVersions.map((item) => item.granularitySeconds)).size > 1;
-    const supportedKinds = nextMetadata.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
+    const supported = nextMetadata.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
+    const kept = aggregations.filter((item) => supported.some(({ value: kind }) => kind === item.kind));
     onPatch({
       version: nextVersion,
-      aggregation: supportedKinds.some(({ value: kind }) => kind === aggregation.kind)
-        ? aggregation
-        : defaultAggregation(nextMetadata.valueType),
+      aggregations: kept.length ? kept : defaultAggregations(nextMetadata.valueType),
       bucketSeconds: nextVersion.mode === "all" && differentGranularities ? compatibleGranularity(nextVersions) : undefined,
       groupBy: (query.groupBy ?? []).filter((label) => nextLabels.has(label)),
-      filters: (query.filters ?? []).filter((filter) => nextLabels.has(filter.label)),
+      filters: filters.filter((filter) => nextLabels.has(filter.label)),
     });
   }
 
+  function addFunction(kind: string) {
+    if (!kind || aggregations.some((item) => item.kind === kind)) return;
+    const added: BayouAggregation = kind === "percentiles"
+      ? { kind, values: [...DEFAULT_PERCENTILES] }
+      : { kind } as BayouAggregation;
+    onPatch({ aggregations: orderedAggregations([...aggregations, added], functionOptions) });
+  }
+
   function changeFilter(index: number, changes: Partial<BayouFilter>) {
-    onPatch({ filters: (query.filters ?? []).map((filter, itemIndex) => itemIndex === index ? { ...filter, ...changes } : filter) });
+    onPatch({ filters: filters.map((filter, itemIndex) => itemIndex === index ? { ...filter, ...changes } : filter) });
   }
 
   return h("div", { style: STYLES.root },
-    h("div", { style: STYLES.summary, "aria-label": "Visual query summary" },
-      h("span", { style: STYLES.functionPill }, `${aggregation.kind}()`),
-      h("span", { style: STYLES.summaryText }, definitionName),
-      query.bucketSeconds ? h("span", { style: STYLES.summaryText }, `rollup(${formatDuration(query.bucketSeconds)})`) : null,
-      (query.groupBy ?? []).length ? h("span", { style: STYLES.summaryText }, `by(${query.groupBy!.join(", ")})`) : null,
-      (query.filters ?? []).length ? h("span", { style: STYLES.summaryText }, `${query.filters!.length} filter${query.filters!.length === 1 ? "" : "s"}`) : null,
-    ),
     error ? h("p", { style: STYLES.warning, role: "status" }, error) : null,
     !metadataCompatible ? h("p", { style: STYLES.warning }, "The selected historical versions use incompatible value types or labels. Choose a specific version.") : null,
-    h("div", { style: STYLES.grid },
-      h(SelectControl, { label: "Metric", value: query.definitionId ?? "", options: definitionOptions, disabled: loading || definitions.length === 0, onChange: changeDefinition }),
-      h(SelectControl, { label: "Version", value: versionValue, options: versionOptions, disabled: !definition, onChange: changeVersion }),
-      h(SelectControl, {
-        label: "Function",
-        value: aggregation.kind,
-        options: aggregationOptions,
-        disabled: !metadata || !metadataCompatible,
-        onChange: (kind: string) => onPatch({ aggregation: kind === "percentiles" ? { kind, values: [0.5, 0.99] } : { kind } as BayouAggregation }),
+    h("div", { style: STYLES.row },
+      h(InlineSelect, {
+        label: "Metric",
+        value: query.definitionId ?? "",
+        options: definitionOptions,
+        disabled: loading || definitions.length === 0,
+        onChange: (value: string) => value === EXPLORER_OPTION ? onExplorer({ open: true, search: "" }) : changeDefinition(value),
       }),
-      h(SelectControl, {
+      h(InlineSelect, { label: "Version", value: versionValue, options: versionOptions, disabled: !definition, onChange: changeVersion }),
+      h(InlineSelect, {
         label: "Rollup",
         value: rollupValue,
         options: [
@@ -276,97 +383,148 @@ export function QueryEditorForm({
         onChange: (value: string) => onPatch({ bucketSeconds: value ? Number(value) : undefined }),
       }),
     ),
-    aggregation.kind === "percentiles" ? h("div", { style: STYLES.section },
-      h("div", { style: STYLES.sectionHeading }, h("h4", { style: STYLES.heading }, "Percentiles"), h("p", { style: STYLES.muted }, "Choose up to eight")),
-      h("div", { style: STYLES.chipList }, PERCENTILES.map((percentile) => {
+    h("div", { style: STYLES.row },
+      h("span", { style: STYLES.rowLabel }, "Functions"),
+      ...aggregations.map((aggregation) => {
+        const option = functionOptions.find(({ value }) => value === aggregation.kind);
+        const last = aggregations.length === 1;
+        return h("button", {
+          key: aggregation.kind,
+          type: "button",
+          style: last ? { ...STYLES.chipOn, cursor: "default", opacity: 0.8 } : STYLES.chipOn,
+          disabled: last,
+          title: last ? "At least one function must stay selected" : `Remove ${aggregation.kind}`,
+          onClick: () => onPatch({ aggregations: aggregations.filter((item) => item.kind !== aggregation.kind) }),
+        }, `${option?.label ?? aggregation.kind} ${last ? "" : "×"}`.trim());
+      }),
+      availableFunctions.length ? h("select", {
+        style: STYLES.picker,
+        value: "",
+        disabled: !metadata || !metadataCompatible,
+        "aria-label": "Add function",
+        onChange: (event: InputEvent) => addFunction(event.target.value),
+      }, [
+        h("option", { key: "", value: "", disabled: true }, "+ function"),
+        ...availableFunctions.map((option) => h("option", { key: option.value, value: option.value }, option.label)),
+      ]) : null,
+      percentiles ? h("span", { style: STYLES.divider }) : null,
+      ...(percentiles ? PERCENTILES.map((percentile) => {
         const selected = selectedPercentiles.includes(percentile);
         return h("button", {
           key: percentile,
           type: "button",
-          style: selected ? STYLES.chipSelected : STYLES.chip,
+          style: selected ? STYLES.chipOn : STYLES.chipOff,
           "aria-pressed": selected,
           disabled: selected && selectedPercentiles.length === 1,
-          onClick: () => onPatch({ aggregation: {
-            kind: "percentiles",
-            values: (selected ? selectedPercentiles.filter((value) => value !== percentile) : [...selectedPercentiles, percentile]).sort((left, right) => left - right),
-          } }),
+          onClick: () => onPatch({
+            aggregations: aggregations.map((item) => item.kind === "percentiles"
+              ? {
+                kind: "percentiles",
+                values: (selected
+                  ? selectedPercentiles.filter((value) => value !== percentile)
+                  : [...selectedPercentiles, percentile]).sort((left, right) => left - right),
+              }
+              : item),
+          }),
         }, `p${percentile * 100}`);
-      })),
-    ) : null,
-    h("div", { style: STYLES.section },
-      h("div", { style: STYLES.sectionHeading },
-        h("h4", { style: STYLES.heading }, "Group series"),
-        h("p", { style: STYLES.muted }, labels.length ? "Declared labels only" : "No labels declared"),
-      ),
-      h("div", { style: STYLES.chipList },
-        ...(query.groupBy ?? []).map((label) => h("button", {
-          key: label,
-          type: "button",
-          style: STYLES.chipSelected,
-          title: `Remove ${label} grouping`,
-          onClick: () => onPatch({ groupBy: (query.groupBy ?? []).filter((item) => item !== label) }),
-        }, `${label} ×`)),
-        availableGroupLabels.length ? h("select", {
-          style: { ...STYLES.control, width: "auto" },
-          value: "",
-          onChange: (event: InputEvent) => event.target.value && onPatch({ groupBy: [...(query.groupBy ?? []), event.target.value] }),
-          "aria-label": "Add group-by label",
-        }, [h("option", { key: "", value: "", disabled: true }, "+ Add label"), ...availableGroupLabels.map(({ name }) => h("option", { key: name, value: name }, name))]) : null,
-      ),
+      }) : []),
     ),
-    h("div", { style: STYLES.section },
-      h("div", { style: STYLES.sectionHeading },
-        h("h4", { style: STYLES.heading }, "Filter series"),
+    h("div", { style: STYLES.row },
+      h("span", { style: STYLES.rowLabel }, "Group by"),
+      ...(query.groupBy ?? []).map((label) => h("button", {
+        key: label,
+        type: "button",
+        style: STYLES.chipOn,
+        title: `Remove ${label} grouping`,
+        onClick: () => onPatch({ groupBy: (query.groupBy ?? []).filter((item) => item !== label) }),
+      }, `${label} ×`)),
+      availableGroupLabels.length ? h("select", {
+        style: { ...STYLES.select, width: "auto" },
+        value: "",
+        onChange: (event: InputEvent) => event.target.value && onPatch({ groupBy: [...(query.groupBy ?? []), event.target.value] }),
+        "aria-label": "Add group-by label",
+      }, [
+        h("option", { key: "", value: "", disabled: true }, "+ label"),
+        ...availableGroupLabels.map(({ name }) => h("option", { key: name, value: name }, name)),
+      ]) : null,
+      labels.length === 0 ? h("span", { style: STYLES.muted }, "Metric declares no labels") : null,
+    ),
+    h("div", { style: STYLES.row },
+      h("span", { style: STYLES.rowLabel }, "Filters"),
+      h("button", {
+        type: "button",
+        style: filtersUsable ? STYLES.chip : { ...STYLES.chip, cursor: "not-allowed", opacity: 0.45 },
+        disabled: !filtersUsable,
+        title: filtersUsable ? "Filter on a declared label" : "This metric declares no labels to filter on",
+        onClick: () => {
+          const label = labels[0]?.name;
+          if (!label) return;
+          onPatch({ filters: [...filters, { label, op: "in", values: [] }] });
+          onLoadLabelValues(label);
+        },
+      }, "+ filter"),
+      incompleteFilters ? h("span", { style: STYLES.muted }, `${incompleteFilters} filter${incompleteFilters === 1 ? "" : "s"} without a value ${incompleteFilters === 1 ? "is" : "are"} ignored`) : null,
+    ),
+    ...filters.map((filter, index) => {
+      const discovered = labelValues.get(filter.label) ?? [];
+      const available = discovered.filter((value) => !filter.values.includes(value));
+      const valuesLoading = loadingLabels.has(filter.label);
+      return h("div", { key: `${index}:${filter.label}`, style: STYLES.filterRow },
+        h("select", {
+          style: { ...STYLES.select, width: "auto" },
+          value: filter.label,
+          "aria-label": "Filter label",
+          onChange: (event: InputEvent) => {
+            changeFilter(index, { label: event.target.value, values: [] });
+            onLoadLabelValues(event.target.value);
+          },
+        }, labels.map(({ name }) => h("option", { key: name, value: name }, name))),
+        h("select", {
+          style: { ...STYLES.select, width: "auto" },
+          value: filter.op,
+          "aria-label": "Filter operator",
+          onChange: (event: InputEvent) => changeFilter(index, { op: event.target.value as BayouFilter["op"] }),
+        }, FILTER_OPERATORS.map((option) => h("option", { key: option.value, value: option.value }, option.label))),
+        ...filter.values.map((value) => h("button", {
+          key: value,
+          type: "button",
+          style: STYLES.chipOn,
+          title: `Remove ${value}`,
+          onClick: () => changeFilter(index, { values: filter.values.filter((item) => item !== value) }),
+        }, `${value} ×`)),
+        h("select", {
+          style: STYLES.picker,
+          value: "",
+          "aria-label": "Add filter value",
+          disabled: valuesLoading || available.length === 0,
+          onChange: (event: InputEvent) => event.target.value
+            && changeFilter(index, { values: [...filter.values, event.target.value].sort((left, right) => left.localeCompare(right)) }),
+        }, [
+          h("option", { key: "", value: "", disabled: true },
+            valuesLoading ? "Discovering values…" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range"),
+          ...available.map((value) => h("option", { key: value, value }, value)),
+        ]),
         h("button", {
           type: "button",
-          style: STYLES.addButton,
-          disabled: labels.length === 0,
-          onClick: () => {
-            const label = labels[0]?.name;
-            if (!label) return;
-            onPatch({ filters: [...(query.filters ?? []), { label, op: "equals", value: "" }] });
-            onLoadLabelValues(label);
-          },
-        }, "+ Add filter"),
-      ),
-      (query.filters ?? []).length === 0 ? h("p", { style: STYLES.muted }, "No filters. Add one to narrow label values in this panel range.") : null,
-      ...(query.filters ?? []).map((filter, index) => {
-        const discoveredValues = labelValues.get(filter.label) ?? [];
-        const values = filter.value && !discoveredValues.includes(filter.value) ? [filter.value, ...discoveredValues] : discoveredValues;
-        const valuesLoading = loadingLabels.has(filter.label);
-        return h("div", { key: `${index}:${filter.label}`, style: STYLES.filterRow },
-          h(SelectControl, {
-            label: "Label",
-            value: filter.label,
-            options: labels.map(({ name }) => ({ value: name, label: name })),
-            onChange: (label: string) => {
-              changeFilter(index, { label, value: "" });
-              onLoadLabelValues(label);
-            },
-          }),
-          h(SelectControl, { label: "Operator", value: filter.op, options: FILTER_OPERATORS, onChange: (op: string) => changeFilter(index, { op: op as BayouFilter["op"] }) }),
-          h("label", { style: STYLES.field },
-            h("span", { style: STYLES.fieldLabel }, "Value"),
-            h("select", {
-              style: STYLES.control,
-              value: filter.value,
-              disabled: valuesLoading || values.length === 0,
-              onFocus: () => onLoadLabelValues(filter.label),
-              onChange: (event: InputEvent) => changeFilter(index, { value: event.target.value }),
-            }, [
-              h("option", { key: "", value: "", disabled: true }, valuesLoading ? "Discovering values…" : values.length ? "Choose a value" : "No values in range"),
-              ...values.map((value) => h("option", { key: value, value }, value)),
-            ]),
-          ),
-          h("button", {
-            type: "button",
-            style: STYLES.removeButton,
-            "aria-label": `Remove ${filter.label} filter`,
-            onClick: () => onPatch({ filters: (query.filters ?? []).filter((_, itemIndex) => itemIndex !== index) }),
-          }, "Remove"),
-        );
-      }),
-    ),
+          style: STYLES.remove,
+          "aria-label": `Remove ${filter.label} filter`,
+          title: `Remove ${filter.label} filter`,
+          onClick: () => onPatch({ filters: filters.filter((_, itemIndex) => itemIndex !== index) }),
+        }, "×"),
+      );
+    }),
+    h("p", { style: STYLES.expression, "aria-label": "Visual query summary" }, expression),
+    explorer.open ? h(MetricExplorer, {
+      definitions,
+      selectedId: query.definitionId ?? "",
+      search: explorer.search,
+      onSearch: (search: string) => onExplorer({ search }),
+      onSelect: (definitionId: string) => {
+        changeDefinition(definitionId);
+        onExplorer({ open: false, search: "" });
+      },
+      onClose: () => onExplorer({ open: false, search: "" }),
+    }) : null,
   );
 }
 
@@ -376,6 +534,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const [error, setError] = React.useState<string | null>(null);
   const [labelValues, setLabelValues] = React.useState<Map<string, string[]>>(new Map());
   const [loadingLabels, setLoadingLabels] = React.useState<Set<string>>(new Set());
+  const [explorer, setExplorer] = React.useState<ExplorerState>({ open: false, search: "" });
 
   React.useEffect(() => {
     let active = true;
@@ -391,7 +550,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
             ...query,
             definitionId: first.definitionId,
             version: { mode: "current" },
-            aggregation: defaultAggregation(current.valueType),
+            aggregations: defaultAggregations(current.valueType),
             bucketSeconds: undefined,
             groupBy: [],
             filters: [],
@@ -405,12 +564,6 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [datasource]);
-
-  function patch(changes: Partial<BayouQuery>) {
-    if ("definitionId" in changes || "version" in changes) setLabelValues(new Map());
-    onChange({ ...query, ...changes });
-    onRunQuery();
-  }
 
   async function loadLabelValues(label: string) {
     if (!query.definitionId || loadingLabels.has(label)) return;
@@ -436,6 +589,21 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     }
   }
 
+  // A value dropdown must arrive populated: a filter row restored from a saved
+  // dashboard never receives the focus or click that used to trigger discovery.
+  const filterLabels = Array.from(new Set((query.filters ?? []).map((filter) => filter.label))).sort();
+  React.useEffect(() => {
+    for (const label of filterLabels) {
+      if (!labelValues.has(label) && !loadingLabels.has(label)) void loadLabelValues(label);
+    }
+  }, [filterLabels.join("\u0000"), query.definitionId, JSON.stringify(query.version ?? {}), definitions.length]);
+
+  function patch(changes: Partial<BayouQuery>) {
+    if ("definitionId" in changes || "version" in changes) setLabelValues(new Map());
+    onChange({ ...query, ...changes });
+    onRunQuery();
+  }
+
   return h(QueryEditorForm, {
     query,
     definitions,
@@ -443,8 +611,10 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     error,
     labelValues,
     loadingLabels,
+    explorer,
     onPatch: patch,
     onLoadLabelValues: (label: string) => void loadLabelValues(label),
+    onExplorer: (changes: Partial<ExplorerState>) => setExplorer((current) => ({ ...current, ...changes })),
   });
 }
 
@@ -454,7 +624,7 @@ export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {
     h("label", { style: STYLES.field },
       h("span", { style: STYLES.fieldLabel }, options.secureJsonFields?.queryKey ? "Query key (configured; enter to replace)" : "Query key"),
       h("input", {
-        style: STYLES.control,
+        style: STYLES.input,
         type: "password",
         value: "",
         placeholder: "byq_…",

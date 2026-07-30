@@ -754,17 +754,25 @@ describe("live Postgres metadata boundary", () => {
       expect(pointsAtLimit.status).toBe(200);
       const pointsOverLimit = await query({ cookie }, { groupBy: ["region"], pointLimit: 1 });
       expect(pointsOverLimit.status).toBe(400);
-      const equalsPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "equals", value: "pc" }] });
-      expect(((await equalsPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(59.5);
-      const notEqualsPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "not_equals", value: "pc" }] });
-      expect(((await notEqualsPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(90);
-      const filtered = await query({ cookie }, { filters: [{ label: "platform", op: "not_like", value: "p%" }] });
+      const inPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "in", values: ["pc"] }] });
+      expect(((await inPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(59.5);
+      const notInPc = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "not_in", values: ["pc"] }] });
+      expect(((await notInPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(90);
+      // Set membership over several values is the union of the single-value results.
+      const inBoth = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "in", values: ["pc", "mobile"] }] });
+      expect(((await inBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(109.5);
+      const notInBoth = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "not_in", values: ["pc", "mobile"] }] });
+      expect(((await notInBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
+      const filtered = await query({ cookie }, { filters: [{ label: "platform", op: "not_like", values: ["p%"] }] });
       const filteredData = (await filtered.json()) as { series: Array<{ points: Array<{ value: number }> }> };
       expect(filteredData.series.flatMap((series) => series.points.map((point) => point.value))).toEqual([70, 20]);
-      const emptyEquals = await query({ cookie }, { filters: [{ label: "platform", op: "equals", value: "" }] });
-      expect(((await emptyEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
-      const emptyNotEquals = await query({ cookie }, { filters: [{ label: "platform", op: "not_equals", value: "" }] });
-      expect(((await emptyNotEquals.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series.flatMap((series) => series.points.map((point) => point.value))).toEqual([30, 79.5]);
+      // A missing key satisfies every negative operator; an explicitly empty value is still a value.
+      const emptyIn = await query({ cookie }, { filters: [{ label: "platform", op: "in", values: [""] }] });
+      expect(((await emptyIn.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
+      const emptyNotIn = await query({ cookie }, { filters: [{ label: "platform", op: "not_in", values: [""] }] });
+      expect(((await emptyNotIn.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series.flatMap((series) => series.points.map((point) => point.value))).toEqual([30, 79.5]);
+      const emptySet = await query({ cookie }, { filters: [{ label: "platform", op: "in", values: [] }] });
+      expect(emptySet.status).toBe(400);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
         (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
@@ -772,18 +780,20 @@ describe("live Postgres metadata boundary", () => {
         ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 602, map('region','wild','platform','_'), 1),
         ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 603, map('region','wild','platform','\\\\'), 1),
         ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
-      const wildcardQuery = async (pattern: string) => query({ cookie }, {
+      const wildcardQuery = async (...patterns: string[]) => query({ cookie }, {
         from: "2027-01-15T08:20:00Z",
         to: "2027-01-15T08:20:30Z",
         groupBy: ["platform"],
-        filters: [{ label: "platform", op: "not_like", value: pattern }],
+        filters: [{ label: "platform", op: "not_like", values: patterns }],
       });
       expect((await (await wildcardQuery("%")).json() as { series: unknown[] }).series).toEqual([]);
       expect((await (await wildcardQuery("_")).json() as { series: unknown[] }).series).toEqual([]);
-      const remainingPlatforms = async (pattern: string) => ((await (await wildcardQuery(pattern)).json()) as { series: Array<{ labels: { platform: string } }> }).series.map(({ labels }) => labels.platform).sort();
+      const remainingPlatforms = async (...patterns: string[]) => ((await (await wildcardQuery(...patterns)).json()) as { series: Array<{ labels: { platform: string } }> }).series.map(({ labels }) => labels.platform).sort();
       expect(await remainingPlatforms("\\%")).toEqual(["\\", "_", "x"]);
       expect(await remainingPlatforms("\\_")).toEqual(["%", "\\", "x"]);
       expect(await remainingPlatforms("\\\\")).toEqual(["%", "_", "x"]);
+      // Every pattern in the set is tested independently; a row survives only if it matches none.
+      expect(await remainingPlatforms("\\%", "\\_")).toEqual(["\\", "x"]);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
         (metric_id, bucket_ts, granularity_s, label_hash, labels, value)
@@ -810,9 +820,9 @@ describe("live Postgres metadata boundary", () => {
       expect(machineQuery.status).toBe(200);
       const machineData = await machineQuery.json();
       expect(machineData).toEqual(browserData);
-      const grafanaFrames = responseToFrames(machineData as Parameters<typeof responseToFrames>[0], "A");
+      const grafanaFrames = responseToFrames(machineData as Parameters<typeof responseToFrames>[0], "A", { kind: "sum" });
       expect(grafanaFrames).toHaveLength(2);
-      expect(grafanaFrames.map(({ name }) => name)).toEqual(["v1 region=eu", "v1 region=us"]);
+      expect(grafanaFrames.map(({ name }) => name)).toEqual(["sum v1 region=eu", "sum v1 region=us"]);
       expect(grafanaFrames.every(({ fields }) => fields[0]?.type === "time" && fields[1]?.type === "number")).toBeTrue();
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest_strings

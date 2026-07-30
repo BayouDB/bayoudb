@@ -3,8 +3,10 @@ import { describe, expect, mock, test } from "bun:test";
 mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} } }));
 mock.module("@grafana/runtime", () => ({ getBackendSrv: () => { throw new Error("test must inject the backend service"); } }));
 
-import { buildApiRequest, queryProxyPath } from "../src/contract";
+import { buildApiRequest, queryProxyPath, targetAggregations } from "../src/contract";
+import type { GrafanaFrame } from "../src/mapping";
 import { responseToFrames } from "../src/mapping";
+import type { BayouApiRequest } from "../src/types";
 
 describe("BayouDB Grafana datasource", () => {
   test("maps Grafana range and target controls onto the frozen Query API contract", () => {
@@ -13,10 +15,10 @@ describe("BayouDB Grafana datasource", () => {
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       version: { mode: "number", number: 2 },
       bucketSeconds: 300,
-      aggregation: { kind: "percentiles", values: [0.5, 0.99] },
+      aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }],
       groupBy: ["region"],
-      filters: [{ label: "platform", op: "not_like", value: "bot%" }],
-    }, new Date("2027-01-15T08:00:00Z"), new Date("2027-01-15T09:00:00Z"));
+      filters: [{ label: "platform", op: "not_like", values: ["bot%"] }],
+    }, { kind: "percentiles", values: [0.5, 0.99] }, new Date("2027-01-15T08:00:00Z"), new Date("2027-01-15T09:00:00Z"));
     expect(request).toEqual({
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       version: { mode: "number", number: 2 },
@@ -25,11 +27,31 @@ describe("BayouDB Grafana datasource", () => {
       bucketSeconds: 300,
       aggregation: { kind: "percentiles", values: [0.5, 0.99] },
       groupBy: ["region"],
-      filters: [{ label: "platform", op: "not_like", value: "bot%" }],
+      filters: [{ label: "platform", op: "not_like", values: ["bot%"] }],
       seriesLimit: 1000,
       pointLimit: 50000,
     });
     expect(queryProxyPath("bayou uid/one")).toBe("/api/datasources/proxy/uid/bayou%20uid%2Fone/bayou/api/query/v1");
+  });
+
+  test("an unfinished filter row never reaches the API and never blanks the panel", () => {
+    const target = {
+      refId: "A",
+      definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
+      filters: [
+        { label: "platform", op: "in" as const, values: [] },
+        { label: "region", op: "in" as const, values: ["us", "eu"] },
+      ],
+    };
+    const request = buildApiRequest(target, { kind: "sum" }, new Date("2027-01-15T08:00:00Z"), new Date("2027-01-15T09:00:00Z"));
+    expect(request.filters).toEqual([{ label: "region", op: "in", values: ["us", "eu"] }]);
+  });
+
+  test("a target with no selected function still charts a sum", () => {
+    expect(targetAggregations({ refId: "A" })).toEqual([{ kind: "sum" }]);
+    expect(targetAggregations({ refId: "A", aggregations: [] })).toEqual([{ kind: "sum" }]);
+    expect(targetAggregations({ refId: "A", aggregations: [{ kind: "max" }, { kind: "percentiles", values: [0.9] }] }))
+      .toEqual([{ kind: "max" }, { kind: "percentiles", values: [0.9] }]);
   });
 
   test("maps scalar series to Grafana time fields with labels", () => {
@@ -38,18 +60,25 @@ describe("BayouDB Grafana datasource", () => {
       series: [{ metricId: "metric", version: 1, labels: { region: "us" }, points: [
         { bucket: "2027-01-15T08:00:00Z", value: 10 }, { bucket: "2027-01-15T08:05:00Z", value: 20 },
       ] }],
-    }, "A");
+    }, "A", { kind: "sum" });
     expect(frames).toHaveLength(1);
-    expect(frames[0]).toMatchObject({ name: "v1 region=us", refId: "A", length: 2 });
-    expect(frames[0]?.fields[1]).toEqual({ name: "Value", type: "number", values: [10, 20], config: {}, labels: { region: "us" } });
+    expect(frames[0]).toMatchObject({ name: "sum v1 region=us", refId: "A", length: 2 });
+    // The pinned displayName is what Grafana renders; without it the legend reads "sum v1 region=us sum us".
+    expect(frames[0]?.fields[1]).toEqual({
+      name: "sum",
+      type: "number",
+      values: [10, 20],
+      config: { displayName: "sum v1 region=us" },
+      labels: { region: "us" },
+    });
   });
 
   test("creates one frame per percentile from one API series", () => {
     const frames = responseToFrames({
       apiVersion: "v1", definitionId: "definition", from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [{ metricId: "metric", version: 3, labels: {}, points: [{ bucket: "2027-01-15T08:00:00Z", value: { "0.5": 50, "0.99": 99, "0.999": 100 } }] }],
-    }, "B");
-    expect(frames.map(({ name }) => name)).toEqual(["v3 global p50", "v3 global p99", "v3 global p99.9"]);
+    }, "B", { kind: "percentiles", values: [0.5, 0.99, 0.999] });
+    expect(frames.map(({ name }) => name)).toEqual(["p50 v3 global", "p99 v3 global", "p99.9 v3 global"]);
     expect(frames.map(({ fields }) => fields[1]?.values)).toEqual([[50], [99], [100]]);
   });
 
@@ -57,11 +86,11 @@ describe("BayouDB Grafana datasource", () => {
     expect(() => responseToFrames({
       apiVersion: "v1", definitionId: "definition", from: "x", to: "y",
       series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "bad", value: 1 }] }],
-    }, "A")).toThrow("non-finite");
+    }, "A", { kind: "sum" })).toThrow("non-finite");
   });
 
-  test("datasource query uses the proxy, skips hidden targets, and maps scalar and percentile frames", async () => {
-    const requests: Array<{ url: string; method: string; data: unknown }> = [];
+  test("one target charts every selected function as its own request and legend", async () => {
+    const requests: Array<{ url: string; method: string; data: BayouApiRequest }> = [];
     const scalar = {
       apiVersion: "v1" as const, definitionId: "definition", from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "2027-01-15T08:00:00Z", value: 10 }] }],
@@ -71,26 +100,28 @@ describe("BayouDB Grafana datasource", () => {
       series: [{ metricId: "metric", version: 1, labels: {}, points: [{ bucket: "2027-01-15T08:00:00Z", value: { "0.5": 9, "0.99": 11 } }] }],
     };
     const backend = {
-      datasourceRequest: async <T>(request: { url: string; method: string; data: unknown }): Promise<{ data: T }> => {
+      datasourceRequest: async <T>(request: { url: string; method: string; data: BayouApiRequest }): Promise<{ data: T }> => {
         requests.push(request);
-        const kind = (request.data as { aggregation: { kind: string } }).aggregation.kind;
-        return { data: (kind === "percentiles" ? percentile : scalar) as T };
+        return { data: (request.data.aggregation.kind === "percentiles" ? percentile : scalar) as T };
       },
     };
     const { BayouDataSource } = await import("../src/datasource");
     const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
     const result = await datasource.query({
       targets: [
-        { refId: "A", definitionId: "definition", aggregation: { kind: "sum" } },
+        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum" }, { kind: "percentiles", values: [0.5, 0.99] }] },
         { refId: "hidden", definitionId: "definition", hide: true },
-        { refId: "B", definitionId: "definition", aggregation: { kind: "percentiles", values: [0.5, 0.99] } },
+        { refId: "unbuilt" },
       ],
       range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },
     });
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
+    expect(requests.map(({ data }) => data.aggregation.kind)).toEqual(["count", "sum", "percentiles"]);
     expect(requests[0]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
-    expect((requests[0]!.data as { definitionId: string }).definitionId).toBe("definition");
-    expect(result.data).toHaveLength(3);
+    // `query` returns Grafana's opaque frame list; the datasource builds them with responseToFrames.
+    const frames = result.data as GrafanaFrame[];
+    expect(frames.map(({ name }) => name)).toEqual(["count v1 global", "sum v1 global", "p50 v1 global", "p99 v1 global"]);
+    expect(new Set(frames.map(({ refId }) => refId))).toEqual(new Set(["A"]));
   });
 
   test("discovers definitions and label values through the authenticated proxy", async () => {
@@ -130,7 +161,7 @@ describe("BayouDB Grafana datasource", () => {
 
     expect(await datasource.getQueryDefinitions()).toEqual(definitions);
     expect(await datasource.getLabelValues(
-      { refId: "A", definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "equals", value: "" }] },
+      { refId: "A", definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] },
       "region",
       "numeric",
       30,

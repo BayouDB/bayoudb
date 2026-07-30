@@ -4,12 +4,18 @@ export const MAX_QUERY_POINTS = 50_000;
 export const MAX_PERCENTILES = 8;
 export const MAX_GROUP_BY_LABELS = 32;
 export const MAX_LABEL_FILTERS = 20;
+export const MAX_FILTER_VALUES = 50;
 
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
 export type Aggregation =
   | { kind: "count" | "min" | "max" | "sum" | "avg" | "approx_distinct" }
   | { kind: "percentiles"; values: number[] };
-export type LabelFilter = { label: string; op: "equals" | "not_equals" | "not_like"; value: string };
+/**
+ * Label predicates are set membership, not scalar comparison: a filter carries
+ * one or more values, and `in`/`not_in` test the label against the whole set.
+ * `not_like` tests every value as an independent SQL-LIKE pattern.
+ */
+export type LabelFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
 export type QueryRequest = {
   definitionId: string;
   version: VersionSelection;
@@ -98,14 +104,21 @@ export function parseQueryRequest(input: unknown): QueryRequest {
 
   const filterInput = body.filters ?? [];
   const filters: LabelFilter[] = [];
-  if (!Array.isArray(filterInput) || filterInput.length > MAX_LABEL_FILTERS) fields.filters = ["must contain at most 20 filters"];
+  if (!Array.isArray(filterInput) || filterInput.length > MAX_LABEL_FILTERS) fields.filters = [`must contain at most ${MAX_LABEL_FILTERS} filters`];
   else for (const candidate of filterInput) {
     const filter = object(candidate);
-    if (!filter || typeof filter.label !== "string" || !filter.label || !["equals", "not_equals", "not_like"].includes(String(filter.op)) || typeof filter.value !== "string") {
-      fields.filters = ["must contain label, supported operator, and string value"];
+    const values = filter ? stringArray(filter.values) : null;
+    if (!filter || typeof filter.label !== "string" || !filter.label || !["in", "not_in", "not_like"].includes(String(filter.op))) {
+      fields.filters = ["must contain a label and one of in, not_in, or not_like"];
       break;
     }
-    filters.push(filter as LabelFilter);
+    // An empty set has no defensible meaning: `in []` matches nothing and
+    // `not_in []` matches everything, so both are caller mistakes.
+    if (!values || values.length < 1 || values.length > MAX_FILTER_VALUES || new Set(values).size !== values.length) {
+      fields.filters = [`must contain 1 through ${MAX_FILTER_VALUES} unique string values`];
+      break;
+    }
+    filters.push({ label: filter.label, op: filter.op as LabelFilter["op"], values });
   }
 
   const seriesLimit = body.seriesLimit === undefined ? 100 : Number(body.seriesLimit);

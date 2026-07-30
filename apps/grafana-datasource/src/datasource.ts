@@ -1,7 +1,7 @@
 import { DataSourceApi } from "@grafana/data";
 import { getBackendSrv } from "@grafana/runtime";
 
-import { buildApiRequest, metadataProxyPath, queryProxyPath } from "./contract";
+import { buildApiRequest, metadataProxyPath, queryProxyPath, targetAggregations } from "./contract";
 import { responseToFrames } from "./mapping";
 import type {
   BayouApiResponse,
@@ -24,14 +24,18 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   }
 
   async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<{ data: unknown[] }> {
-    const frames = await Promise.all(request.targets.filter((target) => !target.hide).map(async (target) => {
-      const response = await this.backend.datasourceRequest<BayouApiResponse>({
-        url: queryProxyPath(this.uid),
-        method: "POST",
-        data: buildApiRequest(target, request.range.from.toDate(), request.range.to.toDate()),
-      });
-      return responseToFrames(response.data, target.refId);
-    }));
+    const from = request.range.from.toDate();
+    const to = request.range.to.toDate();
+    const frames = await Promise.all(request.targets
+      .filter((target) => !target.hide && target.definitionId)
+      .flatMap((target) => targetAggregations(target).map(async (aggregation) => {
+        const response = await this.backend.datasourceRequest<BayouApiResponse>({
+          url: queryProxyPath(this.uid),
+          method: "POST",
+          data: buildApiRequest(target, aggregation, from, to),
+        });
+        return responseToFrames(response.data, target.refId, aggregation);
+      })));
     return { data: frames.flat() };
   }
 
@@ -62,13 +66,12 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     const response = await this.backend.datasourceRequest<BayouApiResponse>({
       url: queryProxyPath(this.uid),
       method: "POST",
-      data: buildApiRequest({
-        ...target,
-        aggregation: valueType === "string" ? { kind: "approx_distinct" } : { kind: "count" },
-        bucketSeconds,
-        groupBy: [label],
-        filters: (target.filters ?? []).filter((filter) => filter.label !== label && filter.value.length > 0),
-      }, from, to),
+      data: buildApiRequest(
+        { ...target, bucketSeconds, groupBy: [label], filters: (target.filters ?? []).filter((filter) => filter.label !== label) },
+        valueType === "string" ? { kind: "approx_distinct" } : { kind: "count" },
+        from,
+        to,
+      ),
     });
     return Array.from(new Set(
       response.data.series

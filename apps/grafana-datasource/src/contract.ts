@@ -1,4 +1,8 @@
-import type { BayouApiRequest, BayouQuery } from "./types";
+import type { BayouAggregation, BayouApiRequest, BayouFilter, BayouQuery } from "./types";
+
+export const DEFAULT_PERCENTILES = [0.5, 0.99];
+/** Every non-percentile aggregation the frozen Query API accepts. */
+export const SCALAR_KINDS = ["count", "min", "max", "sum", "avg", "approx_distinct"] as const;
 
 export function queryProxyPath(uid: string): string {
   return `/api/datasources/proxy/uid/${encodeURIComponent(uid)}/bayou/api/query/v1`;
@@ -8,16 +12,36 @@ export function metadataProxyPath(uid: string): string {
   return `${queryProxyPath(uid)}/metadata`;
 }
 
-export function buildApiRequest(target: BayouQuery, from: Date, to: Date): BayouApiRequest {
+/**
+ * One target charts several functions, and the frozen Query API accepts exactly
+ * one aggregation per request, so a target fans out into one request per
+ * selected function. An empty selection stays chartable as a plain sum.
+ */
+export function targetAggregations(target: BayouQuery): BayouAggregation[] {
+  const selected = (target.aggregations ?? []).filter((aggregation) =>
+    aggregation.kind === "percentiles" ? aggregation.values.length > 0 : SCALAR_KINDS.includes(aggregation.kind));
+  return selected.length ? selected : [{ kind: "sum" }];
+}
+
+/**
+ * A filter row exists in the editor before any value is chosen. An empty value
+ * set is an unfinished row, not a predicate: `in []` would match nothing and
+ * blank the panel, and the API rejects it outright.
+ */
+export function completeFilters(target: BayouQuery): BayouFilter[] {
+  return (target.filters ?? []).filter((filter) => filter.label.length > 0 && filter.values.length > 0);
+}
+
+export function buildApiRequest(target: BayouQuery, aggregation: BayouAggregation, from: Date, to: Date): BayouApiRequest {
   if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
   const request: BayouApiRequest = {
     definitionId: target.definitionId,
     version: target.version ?? { mode: "current" },
     from: from.toISOString(),
     to: to.toISOString(),
-    aggregation: target.aggregation ?? { kind: "sum" },
+    aggregation,
     groupBy: target.groupBy ?? [],
-    filters: target.filters ?? [],
+    filters: completeFilters(target),
     seriesLimit: 1000,
     pointLimit: 50_000,
   };

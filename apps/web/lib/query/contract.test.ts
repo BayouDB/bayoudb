@@ -8,7 +8,7 @@ const valid = {
   to: "2027-01-02T00:00:00Z",
   aggregation: { kind: "sum" },
   groupBy: ["region"],
-  filters: [{ label: "platform", op: "equals", value: "pc" }],
+  filters: [{ label: "platform", op: "in", values: ["pc", "mobile"] }],
 };
 
 describe("query v1 contract", () => {
@@ -30,7 +30,12 @@ describe("query v1 contract", () => {
       { ...valid, seriesLimit: 1001 },
       { ...valid, pointLimit: 50001 },
       { ...valid, groupBy: Array.from({ length: 33 }, (_, index) => `label${index}`) },
-      { ...valid, filters: Array.from({ length: 21 }, () => ({ label: "region", op: "equals", value: "us" })) },
+      { ...valid, filters: Array.from({ length: 21 }, () => ({ label: "region", op: "in", values: ["us"] })) },
+      { ...valid, filters: [{ label: "region", op: "in", values: [] }] },
+      { ...valid, filters: [{ label: "region", op: "in", values: ["us", "us"] }] },
+      { ...valid, filters: [{ label: "region", op: "in", values: Array.from({ length: 51 }, (_, index) => `r${index}`) }] },
+      { ...valid, filters: [{ label: "region", op: "equals", values: ["us"] }] },
+      { ...valid, filters: [{ label: "region", op: "in", value: "us" }] },
       { ...valid, aggregation: { kind: "percentiles", values: [0, 0.5] } },
       { ...valid, aggregation: { kind: "percentiles", values: Array(9).fill(0.5) } },
     ]) expect(() => parseQueryRequest(body)).toThrow(QueryValidationError);

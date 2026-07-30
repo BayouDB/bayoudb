@@ -97,8 +97,10 @@ async function main(): Promise<void> {
       { name: "base-global-stored-bucket", body: { ...common, version: { mode: "current" }, bucketSeconds: 30 } },
       { name: "full-projection-boundary", body: { ...common, version: { mode: "current" }, bucketSeconds: 3_600, groupBy: ["host", "platform", "region"] } },
       { name: "coarse-rollup", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"] } },
-      { name: "positive-equality", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"], filters: [{ label: "region", op: "equals", value: "r0" }] } },
-      { name: "negative-filter", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"], filters: [{ label: "optional", op: "not_like", value: "blocked" }] } },
+      // Single-value membership is exactly the old positive-equality predicate, so
+      // the frozen workload identity and its recorded evidence stay comparable.
+      { name: "positive-equality", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"], filters: [{ label: "region", op: "in", values: ["r0"] }] } },
+      { name: "negative-filter", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"], filters: [{ label: "optional", op: "not_like", values: ["blocked"] }] } },
       { name: "percentiles", body: { ...common, version: { mode: "current" }, bucketSeconds: 300, aggregation: { kind: "percentiles", values: [0.5, 0.99, 0.999] } } },
       { name: "history", body: { ...common, version: { mode: "all" }, bucketSeconds: 3_600, groupBy: ["platform", "region"] } },
     ];

@@ -2,7 +2,7 @@ export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; numbe
 export type BayouAggregation =
   | { kind: "count" | "min" | "max" | "sum" | "avg" | "approx_distinct" }
   | { kind: "percentiles"; values: number[] };
-export type BayouFilter = { label: string; op: "equals" | "not_equals" | "not_like"; value: string };
+export type BayouFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
 
 export type BayouQuery = {
   refId: string;
@@ -10,7 +10,7 @@ export type BayouQuery = {
   definitionId?: string;
   version?: BayouVersion;
   bucketSeconds?: number;
-  aggregation?: BayouAggregation;
+  aggregations?: BayouAggregation[];
   groupBy?: string[];
   filters?: BayouFilter[];
 };

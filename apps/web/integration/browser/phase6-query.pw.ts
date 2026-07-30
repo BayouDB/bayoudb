@@ -117,7 +117,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await query.getByRole("button", { name: "Add filter" }).click();
   await query.getByLabel("Filter 1 label").selectOption("platform");
   await query.getByLabel("Filter 1 operator").selectOption("not_like");
-  await query.getByLabel("Filter 1 value").fill("p%");
+  await query.getByLabel("Filter 1 values").fill("p%");
   await runQuery();
   await expect(query.getByText("2 points", { exact: true })).toBeVisible();
   await expect(query.getByText("2 series", { exact: true })).toBeVisible();

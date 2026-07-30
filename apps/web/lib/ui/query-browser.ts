@@ -2,6 +2,14 @@ import type { LabelDeclaration } from "@/lib/db/metadata-types";
 import type { Aggregation, LabelFilter, QueryRequest, VersionSelection } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 
+/**
+ * The console authors filter values as text because it must reach LIKE patterns
+ * and label values that discovery has not observed. `buildBrowserQuery` splits
+ * the text into the request's value set, so a value containing a comma is not
+ * expressible here — use the API directly for that.
+ */
+export type BrowserFilterDraft = { label: string; op: LabelFilter["op"]; values: string };
+
 export type BrowserQueryState = {
   definitionId: string;
   versionMode: "current" | "number" | "all";
@@ -12,7 +20,7 @@ export type BrowserQueryState = {
   aggregation: Aggregation["kind"];
   percentiles: string;
   groupBy: string[];
-  filters: LabelFilter[];
+  filters: BrowserFilterDraft[];
 };
 
 export type BrowserTableRow = {
@@ -110,7 +118,9 @@ export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
     bucketSeconds: Number(state.bucketSeconds),
     aggregation,
     groupBy: state.groupBy,
-    filters: state.filters,
+    filters: state.filters
+      .map(({ label, op, values }) => ({ label, op, values: [...new Set(values.split(",").map((value) => value.trim()).filter(Boolean))] }))
+      .filter(({ values }) => values.length > 0),
     seriesLimit: 100,
     pointLimit: 50_000,
   };

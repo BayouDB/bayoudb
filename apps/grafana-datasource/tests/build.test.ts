@@ -27,7 +27,9 @@ test("generated plugin pins the accepted origin and secure authorization templat
     stderr: "pipe",
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-  const plugin = JSON.parse(await readFile(path.join(root, "dist/plugin.json"), "utf8")) as {
+  const dist = path.join(root, "dist");
+  const plugin = JSON.parse(await readFile(path.join(dist, "plugin.json"), "utf8")) as {
+    info: { version: string };
     routes: Array<{ path: string; url: string; headers: Array<{ name: string; content: string }> }>;
   };
   expect(plugin.routes.find(({ path: routePath }) => routePath === "bayou")).toEqual({
@@ -35,4 +37,9 @@ test("generated plugin pins the accepted origin and secure authorization templat
     url: "https://accepted.example.com",
     headers: [{ name: "Authorization", content: "Bearer {{ .SecureJsonData.queryKey }}" }],
   });
+  // Grafana busts its plugin-module cache with info.version alone, so the version
+  // must track the bundle: without this a rebuilt editor keeps serving stale JS.
+  const bundle = await readFile(path.join(dist, "module.js"), "utf8");
+  const digest = new Bun.CryptoHasher("sha256").update(bundle).digest("hex").slice(0, 12);
+  expect(plugin.info.version).toBe(`0.1.0+${digest}`);
 });

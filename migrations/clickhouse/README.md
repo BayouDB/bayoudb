@@ -232,7 +232,7 @@ metrics with identical labels share a hash. That is fine and intended, because
 
 ### Label-filter indices
 
-`0007` adds a correlated length-prefixed key/value bloom expression used only by positive equality predicates, and `0008` materializes it for existing parts. The original independent key/value blooms remain useful for key/value existence, but cannot prove that a key and value belong to the same map entry. Bloom filters do not accelerate `not_equals` or `not_like`; do not claim negative-predicate skipping without live `EXPLAIN indexes = 1` evidence.
+`0007` adds a correlated length-prefixed key/value bloom expression used only by positive membership predicates, and `0008` materializes it for existing parts. Positive membership renders `hasAny(pairs, requested_pairs)`, which prunes granules holding none of the requested pairs; live `EXPLAIN indexes = 1` shows `idx_label_pairs` at 0/4 granules for a value present in no granule. The original independent key/value blooms remain useful for key/value existence, but cannot prove that a key and value belong to the same map entry. Bloom filters do not accelerate `not_in` or `not_like`; do not claim negative-predicate skipping without live `EXPLAIN indexes = 1` evidence.
 
 ## Percentiles
 

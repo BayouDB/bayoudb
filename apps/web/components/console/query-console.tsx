@@ -10,6 +10,7 @@ import {
   initialBrowserQuery,
   queryChartLines,
   queryTableRows,
+  type BrowserFilterDraft,
   type BrowserQueryState,
   type BrowserTableRow,
   type VersionQueryMetadata,
@@ -30,7 +31,7 @@ type QueryDefinition = {
 type ResultMode = "chart" | "table";
 
 const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "percentiles"];
-const filterOperators: Array<LabelFilter["op"]> = ["equals", "not_equals", "not_like"];
+const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
 function currentVersion(definition: QueryDefinition | undefined): VersionQueryMetadata | undefined {
   return definition?.versions.find(({ version }) => version === definition.currentVersion);
@@ -146,13 +147,13 @@ export function QueryConsole() {
     patch({ groupBy: checked ? [...state.groupBy, label] : state.groupBy.filter((item) => item !== label) });
   }
 
-  function patchFilter(index: number, changes: Partial<LabelFilter>) {
+  function patchFilter(index: number, changes: Partial<BrowserFilterDraft>) {
     patch({ filters: state.filters.map((filter, position) => position === index ? { ...filter, ...changes } : filter) });
   }
 
   function addFilter() {
     const label = queryShape?.labels[0]?.name;
-    if (label) patch({ filters: [...state.filters, { label, op: "equals", value: "" }] });
+    if (label) patch({ filters: [...state.filters, { label, op: "in", values: "" }] });
   }
 
   async function runQuery() {
@@ -272,7 +273,7 @@ export function QueryConsole() {
                     )) : <span className="faint">This metric has no declared labels.</span>}
                   </div>
                 </Field>
-                <Field label="Label filters" hint="Negative operators include rows where the label is missing.">
+                <Field label="Label filters" hint="Comma-separated values; in/not_in test set membership and not_like tests each value as a LIKE pattern. Negative operators include rows where the label is missing.">
                   <div className="form-rows">
                     {state.filters.map((filter, index) => (
                       <div className="form-cols" key={`${index}:${filter.label}`}>
@@ -289,8 +290,8 @@ export function QueryConsole() {
                           </select>
                         </label>
                         <label>
-                          <span className="sr-only">Filter {index + 1} value</span>
-                          <input className="input mono" aria-label={`Filter ${index + 1} value`} value={filter.value} onChange={(event) => patchFilter(index, { value: event.target.value })} placeholder="Value or LIKE pattern" />
+                          <span className="sr-only">Filter {index + 1} values</span>
+                          <input className="input mono" aria-label={`Filter ${index + 1} values`} value={filter.values} onChange={(event) => patchFilter(index, { values: event.target.value })} placeholder="pc, mobile" />
                         </label>
                         <button className="btn danger sm" type="button" aria-label={`Remove filter ${index + 1}`} onClick={() => patch({ filters: state.filters.filter((_, position) => position !== index) })}>Remove</button>
                       </div>

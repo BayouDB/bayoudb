@@ -25,7 +25,7 @@ printf '%s' "$key" | shasum -a 256
   "bucketSeconds": 300,
   "aggregation": { "kind": "sum" },
   "groupBy": ["region"],
-  "filters": [{ "label": "platform", "op": "equals", "value": "pc" }],
+  "filters": [{ "label": "platform", "op": "in", "values": ["pc", "mobile"] }],
   "seriesLimit": 100,
   "pointLimit": 50000
 }
@@ -37,11 +37,13 @@ Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, and `percenti
 
 `groupBy: []` requests a global rollup. A subset collapses full stored series by the exact projected Map. Output buckets must be no finer than every selected version and exact multiples of stored granularity.
 
-Filter semantics:
+Filter semantics. Every filter is set membership over 1 through 50 unique `values`; an empty set is rejected.
 
-- `equals`: key must be present and exactly equal;
-- `not_equals`: missing keys match, while present empty strings remain values;
-- `not_like`: missing keys match; present values use SQL LIKE (`%`, `_`, and backslash escaping).
+- `in`: the key must be present and its value must be in the set;
+- `not_in`: missing keys match, while present empty strings remain values;
+- `not_like`: missing keys match; every value is an independent SQL LIKE pattern (`%`, `_`, and backslash escaping) and a row is kept only when it matches none of them.
+
+Positive membership renders `hasAny` over the correlated key/value bloom expression, so `idx_label_pairs` still skips granules that hold none of the requested pairs.
 
 All identifiers, timestamps, labels, values, and patterns are typed ClickHouse parameters. Only validated interval seconds, aggregation names, and percentile lists are rendered by trusted code.
 
@@ -53,7 +55,7 @@ Change only these fields in the base request:
 {"aggregation":{"kind":"sum"},"groupBy":["region","platform"]}
 {"aggregation":{"kind":"sum"},"groupBy":["region"]}
 {"bucketSeconds":300,"aggregation":{"kind":"avg"}}
-{"filters":[{"label":"region","op":"not_equals","value":"eu"}]}
+{"filters":[{"label":"region","op":"not_in","values":["eu"]}]}
 {"aggregation":{"kind":"percentiles","values":[0.5,0.99,0.999]}}
 ```
 

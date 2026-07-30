@@ -8,6 +8,10 @@ Use the fff MCP tools for all file search operations instead of default tools.
 - `EXECUTION.md` — phased task breakdown and progress tracking.
 - If a task reveals the plan is wrong, update `plan.md` first, then `EXECUTION.md`.
 
+## Deployment status
+
+- **Nothing is deployed anywhere yet.** There are no live dashboards, stored targets, or third-party consumers. Do not preserve backwards compatibility, add legacy fallbacks, deprecation shims, or dual-read paths for internal contracts (Query API bodies, Grafana target shapes, ClickHouse schema, Postgres rows). Change the contract and migrate every caller in the same pass. Revisit this note when the project is first deployed.
+
 ## Repo layout
 
 - `crates/bayou-engine` — bin, ingest server (axum).

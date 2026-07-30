@@ -283,7 +283,7 @@ function backfill() {
 // Grafana provisioning
 // ---------------------------------------------------------------------------
 
-function panel({ id, title, gridPos, definitionId, aggregation, groupBy, unit }) {
+function panel({ id, title, gridPos, definitionId, aggregations, groupBy, unit }) {
   return {
     id,
     title,
@@ -292,7 +292,7 @@ function panel({ id, title, gridPos, definitionId, aggregation, groupBy, unit })
     datasource: { type: "bayoudb-datasource", uid: DATASOURCE_UID },
     fieldConfig: { defaults: { unit, custom: { lineWidth: 2, fillOpacity: 8, showPoints: "never" } }, overrides: [] },
     options: { legend: { displayMode: "table", placement: "bottom", calcs: ["mean", "max"] }, tooltip: { mode: "multi", sort: "desc" } },
-    targets: [{ refId: "A", definitionId, version: { mode: "current" }, aggregation, groupBy, filters: [], bucketSeconds: 60 }],
+    targets: [{ refId: "A", definitionId, version: { mode: "current" }, aggregations, groupBy, filters: [], bucketSeconds: 60 }],
   };
 }
 
@@ -339,9 +339,9 @@ providers:
     refresh: "10s",
     time: { from: "now-1h", to: "now" },
     panels: [
-      panel({ id: 1, title: "Average duration by region", gridPos: { h: 9, w: 12, x: 0, y: 0 }, definitionId, aggregation: { kind: "avg" }, groupBy: ["region"], unit: "ms" }),
-      panel({ id: 2, title: "p50 / p99 duration", gridPos: { h: 9, w: 12, x: 12, y: 0 }, definitionId, aggregation: { kind: "percentiles", values: [0.5, 0.99] }, groupBy: [], unit: "ms" }),
-      panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 9, w: 24, x: 0, y: 9 }, definitionId, aggregation: { kind: "count" }, groupBy: ["platform", "region"], unit: "short" }),
+      panel({ id: 1, title: "Duration by region", gridPos: { h: 9, w: 12, x: 0, y: 0 }, definitionId, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["region"], unit: "ms" }),
+      panel({ id: 2, title: "p50 / p99 duration", gridPos: { h: 9, w: 12, x: 12, y: 0 }, definitionId, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], groupBy: [], unit: "ms" }),
+      panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 9, w: 24, x: 0, y: 9 }, definitionId, aggregations: [{ kind: "count" }], groupBy: ["platform", "region"], unit: "short" }),
     ],
   }, null, 2)}\n`);
 }

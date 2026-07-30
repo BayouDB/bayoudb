@@ -60,15 +60,22 @@ describe("data browser model", () => {
     expect(lines.map(({ markers }) => markers.length)).toEqual([2, 2, 1, 1]);
   });
 
-  test("supports global projection and missing-aware filters without changing their operators", () => {
+  test("splits authored filter text into value sets and drops empty rows", () => {
     const state = initialBrowserQuery([definition]);
     const request = buildBrowserQuery({
       ...state,
       groupBy: [],
-      filters: [{ label: "platform", op: "not_like", value: "p%" }],
+      filters: [
+        { label: "platform", op: "not_like", values: "p%, bot%" },
+        { label: "region", op: "in", values: " us , eu ,us, " },
+        { label: "region", op: "not_in", values: "   " },
+      ],
     });
     expect(request.groupBy).toEqual([]);
-    expect(request.filters).toEqual([{ label: "platform", op: "not_like", value: "p%" }]);
+    expect(request.filters).toEqual([
+      { label: "platform", op: "not_like", values: ["p%", "bot%"] },
+      { label: "region", op: "in", values: ["us", "eu"] },
+    ]);
   });
 
   test("derives a shared history shape and least common output bucket", () => {

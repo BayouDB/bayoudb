@@ -38,16 +38,18 @@ describe("pure aggregate SQL builder", () => {
   test("parameterizes injection payloads and makes missing-label semantics explicit", () => {
     const payload = "x' OR 1=1 --";
     const filters = [
-      { label: "region", op: "equals", value: payload },
-      { label: "region", op: "not_equals", value: "" },
-      { label: "platform", op: "not_like", value: "pc\\_%" },
+      { label: "region", op: "in", values: [payload, "us"] },
+      { label: "region", op: "not_in", values: [""] },
+      { label: "platform", op: "not_like", values: ["pc\\_%", "bot%"] },
     ];
     const built = buildMetricQuery(request({ filters }), metric);
     expect(built.sql).not.toContain(payload);
-    expect(built.parameters.value_0?.value).toBe(payload);
-    expect(built.sql).toContain("idx_label_pairs".replace("idx_label_pairs", "arrayMap"));
+    expect(built.parameters.values_0).toEqual({ type: "Array(String)", value: `['x\\' OR 1=1 --','us']` });
+    expect(built.parameters.values_1?.value).toBe("['']");
+    // Positive membership keeps the correlated pair expression the bloom index indexes.
+    expect(built.sql).toContain("hasAny(arrayMap((k, v) -> concat(");
     expect(built.sql.match(/NOT mapContains/g)?.length).toBe(2);
-    expect(built.sql).toContain("NOT LIKE {value_2:String}");
+    expect(built.sql).toContain("NOT arrayExists((p) -> labels[{label_2:String}] LIKE p, {values_2:Array(String)})");
   });
 
   test("renders one fixed-accuracy multi-level sketch merge", () => {

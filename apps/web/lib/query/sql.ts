@@ -25,18 +25,21 @@ export function buildMetricVersionsQuery(request: QueryRequest, metrics: Resolve
   const predicates: string[] = [];
   request.filters.forEach((filter, index) => {
     const label = `label_${index}`;
-    const value = `value_${index}`;
+    const values = `values_${index}`;
     parameters[label] = { type: "String", value: filter.label };
-    parameters[value] = { type: "String", value: filter.value };
+    parameters[values] = { type: "Array(String)", value: arrayParameter(filter.values) };
     const key = `{${label}:String}`;
-    const expected = `{${value}:String}`;
-    if (filter.op === "equals") {
+    const expected = `{${values}:Array(String)}`;
+    if (filter.op === "in") {
+      // `hasAny` over the correlated pair index keeps positive membership
+      // granule-skippable: a granule survives only if it holds one of the pairs.
       const pairs = `arrayMap((k, v) -> ${pairExpression("k", "v")}, mapKeys(labels), mapValues(labels))`;
-      predicates.push(`mapContains(labels, ${key}) AND labels[${key}] = ${expected} AND has(${pairs}, ${pairExpression(key, expected)})`);
-    } else if (filter.op === "not_equals") {
-      predicates.push(`(NOT mapContains(labels, ${key}) OR labels[${key}] != ${expected})`);
+      const wanted = `arrayMap((v) -> ${pairExpression(key, "v")}, ${expected})`;
+      predicates.push(`mapContains(labels, ${key}) AND has(${expected}, labels[${key}]) AND hasAny(${pairs}, ${wanted})`);
+    } else if (filter.op === "not_in") {
+      predicates.push(`(NOT mapContains(labels, ${key}) OR NOT has(${expected}, labels[${key}]))`);
     } else {
-      predicates.push(`(NOT mapContains(labels, ${key}) OR labels[${key}] NOT LIKE ${expected})`);
+      predicates.push(`(NOT mapContains(labels, ${key}) OR NOT arrayExists((p) -> labels[${key}] LIKE p, ${expected}))`);
     }
   });
 

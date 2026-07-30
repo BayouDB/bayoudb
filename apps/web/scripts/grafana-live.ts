@@ -105,8 +105,8 @@ async function main(): Promise<void> {
         id: null, uid: "bayou-runtime-acceptance", title: "BayouDB runtime acceptance", schemaVersion: 42,
         time: { from: "now-5m", to: "now" },
         panels: [
-          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregation: { kind: "sum" }, bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
-          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregation: { kind: "percentiles", values: [0.5, 0.99] }, bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
+          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum" }, { kind: "max" }], bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
+          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
         ],
       } }),
     });
@@ -132,9 +132,12 @@ async function main(): Promise<void> {
       await page.goto(`${grafanaOrigin}/d/bayou-runtime-acceptance/bayoudb-runtime-acceptance?orgId=1&refresh=5s`);
       await page.getByText("Bayou scalar frame", { exact: true }).waitFor({ timeout: 30_000 });
       await page.getByText("us", { exact: true }).first().waitFor({ timeout: 30_000 });
-      await page.getByText(/v1 region=us p50/).waitFor({ timeout: 30_000 });
-      await page.getByText(/v1 region=us p99/).waitFor({ timeout: 30_000 });
-      if (proxyResponses.filter((status) => status === 200).length < 2) throw new Error(`Grafana panels produced ${proxyResponses.length} proxy responses`);
+      await page.getByText(/sum v1 region=us/).waitFor({ timeout: 30_000 });
+      await page.getByText(/max v1 region=us/).waitFor({ timeout: 30_000 });
+      await page.getByText(/p50 v1 region=us/).waitFor({ timeout: 30_000 });
+      await page.getByText(/p99 v1 region=us/).waitFor({ timeout: 30_000 });
+      // Two panels, three selected functions: sum + max fan out on panel 1, percentiles on panel 2.
+      if (proxyResponses.filter((status) => status === 200).length < 3) throw new Error(`Grafana panels produced ${proxyResponses.length} proxy responses`);
     } finally {
       await browser.close();
     }
