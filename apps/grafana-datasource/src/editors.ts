@@ -1,4 +1,6 @@
 import React from "react";
+import { Combobox, Drawer, FilterInput, IconButton, InlineField } from "@grafana/ui";
+import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
@@ -20,7 +22,14 @@ type QueryEditorProps = {
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
-/** Browsing state for the metric explorer, owned by the stateful wrapper so the form stays a pure render. */
+/**
+ * Browsing state for the metric catalog. A `Combobox` menu is only as wide as
+ * its longest option *label* and ellipsizes each option's description on one
+ * line, so a prose description is unreadable there however short the metadata
+ * beside it is. The dropdown stays the fast path — it filters as you type — and
+ * this drawer is the reading path, where a description has a full-width line of
+ * its own.
+ */
 export type ExplorerState = { open: boolean; search: string };
 type QueryEditorFormProps = {
   query: BayouQuery;
@@ -33,19 +42,19 @@ type QueryEditorFormProps = {
   editing: string | null;
   onPatch(changes: Partial<BayouQuery>): void;
   onLoadLabelValues(label: string): void;
-  onExplorer(changes: Partial<ExplorerState>): void;
   onEditing(kind: string | null): void;
+  onExplorer(changes: Partial<ExplorerState>): void;
 };
 type ConfigEditorProps = {
   options: { jsonData: BayouOptions; secureJsonData?: BayouSecureOptions; secureJsonFields?: { queryKey?: boolean } };
   onOptionsChange(options: ConfigEditorProps["options"]): void;
 };
 type InputEvent = { target: { value: string } };
-type SelectOption = { value: string; label: string; disabled?: boolean };
+type Option = ComboboxOption<string>;
 type Style = Record<string, string | number | undefined>;
 
 const h = React.createElement;
-const NUMERIC_FUNCTIONS: SelectOption[] = [
+const NUMERIC_FUNCTIONS: Option[] = [
   { value: "sum", label: "sum()" },
   { value: "avg", label: "avg()" },
   { value: "min", label: "min()" },
@@ -57,18 +66,18 @@ const NUMERIC_FUNCTIONS: SelectOption[] = [
   { value: "variance", label: "variance()" },
   { value: "percentiles", label: "percentiles()" },
 ];
-const STRING_FUNCTIONS: SelectOption[] = [{ value: "approx_distinct", label: "approx_distinct()" }];
+const STRING_FUNCTIONS: Option[] = [{ value: "approx_distinct", label: "approx_distinct()" }];
 const PERCENTILES = [0.5, 0.75, 0.9, 0.95, 0.99, 0.999] as const;
 // The editor authors values by picking discovered ones, so it never offers
 // `not_like`: a discovered literal containing `%` or `_` would silently widen
 // into a wildcard. Pattern filters remain available through the Query API.
-const FILTER_OPERATORS: SelectOption[] = [
+const FILTER_OPERATORS: Option[] = [
   { value: "in", label: "in" },
   { value: "not_in", label: "not in" },
 ];
 const COMMON_ROLLUPS = [10, 30, 60, 300, 900, 3_600, 21_600, 86_400, 604_800, 2_678_400];
 const MAX_ROLLUP_SECONDS = 31 * 24 * 60 * 60;
-const EXPLORER_OPTION = "\u0000explorer";
+const CATALOG_ROW_LIMIT = 200;
 
 const ACCENT = "#ff7849";
 const BORDER = "var(--border-weak, rgba(170,170,190,.24))";
@@ -77,9 +86,6 @@ const STYLES: Record<string, Style> = {
   root: { display: "grid", fontSize: 12, gap: 6 },
   row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 },
   rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 62 },
-  group: { alignItems: "stretch", border: `1px solid ${BORDER}`, borderRadius: 3, display: "flex", minWidth: 0, overflow: "hidden" },
-  groupLabel: { background: SURFACE, borderRight: `1px solid ${BORDER}`, fontSize: 11, lineHeight: "26px", opacity: 0.72, padding: "0 7px", whiteSpace: "nowrap" },
-  groupSelect: { background: "transparent", border: "none", color: "inherit", fontSize: 12, height: 26, maxWidth: 280, padding: "0 4px" },
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 26, opacity: 0.75, padding: "0 8px" },
@@ -97,28 +103,22 @@ const STYLES: Record<string, Style> = {
   tagOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, padding: "0 6px" },
   tagOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, opacity: 0.75, padding: "0 6px" },
   filterRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
-  picker: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 11, height: 26, padding: "0 4px", width: "auto" },
-  select: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 12, height: 26, minWidth: 0, padding: "0 4px", width: "100%" },
+  picker: { alignItems: "center", display: "inline-flex" },
+  srOnly: { border: 0, clip: "rect(0 0 0 0)", height: 1, margin: -1, overflow: "hidden", padding: 0, position: "absolute", whiteSpace: "nowrap", width: 1 },
   remove: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", height: 26, lineHeight: "24px", opacity: 0.7, padding: 0, width: 26 },
   expression: { background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 3, fontFamily: "monospace", fontSize: 12, margin: 0, overflowX: "auto", padding: "5px 8px", whiteSpace: "nowrap" },
   warning: { background: "rgba(255,120,73,.1)", borderLeft: `3px solid ${ACCENT}`, fontSize: 12, margin: 0, padding: "6px 9px" },
   muted: { fontSize: 11, margin: 0, opacity: 0.55 },
-  overlay: { alignItems: "flex-start", background: "rgba(0,0,0,.6)", display: "flex", inset: 0, justifyContent: "center", padding: "7vh 16px", position: "fixed", zIndex: 1050 },
-  modal: {
-    background: "var(--background-primary, #16171d)", border: `1px solid ${BORDER}`, borderRadius: 6, boxShadow: "0 12px 40px rgba(0,0,0,.5)",
-    display: "flex", flexDirection: "column", maxHeight: "72vh", overflow: "hidden", width: "min(760px,100%)",
-  },
-  modalHead: { alignItems: "center", borderBottom: `1px solid ${BORDER}`, display: "flex", gap: 10, justifyContent: "space-between", padding: "10px 12px" },
-  modalTitle: { fontSize: 14, fontWeight: 600, margin: 0 },
-  modalSearch: { borderBottom: `1px solid ${BORDER}`, display: "grid", gap: 4, padding: "8px 12px" },
-  input: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 13, height: 30, padding: "0 8px", width: "100%" },
-  list: { display: "grid", gap: 2, overflowY: "auto", padding: 6 },
-  item: { background: "transparent", border: "1px solid transparent", borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "7px 9px", textAlign: "left", width: "100%" },
-  itemOn: { background: "rgba(255,120,73,.14)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "7px 9px", textAlign: "left", width: "100%" },
+  catalog: { display: "grid", gap: 10 },
+  list: { display: "grid", gap: 3 },
+  // A description reads on a line of its own, wrapped rather than ellipsized:
+  // this is the surface the dropdown menu cannot be.
+  item: { background: "transparent", border: "1px solid transparent", borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "8px 10px", textAlign: "left", width: "100%" },
+  itemOn: { background: "rgba(255,120,73,.14)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "8px 10px", textAlign: "left", width: "100%" },
   itemName: { fontSize: 13, fontWeight: 600 },
-  itemDescription: { fontSize: 12, opacity: 0.7 },
-  itemMeta: { fontFamily: "monospace", fontSize: 11, opacity: 0.55 },
-  close: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontSize: 12, height: 26, padding: "0 9px" },
+  itemDescription: { fontSize: 12, opacity: 0.75, whiteSpace: "normal" },
+  itemMeta: { fontFamily: "monospace", fontSize: 11, opacity: 0.55, whiteSpace: "normal" },
+  input: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 13, height: 30, padding: "0 8px", width: "100%" },
   config: { display: "grid", gap: 16, maxWidth: 720 },
   field: { display: "grid", gap: 6, minWidth: 0 },
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
@@ -149,6 +149,30 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
+/**
+ * What tells two similarly named definitions apart, in a fixed short form that
+ * survives a dropdown menu's one ellipsized line.
+ */
+function definitionShape(definition: BayouDefinitionMetadata): string {
+  const current = definition.versions.find((item) => item.version === definition.currentVersion);
+  const labels = current?.labels.map(({ name }) => name) ?? [];
+  return [
+    `v${definition.currentVersion}`,
+    current?.valueType ?? "unknown",
+    current ? formatDuration(current.granularitySeconds) : "?",
+    labels.length ? labels.join(" ") : "no labels",
+  ].join(" · ");
+}
+
+/**
+ * The dropdown option leads with the shape, because that always reads, and
+ * trails the prose description, which the menu ellipsizes at whatever width the
+ * longest metric name bought. The drawer is where the prose reads in full.
+ */
+function describeDefinition(definition: BayouDefinitionMetadata): string {
+  return definition.description ? `${definitionShape(definition)} — ${definition.description}` : definitionShape(definition);
+}
+
 function selectedVersions(definition: BayouDefinitionMetadata | undefined, version: BayouVersion): BayouMetricVersionMetadata[] {
   if (!definition) return [];
   if (version.mode === "all") return definition.versions;
@@ -166,7 +190,7 @@ function versionsAreCompatible(versions: BayouMetricVersionMetadata[]): boolean 
     && version.labels.every(({ name }) => labels.has(name)));
 }
 
-function rollupOptions(granularitySeconds: number): SelectOption[] {
+function rollupOptions(granularitySeconds: number): Option[] {
   const values = Array.from(new Set([
     granularitySeconds,
     granularitySeconds * 2,
@@ -179,7 +203,7 @@ function rollupOptions(granularitySeconds: number): SelectOption[] {
 }
 
 /** Keeps legends stable by charting functions in menu order rather than click order. */
-function orderedAggregations(aggregations: BayouFunction[], options: SelectOption[]): BayouFunction[] {
+function orderedAggregations(aggregations: BayouFunction[], options: Option[]): BayouFunction[] {
   return options
     .map(({ value }) => aggregations.find((aggregation) => aggregation.kind === value))
     .filter((aggregation): aggregation is BayouFunction => aggregation !== undefined);
@@ -277,28 +301,30 @@ function SmartFunction({ charted, labels, open, removable, onToggle, onChange, o
   );
 }
 
-function InlineSelect({ label, value, options, disabled, title, ariaLabel, onChange }: {
-  label: string;
-  value: string;
-  options: SelectOption[];
-  disabled?: boolean;
-  title?: string;
-  ariaLabel?: string;
-  onChange(value: string): void;
-}) {
-  return h("div", { style: disabled ? { ...STYLES.group, opacity: 0.55 } : STYLES.group, title },
-    h("span", { style: STYLES.groupLabel }, label),
-    h("select", {
-      style: STYLES.groupSelect,
-      value,
-      disabled,
-      "aria-label": ariaLabel ?? label,
-      onChange: (event: InputEvent) => onChange(event.target.value),
-    }, options.map((option) => h("option", { key: option.value, value: option.value, disabled: option.disabled }, option.label))),
+/**
+ * Every dropdown is Grafana's own Combobox: type-ahead filtering, a virtualized
+ * menu, and host theming, none of which a native `select` offers. It carries no
+ * `aria-label` — only an `id` a label element points at — so a titled control
+ * shows that label inline the way the Prometheus editor does, and a bare picker
+ * keeps it screen-reader-only so the control reads as its own affordance
+ * (`+ function`).
+ */
+type DropdownProps = ComboboxProps<string> & { id: string; label: string; inline?: boolean; title?: string };
+
+function Dropdown({ label, inline, title, ...combobox }: DropdownProps) {
+  if (inline) return h(InlineField, { label, tooltip: title, disabled: combobox.disabled }, h(Combobox, combobox));
+  return h("span", { style: STYLES.picker, title },
+    h("label", { htmlFor: combobox.id, style: STYLES.srOnly }, label),
+    h(Combobox, combobox),
   );
 }
 
-function MetricExplorer({ definitions, selectedId, search, onSearch, onSelect, onClose }: {
+/**
+ * The reading path for the catalog: a Grafana drawer wide enough (50vw, at least
+ * 568px) that a name, its full description, and its shape each get a line, over
+ * the same name-and-description search the dropdown filters on.
+ */
+function MetricCatalog({ definitions, selectedId, search, onSearch, onSelect, onClose }: {
   definitions: BayouDefinitionMetadata[];
   selectedId: string;
   search: string;
@@ -311,50 +337,38 @@ function MetricExplorer({ definitions, selectedId, search, onSearch, onSelect, o
     ? definitions.filter((definition) =>
       definition.name.toLowerCase().includes(needle) || (definition.description ?? "").toLowerCase().includes(needle))
     : definitions;
-  return h("div", {
-    style: STYLES.overlay,
-    role: "dialog",
-    "aria-modal": true,
-    "aria-label": "Metric explorer",
-    onClick: onClose,
-  }, h("div", {
-    style: STYLES.modal,
-    onClick: (event: { stopPropagation(): void }) => event.stopPropagation(),
-    onKeyDown: (event: { key: string }) => { if (event.key === "Escape") onClose(); },
-  },
-    h("div", { style: STYLES.modalHead },
-      h("h3", { style: STYLES.modalTitle }, "Metric explorer"),
-      h("button", { type: "button", style: STYLES.close, onClick: onClose }, "Close"),
-    ),
-    h("div", { style: STYLES.modalSearch },
-      h("input", {
-        style: STYLES.input,
-        type: "search",
-        value: search,
-        autoFocus: true,
-        placeholder: "Search metrics by name or description",
-        "aria-label": "Search metrics",
-        onChange: (event: InputEvent) => onSearch(event.target.value),
-      }),
-      h("p", { style: STYLES.muted }, `${matches.length} of ${definitions.length} metrics`),
-    ),
+  // These rows are three lines each and not virtualized, so the list is bounded
+  // and says so: browsing thousands of definitions is what the search is for.
+  const shown = matches.slice(0, CATALOG_ROW_LIMIT);
+  return h(Drawer, {
+    title: "Metric catalog",
+    subtitle: `${matches.length} of ${definitions.length} metrics`,
+    size: "md",
+    onClose,
+  }, h("div", { style: STYLES.catalog },
+    h(FilterInput, {
+      value: search,
+      placeholder: "Search metrics by name or description",
+      autoFocus: true,
+      // The needle is compared literally, so it must not arrive regex-escaped.
+      escapeRegex: false,
+      onChange: onSearch,
+    }),
     h("div", { style: STYLES.list },
       matches.length === 0 ? h("p", { style: STYLES.muted }, "No metric matches this search.") : null,
-      ...matches.map((definition) => {
-        const current = definition.versions.find((item) => item.version === definition.currentVersion);
-        const labels = current?.labels.map(({ name }) => name) ?? [];
-        return h("button", {
-          key: definition.definitionId,
-          type: "button",
-          style: definition.definitionId === selectedId ? STYLES.itemOn : STYLES.item,
-          onClick: () => onSelect(definition.definitionId),
-        },
-          h("span", { style: STYLES.itemName }, definition.name),
-          definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
-          h("span", { style: STYLES.itemMeta },
-            `v${definition.currentVersion} · ${current?.valueType ?? "unknown"} · ${current ? formatDuration(current.granularitySeconds) : "?"} · ${labels.length ? labels.join(" ") : "no labels"}`),
-        );
-      }),
+      ...shown.map((definition) => h("button", {
+        key: definition.definitionId,
+        type: "button",
+        style: definition.definitionId === selectedId ? STYLES.itemOn : STYLES.item,
+        onClick: () => onSelect(definition.definitionId),
+      },
+        h("span", { style: STYLES.itemName }, definition.name),
+        definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
+        h("span", { style: STYLES.itemMeta }, definitionShape(definition)),
+      )),
+      shown.length < matches.length
+        ? h("p", { style: STYLES.muted }, `Showing the first ${shown.length} matches — search to narrow the remaining ${matches.length - shown.length}.`)
+        : null,
     ),
   ));
 }
@@ -370,8 +384,8 @@ export function QueryEditorForm({
   editing,
   onPatch,
   onLoadLabelValues,
-  onExplorer,
   onEditing,
+  onExplorer,
 }: QueryEditorFormProps) {
   const definition = definitions.find((item) => item.definitionId === query.definitionId);
   const version = query.version ?? { mode: "current" as const };
@@ -382,25 +396,35 @@ export function QueryEditorForm({
   const granularitySeconds = compatibleGranularity(versions);
   const functionOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
   const aggregations = targetAggregations(query);
-  const definitionOptions: SelectOption[] = [
-    { value: "", label: loading ? "Discovering definitions…" : "Choose a metric definition", disabled: true },
-    ...definitions.map((item) => ({ value: item.definitionId, label: item.name })),
-  ];
-  if (query.definitionId && !definition) {
-    definitionOptions.push({ value: query.definitionId, label: "Saved definition is unavailable", disabled: true });
+  // A dropdown's value is always a plain id resolved against its own options, so
+  // discovery in flight reads as its placeholder rather than as a raw UUID, and a
+  // deleted definition names itself through an option of its own rather than a
+  // value the menu cannot explain.
+  const definitionOptions: Option[] = definitions.map((item) => ({
+    value: item.definitionId,
+    label: item.name,
+    description: describeDefinition(item),
+  }));
+  if (query.definitionId && !definition && !loading) {
+    definitionOptions.push({
+      value: query.definitionId,
+      label: "Saved definition is unavailable",
+      description: "This definition was deleted, or this credential cannot see it.",
+    });
   }
-  definitionOptions.push({ value: EXPLORER_OPTION, label: "⌕ Metric explorer…" });
-  const allCompatible = definition ? versionsAreCompatible(definition.versions) : true;
-  const versionOptions: SelectOption[] = definition ? [
+  const definitionValue = definition || (query.definitionId && !loading) ? query.definitionId : null;
+  const versionOptions: Option[] = definition ? [
     { value: "current", label: `Current · v${definition.currentVersion}` },
     ...definition.versions.map((item) => ({ value: `v:${item.version}`, label: `Version ${item.version}` })),
-    { value: "all", label: "All compatible history", disabled: !allCompatible },
-  ] : [{ value: "current", label: "Current", disabled: true }];
-  const versionValue = version.mode === "number" ? `v:${version.number}` : version.mode;
+    // An incompatible history cannot be charted, so it is absent from the menu
+    // rather than offered and then refused.
+    ...versionsAreCompatible(definition.versions) ? [{ value: "all", label: "All compatible history" }] : [],
+  ] : [];
+  const versionValue = definition ? version.mode === "number" ? `v:${version.number}` : version.mode : null;
   const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
-  const rollupValue = query.bucketSeconds === undefined ? "" : String(query.bucketSeconds);
+  const rollupValue = query.bucketSeconds === undefined ? rollupNeedsSelection ? null : "" : String(query.bucketSeconds);
   const filters = query.filters ?? [];
   const filtersUsable = labels.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
@@ -469,40 +493,75 @@ export function QueryEditorForm({
     error ? h("p", { style: STYLES.warning, role: "status" }, error) : null,
     !metadataCompatible ? h("p", { style: STYLES.warning }, "The selected historical versions use incompatible value types or labels. Choose a specific version.") : null,
     h("div", { style: STYLES.row },
-      h(InlineSelect, {
+      h(Dropdown, {
+        id: "bayou-metric",
         label: "Metric",
-        value: query.definitionId ?? "",
+        inline: true,
         options: definitionOptions,
-        disabled: loading || definitions.length === 0,
-        onChange: (value: string) => value === EXPLORER_OPTION ? onExplorer({ open: true, search: "" }) : changeDefinition(value),
+        value: definitionValue,
+        placeholder: loading ? "Discovering definitions…" : "Choose a metric definition",
+        loading,
+        disabled: definitions.length === 0,
+        width: "auto",
+        minWidth: 24,
+        maxWidth: 64,
+        onChange: (option) => changeDefinition(option.value),
       }),
-      h(InlineSelect, { label: "Version", value: versionValue, options: versionOptions, disabled: !definition, onChange: changeVersion }),
-      h(InlineSelect, {
+      h(IconButton, {
+        name: "search",
+        tooltip: "Browse the catalog with full descriptions",
+        variant: "secondary",
+        disabled: definitions.length === 0,
+        onClick: () => onExplorer({ open: true, search: "" }),
+      }),
+      h(Dropdown, {
+        id: "bayou-version",
+        label: "Version",
+        inline: true,
+        options: versionOptions,
+        value: versionValue,
+        disabled: !definition,
+        width: "auto",
+        minWidth: 16,
+        maxWidth: 28,
+        onChange: (option) => changeVersion(option.value),
+      }),
+      h(Dropdown, {
+        id: "bayou-rollup",
         label: "Rollup",
+        inline: true,
+        options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
         value: rollupValue,
-        options: [
-          { value: "", label: rollupNeedsSelection ? "Choose a compatible rollup" : "Stored resolution", disabled: rollupNeedsSelection },
-          ...rollups,
-        ],
+        placeholder: "Choose a compatible rollup",
         disabled: !metadata || !metadataCompatible,
-        onChange: (value: string) => onPatch({ bucketSeconds: value ? Number(value) : undefined }),
+        width: "auto",
+        minWidth: 14,
+        maxWidth: 24,
+        onChange: (option) => onPatch({ bucketSeconds: option.value ? Number(option.value) : undefined }),
       }),
     ),
     h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Functions"),
       // The picker stays pinned beside the row label and the selection grows
       // rightward, so adding a function never moves the control that adds them.
-      h("select", {
-        style: availableFunctions.length ? STYLES.picker : { ...STYLES.picker, cursor: "not-allowed", opacity: 0.45 },
-        value: "",
+      // A Combobox flushes its pick into its own input when the menu closes, so
+      // a control that holds no value is remounted on every add — otherwise it
+      // keeps reading as the function it just added and filters its menu with
+      // that stale text.
+      h(Dropdown, {
+        key: `add-function-${availableFunctions.length}`,
+        id: "bayou-add-function",
+        label: "Add function",
+        options: availableFunctions,
+        value: null,
+        placeholder: "+ function",
         disabled: !metadata || !metadataCompatible || availableFunctions.length === 0,
         title: availableFunctions.length ? "Chart another function in this panel" : "Every function is already charted",
-        "aria-label": "Add function",
-        onChange: (event: InputEvent) => addFunction(event.target.value),
-      }, [
-        h("option", { key: "", value: "", disabled: true }, "+ function"),
-        ...availableFunctions.map((option) => h("option", { key: option.value, value: option.value }, option.label)),
-      ]),
+        width: "auto",
+        minWidth: 14,
+        maxWidth: 22,
+        onChange: (option) => addFunction(option.value),
+      }),
       ...aggregations.map((charted) => h(SmartFunction, {
         key: charted.kind,
         charted,
@@ -540,21 +599,29 @@ export function QueryEditorForm({
       const available = discovered.filter((value) => !filter.values.includes(value));
       const valuesLoading = loadingLabels.has(filter.label);
       return h("div", { key: `${index}:${filter.label}`, style: STYLES.filterRow },
-        h("select", {
-          style: { ...STYLES.select, width: "auto" },
+        h(Dropdown, {
+          id: `bayou-filter-${index}-label`,
+          label: "Filter label",
+          options: labels.map(({ name }) => ({ value: name, label: name })),
           value: filter.label,
-          "aria-label": "Filter label",
-          onChange: (event: InputEvent) => {
-            changeFilter(index, { label: event.target.value, values: [] });
-            onLoadLabelValues(event.target.value);
+          width: "auto",
+          minWidth: 12,
+          maxWidth: 24,
+          onChange: (option) => {
+            changeFilter(index, { label: option.value, values: [] });
+            onLoadLabelValues(option.value);
           },
-        }, labels.map(({ name }) => h("option", { key: name, value: name }, name))),
-        h("select", {
-          style: { ...STYLES.select, width: "auto" },
+        }),
+        h(Dropdown, {
+          id: `bayou-filter-${index}-operator`,
+          label: "Filter operator",
+          options: FILTER_OPERATORS,
           value: filter.op,
-          "aria-label": "Filter operator",
-          onChange: (event: InputEvent) => changeFilter(index, { op: event.target.value as BayouFilter["op"] }),
-        }, FILTER_OPERATORS.map((option) => h("option", { key: option.value, value: option.value }, option.label))),
+          width: "auto",
+          minWidth: 8,
+          maxWidth: 14,
+          onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }),
+        }),
         ...filter.values.map((value) => h("button", {
           key: value,
           type: "button",
@@ -562,18 +629,22 @@ export function QueryEditorForm({
           title: `Remove ${value}`,
           onClick: () => changeFilter(index, { values: filter.values.filter((item) => item !== value) }),
         }, `${value} ×`)),
-        h("select", {
-          style: STYLES.picker,
-          value: "",
-          "aria-label": "Add filter value",
+        h(Dropdown, {
+          key: `add-value-${filter.values.length}`,
+          id: `bayou-filter-${index}-value`,
+          label: "Add filter value",
+          options: available.map((value) => ({ value, label: value })),
+          value: null,
+          placeholder: valuesLoading ? "Discovering values…" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range",
+          loading: valuesLoading,
           disabled: valuesLoading || available.length === 0,
-          onChange: (event: InputEvent) => event.target.value
-            && changeFilter(index, { values: [...filter.values, event.target.value].sort((left, right) => left.localeCompare(right)) }),
-        }, [
-          h("option", { key: "", value: "", disabled: true },
-            valuesLoading ? "Discovering values…" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range"),
-          ...available.map((value) => h("option", { key: value, value }, value)),
-        ]),
+          width: "auto",
+          minWidth: 12,
+          maxWidth: 26,
+          onChange: (option) => changeFilter(index, {
+            values: [...filter.values, option.value].sort((left, right) => left.localeCompare(right)),
+          }),
+        }),
         h("button", {
           type: "button",
           style: STYLES.remove,
@@ -584,7 +655,7 @@ export function QueryEditorForm({
       );
     }),
     h("p", { style: STYLES.expression, "aria-label": "Visual query summary" }, expression),
-    explorer.open ? h(MetricExplorer, {
+    explorer.open ? h(MetricCatalog, {
       definitions,
       selectedId: query.definitionId ?? "",
       search: explorer.search,
@@ -688,8 +759,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     editing,
     onPatch: patch,
     onLoadLabelValues: (label: string) => void loadLabelValues(label),
-    onExplorer: (changes: Partial<ExplorerState>) => setExplorer((current) => ({ ...current, ...changes })),
     onEditing: setEditing,
+    onExplorer: (changes: Partial<ExplorerState>) => setExplorer((current) => ({ ...current, ...changes })),
   });
 }
 

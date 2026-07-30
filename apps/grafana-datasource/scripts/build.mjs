@@ -19,7 +19,7 @@ const bundled = await Bun.build({
   naming: path.basename(intermediate),
   target: "browser",
   format: "esm",
-  external: ["react", "@grafana/data", "@grafana/runtime"],
+  external: ["react", "@grafana/data", "@grafana/runtime", "@grafana/ui"],
 });
 if (!bundled.success) {
   for (const log of bundled.logs) console.error(log);
@@ -28,7 +28,7 @@ if (!bundled.success) {
 try {
   const bundle = await rollup({
     input: intermediate,
-    external: ["react", "@grafana/data", "@grafana/runtime"],
+    external: ["react", "@grafana/data", "@grafana/runtime", "@grafana/ui"],
   });
   await bundle.write({
     file: path.join(outdir, "module.js"),

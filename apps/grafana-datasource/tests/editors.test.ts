@@ -12,6 +12,29 @@ mock.module("react", () => ({
     },
   },
 }));
+// Grafana supplies the dropdowns and the drawer at runtime, so its components
+// become inert nodes here. A Combobox's children are what the control offers —
+// the placeholder, then every option label and description — so a menu stays as
+// assertable as the `<option>` list it replaced.
+mock.module("@grafana/ui", () => ({
+  Combobox: (props: Record<string, unknown>): unknown => ({
+    type: "combobox",
+    props,
+    children: [
+      ...typeof props.placeholder === "string" ? [props.placeholder] : [],
+      ...(props.options as Array<{ value: string; label?: string; description?: string }>)
+        .flatMap((option) => [option.label ?? option.value, ...option.description ? [option.description] : []]),
+    ],
+  } satisfies ElementNode),
+  InlineField: ({ children, ...props }: Record<string, unknown>): unknown =>
+    ({ type: "inlinefield", props, children: (children ?? []) as unknown[] } satisfies ElementNode),
+  Drawer: ({ children, ...props }: Record<string, unknown>): unknown =>
+    ({ type: "drawer", props, children: [props.title, props.subtitle, ...(children ?? []) as unknown[]] } satisfies ElementNode),
+  FilterInput: (props: Record<string, unknown>): unknown =>
+    ({ type: "filterinput", props, children: [props.placeholder] } satisfies ElementNode),
+  IconButton: (props: Record<string, unknown>): unknown =>
+    ({ type: "iconbutton", props, children: [] } satisfies ElementNode),
+}));
 
 function elements(node: unknown, type?: string): ElementNode[] {
   if (!node || typeof node !== "object" || !("children" in node)) return [];
@@ -48,6 +71,18 @@ const definitions: BayouDefinitionMetadata[] = [{
 
 type FormProps = Parameters<typeof import("../src/editors").QueryEditorForm>[0];
 type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<string | null> };
+type Dropdown = ElementNode & { props: { id: string; options: Array<{ value: string; label?: string; description?: string }>; onChange(option: { value: string }): void } };
+
+/** Each dropdown is addressed by the id its label points at. */
+function dropdown(node: unknown, id: string): Dropdown {
+  const found = elements(node, "combobox").find((element) => element.props.id === id);
+  if (!found) throw new Error(`no dropdown ${id} in ${elements(node, "combobox").map((element) => element.props.id).join(", ")}`);
+  return found as Dropdown;
+}
+
+function choose(target: Dropdown, value: string): void {
+  target.props.onChange({ value });
+}
 
 // Bun must install the React element mock before the editor module is loaded.
 async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Promise<Harness> {
@@ -66,8 +101,8 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
     editing: null,
     onPatch: (patch) => patches.push(patch),
     onLoadLabelValues: (label) => requested.push(label),
-    onExplorer: (changes) => explorer.push(changes),
     onEditing: (kind) => editing.push(kind),
+    onExplorer: (changes) => explorer.push(changes),
     ...overrides,
   });
   return { tree, patches, requested, explorer, editing };
@@ -84,6 +119,8 @@ const baseQuery: BayouQuery = {
 test("query builder exposes discovery-backed controls without manual query fields", async () => {
   const { tree } = await render({ query: baseQuery });
 
+  // Nothing is typed into this form: the only text a user enters is a dropdown's
+  // own type-ahead filter, which Grafana owns.
   expect(elements(tree, "input")).toHaveLength(0);
   expect(elements(tree, "textarea")).toHaveLength(0);
   const rendered = text(tree);
@@ -98,16 +135,17 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("JSON array");
   expect(rendered).toContain('sum() "Login latency" v3 every 1m');
 
-  // Grouping belongs to each function, so the target has no group-by row of its own.
-  expect(elements(tree, "select").find((element) => element.props["aria-label"] === "Add group-by label")).toBeUndefined();
+  // Every control is a discovery-backed dropdown, and grouping belongs to each
+  // function rather than to a group-by control of the target's own.
+  expect(elements(tree, "combobox").map((element) => element.props.id))
+    .toEqual(["bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
   expect(rendered).not.toContain("Group by");
 });
 
 test("functions are added from a picker pinned left of the growing selection", async () => {
-  const picker = (tree: unknown) => elements(tree, "select").find((element) => element.props["aria-label"] === "Add function");
+  const picker = (tree: unknown) => dropdown(tree, "bayou-add-function");
   const control = (tree: unknown, ariaLabel: string) => elements(tree, "button").find((element) => element.props["aria-label"] === ariaLabel);
-  const add = (tree: unknown, kind: string) =>
-    (picker(tree)!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: kind } });
+  const add = (tree: unknown, kind: string) => choose(picker(tree), kind);
 
   const single = await render({ query: baseQuery });
   const rendered = text(single.tree);
@@ -150,7 +188,7 @@ test("functions are added from a picker pinned left of the growing selection", a
       ],
     },
   });
-  expect(picker(all.tree)!.props.disabled).toBe(true);
+  expect(picker(all.tree).props.disabled).toBe(true);
   expect(text(picker(all.tree))).toContain("+ function");
 });
 
@@ -216,18 +254,23 @@ test("discovered filter values render as a removable set for the selected functi
   (chip!.props.onClick as () => void)();
   expect(patches.at(-1)).toEqual({ filters: [{ label: "platform", op: "in", values: [] }] });
 
-  const valuePicker = elements(tree, "select").find((element) => element.props["aria-label"] === "Add filter value");
-  expect(valuePicker!.props.disabled).toBe(false);
+  const valuePicker = dropdown(tree, "bayou-filter-0-value");
+  expect(valuePicker.props.disabled).toBe(false);
   expect(text(valuePicker)).toContain("android");
   expect(text(valuePicker)).toContain("ios");
   expect(text(valuePicker)).not.toContain("web ");
-  (valuePicker!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "ios" } });
+  choose(valuePicker, "ios");
   expect(patches.at(-1)).toEqual({ filters: [{ label: "platform", op: "in", values: ["ios", "web"] }] });
 
-  const operator = elements(tree, "select").find((element) => element.props["aria-label"] === "Filter operator");
+  const operator = dropdown(tree, "bayou-filter-0-operator");
   expect(text(operator)).toBe("in not in");
-  (operator!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "not_in" } });
+  choose(operator, "not_in");
   expect(patches.at(-1)).toEqual({ filters: [{ label: "platform", op: "not_in", values: ["web"] }] });
+
+  // Switching the label starts a fresh value set and discovers its values.
+  choose(dropdown(tree, "bayou-filter-0-label"), "region");
+  expect(patches.at(-1)).toEqual({ filters: [{ label: "region", op: "in", values: [] }] });
+  expect(requested).toEqual(["region"]);
 });
 
 test("a filter row is disabled for a metric without labels and never charts an empty value set", async () => {
@@ -249,38 +292,90 @@ test("a filter row is disabled for a metric without labels and never charts an e
   const rendered = text(unfinished.tree);
   expect(rendered).toContain("1 filter without a value is ignored");
   expect(rendered).not.toContain("region in ()");
-  const valuePicker = elements(unfinished.tree, "select").find((element) => element.props["aria-label"] === "Add filter value");
+  const valuePicker = dropdown(unfinished.tree, "bayou-filter-0-value");
   expect(text(valuePicker)).toContain("No values in range");
-  expect(valuePicker!.props.disabled).toBe(true);
+  expect(valuePicker.props.disabled).toBe(true);
 
   const exhausted = await render({
     query: { ...baseQuery, filters: [{ label: "region", op: "in", values: ["eu", "us"] }] },
     labelValues: new Map([["region", ["eu", "us"]]]),
   });
-  const exhaustedPicker = elements(exhausted.tree, "select").find((element) => element.props["aria-label"] === "Add filter value");
+  const exhaustedPicker = dropdown(exhausted.tree, "bayou-filter-0-value");
   expect(text(exhaustedPicker)).toContain("All values selected");
-  expect(exhaustedPicker!.props.disabled).toBe(true);
+  expect(exhaustedPicker.props.disabled).toBe(true);
 });
 
-test("the metric dropdown opens an explorer that searches names and descriptions", async () => {
+test("the metric dropdown leads with the shape that survives an ellipsized menu line", async () => {
+  const { tree, patches } = await render({ query: baseQuery });
+  const metric = dropdown(tree, "bayou-metric");
+
+  // A Combobox menu is only as wide as its longest label and ellipsizes each
+  // description, so the shape — which tells two similarly named definitions
+  // apart — comes first and the prose trails it.
+  expect(metric.props.options).toEqual([
+    { value: definitions[0]!.definitionId, label: "Login latency", description: "v3 · numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "Checkout revenue", description: "v1 · numeric · 1m · no labels — Order totals per checkout" },
+  ]);
+  expect(metric.props.value).toBe(definitions[0]!.definitionId);
+
+  choose(metric, definitions[1]!.definitionId);
+  expect(patches.at(-1)).toEqual({
+    definitionId: definitions[1]!.definitionId,
+    version: { mode: "current" },
+    aggregations: [{ kind: "sum" }],
+    bucketSeconds: undefined,
+    filters: [],
+  });
+
+  // A target restored from a dashboard whose definition is gone says so through an
+  // option of its own, so the value still resolves against the menu instead of
+  // rendering a raw UUID.
+  const deleted = await render({ query: { ...baseQuery, definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0dead" } });
+  const missing = dropdown(deleted.tree, "bayou-metric");
+  expect(missing.props.value).toBe("018f47a8-20cf-7af7-8f14-4fe57df0dead");
+  expect(missing.props.options.at(-1)).toEqual({
+    value: "018f47a8-20cf-7af7-8f14-4fe57df0dead",
+    label: "Saved definition is unavailable",
+    description: "This definition was deleted, or this credential cannot see it.",
+  });
+
+  // Discovery in flight never claims a saved definition is gone, and never shows
+  // its UUID: the dropdown is its own placeholder until the catalog arrives.
+  const discovering = await render({ query: baseQuery, definitions: [], loading: true });
+  const pending = dropdown(discovering.tree, "bayou-metric");
+  expect(pending.props.options).toEqual([]);
+  expect(pending.props.value).toBe(null);
+  expect(pending.props.placeholder).toBe("Discovering definitions…");
+  expect(pending.props.loading).toBe(true);
+  expect(dropdown(discovering.tree, "bayou-version").props.value).toBe(null);
+});
+
+test("the catalog drawer is the reading path for descriptions the menu truncates", async () => {
+  // The dropdown is not the only way in: a button beside it opens the drawer,
+  // and nothing is patched by opening one.
   const closed = await render({ query: baseQuery });
-  const metricSelect = elements(closed.tree, "select").find((element) => element.props["aria-label"] === "Metric");
-  const explorerOption = elements(metricSelect, "option").find((option) => text(option).includes("Metric explorer"));
-  expect(explorerOption).toBeDefined();
-  (metricSelect!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: String(explorerOption!.props.value) } });
+  const browse = elements(closed.tree, "iconbutton").find((element) => element.props.name === "search");
+  expect(browse!.props.tooltip).toBe("Browse the catalog with full descriptions");
+  (browse!.props.onClick as () => void)();
   expect(closed.explorer.at(-1)).toEqual({ open: true, search: "" });
   expect(closed.patches).toHaveLength(0);
+  expect(elements(closed.tree, "drawer")).toHaveLength(0);
 
+  // Open, every description is a line of its own rather than a truncated tail.
   const open = await render({ query: baseQuery, explorer: { open: true, search: "" } });
-  const openText = text(open.tree);
-  expect(openText).toContain("Metric explorer");
+  const drawer = elements(open.tree, "drawer")[0]!;
+  expect(drawer.props.size).toBe("md");
+  const openText = text(drawer);
+  expect(openText).toContain("Metric catalog");
+  expect(openText).toContain("2 of 2 metrics");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
-  expect(openText).toContain("2 of 2 metrics");
-  expect(elements(open.tree, "input")).toHaveLength(1);
+  expect(openText).toContain("v3 · numeric · 1m · region platform");
 
+  // Search covers name and description, and the needle must arrive unescaped.
+  expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
   const searched = await render({ query: baseQuery, explorer: { open: true, search: "order totals" } });
-  const searchedText = text(searched.tree);
+  const searchedText = text(elements(searched.tree, "drawer")[0]);
   expect(searchedText).toContain("1 of 2 metrics");
   expect(searchedText).not.toContain("Observed login duration");
   const match = elements(searched.tree, "button").find((element) => text(element).includes("Checkout revenue"));
@@ -296,4 +391,16 @@ test("the metric dropdown opens an explorer that searches names and descriptions
 
   const missing = await render({ query: baseQuery, explorer: { open: true, search: "nothing matches this" } });
   expect(text(missing.tree)).toContain("No metric matches this search.");
+
+  // The list is bounded and says so rather than rendering a whole large catalog.
+  const many = Array.from({ length: 260 }, (_, index) => ({
+    ...definitions[0]!,
+    definitionId: `018f47a8-20cf-7af7-8f14-${String(index).padStart(12, "0")}`,
+    name: `metric ${index}`,
+  }));
+  const bounded = await render({ query: baseQuery, definitions: many, explorer: { open: true, search: "" } });
+  const boundedDrawer = elements(bounded.tree, "drawer")[0];
+  expect(text(boundedDrawer)).toContain("260 of 260 metrics");
+  expect(text(boundedDrawer)).toContain("Showing the first 200 matches — search to narrow the remaining 60.");
+  expect(elements(boundedDrawer, "button")).toHaveLength(200);
 });
