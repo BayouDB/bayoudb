@@ -760,9 +760,9 @@ describe("live Postgres metadata boundary", () => {
       expect(((await notInPc.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(90);
       // Set membership over several values is the union of the single-value results.
       const inBoth = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "in", values: ["pc", "mobile"] }] });
-      expect(((await inBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(109.5);
+      expect(((await inBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(79.5);
       const notInBoth = await query({ cookie }, { aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "platform", op: "not_in", values: ["pc", "mobile"] }] });
-      expect(((await notInBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(40);
+      expect(((await notInBoth.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(70);
       const filtered = await query({ cookie }, { filters: [{ label: "platform", op: "not_like", values: ["p%"] }] });
       const filteredData = (await filtered.json()) as { series: Array<{ points: Array<{ value: number }> }> };
       expect(filteredData.series.flatMap((series) => series.points.map((point) => point.value))).toEqual([70, 20]);

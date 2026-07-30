@@ -78,8 +78,14 @@ export async function executeClickHouseQueryUsing(
     if (!/^[a-z][a-z0-9_]*$/.test(name) || !parameter.type) throw new Error("Invalid ClickHouse parameter");
     // Multipart fields keep typed values out of the request target, where
     // reverse proxies and access logs commonly record them. ClickHouse applies
-    // the same parameter parser as it does for URL parameters.
-    form.set(`param_${name}`, parameter.value.replaceAll("\\", "\\\\"));
+    // the same parameter parser as it does for URL parameters, so a scalar
+    // value's literal backslashes must be doubled to round-trip. An
+    // `Array(...)` value is already a fully-formatted array-literal
+    // expression (see `arrayParameter` in lib/query/sql.ts), with its own
+    // backslash/quote escaping baked in for that literal syntax — escaping
+    // it again here would double-escape every backslash inside it.
+    const value = parameter.type.startsWith("Array(") ? parameter.value : parameter.value.replaceAll("\\", "\\\\");
+    form.set(`param_${name}`, value);
   }
 
   const controller = new AbortController();

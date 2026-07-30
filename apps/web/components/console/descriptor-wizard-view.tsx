@@ -413,7 +413,6 @@ export function DescriptorWizardView({
         savedId = result.value.descriptorId;
         savedRevision = result.value.revision;
         suggestionTransition = result.suggestionTransition;
-        setCreatedId(savedId);
       }
 
       const samplingChanged = descriptor
@@ -432,6 +431,7 @@ export function DescriptorWizardView({
       }
 
       if (!descriptor && savedId) {
+        setCreatedId(savedId);
         if (suggestionId && suggestionTransition !== "accepted") {
           setMessage({
             tone: "warn",
@@ -439,8 +439,14 @@ export function DescriptorWizardView({
           });
           return;
         }
-        router.push(`/descriptors/${savedId}`);
-        router.refresh();
+        // An accepted suggestion has nothing left to review on this page —
+        // open the created descriptor directly. A plain create instead
+        // leaves the "Open created descriptor" link for the operator to
+        // follow explicitly.
+        if (suggestionId) {
+          router.push(`/descriptors/${savedId}`);
+          router.refresh();
+        }
         return;
       }
 

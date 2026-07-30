@@ -28,6 +28,20 @@ describe("ClickHouse server transport", () => {
     expect(form.get("param_pattern")).toBe("\\\\%");
   });
 
+  test("passes an Array(...) parameter's pre-formatted literal through without re-escaping its backslashes", async () => {
+    let captured: { init?: RequestInit } | undefined;
+    await executeClickHouseQueryUsing(async (input, init) => {
+      captured = { init };
+      return new Response("ok");
+    }, connection, "SELECT {patterns:Array(String)}", {
+      // Already escaped for array-literal syntax by `arrayParameter` in lib/query/sql.ts:
+      // one backslash in the source pattern becomes one escaped backslash pair here.
+      patterns: { type: "Array(String)", value: "['\\\\%','us']" },
+    });
+    const form = captured?.init?.body as FormData;
+    expect(form.get("param_patterns")).toBe("['\\\\%','us']");
+  });
+
   test("sanitizes upstream bodies and enforces response bounds", async () => {
     await expect(executeClickHouseQueryUsing(async () => new Response("host=secret.internal password=no", { status: 500 }), connection, "SELECT 1"))
       .rejects.toThrow("Aggregate query service unavailable");

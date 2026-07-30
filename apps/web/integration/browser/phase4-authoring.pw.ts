@@ -170,19 +170,21 @@ test("an administrator authors a metric and visibly observes collection", async 
     .filter({ hasText: "Browser amount" });
   await metricRow.getByRole("link", { name: "Edit Browser amount" }).click();
   await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Change index values" }).click();
 
   if (phase5) {
-    await expect(page.getByLabel("Selected retained payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
+    await expect(page.getByLabel("Automatically loaded grounding payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
   } else {
     await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
   }
+  await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.locator("summary").filter({ hasText: "Advanced: Zen value and filter expressions" }).click();
   await page.getByLabel("Value expression").fill("payload.amount + 0");
   await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("New metric version required.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Run preview" }).click();
   await expect(page.getByRole("status").filter({ hasText: "49.5 (numeric)" })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Save definition" }).click();
