@@ -116,6 +116,27 @@ export function previewDraftOf(draft: DefinitionDraftModel) {
   return { ...definitionPayload(draft), descriptors: draft.descriptors.map(({ descriptorId }) => descriptorId) };
 }
 
+/**
+ * The scalar type the extraction step actually observed for the value
+ * expression, or `null` when the grounding payload cannot say yet.
+ *
+ * Reads the same two sources the extraction readout renders from: a plain
+ * dotted path resolves locally through `valueAtPath`, anything else comes back
+ * from the server-side Zen evaluation. Only `number` and `string` map onto a
+ * metric value type — booleans and containers are not extractable values, so
+ * they infer nothing rather than guessing.
+ */
+export function observedValueType(
+  eventJson: string,
+  expression: string,
+  readout: ExpressionReadout | null,
+): DefinitionDraftModel["valueType"] | null {
+  const local = eventJson && expression.trim() ? valueAtPath(eventJson, expression) : null;
+  const kind = local?.found ? local.kind : readout?.state === "value" ? readout.kind : null;
+  if (kind === "number") return "numeric";
+  return kind === "string" ? "string" : null;
+}
+
 function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
   switch (result.outcome) {
     case "value":
@@ -347,7 +368,7 @@ export function MetricWizard({
   suggestionId?: string | null;
 }) {
   const router = useRouter();
-  const [draft, setDraft] = useState<DefinitionDraftModel>(() => definition ? fromDefinition(definition) : blankDraft());
+  const [authoredDraft, setAuthoredDraft] = useState<DefinitionDraftModel>(() => definition ? fromDefinition(definition) : blankDraft());
   const [current, setCurrent] = useState<StepId>("event");
   const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
   const [catalog, setCatalog] = useState<CatalogPage>({ entries: [], facets: [], limit: 200, truncated: false });
@@ -367,16 +388,19 @@ export function MetricWizard({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(initialSuggestionId ? "Opening suggestion as an editable draft…" : null);
   const [suggestionId, setSuggestionId] = useState<string | null>(initialSuggestionId ?? null);
+  // A reopened definition and an accepted suggestion both carry a value type
+  // that was already decided; only a fresh draft's type is still up for
+  // inference from what extraction observes.
+  const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
   const validationSequence = useRef(new RequestSequence());
   const previewSequence = useRef(new RequestSequence());
   const catalogSequence = useRef(new RequestSequence());
 
   const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
-  const structuralErrors = useMemo(() => validateDefinitionDraft(draft), [draft]);
-  const validationInput = `${draft.valueExpression}\u0000${draft.filterExpression}`;
+  const validationInput = `${authoredDraft.valueExpression}\u0000${authoredDraft.filterExpression}`;
   const validationCurrent = validatedInput === validationInput;
   const diagnostics = validationCurrent ? validatedDiagnostics : [];
-  const zenState = !draft.valueExpression.trim()
+  const zenState = !authoredDraft.valueExpression.trim()
     ? "invalid"
     : validationCurrent
       ? validatedZenState
@@ -384,19 +408,50 @@ export function MetricWizard({
   const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
   const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
   const valueReadout = useZenReadout({
-    expression: draft.valueExpression,
+    expression: authoredDraft.valueExpression,
     eventJson,
     payloadError: parsedPayload.error,
     hasDiagnostics: valueDiagnostics.length > 0,
     section: "value",
   });
   const filterReadout = useZenReadout({
-    expression: draft.filterExpression,
+    expression: authoredDraft.filterExpression,
     eventJson,
     payloadError: parsedPayload.error,
     hasDiagnostics: filterDiagnostics.length > 0,
     section: "filter",
   });
+  const observedType = observedValueType(eventJson, authoredDraft.valueExpression, valueReadout);
+  /**
+   * The draft as everything downstream sees it: rendering, validation, preview
+   * and save. Value type is *derived* rather than stored, so an untouched
+   * select keeps following what extraction observes; `chooseValueType` freezes
+   * it the moment the operator picks one.
+   */
+  const draft = useMemo(
+    () => valueTypeChosen || !observedType ? authoredDraft : { ...authoredDraft, valueType: observedType },
+    [authoredDraft, observedType, valueTypeChosen],
+  );
+
+  /**
+   * Edits spread the *derived* draft, which would bake an inferred value type
+   * into authored state and silently freeze the inference on the next
+   * unrelated field change. The authored type is put back on every edit;
+   * `chooseValueType` is the only way to set it.
+   */
+  function setDraft(next: DefinitionDraftModel | ((current: DefinitionDraftModel) => DefinitionDraftModel)) {
+    setAuthoredDraft((current) => {
+      const updated = typeof next === "function" ? next(current) : next;
+      return updated.valueType === current.valueType ? updated : { ...updated, valueType: current.valueType };
+    });
+  }
+
+  function chooseValueType(valueType: DefinitionDraftModel["valueType"]) {
+    setValueTypeChosen(true);
+    setAuthoredDraft((current) => ({ ...current, valueType }));
+  }
+
+  const structuralErrors = useMemo(() => validateDefinitionDraft(draft), [draft]);
   const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
   const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
   const shownPreview = previewInput === sourceKey ? preview : null;
@@ -452,7 +507,10 @@ export function MetricWizard({
         const suggestion = suggestions.find(({ id }) => id === initialSuggestionId);
         const suggested = suggestion ? definitionDraftFromSuggestion(suggestion) : null;
         if (!suggested) throw new Error("That metric suggestion is no longer available as an editable draft.");
-        setDraft(suggested.draft);
+        // A suggestion proposes its own value type; it is applied verbatim and
+        // counts as chosen, not inferred.
+        setAuthoredDraft(suggested.draft);
+        setValueTypeChosen(true);
         setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
         setSuggestionId(suggested.suggestionId);
         setInstanceOpen(true);
@@ -928,8 +986,19 @@ export function MetricWizard({
                 <Field label="Metric name" htmlFor="metric-name" error={errors.name ?? structuralErrors.name ?? null}>
                   <input id="metric-name" className="input" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name || structuralErrors.name)} />
                 </Field>
-                <Field label="Value type" htmlFor="metric-value-type" hint="Confirm the type you observed during extraction.">
-                  <select id="metric-value-type" className="select" value={draft.valueType} onChange={(event) => setDraft({ ...draft, valueType: event.target.value as "numeric" | "string" })}>
+                <Field
+                  label="Value type"
+                  htmlFor="metric-value-type"
+                  hint={!valueTypeChosen && observedType
+                    ? `Defaulted to the ${observedType} value extraction observed. Change it to override.`
+                    : "Confirm the type you observed during extraction."}
+                >
+                  <select
+                    id="metric-value-type"
+                    className="select"
+                    value={draft.valueType}
+                    onChange={(event) => chooseValueType(event.target.value as "numeric" | "string")}
+                  >
                     <option value="numeric">Numeric</option>
                     <option value="string">String</option>
                   </select>

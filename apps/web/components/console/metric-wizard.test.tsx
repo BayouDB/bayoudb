@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { CatalogEntry, Definition } from "@/components/console/api";
-import { catalogEntryForSelection, fromDefinition, previewDraftOf } from "@/components/console/metric-wizard";
+import { catalogEntryForSelection, fromDefinition, observedValueType, previewDraftOf } from "@/components/console/metric-wizard";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 
 const definition: Definition = {
@@ -112,4 +112,30 @@ test("advanced multi-value bindings still ground on an admitted combination", ()
     ["eventName", "appName"],
     { eventName: ["\"login\"", "\"logout\""], appName: ["\"web\""] },
   )?.keyHash).toBe("1");
+});
+
+const payload = JSON.stringify({ payload: { amount: 42.5, platform: "web", ok: true, tags: ["a"] } });
+
+test("a plain path infers its metric value type from the grounding payload", () => {
+  expect(observedValueType(payload, "payload.amount", null)).toBe("numeric");
+  expect(observedValueType(payload, "payload.platform", null)).toBe("string");
+});
+
+test("nothing is inferred from a type that is not a metric value", () => {
+  expect(observedValueType(payload, "payload.ok", null)).toBeNull();
+  expect(observedValueType(payload, "payload.tags", null)).toBeNull();
+  expect(observedValueType(payload, "payload.missing", null)).toBeNull();
+  expect(observedValueType("", "payload.amount", null)).toBeNull();
+  expect(observedValueType(payload, "   ", null)).toBeNull();
+});
+
+test("a Zen expression infers from its evaluated readout, not the payload", () => {
+  expect(observedValueType(payload, "payload.amount / 100", { state: "value", kind: "number", text: "0.425" })).toBe("numeric");
+  expect(observedValueType(payload, "upper(payload.platform)", { state: "value", kind: "string", text: "\"WEB\"" })).toBe("string");
+  expect(observedValueType(payload, "payload.amount > 1", { state: "value", kind: "boolean", text: "true" })).toBeNull();
+  expect(observedValueType(payload, "payload.amount / 100", { state: "missing" })).toBeNull();
+});
+
+test("a locally resolved path outranks a stale evaluated readout", () => {
+  expect(observedValueType(payload, "payload.platform", { state: "value", kind: "number", text: "42.5" })).toBe("string");
 });
