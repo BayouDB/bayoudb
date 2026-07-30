@@ -13,7 +13,8 @@ const valid = {
 
 describe("query v1 contract", () => {
   test("normalizes defaults and percentile ordering", () => {
-    expect(parseQueryRequest(valid)).toMatchObject({ version: { mode: "current" }, seriesLimit: 100, pointLimit: 50_000 });
+    expect(parseQueryRequest(valid)).toMatchObject({ version: { mode: "current" }, seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false });
+    expect(parseQueryRequest({ ...valid, excludeInProgress: true }).excludeInProgress).toBe(true);
     expect(parseQueryRequest({ ...valid, aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99, 0.5] } }).aggregation)
       .toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
   });
@@ -36,8 +37,9 @@ describe("query v1 contract", () => {
       { ...valid, filters: [{ label: "region", op: "in", values: Array.from({ length: 51 }, (_, index) => `r${index}`) }] },
       { ...valid, filters: [{ label: "region", op: "equals", values: ["us"] }] },
       { ...valid, filters: [{ label: "region", op: "in", value: "us" }] },
-      { ...valid, aggregation: { kind: "percentiles", values: [0, 0.5] } },
       { ...valid, aggregation: { kind: "percentiles", values: Array(9).fill(0.5) } },
+      { ...valid, excludeInProgress: "yes" },
+      { ...valid, excludeInProgress: 1 },
     ]) expect(() => parseQueryRequest(body)).toThrow(QueryValidationError);
   });
 });

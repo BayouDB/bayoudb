@@ -81,6 +81,13 @@ export async function executeMetricQueryUsing(
   for (const row of rows) {
       const metric = typeof row.selected_metric_id === "string" ? metricsById.get(row.selected_metric_id.toLowerCase()) : undefined;
       if (!metric || !row.projected_labels || typeof row.projected_labels !== "object" || Number.isNaN(Date.parse(row.bucket))) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+      // A bucket is "in progress" while its end boundary `[B, B+W)` lies in
+      // the future; excludeInProgress drops those so a live dashboard does not
+      // read a half-filled bucket as a misleading trough.
+      if (request.excludeInProgress) {
+        const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
+        if (Date.now() < Date.parse(row.bucket) + widthSeconds * 1000) continue;
+      }
       const labels = sortedLabels(row.projected_labels);
       const key = `${metric.metricId}\0${JSON.stringify(labels)}`;
       let series = seriesByKey.get(key);

@@ -47,6 +47,14 @@ describe("BayouDB Grafana datasource", () => {
     expect(request.filters).toEqual([{ label: "region", op: "in", values: ["us", "eu"] }]);
   });
 
+  test("excludeInProgress is omitted by default and set only when requested", () => {
+    const target = { refId: "A", definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a" };
+    const from = new Date("2027-01-15T08:00:00Z");
+    const to = new Date("2027-01-15T09:00:00Z");
+    expect(buildApiRequest(target, { kind: "sum" }, from, to).excludeInProgress).toBeUndefined();
+    expect(buildApiRequest(target, { kind: "sum" }, from, to, true).excludeInProgress).toBe(true);
+  });
+
   test("a target with no selected function still charts a sum", () => {
     expect(targetAggregations({ refId: "A" })).toEqual([{ kind: "sum" }]);
     expect(targetAggregations({ refId: "A", aggregations: [] })).toEqual([{ kind: "sum" }]);
@@ -125,6 +133,30 @@ describe("BayouDB Grafana datasource", () => {
     const frames = result.data as GrafanaFrame[];
     expect(frames.map(({ name }) => name)).toEqual(["count v1 global", "sum v1 global", "p50 v1 global", "p99 v1 global"]);
     expect(new Set(frames.map(({ refId }) => refId))).toEqual(new Set(["A"]));
+  });
+
+  test("excludeInProgress datasource option propagates to every query request", async () => {
+    const requests: Array<{ data: BayouApiRequest }> = [];
+    const backend = {
+      datasourceRequest: async <T>(request: { data: BayouApiRequest }): Promise<{ data: T }> => {
+        requests.push(request);
+        return { data: { apiVersion: "v1" as const, definitionId: "definition", from: "", to: "", series: [] } as T };
+      },
+    };
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: { excludeInProgress: true } }, backend);
+    await datasource.query({
+      targets: [{ refId: "A", definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+      range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },
+    });
+    expect(requests.map(({ data }) => data.excludeInProgress)).toEqual([true]);
+
+    const off = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    await off.query({
+      targets: [{ refId: "A", definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+      range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },
+    });
+    expect(requests.at(-1)?.data.excludeInProgress).toBeUndefined();
   });
 
   test("discovers definitions and label values through the authenticated proxy", async () => {

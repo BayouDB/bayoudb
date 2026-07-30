@@ -27,7 +27,8 @@ printf '%s' "$key" | shasum -a 256
   "groupBy": ["region"],
   "filters": [{ "label": "platform", "op": "in", "values": ["pc", "mobile"] }],
   "seriesLimit": 100,
-  "pointLimit": 50000
+  "pointLimit": 50000,
+  "excludeInProgress": false
 }
 ```
 
@@ -46,6 +47,8 @@ Filter semantics. Every filter is set membership over 1 through 50 unique `value
 Positive membership renders `hasAny` over the correlated key/value bloom expression, so `idx_label_pairs` still skips granules that hold none of the requested pairs.
 
 All identifiers, timestamps, labels, values, and patterns are typed ClickHouse parameters. Only validated interval seconds, aggregation names, and percentile lists are rendered by trusted code.
+
+`excludeInProgress` (optional, boolean, default `false`) omits output buckets whose interval has not yet ended. A bucket `[B, B+W)` is dropped while `now < B + W`, so on a live dashboard the still-filling "current" bucket is held back rather than read as a misleading trough. Late-arriving data for already-complete buckets is unaffected; explicitly historical ranges (where `to` is in the past) see no change because no bucket is in progress. The Grafana datasource can enable this per datasource so live panels never show half-filled buckets while manual API queries keep the raw current value by default.
 
 ## Five supported shapes
 

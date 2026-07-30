@@ -706,5 +706,15 @@ export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {
         }),
       }),
     ),
+    h("label", { style: { ...STYLES.field, alignItems: "center", display: "flex", gap: 8 } },
+      h("input", {
+        type: "checkbox",
+        checked: options.jsonData.excludeInProgress ?? false,
+        style: { accentColor: ACCENT, cursor: "pointer", height: 16, width: 16 },
+        onChange: (event: { target: { checked: boolean } }) => onOptionsChange({ ...options, jsonData: { ...options.jsonData, excludeInProgress: event.target.checked } }),
+      }),
+      h("span", { style: STYLES.fieldLabel }, "Exclude in-progress buckets"),
+      h("span", { style: STYLES.muted }, "Hold back the still-filling current bucket on live dashboards so a half-empty interval does not read as a trough. Explicitly historical ranges are unaffected."),
+    ),
   );
 }

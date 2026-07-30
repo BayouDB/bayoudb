@@ -66,4 +66,21 @@ describe("aggregate query service", () => {
       execute: async () => "",
     })).rejects.toThrow("Request validation failed");
   });
+
+  test("excludeInProgress drops a half-filled current bucket but keeps completed ones", async () => {
+    const now = Date.now();
+    const bucket = (offsetMs: number) => new Date(now + offsetMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+    // bucketSeconds 300: a bucket ending in the past is complete, one ending in the future is in progress.
+    const completed = bucket(-600_000);   // started 600s ago, ends 300s ago
+    const inProgress = bucket(-100_000);  // started 100s ago, ends 200s from now
+    const rows = (excludeInProgress: boolean) => executeMetricQueryUsing(parseQueryRequest({ ...base, excludeInProgress }), {
+      resolve: async () => [metric],
+      execute: async () => [
+        JSON.stringify({ selected_metric_id: metric.metricId, bucket: completed, projected_labels: { region: "us" }, value: 3 }),
+        JSON.stringify({ selected_metric_id: metric.metricId, bucket: inProgress, projected_labels: { region: "us" }, value: 9 }),
+      ].join("\n"),
+    });
+    expect((await rows(false)).series[0]?.points.map((point) => point.value)).toEqual([3, 9]);
+    expect((await rows(true)).series[0]?.points.map((point) => point.value)).toEqual([3]);
+  });
 });

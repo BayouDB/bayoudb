@@ -123,6 +123,7 @@ export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
       .filter(({ values }) => values.length > 0),
     seriesLimit: 100,
     pointLimit: 50_000,
+    excludeInProgress: false,
   };
 }
 

@@ -23,6 +23,13 @@ export type BayouQuery = {
 
 export type BayouOptions = {
   healthDefinitionId?: string;
+  /**
+   * When the datasource is used for live Grafana dashboards, hold back the
+   * still-filling "current" bucket so a half-empty interval does not read as a
+   * trough. Applied to every query this datasource issues; queries with an
+   * explicit historical `to` are unaffected (no bucket is in progress).
+   */
+  excludeInProgress?: boolean;
 };
 
 export type BayouSecureOptions = { queryKey?: string };
@@ -60,4 +67,5 @@ export type BayouApiRequest = {
   filters: BayouFilter[];
   seriesLimit: number;
   pointLimit: number;
+  excludeInProgress?: boolean;
 };

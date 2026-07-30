@@ -27,6 +27,15 @@ export type QueryRequest = {
   filters: LabelFilter[];
   seriesLimit: number;
   pointLimit: number;
+  /**
+   * When true, the response omits output buckets whose interval has not yet
+   * ended at the time the query is processed — a bucket `[B, B+W)` is dropped
+   * while `now < B + W`. Late-arriving data for already-complete buckets is
+   * unaffected; only the still-filling “current” bucket is held back. This is
+   * the behavior Grafana wants on live dashboards so a half-filled bucket does
+   * not read as a misleading trough; manual queries default to false.
+   */
+  excludeInProgress: boolean;
 };
 
 export class QueryValidationError extends Error {
@@ -125,6 +134,13 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   const pointLimit = body.pointLimit === undefined ? MAX_QUERY_POINTS : Number(body.pointLimit);
   if (!Number.isSafeInteger(seriesLimit) || seriesLimit < 1 || seriesLimit > MAX_QUERY_SERIES) fields.seriesLimit = ["must be from 1 through 1000"];
   if (!Number.isSafeInteger(pointLimit) || pointLimit < 1 || pointLimit > MAX_QUERY_POINTS) fields.pointLimit = ["must be from 1 through 50000"];
+
+  let excludeInProgress = false;
+  if (body.excludeInProgress !== undefined) {
+    if (typeof body.excludeInProgress !== "boolean") fields.excludeInProgress = ["must be a boolean"];
+    else excludeInProgress = body.excludeInProgress;
+  }
+
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { definitionId, version, from, to, bucketSeconds, aggregation, groupBy: groupBy!, filters, seriesLimit, pointLimit };
+  return { definitionId, version, from, to, bucketSeconds, aggregation, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

@@ -16,11 +16,13 @@ type BackendService = ReturnType<typeof getBackendSrv>;
 export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   private readonly uid: string;
   private readonly backend: BackendService;
+  private readonly excludeInProgress: boolean;
 
   constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendService = getBackendSrv()) {
     super(instanceSettings);
     this.uid = instanceSettings.uid;
     this.backend = backend;
+    this.excludeInProgress = instanceSettings.jsonData.excludeInProgress ?? false;
   }
 
   async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<{ data: unknown[] }> {
@@ -32,7 +34,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         const response = await this.backend.datasourceRequest<BayouApiResponse>({
           url: queryProxyPath(this.uid),
           method: "POST",
-          data: buildApiRequest(target, aggregation, from, to),
+          data: buildApiRequest(target, aggregation, from, to, this.excludeInProgress),
         });
         return responseToFrames(response.data, target.refId, aggregation);
       })));
@@ -71,6 +73,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         valueType === "string" ? { kind: "approx_distinct", groupBy: [label] } : { kind: "count", groupBy: [label] },
         from,
         to,
+        this.excludeInProgress,
       ),
     });
     return Array.from(new Set(

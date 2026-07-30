@@ -32,7 +32,7 @@ export function completeFilters(target: BayouQuery): BayouFilter[] {
   return (target.filters ?? []).filter((filter) => filter.label.length > 0 && filter.values.length > 0);
 }
 
-export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date): BayouApiRequest {
+export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date, excludeInProgress = false): BayouApiRequest {
   if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
   const request: BayouApiRequest = {
     definitionId: target.definitionId,
@@ -48,5 +48,6 @@ export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from
     pointLimit: 50_000,
   };
   if (target.bucketSeconds !== undefined) request.bucketSeconds = target.bucketSeconds;
+  if (excludeInProgress) request.excludeInProgress = true;
   return request;
 }
