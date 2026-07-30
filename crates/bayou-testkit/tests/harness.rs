@@ -149,7 +149,7 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
         .query_one("SELECT snapshot_version FROM snapshot_state", &[])
         .await
         .expect("query migrated snapshot state");
-    assert_eq!(state.get::<_, i64>(0), 2);
+    assert_eq!(state.get::<_, i64>(0), 3);
     let trigger = db
         .client()
         .query_one(

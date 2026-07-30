@@ -138,8 +138,8 @@ describe("BayouDB Grafana datasource", () => {
   test("excludeInProgress datasource option propagates to every query request", async () => {
     const requests: Array<{ data: BayouApiRequest }> = [];
     const backend = {
-      datasourceRequest: async <T>(request: { data: BayouApiRequest }): Promise<{ data: T }> => {
-        requests.push(request);
+      datasourceRequest: async <T>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }> => {
+        requests.push(request as { data: BayouApiRequest });
         return { data: { apiVersion: "v1" as const, definitionId: "definition", from: "", to: "", series: [] } as T };
       },
     };
