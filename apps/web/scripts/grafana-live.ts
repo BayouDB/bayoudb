@@ -105,8 +105,8 @@ async function main(): Promise<void> {
         id: null, uid: "bayou-runtime-acceptance", title: "BayouDB runtime acceptance", schemaVersion: 42,
         time: { from: "now-5m", to: "now" },
         panels: [
-          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum" }, { kind: "max" }], bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
-          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], bucketSeconds: 30, groupBy: ["region"], filters: [] }] },
+          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max", groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
+          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
         ],
       } }),
     });

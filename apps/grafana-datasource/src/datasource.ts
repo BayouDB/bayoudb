@@ -67,8 +67,8 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       url: queryProxyPath(this.uid),
       method: "POST",
       data: buildApiRequest(
-        { ...target, bucketSeconds, groupBy: [label], filters: (target.filters ?? []).filter((filter) => filter.label !== label) },
-        valueType === "string" ? { kind: "approx_distinct" } : { kind: "count" },
+        { ...target, bucketSeconds, filters: (target.filters ?? []).filter((filter) => filter.label !== label) },
+        valueType === "string" ? { kind: "approx_distinct", groupBy: [label] } : { kind: "count", groupBy: [label] },
         from,
         to,
       ),

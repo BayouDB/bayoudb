@@ -292,7 +292,15 @@ function panel({ id, title, gridPos, definitionId, aggregations, groupBy, unit }
     datasource: { type: "bayoudb-datasource", uid: DATASOURCE_UID },
     fieldConfig: { defaults: { unit, custom: { lineWidth: 2, fillOpacity: 8, showPoints: "never" } }, overrides: [] },
     options: { legend: { displayMode: "table", placement: "bottom", calcs: ["mean", "max"] }, tooltip: { mode: "multi", sort: "desc" } },
-    targets: [{ refId: "A", definitionId, version: { mode: "current" }, aggregations, groupBy, filters: [], bucketSeconds: 60 }],
+    // Grouping belongs to each charted function, so a panel's projection is applied to all of them.
+    targets: [{
+      refId: "A",
+      definitionId,
+      version: { mode: "current" },
+      aggregations: aggregations.map((aggregation) => groupBy.length ? { ...aggregation, groupBy } : aggregation),
+      filters: [],
+      bucketSeconds: 60,
+    }],
   };
 }
 

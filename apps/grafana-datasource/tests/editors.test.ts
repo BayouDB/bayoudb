@@ -47,7 +47,7 @@ const definitions: BayouDefinitionMetadata[] = [{
 }];
 
 type FormProps = Parameters<typeof import("../src/editors").QueryEditorForm>[0];
-type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[] };
+type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<string | null> };
 
 // Bun must install the React element mock before the editor module is loaded.
 async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Promise<Harness> {
@@ -55,6 +55,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
   const patches: Array<Partial<BayouQuery>> = [];
   const requested: string[] = [];
   const explorer: unknown[] = [];
+  const editing: Array<string | null> = [];
   const tree = QueryEditorForm({
     definitions,
     loading: false,
@@ -62,12 +63,14 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
     labelValues: new Map(),
     loadingLabels: new Set(),
     explorer: { open: false, search: "" },
+    editing: null,
     onPatch: (patch) => patches.push(patch),
     onLoadLabelValues: (label) => requested.push(label),
     onExplorer: (changes) => explorer.push(changes),
+    onEditing: (kind) => editing.push(kind),
     ...overrides,
   });
-  return { tree, patches, requested, explorer };
+  return { tree, patches, requested, explorer, editing };
 }
 
 const baseQuery: BayouQuery = {
@@ -75,12 +78,11 @@ const baseQuery: BayouQuery = {
   definitionId: definitions[0]!.definitionId,
   version: { mode: "current" },
   aggregations: [{ kind: "sum" }],
-  groupBy: [],
   filters: [],
 };
 
 test("query builder exposes discovery-backed controls without manual query fields", async () => {
-  const { tree, patches } = await render({ query: baseQuery });
+  const { tree } = await render({ query: baseQuery });
 
   expect(elements(tree, "input")).toHaveLength(0);
   expect(elements(tree, "textarea")).toHaveLength(0);
@@ -94,25 +96,28 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("UUID");
   expect(rendered).not.toContain("comma-separated");
   expect(rendered).not.toContain("JSON array");
-  expect(rendered).toContain('sum "Login latency" v3 every 1m');
+  expect(rendered).toContain('sum() "Login latency" v3 every 1m');
 
-  const groupSelect = elements(tree, "select").find((element) => element.props["aria-label"] === "Add group-by label");
-  expect(groupSelect).toBeDefined();
-  (groupSelect!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "region" } });
-  expect(patches.at(-1)).toEqual({ groupBy: ["region"] });
+  // Grouping belongs to each function, so the target has no group-by row of its own.
+  expect(elements(tree, "select").find((element) => element.props["aria-label"] === "Add group-by label")).toBeUndefined();
+  expect(rendered).not.toContain("Group by");
 });
 
-test("functions are added from a dropdown and removed from the selected chips", async () => {
-  const chip = (tree: unknown, label: string) => elements(tree, "button").find((element) => text(element) === label);
+test("functions are added from a picker pinned left of the growing selection", async () => {
   const picker = (tree: unknown) => elements(tree, "select").find((element) => element.props["aria-label"] === "Add function");
+  const control = (tree: unknown, ariaLabel: string) => elements(tree, "button").find((element) => element.props["aria-label"] === ariaLabel);
   const add = (tree: unknown, kind: string) =>
     (picker(tree)!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: kind } });
 
   const single = await render({ query: baseQuery });
-  expect(text(picker(single.tree))).toContain("+ function");
+  const rendered = text(single.tree);
+  expect(rendered).toContain("+ function");
+  // The picker never moves: it sits between the row label and the first chip.
+  expect(rendered.indexOf("Functions")).toBeLessThan(rendered.indexOf("+ function"));
+  expect(rendered.indexOf("+ function")).toBeLessThan(rendered.indexOf("sum()"));
   // The only selected function has no remove affordance and cannot be dropped.
-  expect(text(single.tree)).toContain("sum()");
-  expect(chip(single.tree, "sum()")!.props.disabled).toBe(true);
+  expect(control(single.tree, "Remove sum")).toBeUndefined();
+  expect(control(single.tree, "Edit sum")).toBeDefined();
   expect(text(picker(single.tree))).not.toContain("sum()");
   add(single.tree, "max");
   expect(single.patches.at(-1)).toEqual({ aggregations: [{ kind: "sum" }, { kind: "max" }] });
@@ -121,35 +126,69 @@ test("functions are added from a dropdown and removed from the selected chips", 
   const many = await render({ query: { ...baseQuery, aggregations: [{ kind: "count" }, { kind: "max" }] } });
   add(many.tree, "avg");
   expect(many.patches.at(-1)).toEqual({ aggregations: [{ kind: "avg" }, { kind: "max" }, { kind: "count" }] });
-  (chip(many.tree, "count() ×")!.props.onClick as () => void)();
+  (control(many.tree, "Remove count")!.props.onClick as () => void)();
   expect(many.patches.at(-1)).toEqual({ aggregations: [{ kind: "max" }] });
+  expect(many.editing.at(-1)).toBe(null);
 
+  // Exhausting the menu disables the picker in place rather than removing it.
   const all = await render({ query: { ...baseQuery, aggregations: [{ kind: "sum" }, { kind: "avg" }, { kind: "min" }, { kind: "max" }, { kind: "count" }, { kind: "percentiles", values: [0.5] }] } });
-  expect(picker(all.tree)).toBeUndefined();
-
-  const mixed = await render({ query: { ...baseQuery, aggregations: [{ kind: "sum" }, { kind: "percentiles", values: [0.5, 0.99] }] } });
-  expect(text(mixed.tree)).toContain("sum, p50, p99 \"Login latency\" v3");
-  (chip(mixed.tree, "p99.9")!.props.onClick as () => void)();
-  expect(mixed.patches.at(-1)).toEqual({ aggregations: [{ kind: "sum" }, { kind: "percentiles", values: [0.5, 0.99, 0.999] }] });
+  expect(picker(all.tree)!.props.disabled).toBe(true);
+  expect(text(picker(all.tree))).toContain("+ function");
 });
 
-test("percentile presets and discovered filter values render for the selected function", async () => {
+test("each function label authors its own percentiles and grouping keys", async () => {
+  const control = (tree: unknown, ariaLabel: string) => elements(tree, "button").find((element) => element.props["aria-label"] === ariaLabel);
+
+  // Closed, a function is just its expression: the presets live behind the label.
+  const closed = await render({ query: { ...baseQuery, aggregations: [{ kind: "percentiles", values: [0.5] }] } });
+  expect(text(closed.tree)).toContain("percentiles(0.5)");
+  expect(text(closed.tree)).not.toContain("p99.9");
+  expect(control(closed.tree, "Edit percentiles")!.props["aria-expanded"]).toBe(false);
+  (control(closed.tree, "Edit percentiles")!.props.onClick as () => void)();
+  expect(closed.editing.at(-1)).toBe("percentiles");
+
+  const open = await render({
+    query: { ...baseQuery, aggregations: [{ kind: "percentiles", values: [0.5], groupBy: ["region"] }] },
+    editing: "percentiles",
+  });
+  expect(text(open.tree)).toContain("percentiles(0.5; region)");
+  expect(control(open.tree, "Remove percentile 0.5")!.props.disabled).toBe(true);
+  (control(open.tree, "Add percentile 0.75")!.props.onClick as () => void)();
+  expect(open.patches.at(-1)).toEqual({ aggregations: [{ kind: "percentiles", values: [0.5, 0.75], groupBy: ["region"] }] });
+  // Keys follow declared-label order, not click order, and the last one removed leaves no empty projection.
+  (control(open.tree, "Group percentiles by platform")!.props.onClick as () => void)();
+  expect(open.patches.at(-1)).toEqual({ aggregations: [{ kind: "percentiles", values: [0.5], groupBy: ["region", "platform"] }] });
+  (control(open.tree, "Ungroup percentiles by region")!.props.onClick as () => void)();
+  expect(open.patches.at(-1)).toEqual({ aggregations: [{ kind: "percentiles", values: [0.5] }] });
+
+  // A scalar function takes grouping keys alone, and only its own.
+  const scalar = await render({
+    query: { ...baseQuery, aggregations: [{ kind: "max", groupBy: ["region", "platform"] }, { kind: "percentiles", values: [0.99] }] },
+    editing: "max",
+  });
+  expect(text(scalar.tree)).toContain("max(region, platform)");
+  expect(text(scalar.tree)).not.toContain("Percentiles");
+  expect(text(scalar.tree)).toContain('max(region, platform), percentiles(0.99) "Login latency" v3 every 1m');
+  (control(scalar.tree, "Ungroup max by region")!.props.onClick as () => void)();
+  expect(scalar.patches.at(-1)).toEqual({ aggregations: [{ kind: "max", groupBy: ["platform"] }, { kind: "percentiles", values: [0.99] }] });
+
+  const unlabelled = await render({ query: { ...baseQuery, definitionId: definitions[1]!.definitionId }, editing: "sum" });
+  expect(text(unlabelled.tree)).toContain("Metric declares no labels");
+});
+
+test("discovered filter values render as a removable set for the selected function", async () => {
   const { tree, patches, requested } = await render({
     query: {
       ...baseQuery,
       version: { mode: "number", number: 3 },
-      aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }],
-      groupBy: ["region"],
+      aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }],
       filters: [{ label: "platform", op: "in", values: ["web"] }],
     },
     labelValues: new Map([["platform", ["android", "ios", "web"]]]),
   });
 
   const rendered = text(tree);
-  expect(rendered).toContain("p50");
-  expect(rendered).toContain("p99");
-  expect(rendered).toContain("region ×");
-  expect(rendered).toContain('by (region) {platform in ("web")}');
+  expect(rendered).toContain('percentiles(0.5, 0.99; region) "Login latency" v3 {platform in ("web")}');
   expect(elements(tree, "input")).toHaveLength(0);
   expect(requested).toEqual([]);
 
@@ -185,7 +224,7 @@ test("a filter row is disabled for a metric without labels and never charts an e
   const addWithout = elements(unlabelled.tree, "button").find((element) => text(element) === "+ filter");
   expect(addWithout!.props.disabled).toBe(true);
   expect(addWithout!.props.title).toBe("This metric declares no labels to filter on");
-  expect(text(unlabelled.tree)).toContain("Metric declares no labels");
+  expect(text(unlabelled.tree)).not.toContain("+ label");
 
   // An unfinished row must be announced as ignored rather than silently blanking the chart.
   const unfinished = await render({ query: { ...baseQuery, filters: [{ label: "region", op: "in", values: [] }] } });
@@ -233,7 +272,6 @@ test("the metric dropdown opens an explorer that searches names and descriptions
     version: { mode: "current" },
     aggregations: [{ kind: "sum" }],
     bucketSeconds: undefined,
-    groupBy: [],
     filters: [],
   });
   expect(searched.explorer.at(-1)).toEqual({ open: false, search: "" });

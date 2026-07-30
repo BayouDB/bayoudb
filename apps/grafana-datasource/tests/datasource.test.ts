@@ -10,15 +10,15 @@ import type { BayouApiRequest } from "../src/types";
 
 describe("BayouDB Grafana datasource", () => {
   test("maps Grafana range and target controls onto the frozen Query API contract", () => {
+    // The charted function owns the projection; the wire aggregation must not carry it.
     const request = buildApiRequest({
       refId: "A",
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       version: { mode: "number", number: 2 },
       bucketSeconds: 300,
-      aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }],
-      groupBy: ["region"],
+      aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }],
       filters: [{ label: "platform", op: "not_like", values: ["bot%"] }],
-    }, { kind: "percentiles", values: [0.5, 0.99] }, new Date("2027-01-15T08:00:00Z"), new Date("2027-01-15T09:00:00Z"));
+    }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }, new Date("2027-01-15T08:00:00Z"), new Date("2027-01-15T09:00:00Z"));
     expect(request).toEqual({
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       version: { mode: "number", number: 2 },
@@ -50,8 +50,8 @@ describe("BayouDB Grafana datasource", () => {
   test("a target with no selected function still charts a sum", () => {
     expect(targetAggregations({ refId: "A" })).toEqual([{ kind: "sum" }]);
     expect(targetAggregations({ refId: "A", aggregations: [] })).toEqual([{ kind: "sum" }]);
-    expect(targetAggregations({ refId: "A", aggregations: [{ kind: "max" }, { kind: "percentiles", values: [0.9] }] }))
-      .toEqual([{ kind: "max" }, { kind: "percentiles", values: [0.9] }]);
+    expect(targetAggregations({ refId: "A", aggregations: [{ kind: "max", groupBy: ["region"] }, { kind: "percentiles", values: [0.9] }] }))
+      .toEqual([{ kind: "max", groupBy: ["region"] }, { kind: "percentiles", values: [0.9] }]);
   });
 
   test("maps scalar series to Grafana time fields with labels", () => {
@@ -109,7 +109,7 @@ describe("BayouDB Grafana datasource", () => {
     const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
     const result = await datasource.query({
       targets: [
-        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum" }, { kind: "percentiles", values: [0.5, 0.99] }] },
+        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
         { refId: "hidden", definitionId: "definition", hide: true },
         { refId: "unbuilt" },
       ],
@@ -117,6 +117,9 @@ describe("BayouDB Grafana datasource", () => {
     });
     expect(requests).toHaveLength(3);
     expect(requests.map(({ data }) => data.aggregation.kind)).toEqual(["count", "sum", "percentiles"]);
+    // Each function is charted at its own projection, so one panel can hold a
+    // global count beside a per-region sum.
+    expect(requests.map(({ data }) => data.groupBy)).toEqual([[], ["region"], ["region", "platform"]]);
     expect(requests[0]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
     // `query` returns Grafana's opaque frame list; the datasource builds them with responseToFrames.
     const frames = result.data as GrafanaFrame[];

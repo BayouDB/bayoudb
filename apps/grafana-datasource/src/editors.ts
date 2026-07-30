@@ -3,9 +3,9 @@ import React from "react";
 import type { BayouDataSource } from "./datasource";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import type {
-  BayouAggregation,
   BayouDefinitionMetadata,
   BayouFilter,
+  BayouFunction,
   BayouMetricVersionMetadata,
   BayouOptions,
   BayouQuery,
@@ -30,9 +30,11 @@ type QueryEditorFormProps = {
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
   explorer: ExplorerState;
+  editing: string | null;
   onPatch(changes: Partial<BayouQuery>): void;
   onLoadLabelValues(label: string): void;
   onExplorer(changes: Partial<ExplorerState>): void;
+  onEditing(kind: string | null): void;
 };
 type ConfigEditorProps = {
   options: { jsonData: BayouOptions; secureJsonData?: BayouSecureOptions; secureJsonFields?: { queryKey?: boolean } };
@@ -77,7 +79,19 @@ const STYLES: Record<string, Style> = {
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 26, opacity: 0.75, padding: "0 8px" },
-  divider: { alignSelf: "stretch", borderLeft: `1px solid ${BORDER}`, margin: "2px 3px" },
+  smart: { alignItems: "stretch", background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, display: "inline-flex", position: "relative" },
+  smartLabel: { background: "transparent", border: "none", color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px", whiteSpace: "nowrap" },
+  smartRemove: { background: "transparent", border: "none", borderLeft: `1px solid ${ACCENT}`, color: "inherit", cursor: "pointer", fontSize: 12, height: 26, opacity: 0.75, padding: "0 6px" },
+  backdrop: { inset: 0, position: "fixed", zIndex: 1035 },
+  popover: {
+    background: "var(--background-primary, #16171d)", border: `1px solid ${BORDER}`, borderRadius: 4, boxShadow: "0 10px 30px rgba(0,0,0,.45)",
+    display: "grid", gap: 9, left: 0, minWidth: 210, padding: "9px 10px", position: "absolute", textAlign: "left", top: "calc(100% + 5px)", zIndex: 1040,
+  },
+  section: { display: "grid", gap: 5 },
+  sectionLabel: { fontSize: 10, fontWeight: 600, letterSpacing: ".05em", opacity: 0.55, textTransform: "uppercase" },
+  tags: { display: "flex", flexWrap: "wrap", gap: 4 },
+  tagOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, padding: "0 6px" },
+  tagOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, opacity: 0.75, padding: "0 6px" },
   filterRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
   picker: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 11, height: 26, padding: "0 4px", width: "auto" },
   select: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 12, height: 26, minWidth: 0, padding: "0 4px", width: "100%" },
@@ -106,7 +120,7 @@ const STYLES: Record<string, Style> = {
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
 };
 
-function defaultAggregations(valueType: "numeric" | "string"): BayouAggregation[] {
+function defaultAggregations(valueType: "numeric" | "string"): BayouFunction[] {
   return [valueType === "string" ? { kind: "approx_distinct" } : { kind: "sum" }];
 }
 
@@ -161,10 +175,102 @@ function rollupOptions(granularitySeconds: number): SelectOption[] {
 }
 
 /** Keeps legends stable by charting functions in menu order rather than click order. */
-function orderedAggregations(aggregations: BayouAggregation[], options: SelectOption[]): BayouAggregation[] {
+function orderedAggregations(aggregations: BayouFunction[], options: SelectOption[]): BayouFunction[] {
   return options
     .map(({ value }) => aggregations.find((aggregation) => aggregation.kind === value))
-    .filter((aggregation): aggregation is BayouAggregation => aggregation !== undefined);
+    .filter((aggregation): aggregation is BayouFunction => aggregation !== undefined);
+}
+
+/**
+ * A charted function reads as its own call, and the parentheses hold exactly
+ * what editing it adds: grouping labels for a scalar (`max(region, platform)`),
+ * percentiles for `percentiles`, and — when a percentile function is also
+ * grouped — both, separated the way parameters follow arguments in `f(x; θ)`.
+ */
+function functionLabel(charted: BayouFunction): string {
+  const keys = charted.groupBy ?? [];
+  if (charted.kind !== "percentiles") return `${charted.kind}(${keys.join(", ")})`;
+  return `percentiles(${charted.values.join(", ")}${keys.length ? `; ${keys.join(", ")}` : ""})`;
+}
+
+/** Absent rather than empty grouping keeps an ungrouped target minimal in the saved dashboard. */
+function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: string[]): BayouFunction {
+  const base: BayouFunction = kind === "percentiles" ? { kind, values } : { kind };
+  return keys.length ? { ...base, groupBy: keys } : base;
+}
+
+/**
+ * One function as an editable expression: the label opens a popover that
+ * authors that function's own arguments, so grouping is chosen per function
+ * instead of once for the whole target.
+ */
+function SmartFunction({ charted, labels, open, removable, onToggle, onChange, onRemove }: {
+  charted: BayouFunction;
+  labels: string[];
+  open: boolean;
+  removable: boolean;
+  onToggle(): void;
+  onChange(next: BayouFunction): void;
+  onRemove(): void;
+}) {
+  const keys = charted.groupBy ?? [];
+  const values = charted.kind === "percentiles" ? charted.values : [];
+  const tag = (text: string, selected: boolean, ariaLabel: string, disabled: boolean, onClick: () => void) => h("button", {
+    key: text,
+    type: "button",
+    style: selected ? STYLES.tagOn : STYLES.tagOff,
+    "aria-label": ariaLabel,
+    "aria-pressed": selected,
+    disabled,
+    onClick,
+  }, text);
+  return h("span", { style: STYLES.smart },
+    h("button", {
+      type: "button",
+      style: STYLES.smartLabel,
+      "aria-label": `Edit ${charted.kind}`,
+      "aria-expanded": open,
+      title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
+      onClick: onToggle,
+    }, functionLabel(charted)),
+    removable ? h("button", {
+      type: "button",
+      style: STYLES.smartRemove,
+      "aria-label": `Remove ${charted.kind}`,
+      title: `Remove ${charted.kind}`,
+      onClick: onRemove,
+    }, "×") : null,
+    open ? h("span", { style: STYLES.backdrop, "aria-hidden": true, onClick: onToggle }) : null,
+    open ? h("div", { style: STYLES.popover, role: "group", "aria-label": `${charted.kind} arguments` },
+      charted.kind === "percentiles" ? h("div", { style: STYLES.section },
+        h("span", { style: STYLES.sectionLabel }, "Percentiles"),
+        h("div", { style: STYLES.tags }, PERCENTILES.map((percentile) => {
+          const selected = values.includes(percentile);
+          return tag(`p${percentile * 100}`, selected, `${selected ? "Remove" : "Add"} percentile ${percentile}`, selected && values.length === 1, () => onChange(chartedFunction(
+            charted.kind,
+            (selected ? values.filter((value) => value !== percentile) : [...values, percentile]).sort((left, right) => left - right),
+            keys,
+          )));
+        })),
+      ) : null,
+      h("div", { style: STYLES.section },
+        h("span", { style: STYLES.sectionLabel }, "Group by"),
+        labels.length === 0
+          ? h("span", { style: STYLES.muted }, "Metric declares no labels")
+          : h("div", { style: STYLES.tags }, labels.map((label) => {
+            const selected = keys.includes(label);
+            return tag(label, selected, `${selected ? "Ungroup" : "Group"} ${charted.kind} by ${label}`, false, () => onChange(chartedFunction(
+              charted.kind,
+              values,
+              labels.filter((name) => name === label ? !selected : keys.includes(name)),
+            )));
+          })),
+        labels.length > 0 && keys.length === 0
+          ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
+          : null,
+      ),
+    ) : null,
+  );
 }
 
 function InlineSelect({ label, value, options, disabled, title, ariaLabel, onChange }: {
@@ -257,9 +363,11 @@ export function QueryEditorForm({
   labelValues,
   loadingLabels,
   explorer,
+  editing,
   onPatch,
   onLoadLabelValues,
   onExplorer,
+  onEditing,
 }: QueryEditorFormProps) {
   const definition = definitions.find((item) => item.definitionId === query.definitionId);
   const version = query.version ?? { mode: "current" as const };
@@ -270,8 +378,6 @@ export function QueryEditorForm({
   const granularitySeconds = compatibleGranularity(versions);
   const functionOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
   const aggregations = targetAggregations(query);
-  const percentiles = aggregations.find((item) => item.kind === "percentiles");
-  const selectedPercentiles = percentiles?.kind === "percentiles" ? percentiles.values : DEFAULT_PERCENTILES;
   const definitionOptions: SelectOption[] = [
     { value: "", label: loading ? "Discovering definitions…" : "Choose a metric definition", disabled: true },
     ...definitions.map((item) => ({ value: item.definitionId, label: item.name })),
@@ -288,21 +394,17 @@ export function QueryEditorForm({
   ] : [{ value: "current", label: "Current", disabled: true }];
   const versionValue = version.mode === "number" ? `v:${version.number}` : version.mode;
   const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
-  const availableGroupLabels = labels.filter(({ name }) => !(query.groupBy ?? []).includes(name));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
   const rollupValue = query.bucketSeconds === undefined ? "" : String(query.bucketSeconds);
   const filters = query.filters ?? [];
   const filtersUsable = labels.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
-  const charted = aggregations.flatMap((item) =>
-    item.kind === "percentiles" ? item.values.map((value) => `p${value * 100}`) : [item.kind]);
   const complete = filters.filter((filter) => filter.values.length > 0);
   const expression = [
-    charted.join(", ") || "sum",
+    aggregations.map(functionLabel).join(", "),
     definition ? `"${definition.name}"` : "«choose a metric»",
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
-    (query.groupBy ?? []).length ? `by (${query.groupBy!.join(", ")})` : "",
     complete.length
       ? `{${complete
         .map((filter) => `${filter.label} ${FILTER_OPERATORS.find(({ value }) => value === filter.op)?.label ?? filter.op} (${filter.values.map((value) => `"${value}"`).join(", ")})`)
@@ -320,7 +422,6 @@ export function QueryEditorForm({
       version: { mode: "current" },
       aggregations: defaultAggregations(current.valueType),
       bucketSeconds: undefined,
-      groupBy: [],
       filters: [],
     });
   }
@@ -341,18 +442,18 @@ export function QueryEditorForm({
     const kept = aggregations.filter((item) => supported.some(({ value: kind }) => kind === item.kind));
     onPatch({
       version: nextVersion,
-      aggregations: kept.length ? kept : defaultAggregations(nextMetadata.valueType),
+      // A function's grouping only survives while the new version still
+      // declares those labels.
+      aggregations: (kept.length ? kept : defaultAggregations(nextMetadata.valueType))
+        .map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label)) } : charted),
       bucketSeconds: nextVersion.mode === "all" && differentGranularities ? compatibleGranularity(nextVersions) : undefined,
-      groupBy: (query.groupBy ?? []).filter((label) => nextLabels.has(label)),
       filters: filters.filter((filter) => nextLabels.has(filter.label)),
     });
   }
 
   function addFunction(kind: string) {
     if (!kind || aggregations.some((item) => item.kind === kind)) return;
-    const added: BayouAggregation = kind === "percentiles"
-      ? { kind, values: [...DEFAULT_PERCENTILES] }
-      : { kind } as BayouAggregation;
+    const added = chartedFunction(kind as BayouFunction["kind"], [...DEFAULT_PERCENTILES], []);
     onPatch({ aggregations: orderedAggregations([...aggregations, added], functionOptions) });
   }
 
@@ -385,69 +486,34 @@ export function QueryEditorForm({
     ),
     h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Functions"),
-      ...aggregations.map((aggregation) => {
-        const option = functionOptions.find(({ value }) => value === aggregation.kind);
-        const last = aggregations.length === 1;
-        return h("button", {
-          key: aggregation.kind,
-          type: "button",
-          style: last ? { ...STYLES.chipOn, cursor: "default", opacity: 0.8 } : STYLES.chipOn,
-          disabled: last,
-          title: last ? "At least one function must stay selected" : `Remove ${aggregation.kind}`,
-          onClick: () => onPatch({ aggregations: aggregations.filter((item) => item.kind !== aggregation.kind) }),
-        }, `${option?.label ?? aggregation.kind} ${last ? "" : "×"}`.trim());
-      }),
-      availableFunctions.length ? h("select", {
-        style: STYLES.picker,
+      // The picker stays pinned beside the row label and the selection grows
+      // rightward, so adding a function never moves the control that adds them.
+      h("select", {
+        style: availableFunctions.length ? STYLES.picker : { ...STYLES.picker, cursor: "not-allowed", opacity: 0.45 },
         value: "",
-        disabled: !metadata || !metadataCompatible,
+        disabled: !metadata || !metadataCompatible || availableFunctions.length === 0,
+        title: availableFunctions.length ? "Chart another function in this panel" : "Every function is already charted",
         "aria-label": "Add function",
         onChange: (event: InputEvent) => addFunction(event.target.value),
       }, [
         h("option", { key: "", value: "", disabled: true }, "+ function"),
         ...availableFunctions.map((option) => h("option", { key: option.value, value: option.value }, option.label)),
-      ]) : null,
-      percentiles ? h("span", { style: STYLES.divider }) : null,
-      ...(percentiles ? PERCENTILES.map((percentile) => {
-        const selected = selectedPercentiles.includes(percentile);
-        return h("button", {
-          key: percentile,
-          type: "button",
-          style: selected ? STYLES.chipOn : STYLES.chipOff,
-          "aria-pressed": selected,
-          disabled: selected && selectedPercentiles.length === 1,
-          onClick: () => onPatch({
-            aggregations: aggregations.map((item) => item.kind === "percentiles"
-              ? {
-                kind: "percentiles",
-                values: (selected
-                  ? selectedPercentiles.filter((value) => value !== percentile)
-                  : [...selectedPercentiles, percentile]).sort((left, right) => left - right),
-              }
-              : item),
-          }),
-        }, `p${percentile * 100}`);
-      }) : []),
-    ),
-    h("div", { style: STYLES.row },
-      h("span", { style: STYLES.rowLabel }, "Group by"),
-      ...(query.groupBy ?? []).map((label) => h("button", {
-        key: label,
-        type: "button",
-        style: STYLES.chipOn,
-        title: `Remove ${label} grouping`,
-        onClick: () => onPatch({ groupBy: (query.groupBy ?? []).filter((item) => item !== label) }),
-      }, `${label} ×`)),
-      availableGroupLabels.length ? h("select", {
-        style: { ...STYLES.select, width: "auto" },
-        value: "",
-        onChange: (event: InputEvent) => event.target.value && onPatch({ groupBy: [...(query.groupBy ?? []), event.target.value] }),
-        "aria-label": "Add group-by label",
-      }, [
-        h("option", { key: "", value: "", disabled: true }, "+ label"),
-        ...availableGroupLabels.map(({ name }) => h("option", { key: name, value: name }, name)),
-      ]) : null,
-      labels.length === 0 ? h("span", { style: STYLES.muted }, "Metric declares no labels") : null,
+      ]),
+      ...aggregations.map((charted) => h(SmartFunction, {
+        key: charted.kind,
+        charted,
+        labels: labels.map(({ name }) => name),
+        open: editing === charted.kind,
+        removable: aggregations.length > 1,
+        onToggle: () => onEditing(editing === charted.kind ? null : charted.kind),
+        onChange: (next: BayouFunction) => onPatch({
+          aggregations: aggregations.map((item) => item.kind === charted.kind ? next : item),
+        }),
+        onRemove: () => {
+          onEditing(null);
+          onPatch({ aggregations: aggregations.filter((item) => item.kind !== charted.kind) });
+        },
+      })),
     ),
     h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Filters"),
@@ -535,6 +601,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const [labelValues, setLabelValues] = React.useState<Map<string, string[]>>(new Map());
   const [loadingLabels, setLoadingLabels] = React.useState<Set<string>>(new Set());
   const [explorer, setExplorer] = React.useState<ExplorerState>({ open: false, search: "" });
+  const [editing, setEditing] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let active = true;
@@ -552,7 +619,6 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
             version: { mode: "current" },
             aggregations: defaultAggregations(current.valueType),
             bucketSeconds: undefined,
-            groupBy: [],
             filters: [],
           });
           onRunQuery();
@@ -599,7 +665,10 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   }, [filterLabels.join("\u0000"), query.definitionId, JSON.stringify(query.version ?? {}), definitions.length]);
 
   function patch(changes: Partial<BayouQuery>) {
-    if ("definitionId" in changes || "version" in changes) setLabelValues(new Map());
+    if ("definitionId" in changes || "version" in changes) {
+      setLabelValues(new Map());
+      setEditing(null);
+    }
     onChange({ ...query, ...changes });
     onRunQuery();
   }
@@ -612,9 +681,11 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     labelValues,
     loadingLabels,
     explorer,
+    editing,
     onPatch: patch,
     onLoadLabelValues: (label: string) => void loadLabelValues(label),
     onExplorer: (changes: Partial<ExplorerState>) => setExplorer((current) => ({ ...current, ...changes })),
+    onEditing: setEditing,
   });
 }
 

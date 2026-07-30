@@ -1,4 +1,4 @@
-import type { BayouAggregation, BayouApiRequest, BayouFilter, BayouQuery } from "./types";
+import type { BayouApiRequest, BayouFilter, BayouFunction, BayouQuery } from "./types";
 
 export const DEFAULT_PERCENTILES = [0.5, 0.99];
 /** Every non-percentile aggregation the frozen Query API accepts. */
@@ -17,7 +17,7 @@ export function metadataProxyPath(uid: string): string {
  * one aggregation per request, so a target fans out into one request per
  * selected function. An empty selection stays chartable as a plain sum.
  */
-export function targetAggregations(target: BayouQuery): BayouAggregation[] {
+export function targetAggregations(target: BayouQuery): BayouFunction[] {
   const selected = (target.aggregations ?? []).filter((aggregation) =>
     aggregation.kind === "percentiles" ? aggregation.values.length > 0 : SCALAR_KINDS.includes(aggregation.kind));
   return selected.length ? selected : [{ kind: "sum" }];
@@ -32,15 +32,17 @@ export function completeFilters(target: BayouQuery): BayouFilter[] {
   return (target.filters ?? []).filter((filter) => filter.label.length > 0 && filter.values.length > 0);
 }
 
-export function buildApiRequest(target: BayouQuery, aggregation: BayouAggregation, from: Date, to: Date): BayouApiRequest {
+export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date): BayouApiRequest {
   if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
   const request: BayouApiRequest = {
     definitionId: target.definitionId,
     version: target.version ?? { mode: "current" },
     from: from.toISOString(),
     to: to.toISOString(),
-    aggregation,
-    groupBy: target.groupBy ?? [],
+    // The wire aggregation carries no grouping: the editor's per-function
+    // projection becomes this request's `groupBy`.
+    aggregation: charted.kind === "percentiles" ? { kind: "percentiles", values: charted.values } : { kind: charted.kind },
+    groupBy: charted.groupBy ?? [],
     filters: completeFilters(target),
     seriesLimit: 1000,
     pointLimit: 50_000,

@@ -2,6 +2,13 @@ export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; numbe
 export type BayouAggregation =
   | { kind: "count" | "min" | "max" | "sum" | "avg" | "approx_distinct" }
   | { kind: "percentiles"; values: number[] };
+/**
+ * A charted function: an API aggregation plus the label projection it is
+ * charted at. Grouping is per function, not per target, so one panel can hold
+ * `max` across everything beside `p99` split by region. The extra field never
+ * reaches the wire — `buildApiRequest` lifts it into the request's `groupBy`.
+ */
+export type BayouFunction = BayouAggregation & { groupBy?: string[] };
 export type BayouFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
 
 export type BayouQuery = {
@@ -10,8 +17,7 @@ export type BayouQuery = {
   definitionId?: string;
   version?: BayouVersion;
   bucketSeconds?: number;
-  aggregations?: BayouAggregation[];
-  groupBy?: string[];
+  aggregations?: BayouFunction[];
   filters?: BayouFilter[];
 };
 
