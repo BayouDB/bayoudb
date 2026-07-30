@@ -61,7 +61,7 @@ type StepId = "event" | "extraction" | "review";
 const blankDraft = (): DefinitionDraftModel => ({
   name: "",
   description: "",
-  enabled: false,
+  enabled: true,
   descriptors: [],
   valueExpression: "",
   filterExpression: "",
@@ -1007,7 +1007,7 @@ export function MetricWizard({
               <Field label="Description" htmlFor="metric-description" optional>
                 <textarea id="metric-description" className="textarea" rows={2} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
               </Field>
-              <label><input aria-label="Enable immediately" type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enable immediately</label>
+              <label><input aria-label="Enabled" type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enabled — uncheck to save it disabled</label>
               <Disclosure label="Advanced: scheduling across descriptors">
                 <div className="form-rows">
                   {descriptors.map((descriptor) => (

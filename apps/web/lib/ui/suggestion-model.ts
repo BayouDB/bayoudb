@@ -67,7 +67,7 @@ export function definitionDraftFromSuggestion(suggestion: SuggestionView): Defin
     draft: {
       name: suggestion.proposal.name,
       description: "",
-      enabled: false,
+      enabled: true,
       descriptors: [{ descriptorId: suggestion.descriptorId }],
       valueExpression: suggestion.proposal.valuePath,
       filterExpression: "",

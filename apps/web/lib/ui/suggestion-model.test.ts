@@ -26,14 +26,14 @@ describe("suggestion authoring model", () => {
     expect(source.status).toBe("suggested");
   });
 
-  test("prefills a safe disabled definition draft, unbound and with no generated filter", () => {
+  test("prefills an enabled definition draft, unbound and with no generated filter", () => {
     const source = suggestion({
       kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
       proposal: { kind: "definition", name: "Latency", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "region", path: "region" }], timestamp: { path: "at", encoding: "epochMillis" } },
     });
     const draft = definitionDraftFromSuggestion(source)?.draft;
     expect(draft).toMatchObject({
-      enabled: false,
+      enabled: true,
       valueExpression: "duration_ms",
       filterExpression: "",
       granularitySeconds: "30",

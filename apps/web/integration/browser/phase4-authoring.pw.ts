@@ -122,7 +122,7 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByLabel("Metric name").fill("Browser amount");
   await page.locator("summary").filter({ hasText: "Advanced: scheduling across descriptors" }).click();
-  await page.getByLabel("Enable immediately").check();
+  await expect(page.getByLabel("Enabled")).toBeChecked();
   await page.getByRole("button", { name: "Run preview" }).click();
   const preview = page.getByRole("status").filter({ hasText: "49.5 (numeric)" });
   await expect(preview).toContainText("passed");
