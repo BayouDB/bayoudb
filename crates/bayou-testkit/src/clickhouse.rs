@@ -222,6 +222,18 @@ impl TestDatabase {
         for file in migration_files() {
             let sql = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("read migration {}: {e}", file.display()));
+            // A file whose object a later migration drops and recreates is dead
+            // weight here and a hard failure against an already-migrated
+            // database, because the server type-checks
+            // `CREATE ... TO metrics AS SELECT` even when `IF NOT EXISTS` would
+            // skip it. The marker lives in the file so the runner in `justfile`
+            // and this one apply one rule rather than two skip lists.
+            if sql
+                .lines()
+                .any(|line| line.starts_with("-- SUPERSEDED-BY:"))
+            {
+                continue;
+            }
             let label = format!("apply migration {}", file.display());
             self.send(&sql, Some(&self.name), &label).await;
         }

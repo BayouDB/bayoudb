@@ -7,8 +7,13 @@ export const MAX_LABEL_FILTERS = 20;
 export const MAX_FILTER_VALUES = 50;
 
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
+/**
+ * `variance` and `stddev` are POPULATION statistics over the observations in
+ * the output bucket, and `first`/`last` order by `(event_ts, value)` — so the
+ * larger value wins a timestamp tie for `last` and the smaller for `first`.
+ */
 export type Aggregation =
-  | { kind: "count" | "min" | "max" | "sum" | "avg" | "approx_distinct" }
+  | { kind: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
   | { kind: "percentiles"; values: number[] };
 /**
  * Label predicates are set membership, not scalar comparison: a filter carries
@@ -96,7 +101,7 @@ export function parseQueryRequest(input: unknown): QueryRequest {
 
   const aggregationInput = object(body.aggregation);
   let aggregation: Aggregation = { kind: "count" };
-  const scalarKinds = ["count", "min", "max", "sum", "avg", "approx_distinct"];
+  const scalarKinds = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"];
   if (aggregationInput && scalarKinds.includes(String(aggregationInput.kind))) {
     aggregation = { kind: aggregationInput.kind as Aggregation["kind"] } as Aggregation;
   } else if (aggregationInput?.kind === "percentiles" && Array.isArray(aggregationInput.values)) {

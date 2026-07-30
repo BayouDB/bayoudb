@@ -14,6 +14,13 @@ hand (or by whatever runner we eventually choose) in filename order.
 0008_materialize_correlated_label_index.sql
 0009_create_event_key_samples.sql
 0010_drop_event_samples.sql
+0011_add_metrics_gauge_dispersion_columns.sql
+0012_add_metrics_ingest_event_ts.sql
+0013_drop_mv_metrics_ingest.sql
+0014_drop_mv_metrics_ingest_strings.sql
+0015_swap_str_uniq_to_uniq_combined.sql
+0016_recreate_mv_metrics_ingest.sql
+0017_recreate_mv_metrics_ingest_strings.sql
 ```
 
 ## Conventions
@@ -47,6 +54,27 @@ hand (or by whatever runner we eventually choose) in filename order.
   existing database after 0007, wait for `system.mutations` to finish, then
   record the deployment migration as applied. Fresh empty test databases may
   apply it normally.
+- **0013–0017 is one operational span, not five independent files.** 0013 and
+  0014 drop both ingest materialized views; a view cannot be altered in place
+  (`CREATE OR REPLACE MATERIALIZED VIEW ... TO` is `Code: 62` on this server),
+  and `metrics_ingest` is `ENGINE = Null`, so while a view is absent every row
+  inserted into its source table is **silently discarded** — no error, nothing
+  to see. **Pause ingestion across the whole 0013–0017 span.** Between 0014 and
+  0015, run `TRUNCATE TABLE metrics`: it is a deployment step rather than a
+  migration file, it is unavoidable (0011's states cannot be backfilled and
+  0015 discards `str_uniq` history regardless), and truncating *before* 0015
+  leaves its `DROP COLUMN` mutation nothing to rewrite. Fresh empty databases —
+  every integration test — need no truncate and no pause.
+- **A superseded file carries `-- SUPERSEDED-BY: <file>` and every runner skips
+  it.** 0013/0014 drop the views 0003/0005 created and 0016/0017 recreate them,
+  so replaying 0003 or 0005 is wasted work on a fresh database and a hard
+  failure on a migrated one: ClickHouse type-checks a
+  `CREATE ... TO metrics AS SELECT` even when `IF NOT EXISTS` would skip the
+  creation, and `uniqState` no longer converts to the `uniqCombined(14)` column
+  0015 installed (`Code: 70 CANNOT_CONVERT_TYPE`). The marker lives inside the
+  file rather than in a skip list, so `just migrate`, `bayou-testkit`, and the
+  loops below all obey one rule. Adding it is the only permitted edit to an
+  applied file: it changes no statement.
 
 ### Phase 2 metric identity cutover
 
@@ -73,6 +101,7 @@ connection will hang.
 set -a; . ./.env; set +a
 
 for f in migrations/clickhouse/[0-9]*.sql; do
+  grep -q '^-- SUPERSEDED-BY:' "$f" && { echo "skipping superseded $f"; continue; }
   echo "applying $f"
   curl -sS --fail-with-body \
     -u "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
@@ -90,6 +119,7 @@ A successful DDL statement returns an empty body. Anything else is an error —
 set -a; . ./.env; set +a
 
 for f in migrations/clickhouse/[0-9]*.sql; do
+  grep -q '^-- SUPERSEDED-BY:' "$f" && { echo "skipping superseded $f"; continue; }
   echo "applying $f"
   clickhouse-client \
     --host 127.0.0.1 --port "${CLICKHOUSE_NATIVE_PORT}" \
@@ -266,7 +296,60 @@ So a single writer using the wrong accuracy permanently poisons every series it
 touches, and every future merge spreads it further. Pin `0.01` as a constant in
 one place in the engine, with a test on it — never assemble it per call site.
 
-### Sparse columns
+## Gauges and dispersion
+
+`num_first` / `num_last` are `argMin` / `argMax` over the composite
+`(event_ts, value)`, never over `event_ts` alone.
+
+- **Write:** `argMinState(value, (event_ts, value))` /
+  `argMaxState(value, (event_ts, value))`
+- **Read:** `argMinMerge(num_first)` / `argMaxMerge(num_last)`
+
+`event_ts` is whole seconds and the finest granularity preset is 5s, so several
+observations sharing one timestamp is the normal case. A bare-timestamp
+`argMax` resolves ties by arrival order *and changes the answer after a
+background merge* — measured 10/30/10 before `OPTIMIZE FINAL` and 10/30/20
+after, for the same three observations. The tuple is a total order on
+observable rows (two rows agreeing on both fields are indistinguishable), so
+the larger value wins a tie for `last` and the smaller for `first`, stably and
+with no per-replica sequence number.
+
+`num_var` stores **population** variance.
+
+- **Write:** `varPopState(value)` — **never `varSampState`**
+- **Read:** `varPopMerge(num_var)`, and `sqrt(varPopMerge(num_var))` for stddev
+
+`varSamp` is undefined at *n* = 1 and returns `nan`, and single-observation
+buckets are routine at 5s. The query service rejects non-finite values as
+upstream corruption, so a `varSamp` column would turn an ordinary sparse series
+into a 500. `varPop` returns `0`. Sample variance stays derivable as
+`varPop * n/(n-1)` from `num_count` (verified exact).
+
+All three read as garbage on a row no numeric metric wrote — `argMaxMerge` as
+`0`, `varPopMerge` as `nan` — so they are meaningful only where
+`countMerge(num_count) > 0`.
+
+## Distinct counts
+
+`str_uniq` stores a `uniqCombined` state at **precision 14** (0015; it was
+`uniq` through 0014).
+
+- **Write:** `uniqCombinedState(14)(value)`, or
+  `uniqCombinedStateIf(14)('', 1 = 0)` for the empty numeric-lane state
+- **Read:** `uniqCombinedMerge(14)(str_uniq)`
+
+Precision 14 measures <=0.7% error across 10^3–10^6 distinct values and caps the
+state at **12,499 bytes**; `uniq` was unbounded and reached ~249,708. Below
+~3,000 distinct per series `uniq` was 2–3x smaller, so this is a deliberate
+trade of bytes in the cheap regime for a bound in the expensive one.
+
+**This precision needs no writer-discipline section, unlike the sketch
+accuracy above.** It is server-enforced: merging a `uniqCombined(14)` state at
+any other precision fails with `Code: 43 ILLEGAL_TYPE_OF_ARGUMENT`. There is no
+silent-acceptance path, so a mismatch is a loud query failure rather than
+permanent corruption.
+
+## Sparse columns
 
 A numeric metric leaves `str_uniq` empty; a string metric leaves every `num_*`
 column empty. Write the unused ones as empty states (e.g.
@@ -285,6 +368,10 @@ SELECT
     maxMerge(num_max)                                   AS max,
     sumMerge(num_sum)                                   AS sum,
     avgMerge(num_avg)                                   AS avg,
+    argMinMerge(num_first)                              AS first,
+    argMaxMerge(num_last)                               AS last,
+    varPopMerge(num_var)                                AS variance,
+    sqrt(varPopMerge(num_var))                          AS stddev,
     quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles) AS p50_p99_p999
 FROM metrics
 WHERE tenant_id = 'default'

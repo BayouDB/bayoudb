@@ -1,5 +1,15 @@
 -- 0003_create_metrics_ingest_mv.sql
 --
+-- SUPERSEDED-BY: 0016_recreate_mv_metrics_ingest.sql
+--
+-- Migration runners SKIP a file carrying that marker. 0013 drops this view and
+-- 0016 recreates it against the new `metrics` columns, so replaying this file
+-- is at best wasted work — and against an already-migrated database it FAILS,
+-- because the server type-checks a `CREATE ... TO metrics AS SELECT` even when
+-- `IF NOT EXISTS` would skip the creation, and `uniqState` no longer converts
+-- to the `uniqCombined(14)` column 0015 installed. The statement below is left
+-- exactly as it was applied; only this marker is new.
+--
 -- The second half of the write path: the materialized view that turns rows
 -- inserted into `metrics_ingest` (0002) into the aggregate states `metrics`
 -- (0001) is made of. Read 0002's header first — it carries the reasoning for

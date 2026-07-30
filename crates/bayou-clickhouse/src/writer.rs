@@ -24,12 +24,18 @@ pub(crate) const STRING_INGEST_TABLE: &str = "metrics_ingest_strings";
 
 /// Column order contract.
 ///
-/// The `#[derive(Row)]` structs (`NumericIngestRow`, `StringIngestRow`)
-/// name their fields in this order — `metric_id, bucket_ts, granularity_s,
-/// label_hash, labels, value` — which is the same contract [`crate::encode`]
-/// was written against. With validation disabled the client emits positional
-/// `RowBinary`, so this order, not the table's declaration order, is what the
-/// bytes mean.
+/// The `#[derive(Row)]` structs below name their fields in this order, and
+/// with validation disabled the client emits positional `RowBinary`, so this
+/// order — not the table's declaration order — is what the bytes mean. It is
+/// the same contract [`crate::encode`] was written against.
+///
+/// * `NumericIngestRow`: `metric_id, bucket_ts, event_ts, granularity_s,
+///   label_hash, labels, value`
+/// * `StringIngestRow`: `metric_id, bucket_ts, granularity_s, label_hash,
+///   labels, value`
+///
+/// The string lane carries no `event_ts`: it populates no gauge or dispersion
+/// state, so `metrics_ingest_strings` never grew the column.
 /// What became of one write group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupResult {
@@ -271,14 +277,15 @@ struct Inner {
 /// A `#[derive(Row)]` view over a [`MetricRow`] for the numeric ingest table.
 ///
 /// Borrows the label map from the `MetricRow` — never clones. The field
-/// order, names, and types match [`INSERT_COLUMNS`] and the hand encoder in
-/// `encode.rs`; the two paths are byte-equivalent, proven by tests that
-/// round-trip the same rows through both.
+/// order, names, and types match the column-order contract above and the hand
+/// encoder in `encode.rs`; the two paths are byte-equivalent, proven by tests
+/// that round-trip the same rows through both.
 #[derive(Row, Serialize)]
 struct NumericIngestRow<'a> {
     #[serde(with = "clickhouse::serde::uuid")]
     metric_id: uuid::Uuid,
     bucket_ts: u32,
+    event_ts: u32,
     granularity_s: u32,
     label_hash: u128,
     labels: &'a BTreeMap<String, String>,
@@ -467,6 +474,13 @@ impl Inner {
                 .write(&NumericIngestRow {
                     metric_id: *row.metric_id().as_uuid(),
                     bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
+                    // `TimestampSource::resolve` yields `u32` seconds, so
+                    // every production row's `event_ts` is representable; the
+                    // conversion is written checked so a future widening
+                    // cannot turn this into a silent truncation of the key
+                    // `num_first`/`num_last` are ordered by.
+                    event_ts: u32::try_from(row.event_ts())
+                        .expect("timestamp source yields u32 seconds"),
                     granularity_s: row.granularity().seconds(),
                     label_hash: row.label_hash(),
                     labels: row.labels().as_map(),
@@ -576,7 +590,7 @@ pub enum SchemaCheckError {
 
     #[error(
         "materialized view `{view}` is not present in database `{database}`; \
-         apply migrations/clickhouse/0003_create_metrics_ingest_mv.sql"
+         apply migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql"
     )]
     ViewMissing {
         view: &'static str,
@@ -798,11 +812,14 @@ mod tests {
         assert_eq!(failed.encoded_bytes, 101);
     }
 
-    /// The `#[derive(Row)]` structs name these fields in this order, which is
-    /// the same contract the hand encoder in `encode.rs` was written against.
+    /// The `#[derive(Row)]` struct for the numeric lane names these fields in
+    /// this order, which is the same contract the hand encoder in `encode.rs`
+    /// was written against. `event_ts` arrived with 0012 and sits between
+    /// `bucket_ts` and `granularity_s`; the string lane omits it.
     const INSERT_COLUMNS: &[&str] = &[
         "metric_id",
         "bucket_ts",
+        "event_ts",
         "granularity_s",
         "label_hash",
         "labels",
@@ -824,6 +841,7 @@ mod tests {
             &[
                 "metric_id",
                 "bucket_ts",
+                "event_ts",
                 "granularity_s",
                 "label_hash",
                 "labels",
@@ -835,13 +853,27 @@ mod tests {
     #[test]
     fn the_ingest_objects_named_here_are_the_ones_the_migrations_create() {
         let table = include_str!("../../../migrations/clickhouse/0002_create_metrics_ingest.sql");
-        let view = include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql");
+        // 0003 created the original view; 0013 dropped it and 0016 is the one
+        // that exists on a migrated server. Guarding 0003 would pass forever
+        // while covering an object nothing writes through.
+        let view =
+            include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql");
+        let event_ts =
+            include_str!("../../../migrations/clickhouse/0012_add_metrics_ingest_event_ts.sql");
         assert!(table.contains(&format!("CREATE TABLE IF NOT EXISTS {INGEST_TABLE}")));
         assert!(view.contains(&format!(
             "CREATE MATERIALIZED VIEW IF NOT EXISTS {INGEST_VIEW}"
         )));
         for column in INSERT_COLUMNS {
-            assert!(table.contains(column), "0002 is missing `{column}`");
+            let declared = if *column == "event_ts" {
+                event_ts
+            } else {
+                table
+            };
+            assert!(
+                declared.contains(column),
+                "no migration declares `{column}`"
+            );
         }
         assert!(
             table.contains("metric_id     UUID"),
@@ -855,8 +887,9 @@ mod tests {
     /// file as one query and ClickHouse's HTTP interface rejects
     /// multi-statement bodies outright — `Code: 62, Multi-statements are not
     /// allowed`. Splitting 0002 from 0003 is the whole reason there are two
-    /// files, so a later edit that recombines them must fail here rather than
-    /// at deploy time.
+    /// files, and 0013–0017 splits a drop-and-recreate across five, so a later
+    /// edit that recombines any of them must fail here rather than at deploy
+    /// time.
     ///
     /// Statements are counted by terminator position rather than by parsing:
     /// a `;` may legitimately appear inside a `COMMENT '...'` string, but only
@@ -872,6 +905,42 @@ mod tests {
                 "0003",
                 include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql"),
             ),
+            (
+                "0011",
+                include_str!(
+                    "../../../migrations/clickhouse/0011_add_metrics_gauge_dispersion_columns.sql"
+                ),
+            ),
+            (
+                "0012",
+                include_str!("../../../migrations/clickhouse/0012_add_metrics_ingest_event_ts.sql"),
+            ),
+            (
+                "0013",
+                include_str!("../../../migrations/clickhouse/0013_drop_mv_metrics_ingest.sql"),
+            ),
+            (
+                "0014",
+                include_str!(
+                    "../../../migrations/clickhouse/0014_drop_mv_metrics_ingest_strings.sql"
+                ),
+            ),
+            (
+                "0015",
+                include_str!(
+                    "../../../migrations/clickhouse/0015_swap_str_uniq_to_uniq_combined.sql"
+                ),
+            ),
+            (
+                "0016",
+                include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql"),
+            ),
+            (
+                "0017",
+                include_str!(
+                    "../../../migrations/clickhouse/0017_recreate_mv_metrics_ingest_strings.sql"
+                ),
+            ),
         ] {
             let terminators = sql
                 .lines()
@@ -881,11 +950,18 @@ mod tests {
                 .count();
             assert_eq!(terminators, 1, "{name} must contain exactly one statement");
 
-            let creates = sql
+            // One statement-opening keyword at column zero. `ADD COLUMN` and
+            // `DROP COLUMN` clauses are indented continuations of their
+            // `ALTER`, so they do not count.
+            let openers = sql
                 .lines()
-                .filter(|line| line.starts_with("CREATE"))
+                .filter(|line| {
+                    line.starts_with("CREATE")
+                        || line.starts_with("ALTER")
+                        || line.starts_with("DROP")
+                })
                 .count();
-            assert_eq!(creates, 1, "{name} must create exactly one object");
+            assert_eq!(openers, 1, "{name} must contain exactly one statement");
         }
     }
 
@@ -897,7 +973,7 @@ mod tests {
         };
         assert!(
             err.to_string()
-                .contains("0003_create_metrics_ingest_mv.sql")
+                .contains("0016_recreate_mv_metrics_ingest.sql")
         );
     }
 

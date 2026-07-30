@@ -21,6 +21,12 @@ const FEB: i64 = 1_771_113_600;
 const MAR: i64 = 1_773_532_800;
 
 fn row(metric: &str, bucket_ts: i64, labels: LabelSet, value: f64) -> MetricRow {
+    row_at(metric, bucket_ts, bucket_ts, labels, value)
+}
+
+/// A row whose observation timestamp is not its bucket start — the shape
+/// `num_first` / `num_last` are ordered by.
+fn row_at(metric: &str, bucket_ts: i64, event_ts: i64, labels: LabelSet, value: f64) -> MetricRow {
     let id = match metric {
         "checkout_latency" => MetricId::from_u128(1),
         "m" => MetricId::from_u128(2),
@@ -36,7 +42,7 @@ fn row(metric: &str, bucket_ts: i64, labels: LabelSet, value: f64) -> MetricRow 
         }
         other => panic!("unregistered test metric {other}"),
     };
-    MetricRow::new(id, bucket_ts, Granularity::BAYOU, labels, value)
+    MetricRow::new(id, bucket_ts, event_ts, Granularity::BAYOU, labels, value)
 }
 
 fn us_east() -> LabelSet {
@@ -57,6 +63,7 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
         MetricRow::new_string(
             metric_id,
             JAN,
+            JAN,
             Granularity::SPILLWAY,
             LabelSet::new(),
             "east",
@@ -64,6 +71,7 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
         MetricRow::new_string(
             metric_id,
             JAN,
+            JAN + 1,
             Granularity::SPILLWAY,
             LabelSet::new(),
             "west",
@@ -71,6 +79,7 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
         MetricRow::new_string(
             metric_id,
             JAN,
+            JAN + 2,
             Granularity::SPILLWAY,
             LabelSet::new(),
             "east",
@@ -79,8 +88,11 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
     let outcome = writer.write(&rows).await;
     assert!(outcome.is_complete_success(), "{outcome:?}");
 
+    // `uniqCombined(14)` is exact in the small regime, so 2 is still 2 — and
+    // the numeric states stay empty, which is what `AggregateFunction` over
+    // `SimpleAggregateFunction` exists to make representable.
     let read = db.scalar(&format!(
-        "SELECT uniqMerge(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '{metric_id}'"
+        "SELECT uniqCombinedMerge(14)(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '{metric_id}'"
     )).await;
     assert_eq!(read, "2\t0");
 }
@@ -93,10 +105,23 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
     let db = bayou_testkit::clickhouse().await;
     let writer = db.client();
 
-    // 1..=1000 into one bucket, so every aggregate has a known exact answer
-    // and the true p50 is 500.5.
+    // 1..=1000 into one bucket, so every aggregate has a known exact answer:
+    // the true p50 is 500.5 and the population variance is (n^2 - 1)/12.
+    //
+    // `event_ts` cycles across the bucket's 30 seconds, so `first`/`last` are
+    // decided by the timestamp half of the ordering key and then by the value
+    // half among the observations sharing an extreme second — not by arrival
+    // order, and not by min/max of the whole bucket.
     let rows: Vec<_> = (1..=1000)
-        .map(|i| row("checkout_latency", JAN, us_east(), f64::from(i)))
+        .map(|i| {
+            row_at(
+                "checkout_latency",
+                JAN,
+                JAN + i64::from((i - 1) % 30),
+                us_east(),
+                f64::from(i),
+            )
+        })
         .collect();
 
     let outcome = writer.write(&rows).await;
@@ -118,6 +143,9 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
                  minMerge(num_min),
                  maxMerge(num_max),
                  avgMerge(num_avg),
+                 argMinMerge(num_first),
+                 argMaxMerge(num_last),
+                 varPopMerge(num_var),
                  quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)
              FROM metrics
              WHERE metric_id = '00000000-0000-0000-0000-000000000001'",
@@ -130,11 +158,20 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
     assert_eq!(fields[2].parse::<f64>().unwrap(), 1.0, "minMerge");
     assert_eq!(fields[3].parse::<f64>().unwrap(), 1000.0, "maxMerge");
     assert_eq!(fields[4].parse::<f64>().unwrap(), 500.5, "avgMerge");
+    // Second JAN+0 holds i = 1, 31, ... 991; the tuple's value half picks 1.
+    assert_eq!(fields[5].parse::<f64>().unwrap(), 1.0, "argMinMerge");
+    // Second JAN+29 holds i = 30, 60, ... 990; the tuple's value half picks 990.
+    assert_eq!(fields[6].parse::<f64>().unwrap(), 990.0, "argMaxMerge");
+    assert_eq!(
+        fields[7].parse::<f64>().unwrap(),
+        83_333.25,
+        "varPopMerge — population variance of 1..=1000"
+    );
 
     // The sketch. This is the part that proves the states were built at all,
     // and built at the right accuracy: a DDSketch at relative accuracy 0.01
     // must land every quantile within 1% of the true value.
-    let quantiles: Vec<f64> = fields[5]
+    let quantiles: Vec<f64> = fields[8]
         .trim_matches(['[', ']'])
         .split(',')
         .map(|s| s.trim().parse().unwrap())
@@ -154,6 +191,82 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
             QuantileAccuracy::PINNED.as_f64()
         );
     }
+}
+
+/// Ties on `event_ts` resolve the same way regardless of arrival order, and
+/// the same way before and after a background merge.
+///
+/// This is the whole reason `num_first`/`num_last` are ordered by the
+/// composite `(event_ts, value)` rather than by `event_ts` alone. `event_ts`
+/// is whole seconds and the finest granularity preset is 5s, so ties are
+/// routine. With a bare timestamp, `argMax` picks by arrival order *and
+/// changes its mind after `OPTIMIZE FINAL`, silently.
+///
+/// The rows go out as three separate write batches so they land in three
+/// parts, with the tied seconds split across them.
+#[tokio::test]
+#[ignore = "requires the local stack: just up"]
+async fn tied_event_timestamps_resolve_identically_across_blocks_and_merges() {
+    let db = bayou_testkit::clickhouse().await;
+    let writer = db.client();
+
+    // Two tied seconds: JAN+0 carries {10, 30} and JAN+2 carries {50, 90},
+    // interleaved across the three blocks. `first` must be 10 (earliest
+    // second, smaller value) and `last` must be 90 (latest second, larger
+    // value) for every arrival order.
+    let blocks = [
+        vec![
+            row_at("m", JAN, JAN + 2, us_east(), 90.0),
+            row_at("m", JAN, JAN, us_east(), 30.0),
+        ],
+        vec![
+            row_at("m", JAN, JAN, us_east(), 10.0),
+            row_at("m", JAN, JAN + 1, us_east(), 70.0),
+        ],
+        vec![row_at("m", JAN, JAN + 2, us_east(), 50.0)],
+    ];
+    for block in &blocks {
+        assert!(writer.write(block).await.is_complete_success());
+    }
+
+    let query = "SELECT argMinMerge(num_first), argMaxMerge(num_last), varPopMerge(num_var)
+                 FROM metrics WHERE metric_id = '00000000-0000-0000-0000-000000000002'";
+    let before = db.scalar(query).await;
+    db.optimize_metrics().await;
+    let after = db.scalar(query).await;
+
+    assert_eq!(
+        before, after,
+        "a background merge changed the tie resolution"
+    );
+    let fields: Vec<&str> = after.split('\t').collect();
+    assert_eq!(fields[0].parse::<f64>().unwrap(), 10.0, "first");
+    assert_eq!(fields[1].parse::<f64>().unwrap(), 90.0, "last");
+    // Population variance of {10, 30, 50, 70, 90}: mean 50, mean square
+    // deviation 800.
+    assert_eq!(fields[2].parse::<f64>().unwrap(), 800.0, "variance");
+}
+
+/// A single-observation bucket reads `variance` as `0`, not `nan`.
+///
+/// `varSamp` is undefined at n = 1 and returns `nan`, which the Query API
+/// service rejects as upstream corruption — so a one-observation series, which
+/// is routine at 5s granularity, would 500. `varPop` is why it does not.
+#[tokio::test]
+#[ignore = "requires the local stack: just up"]
+async fn a_single_observation_bucket_has_zero_variance_rather_than_nan() {
+    let db = bayou_testkit::clickhouse().await;
+    let rows = vec![row("m", JAN, us_east(), 42.0)];
+    assert!(db.client().write(&rows).await.is_complete_success());
+
+    let read = db
+        .scalar(
+            "SELECT argMinMerge(num_first), argMaxMerge(num_last),
+                    varPopMerge(num_var), sqrt(varPopMerge(num_var))
+             FROM metrics",
+        )
+        .await;
+    assert_eq!(read, "42\t42\t0\t0");
 }
 
 /// The descriptive columns survive the trip, and the label map is intact.
@@ -189,7 +302,7 @@ async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
     assert!(db.client().write(&rows).await.is_complete_success());
 
     let read = db
-        .scalar("SELECT countMerge(num_count), uniqMerge(str_uniq) FROM metrics")
+        .scalar("SELECT countMerge(num_count), uniqCombinedMerge(14)(str_uniq) FROM metrics")
         .await;
     let fields: Vec<&str> = read.split('\t').collect();
     assert_eq!(fields[0], "1", "the numeric state was written");
@@ -503,6 +616,11 @@ async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
 
     db.query("DROP VIEW mv_metrics_ingest").await;
     db.query(
+        // Everything but the sketch accuracy matches 0016. The new
+        // gauge/dispersion states and the `uniqCombined(14)` state are carried
+        // across verbatim: get either wrong and the insert below fails on a
+        // column-type mismatch, and this test reports that instead of the
+        // accuracy drift it exists to prove.
         "CREATE MATERIALIZED VIEW mv_metrics_ingest TO metrics AS
          SELECT 'default' AS tenant_id, metric_id, bucket_ts, label_hash,
                 max(granularity_s) AS granularity_s, any(labels) AS labels,
@@ -510,7 +628,10 @@ async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
                 sumState(value) AS num_sum, countState() AS num_count,
                 avgState(value) AS num_avg,
                 quantilesDDState(0.2, 0.5)(value) AS num_quantiles,
-                uniqStateIf('', 1 = 0) AS str_uniq
+                argMinState(value, (event_ts, value)) AS num_first,
+                argMaxState(value, (event_ts, value)) AS num_last,
+                varPopState(value) AS num_var,
+                uniqCombinedStateIf(14)('', 1 = 0) AS str_uniq
          FROM metrics_ingest
          GROUP BY metric_id, bucket_ts, label_hash",
     )

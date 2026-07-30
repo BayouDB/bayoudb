@@ -19,6 +19,15 @@ describe("query v1 contract", () => {
       .toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
   });
 
+  test("accepts every scalar kind and no others", () => {
+    for (const kind of ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"] as const) {
+      expect(parseQueryRequest({ ...valid, aggregation: { kind } }).aggregation).toEqual({ kind });
+    }
+    for (const kind of ["stdev", "varianceSamp", "median", "first_value", ""]) {
+      expect(() => parseQueryRequest({ ...valid, aggregation: { kind } })).toThrow(QueryValidationError);
+    }
+  });
+
   test("rejects malformed and oversized requests", () => {
     for (const body of [
       { ...valid, definitionId: "x' OR 1=1 --" },

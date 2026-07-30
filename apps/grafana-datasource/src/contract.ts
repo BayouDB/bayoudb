@@ -2,7 +2,7 @@ import type { BayouApiRequest, BayouFilter, BayouFunction, BayouQuery } from "./
 
 export const DEFAULT_PERCENTILES = [0.5, 0.99];
 /** Every non-percentile aggregation the frozen Query API accepts. */
-export const SCALAR_KINDS = ["count", "min", "max", "sum", "avg", "approx_distinct"] as const;
+export const SCALAR_KINDS = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"] as const;
 
 export function queryProxyPath(uid: string): string {
   return `/api/datasources/proxy/uid/${encodeURIComponent(uid)}/bayou/api/query/v1`;

@@ -51,6 +51,10 @@ const NUMERIC_FUNCTIONS: SelectOption[] = [
   { value: "min", label: "min()" },
   { value: "max", label: "max()" },
   { value: "count", label: "count()" },
+  { value: "last", label: "last()" },
+  { value: "first", label: "first()" },
+  { value: "stddev", label: "stddev()" },
+  { value: "variance", label: "variance()" },
   { value: "percentiles", label: "percentiles()" },
 ];
 const STRING_FUNCTIONS: SelectOption[] = [{ value: "approx_distinct", label: "approx_distinct()" }];

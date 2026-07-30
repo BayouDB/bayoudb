@@ -226,6 +226,7 @@ mod tests {
         MetricRow::new(
             MetricId::from_u128(1),
             bucket_ts,
+            bucket_ts,
             Granularity::BAYOU,
             LabelSet::from_pairs([("region", "us-east")]),
             value,

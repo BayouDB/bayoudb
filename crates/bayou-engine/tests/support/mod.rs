@@ -47,9 +47,17 @@ pub const TEST_API_KEY: &str = "byu_integration_test_key_000000000000000000";
 /// drift, with nothing to notice when they do. A seventh aggregate added to
 /// the view must change one place, not two.
 ///
-/// `avgMerge` and `quantilesDDMerge` are load-bearing: neither can be derived
-/// from the others, so a state that failed to build shows up here rather than
-/// hiding behind a sum that happens to be right.
+/// `quantilesDDMerge` is load-bearing: it cannot be derived from the others,
+/// so a sketch that failed to build shows up here rather than hiding behind a
+/// sum that happens to be right. `avgMerge` is **not** in that category —
+/// `avgMerge` is bit-identical to `sumMerge / countMerge`, verified over a
+/// merge of 977 partial states, so it is derivable. It is kept as a corruption
+/// canary: a stored `avg` that stops agreeing with `sum / count` means a state
+/// went wrong, which is a different and honest reason to read it.
+///
+/// `argMinMerge` / `argMaxMerge` / `varPopMerge` are genuinely underivable, and
+/// reading them here means a missing or empty state fails the read-shape
+/// assertion rather than going unnoticed.
 ///
 /// `quantilesDDMerge`'s **first** parameter is the relative accuracy, not a
 /// level — `quantilesDDMerge(0.5)(...)` is a one-argument call and the server
@@ -66,6 +74,9 @@ fn merged_aggregates_sql() -> String {
              minMerge(num_min),
              maxMerge(num_max),
              avgMerge(num_avg),
+             argMinMerge(num_first),
+             argMaxMerge(num_last),
+             varPopMerge(num_var),
              quantilesDDMerge(0.01, 0.5)(num_quantiles)[1]
          FROM metrics
          WHERE metric_id = '{METRIC_ID}'"
@@ -80,6 +91,9 @@ pub struct Aggregates {
     pub min: f64,
     pub max: f64,
     pub avg: f64,
+    pub first: f64,
+    pub last: f64,
+    pub variance: f64,
     pub p50: f64,
 }
 
@@ -92,7 +106,7 @@ impl Aggregates {
     pub async fn read(db: &TestDatabase) -> Self {
         let row = db.scalar(&merged_aggregates_sql()).await;
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 6, "unexpected read shape: {row}");
+        assert_eq!(fields.len(), 9, "unexpected read shape: {row}");
         let number = |i: usize| -> f64 {
             fields[i]
                 .parse()
@@ -104,7 +118,10 @@ impl Aggregates {
             min: number(2),
             max: number(3),
             avg: number(4),
-            p50: number(5),
+            first: number(5),
+            last: number(6),
+            variance: number(7),
+            p50: number(8),
         }
     }
 
@@ -167,7 +184,7 @@ impl Aggregates {
     /// # Panics
     ///
     /// If the median falls outside the band.
-    pub fn then_p50_between(&self, low: f64, high: f64) {
+    pub fn then_p50_between(&self, low: f64, high: f64) -> &Self {
         let floor = low * 0.99;
         let ceiling = high * 1.01;
         assert!(
@@ -176,6 +193,48 @@ impl Aggregates {
              accuracy around the central observations [{low}, {high}]: {self:?}",
             self.p50
         );
+        self
+    }
+
+    /// Assert the population variance, within one part in 10^12.
+    ///
+    /// A relative band rather than an exact compare: `varPop` is exact only
+    /// for populations whose mean is exactly representable, and `200 / 3` in
+    /// Rust need not be the last bit of ClickHouse's accumulation. The band is
+    /// far tighter than any real state-building fault.
+    ///
+    /// A single-observation bucket must read `0`, never `nan` — that is
+    /// `varPop`'s whole reason for being the stored state.
+    pub fn then_variance_is(&self, expected: f64) -> &Self {
+        assert!(
+            self.variance.is_finite(),
+            "varPopMerge is not finite: {self:?}"
+        );
+        let tolerance = expected.abs().max(1.0) * 1e-12;
+        assert!(
+            (self.variance - expected).abs() <= tolerance,
+            "varPopMerge = {}, expected {expected}: {self:?}",
+            self.variance
+        );
+        self
+    }
+
+    /// Assert the bucket-opening and bucket-closing observations.
+    ///
+    /// Only meaningful where the test controls the observation timestamps or
+    /// writes a single observation; the engine otherwise stamps from the wall
+    /// clock and the ordering within a bucket is not the test's to predict.
+    pub fn then_gauges_are(&self, first: f64, last: f64) -> &Self {
+        for (label, got, want) in [
+            ("argMinMerge", self.first, first),
+            ("argMaxMerge", self.last, last),
+        ] {
+            assert!(
+                (got - want).abs() < f64::EPSILON,
+                "{label} = {got}, expected {want}: {self:?}"
+            );
+        }
+        self
     }
 }
 

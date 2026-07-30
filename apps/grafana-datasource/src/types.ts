@@ -1,6 +1,6 @@
 export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; number: number };
 export type BayouAggregation =
-  | { kind: "count" | "min" | "max" | "sum" | "avg" | "approx_distinct" }
+  | { kind: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
   | { kind: "percentiles"; values: number[] };
 /**
  * A charted function: an API aggregation plus the label projection it is

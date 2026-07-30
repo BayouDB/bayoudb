@@ -236,6 +236,7 @@ async fn load_fixture(db: &TestDatabase, metric_id: Uuid, series: u64) {
 SELECT
     toUUID('{metric_id}') AS metric_id,
     toDateTime('{START}', 'UTC') + toIntervalSecond(bucket * 30) AS bucket_ts,
+    toDateTime('{START}', 'UTC') + toIntervalSecond(bucket * 30 + series_id % 30) AS event_ts,
     toUInt32(30) AS granularity_s,
     {canonical_label_hash} AS label_hash,
     labels,

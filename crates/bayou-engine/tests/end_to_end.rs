@@ -70,7 +70,12 @@ async fn a_single_posted_event_lands_in_the_aggregate_state() {
     Aggregates::after_forced_merge(&db)
         .await
         .assert_is(1, 42.5, 42.5, 42.5, 42.5)
-        .then_p50_between(42.5, 42.5);
+        .then_p50_between(42.5, 42.5)
+        // One observation: `first` and `last` are both it, and the population
+        // variance is 0. `varSamp` would be `nan` here and the Query API
+        // service would report upstream corruption.
+        .then_gauges_are(42.5, 42.5)
+        .then_variance_is(0.0);
 
     // The row is identified the way this phase documents, and it is one series
     // rather than one row per observation.
@@ -102,7 +107,11 @@ async fn a_posted_batch_merges_into_one_series_holding_every_observation() {
     Aggregates::after_forced_merge(&db)
         .await
         .assert_is(1000, 500_500.0, 1.0, 1000.0, 500.5)
-        .then_p50_between(500.0, 501.0);
+        .then_p50_between(500.0, 501.0)
+        // Population variance of 1..=1000 is (n^2 - 1)/12. `first`/`last` are
+        // not asserted: the engine stamps from the wall clock here, so which
+        // observation opens the bucket is a property of the clock.
+        .then_variance_is(83_333.25);
 
     // Phase 1 writes no labels and one metric id, and the events fall in one
     // 30s bucket — so AggregatingMergeTree must collapse them onto one row.
@@ -156,7 +165,8 @@ async fn a_batch_with_invalid_elements_stores_the_valid_ones_and_names_the_rest_
     Aggregates::after_forced_merge(&db)
         .await
         .assert_is(3, 60.0, 10.0, 30.0, 20.0)
-        .then_p50_between(20.0, 20.0);
+        .then_p50_between(20.0, 20.0)
+        .then_variance_is(200.0 / 3.0);
 }
 
 /// Several requests over the same wire accumulate into one series.
@@ -178,7 +188,8 @@ async fn separate_requests_merge_into_one_stored_series() {
     Aggregates::after_forced_merge(&db)
         .await
         .assert_is(3, 60.0, 10.0, 30.0, 20.0)
-        .then_p50_between(20.0, 20.0);
+        .then_p50_between(20.0, 20.0)
+        .then_variance_is(200.0 / 3.0);
 
     // One stored row per bucket, however many requests hit it — that is the
     // collapse. Deliberately *not* `count() = 1`: the engine timestamps from

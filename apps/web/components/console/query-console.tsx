@@ -30,7 +30,7 @@ type QueryDefinition = {
 
 type ResultMode = "chart" | "table";
 
-const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "percentiles"];
+const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "percentiles"];
 const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
 function currentVersion(definition: QueryDefinition | undefined): VersionQueryMetadata | undefined {

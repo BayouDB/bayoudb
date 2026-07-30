@@ -303,6 +303,32 @@ migrate:
         if [ "$(basename "$f")" = "0008_materialize_correlated_label_index.sql" ] && [ "${BAYOU_MATERIALIZE_LABEL_INDEX:-0}" != "1" ]; then
             echo "skipping one-time $f (set BAYOU_MATERIALIZE_LABEL_INDEX=1 once per existing database)"; continue
         fi
+        # A file whose object a later migration drops and recreates is dead
+        # weight on a fresh database and a hard failure on a migrated one: the
+        # server type-checks `CREATE ... TO metrics AS SELECT` even when
+        # `IF NOT EXISTS` would skip it, so a stale SELECT against changed
+        # column types raises CANNOT_CONVERT_TYPE. The marker lives in the file
+        # itself so this stays one rule rather than a growing skip list.
+        if grep -q '^-- SUPERSEDED-BY:' "$f"; then
+            echo "skipping superseded $f"; continue
+        fi
+        # 0011's new states cannot be backfilled and 0015 discards str_uniq
+        # history, so `metrics` must be truncated across this span — otherwise
+        # pre-migration rows read num_var as `nan` and the query service
+        # reports upstream corruption. Between 0014 and 0015 is the cheap
+        # position: 0015's DROP COLUMN then has no parts left to rewrite. The
+        # old column type is the "not yet applied" marker, so this fires
+        # exactly once per database and re-running `just migrate` is safe.
+        if [ "$(basename "$f")" = "0015_swap_str_uniq_to_uniq_combined.sql" ]; then
+            stale=$(curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
+                "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary \
+                "SELECT count() FROM system.columns WHERE database = '$ch_db' AND table = 'metrics' AND name = 'str_uniq' AND type = 'AggregateFunction(uniq, String)'")
+            if [ "$stale" = "1" ]; then
+                echo "truncating metrics before the str_uniq swap (see migrations/clickhouse/README.md)"
+                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
+                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS metrics" >/dev/null
+            fi
+        fi
         curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
             "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "@$f" >/dev/null
     done

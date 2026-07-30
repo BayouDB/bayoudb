@@ -131,7 +131,25 @@ test("functions are added from a picker pinned left of the growing selection", a
   expect(many.editing.at(-1)).toBe(null);
 
   // Exhausting the menu disables the picker in place rather than removing it.
-  const all = await render({ query: { ...baseQuery, aggregations: [{ kind: "sum" }, { kind: "avg" }, { kind: "min" }, { kind: "max" }, { kind: "count" }, { kind: "percentiles", values: [0.5] }] } });
+  // Every numeric function must appear here; a new one added to the menu and
+  // not to this list leaves the picker enabled and fails the assertion.
+  const all = await render({
+    query: {
+      ...baseQuery,
+      aggregations: [
+        { kind: "sum" },
+        { kind: "avg" },
+        { kind: "min" },
+        { kind: "max" },
+        { kind: "count" },
+        { kind: "last" },
+        { kind: "first" },
+        { kind: "stddev" },
+        { kind: "variance" },
+        { kind: "percentiles", values: [0.5] },
+      ],
+    },
+  });
   expect(picker(all.tree)!.props.disabled).toBe(true);
   expect(text(picker(all.tree))).toContain("+ function");
 });

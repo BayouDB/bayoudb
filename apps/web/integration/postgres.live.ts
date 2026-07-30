@@ -678,13 +678,17 @@ describe("live Postgres metadata boundary", () => {
       );
       expect(Number(sum.trim())).toBe(49.5);
 
+      // `event_ts` is the unrounded observation timestamp `first`/`last` order
+      // by; it is offset from `bucket_ts` so the two cannot be confused. The
+      // engine-ingested 49.5 carries `event_ts` 08:00:00 exactly (its event
+      // declares `timestamp: 1800000000000`), so it opens the window.
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:00:00', 30, 101, map('region','us','platform','pc'), 10),
-        ('${definition.value.metricId}', '2027-01-15 08:00:30', 30, 102, map('region','us','platform','mobile'), 20),
-        ('${definition.value.metricId}', '2027-01-15 08:04:00', 30, 103, map('region','eu'), 30),
-        ('${definition.value.metricId}', '2027-01-15 08:04:30', 30, 104, map('region','eu','platform',''), 40),
-        ('${definition.value.metricId}', '2027-01-15 08:05:00', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 101, map('region','us','platform','pc'), 10),
+        ('${definition.value.metricId}', '2027-01-15 08:00:30', '2027-01-15 08:00:40', 30, 102, map('region','us','platform','mobile'), 20),
+        ('${definition.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 103, map('region','eu'), 30),
+        ('${definition.value.metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, 104, map('region','eu','platform',''), 40),
+        ('${definition.value.metricId}', '2027-01-15 08:05:00', '2027-01-15 08:05:10', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
 
       const queryBody = (overrides: Record<string, unknown> = {}) => ({
         definitionId: definition.value.metricId,
@@ -723,18 +727,37 @@ describe("live Postgres metadata boundary", () => {
       expect(((await global.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(149.5);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:25:00', 30, 801, map('region','éire','platform','東京'), 11),
-        ('${definition.value.metricId}', '2027-01-15 08:25:00', 30, 802, map('region','éire','platform','東京'), 13)`, fixture.clickhouseDatabase);
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:05', 30, 801, map('region','éire','platform','東京'), 11),
+        ('${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:15', 30, 802, map('region','éire','platform','東京'), 13)`, fixture.clickhouseDatabase);
       const utf8Forward = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["region", "platform"] });
       const utf8Reverse = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["platform", "region"] });
       expect(await utf8Reverse.text()).toBe(await utf8Forward.clone().text());
       expect((await utf8Forward.json() as { series: Array<{ metricId: string; version: number; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }> }).series)
         .toEqual([{ metricId: definition.value.metricId, version: 1, labels: { platform: "東京", region: "éire" }, points: [{ bucket: "2027-01-15T08:25:00.000Z", value: 24 }] }]);
-      for (const [kind, expected] of [["count", 5], ["min", 10], ["max", 49.5], ["sum", 149.5], ["avg", 29.9]] as const) {
+      // Five in-window observations: 49.5 @ 08:00:00, 10 @ 08:00:10,
+      // 20 @ 08:00:40, 30 @ 08:04:10, 40 @ 08:04:40. Mean 29.9, population
+      // variance 196.04. `first`/`last` follow the timestamps, not the values,
+      // so neither equals `min` or `max`.
+      for (const [kind, expected] of [
+        ["count", 5], ["min", 10], ["max", 49.5], ["sum", 149.5], ["avg", 29.9],
+        ["first", 49.5], ["last", 40], ["variance", 196.04], ["stddev", Math.sqrt(196.04)],
+      ] as const) {
         const numeric = await query({ cookie }, { aggregation: { kind }, groupBy: [] });
         expect(numeric.status).toBe(200);
         expect(((await numeric.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBeCloseTo(expected, 10);
+      }
+
+      // A single-observation bucket must read a finite 0 for both dispersion
+      // kinds. `varSamp` would be `nan` here and the service would report it as
+      // upstream corruption — which is why the stored state is `varPop`.
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:30:00', '2027-01-15 08:30:07', 30, 901, map('region','lone','platform','pc'), 42)`, fixture.clickhouseDatabase);
+      for (const [kind, expected] of [["variance", 0], ["stddev", 0], ["first", 42], ["last", 42]] as const) {
+        const lone = await query({ cookie }, { from: "2027-01-15T08:30:00Z", to: "2027-01-15T08:30:30Z", aggregation: { kind }, groupBy: [] });
+        expect(lone.status).toBe(200);
+        expect(((await lone.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(expected);
       }
       const deterministicOne = await query({ cookie });
       const deterministicTwo = await query({ cookie });
@@ -775,11 +798,11 @@ describe("live Postgres metadata boundary", () => {
       expect(emptySet.status).toBe(400);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 601, map('region','wild','platform','%'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 602, map('region','wild','platform','_'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 603, map('region','wild','platform','\\\\'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:01', 30, 601, map('region','wild','platform','%'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:02', 30, 602, map('region','wild','platform','_'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:03', 30, 603, map('region','wild','platform','\\\\'), 1),
+        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:04', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
       const wildcardQuery = async (...patterns: string[]) => query({ cookie }, {
         from: "2027-01-15T08:20:00Z",
         to: "2027-01-15T08:20:30Z",
@@ -796,8 +819,9 @@ describe("live Postgres metadata boundary", () => {
       expect(await remainingPlatforms("\\%", "\\_")).toEqual(["\\", "x"]);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value)
-        SELECT '${definition.value.metricId}', toDateTime('2027-01-15 08:10:00', 'UTC'), 30, 500,
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
+        SELECT '${definition.value.metricId}', toDateTime('2027-01-15 08:10:00', 'UTC'),
+          toDateTime('2027-01-15 08:10:00', 'UTC') + toIntervalSecond(number % 30), 30, 500,
           map('region','quantile','platform','fixture'), toFloat64(number + 1)
         FROM numbers(100)`, fixture.clickhouseDatabase);
       const percentiles = await query({ cookie }, {
@@ -838,8 +862,8 @@ describe("live Postgres metadata boundary", () => {
       expect(((await distinct.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(2);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:00:00', 30, 106, map('region','late','platform','pc'), 7)`, fixture.clickhouseDatabase);
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:20', 30, 106, map('region','late','platform','pc'), 7)`, fixture.clickhouseDatabase);
       const late = await query({ cookie }, { groupBy: [], aggregation: { kind: "sum" } });
       expect(((await late.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(156.5);
 
@@ -850,7 +874,7 @@ describe("live Postgres metadata boundary", () => {
       expect(activityResponse.status).toBe(200);
       expect(activityResponse.headers.get("cache-control")).toBe("private, no-store");
       const activity = await activityResponse.json();
-      expect(activity).toMatchObject({ hasRows: true, rowCount: 14 });
+      expect(activity).toMatchObject({ hasRows: true, rowCount: 15 });
       expect(activity.latestBucket).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 
       const historical = await fixture.request<{
@@ -862,8 +886,8 @@ describe("live Postgres metadata boundary", () => {
         revision: definition.value.revision,
       });
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${historical.value.metricId}', '2027-01-15 08:00:00', 60, 701, map('region','history','platform','pc'), 3)`, fixture.clickhouseDatabase);
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${historical.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:30', 60, 701, map('region','history','platform','pc'), 3)`, fixture.clickhouseDatabase);
       const currentHistory = await query({ cookie }, { version: { mode: "current" }, groupBy: [] });
       expect(((await currentHistory.json()) as { series: Array<{ version: number; points: Array<{ value: number }> }> }).series).toMatchObject([{ version: 2, points: [{ value: 3 }] }]);
       const explicitHistory = await query({ cookie }, { version: { mode: "number", number: 1 }, groupBy: [] });

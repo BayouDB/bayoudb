@@ -201,6 +201,7 @@ impl CompiledDefinition {
         Evaluation::Row(MetricRow::new_typed(
             self.metric_id,
             bucket_start(i64::from(timestamp), self.granularity),
+            i64::from(timestamp),
             self.granularity,
             labels,
             value,

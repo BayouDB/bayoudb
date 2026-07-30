@@ -44,9 +44,9 @@ async function main(): Promise<void> {
       labels: [{ name: "region", path: "region" }],
       timestampSource: { kind: "wallClock" },
     });
-    await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-      ('${definition.value.metricId}', now() - INTERVAL 60 SECOND, 30, 901, map('region','us'), 10),
-      ('${definition.value.metricId}', now() - INTERVAL 30 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
+    await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('${definition.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 901, map('region','us'), 10),
+      ('${definition.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
 
     run([process.execPath, "run", "scripts/build.mjs"], {
       BAYOU_GRAFANA_API_URL: `http://host.docker.internal:${new URL(fixture.controlOrigin).port}`,

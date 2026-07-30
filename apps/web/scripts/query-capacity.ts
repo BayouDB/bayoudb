@@ -61,10 +61,11 @@ async function main(): Promise<void> {
     await fixture.clickhouse("SYSTEM STOP MERGES metrics", fixture.clickhouseDatabase);
     for (const [versionIndex, version] of versions.entries()) {
       for (let hour = 0; hour < HOURS; hour += 1) {
-        await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, granularity_s, label_hash, labels, value)
+        await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
           SELECT
             '${version.value.metricId}',
             toDateTime('2027-01-01 00:00:00', 'UTC') + toIntervalHour(${hour}) + toIntervalSecond(bucket * 30),
+            toDateTime('2027-01-01 00:00:00', 'UTC') + toIntervalHour(${hour}) + toIntervalSecond(bucket * 30 + series % 30),
             30,
             toUInt128(${versionIndex * SERIES}) + series + 1,
             if(series % 20 = 0,

@@ -34,7 +34,13 @@ printf '%s' "$key" | shasum -a 256
 
 Version modes are `current`, `number` (add a positive `number`), and `all`. Explicit version selection can reach soft-deleted history; current/all normal browsing cannot reach a deleted definition. Selected versions must have compatible value and label types.
 
-Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, and `percentiles` (`values`: 1–8 finite levels strictly between 0 and 1). String definitions support `approx_distinct` only. Percentiles are deduplicated/sorted and read from one fixed-accuracy DDSketch merge.
+Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `last`, `variance`, `stddev`, and `percentiles` (`values`: 1–8 finite levels strictly between 0 and 1). String definitions support `approx_distinct` only. Percentiles are deduplicated/sorted and read from one fixed-accuracy DDSketch merge.
+
+`variance` and `stddev` are **population** statistics over the observations in the output bucket — not sample statistics. A bucket holding one observation therefore reads `0`, not a non-finite value; sample variance is derivable as `variance × n/(n−1)` using `count`.
+
+`first` and `last` are the bucket-opening and bucket-closing observations, ordered by the composite `(event_ts, value)`. Event timestamps are whole seconds, so ties within a bucket are routine: the **smaller** value wins a tie for `first` and the **larger** wins for `last`. This makes the answer independent of arrival order and stable across background merges, which ordering by the timestamp alone is not.
+
+`approx_distinct` is served by a `uniqCombined` sketch at precision 14, whose error measured ≤0.7% across 10³–10⁶ distinct values. It was always documented as approximate and its request and response shapes are unchanged; the estimator behind it changed so that per-series state is bounded at 12,499 bytes instead of growing without limit.
 
 `groupBy: []` requests a global rollup. A subset collapses full stored series by the exact projected Map. Output buckets must be no finer than every selected version and exact multiples of stored granularity.
 

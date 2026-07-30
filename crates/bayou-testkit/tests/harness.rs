@@ -84,6 +84,7 @@ async fn two_handles_in_one_process_do_not_see_each_other() {
     let row = MetricRow::new(
         MetricId::from_u128(1),
         1_768_435_200,
+        1_768_435_200,
         Granularity::BAYOU,
         LabelSet::new(),
         1.0,
@@ -123,6 +124,7 @@ async fn drop_really_removes_the_database_from_the_server() {
         // Write something, so this is not merely dropping an empty database.
         let row = MetricRow::new(
             MetricId::from_u128(2),
+            1_768_435_200,
             1_768_435_200,
             Granularity::BAYOU,
             LabelSet::new(),

@@ -82,7 +82,9 @@ async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
     Aggregates::read(&db)
         .await
         .assert_is(1, 42.5, 42.5, 42.5, 42.5)
-        .then_p50_between(42.5, 42.5);
+        .then_p50_between(42.5, 42.5)
+        .then_gauges_are(42.5, 42.5)
+        .then_variance_is(0.0);
 }
 
 #[tokio::test]
@@ -111,7 +113,9 @@ async fn many_events_in_one_bucket_aggregate_into_one_series() {
         .await
         .assert_is(100, 5050.0, 1.0, 100.0, 50.5)
         // Even count: 50 and 51 are both legitimate DDSketch answers.
-        .then_p50_between(50.0, 51.0);
+        .then_p50_between(50.0, 51.0)
+        // Population variance of 1..=100 is (n^2 - 1)/12.
+        .then_variance_is(833.25);
 }
 
 #[tokio::test]
@@ -190,7 +194,7 @@ async fn definitions_route_typed_values_filters_granularities_and_numeric_reject
         "{numeric}"
     );
     assert_eq!(db.scalar(
-        "SELECT uniqMerge(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '00000000-0000-0000-0000-000000000067'"
+        "SELECT uniqCombinedMerge(14)(str_uniq), countMerge(num_count) FROM metrics WHERE metric_id = '00000000-0000-0000-0000-000000000067'"
     ).await, "2\t0");
 }
 
@@ -265,6 +269,74 @@ async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip
             MetricId::from_u128(102),
             expected_labels.label_hash()
         )
+    );
+}
+
+/// The unrounded observation timestamp survives the write path, and
+/// `bucket_ts` stays rounded.
+///
+/// Proven observationally, because `event_ts` is only readable through the
+/// states it orders. Three observations land in one 60s bucket with the
+/// LARGEST value at the EARLIEST second and the middle value last:
+///
+/// | second | value |
+/// | --- | --- |
+/// | +10 | 30 |
+/// | +20 | 10 |
+/// | +50 | 20 |
+///
+/// Carried unrounded, `first` is 30 and `last` is 20. Had the engine written
+/// the rounded `bucket_ts` into `event_ts`, all three would tie on the
+/// timestamp half of the ordering key and the value half would decide:
+/// `first` 10, `last` 30. The two readings share no digit, so this cannot
+/// pass by accident.
+#[tokio::test]
+#[ignore = "requires the local stack: just up"]
+async fn the_unrounded_event_timestamp_orders_first_and_last_within_a_rounded_bucket() {
+    const BUCKET: i64 = 1_768_435_200; // 2026-01-15T00:00:00Z, a multiple of 60
+
+    let db = bayou_testkit::clickhouse().await;
+    let definition = CompiledDefinition::compile_with_extraction(
+        Uuid::from_u128(1),
+        MetricId::from_u128(700),
+        1,
+        "value",
+        None,
+        ValueType::Numeric,
+        Granularity::from_seconds(60).unwrap(),
+        Vec::new(),
+        TimestampSource::field(
+            "$.at",
+            TimestampEncoding::EpochSeconds,
+            TimestampFailurePolicy::RejectOutput,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let engine = support::TestEngine::start_with_definitions(db.config(), vec![definition]).await;
+
+    let (status, body) = engine
+        .ingest(&format!(
+            r#"[{{"value":30,"at":{}}},{{"value":10,"at":{}}},{{"value":20,"at":{}}}]"#,
+            BUCKET + 10,
+            BUCKET + 20,
+            BUCKET + 50
+        ))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["rows"], 3);
+
+    let read = db
+        .scalar(
+            "SELECT toUnixTimestamp(bucket_ts), countMerge(num_count),
+                    argMinMerge(num_first), argMaxMerge(num_last)
+             FROM metrics GROUP BY bucket_ts",
+        )
+        .await;
+    assert_eq!(
+        read,
+        format!("{BUCKET}\t3\t30\t20"),
+        "bucket_ts must be rounded and event_ts must not be"
     );
 }
 
@@ -591,6 +663,7 @@ async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_e
 fn row(bucket_ts: i64, value: f64) -> MetricRow {
     MetricRow::new(
         METRIC_ID,
+        bucket_ts,
         bucket_ts,
         Granularity::BAYOU,
         LabelSet::new(),

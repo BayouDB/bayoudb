@@ -47,13 +47,26 @@ export function buildMetricVersionsQuery(request: QueryRequest, metrics: Resolve
   if (request.aggregation.kind === "percentiles") {
     aggregate = `quantilesDDMerge(0.01, ${request.aggregation.values.map(String).join(", ")})(num_quantiles) AS values`;
   } else {
+    // Whole expressions, rendered by trusted code — never user input. `stddev`
+    // needs no new machinery for that reason: it is `sqrt` over the one stored
+    // population-variance state, not a second column.
+    //
+    // `uniqCombinedMerge(14)`'s precision must match the migration
+    // (`0015_swap_str_uniq_to_uniq_combined.sql`, and the `-State` calls in
+    // 0016/0017). A mismatch is `Code: 43 ILLEGAL_TYPE_OF_ARGUMENT` from the
+    // server, never a silently wrong number, and `sql.test.ts` asserts the two
+    // agree.
     const functions = {
       count: "countMerge(num_count)",
       min: "minMerge(num_min)",
       max: "maxMerge(num_max)",
       sum: "sumMerge(num_sum)",
       avg: "avgMerge(num_avg)",
-      approx_distinct: "uniqMerge(str_uniq)",
+      first: "argMinMerge(num_first)",
+      last: "argMaxMerge(num_last)",
+      variance: "varPopMerge(num_var)",
+      stddev: "sqrt(varPopMerge(num_var))",
+      approx_distinct: "uniqCombinedMerge(14)(str_uniq)",
     } as const;
     aggregate = `${functions[request.aggregation.kind]} AS value`;
   }

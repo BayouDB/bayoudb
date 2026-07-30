@@ -34,11 +34,14 @@ use crate::metric_id::MetricId;
 /// invariant merely inconvenient to break instead of impossible.
 ///
 /// `bucket_ts` is likewise already rounded — use [`extract_row`] to have the
-/// rounding done for you.
+/// rounding done for you. `event_ts` is the same observation's **unrounded**
+/// timestamp: it is what `mv_metrics_ingest` orders `num_first` / `num_last`
+/// by, and it is carried rather than recomputed because rounding is lossy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricRow {
     metric_id: MetricId,
     bucket_ts: i64,
+    event_ts: i64,
     granularity: Granularity,
     labels: LabelSet,
     label_hash: u128,
@@ -78,6 +81,7 @@ pub enum MetricValueKind {
 pub struct MetricRowParts {
     pub metric_id: MetricId,
     pub bucket_ts: i64,
+    pub event_ts: i64,
     pub granularity: Granularity,
     pub labels: LabelSet,
     pub label_hash: u128,
@@ -90,11 +94,13 @@ impl MetricRow {
     /// There is no variant of this that accepts a caller-supplied
     /// `label_hash`; see the type documentation for why.
     ///
-    /// `bucket_ts` is taken as given — use [`extract_row`] to have it rounded.
+    /// `bucket_ts` is taken as given — use [`extract_row`] to have it rounded
+    /// from `event_ts`.
     #[must_use]
     pub fn new(
         metric_id: MetricId,
         bucket_ts: i64,
+        event_ts: i64,
         granularity: Granularity,
         labels: LabelSet,
         value: f64,
@@ -102,6 +108,7 @@ impl MetricRow {
         Self::new_typed(
             metric_id,
             bucket_ts,
+            event_ts,
             granularity,
             labels,
             MetricValue::Numeric(value),
@@ -113,6 +120,7 @@ impl MetricRow {
     pub fn new_string(
         metric_id: MetricId,
         bucket_ts: i64,
+        event_ts: i64,
         granularity: Granularity,
         labels: LabelSet,
         value: impl Into<String>,
@@ -120,6 +128,7 @@ impl MetricRow {
         Self::new_typed(
             metric_id,
             bucket_ts,
+            event_ts,
             granularity,
             labels,
             MetricValue::String(value.into()),
@@ -131,6 +140,7 @@ impl MetricRow {
     pub fn new_typed(
         metric_id: MetricId,
         bucket_ts: i64,
+        event_ts: i64,
         granularity: Granularity,
         labels: LabelSet,
         value: MetricValue,
@@ -139,6 +149,7 @@ impl MetricRow {
         Self {
             metric_id,
             bucket_ts,
+            event_ts,
             granularity,
             labels,
             label_hash,
@@ -156,6 +167,16 @@ impl MetricRow {
     #[must_use]
     pub fn bucket_ts(&self) -> i64 {
         self.bucket_ts
+    }
+
+    /// The observation's own timestamp, Unix seconds UTC, **not** rounded.
+    ///
+    /// `mv_metrics_ingest` orders `num_first` / `num_last` by
+    /// `(event_ts, value)`; `bucket_ts` is too coarse to order within a bucket
+    /// and `value` alone is not a timestamp.
+    #[must_use]
+    pub fn event_ts(&self) -> i64 {
+        self.event_ts
     }
 
     /// The bucket width this row was rounded to.
@@ -190,6 +211,7 @@ impl MetricRow {
         MetricRowParts {
             metric_id: self.metric_id,
             bucket_ts: self.bucket_ts,
+            event_ts: self.event_ts,
             granularity: self.granularity,
             labels: self.labels,
             label_hash: self.label_hash,
@@ -256,6 +278,7 @@ pub fn extract_row(
     Ok(MetricRow::new(
         metric_id,
         bucket_start(event_unix_seconds, granularity),
+        event_unix_seconds,
         granularity,
         labels,
         value,

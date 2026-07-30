@@ -67,6 +67,12 @@ pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, BucketTimestampO
     let mut bytes = Vec::with_capacity(64);
     write_uuid(&mut bytes, row.metric_id());
     bytes.extend_from_slice(&seconds.to_le_bytes());
+    // `event_ts`: numeric lane only, and `DateTime('UTC')` on the wire is a
+    // little-endian `u32` exactly like `bucket_ts`. Only its size matters
+    // here; `submit_numeric` emits the value.
+    if matches!(row.value(), MetricValue::Numeric(_)) {
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+    }
     bytes.extend_from_slice(&row.granularity().seconds().to_le_bytes());
     // Read, never recomputed: `label_hash` is an invariant of the row's
     // construction and `bayou-core` is its sole implementation.
@@ -101,6 +107,10 @@ pub(crate) fn encode_row_bytes(row: &MetricRow) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(64);
     write_uuid(&mut bytes, row.metric_id());
     bytes.extend_from_slice(&seconds.to_le_bytes());
+    if matches!(row.value(), MetricValue::Numeric(_)) {
+        let event_seconds = u32::try_from(row.event_ts()).unwrap_or(0);
+        bytes.extend_from_slice(&event_seconds.to_le_bytes());
+    }
     bytes.extend_from_slice(&row.granularity().seconds().to_le_bytes());
     bytes.extend_from_slice(&row.label_hash().to_le_bytes());
     write_map(&mut bytes, row);
@@ -160,10 +170,14 @@ mod tests {
 
     const METRIC_ID: MetricId = MetricId::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
 
+    /// `event_ts` is deliberately offset from `bucket_ts` so a test that
+    /// confused the two columns would read the wrong number rather than the
+    /// same one twice.
     fn row(bucket_ts: i64) -> MetricRow {
         MetricRow::new(
             METRIC_ID,
             bucket_ts,
+            bucket_ts + 7,
             Granularity::BAYOU,
             LabelSet::from_pairs([("region", "us-east")]),
             42.5,
@@ -221,6 +235,9 @@ mod tests {
         // bucket_ts: DateTime('UTC') is u32 LE seconds
         assert_eq!(&b[i..i + 4], &1_774_483_200_u32.to_le_bytes());
         i += 4;
+        // event_ts: the unrounded observation timestamp, same width
+        assert_eq!(&b[i..i + 4], &1_774_483_207_u32.to_le_bytes());
+        i += 4;
         // granularity_s: UInt32 LE
         assert_eq!(&b[i..i + 4], &30_u32.to_le_bytes());
         i += 4;
@@ -252,20 +269,20 @@ mod tests {
         for i in 0..8 {
             labels.insert(format!("k{i}"), format!("v{i}"));
         }
-        let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, labels.clone(), 1.0);
+        let r = MetricRow::new(METRIC_ID, 0, 0, Granularity::BAYOU, labels.clone(), 1.0);
         let b = encode_row_bytes(&r);
-        let hash_bytes = &b[16 + 4 + 4..16 + 4 + 4 + 16];
+        let hash_bytes = &b[16 + 4 + 4 + 4..16 + 4 + 4 + 4 + 16];
         let decoded = u128::from_le_bytes(hash_bytes.try_into().unwrap());
         assert_eq!(decoded, labels.label_hash());
     }
 
     #[test]
     fn an_empty_label_set_encodes_as_a_zero_length_map() {
-        let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), 1.0);
+        let r = MetricRow::new(METRIC_ID, 0, 0, Granularity::BAYOU, LabelSet::new(), 1.0);
         let b = encode_row_bytes(&r);
-        // metric_id(16) + bucket_ts(4) + granularity(4) + hash(16) = 40
-        assert_eq!(b[40], 0, "map entry count");
-        assert_eq!(b.len(), 40 + 1 + 8);
+        // metric_id(16) + bucket_ts(4) + event_ts(4) + granularity(4) + hash(16) = 44
+        assert_eq!(b[44], 0, "map entry count");
+        assert_eq!(b.len(), 44 + 1 + 8);
     }
 
     #[test]
@@ -279,7 +296,7 @@ mod tests {
             1e308,
             -1.5e-300,
         ] {
-            let r = MetricRow::new(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), value);
+            let r = MetricRow::new(METRIC_ID, 0, 0, Granularity::BAYOU, LabelSet::new(), value);
             let b = encode_row_bytes(&r);
             let tail = &b[b.len() - 8..];
             let decoded = f64::from_le_bytes(tail.try_into().unwrap());
@@ -289,10 +306,19 @@ mod tests {
 
     #[test]
     fn string_rows_use_the_string_lane_and_rowbinary_string_encoding() {
-        let row = MetricRow::new_string(METRIC_ID, 0, Granularity::BAYOU, LabelSet::new(), "héllo");
+        let row = MetricRow::new_string(
+            METRIC_ID,
+            0,
+            0,
+            Granularity::BAYOU,
+            LabelSet::new(),
+            "héllo",
+        );
         let encoded = encode_row(&row).unwrap();
         assert_eq!(encoded.lane, IngestLane::String);
         let b = encode_row_bytes(&row);
+        // No `event_ts` on the string lane: metric_id(16) + bucket_ts(4) +
+        // granularity(4) + hash(16) + empty map(1) = 41.
         assert_eq!(&b[41..], &[6, b'h', 0xc3, 0xa9, b'l', b'l', b'o']);
     }
 
@@ -324,6 +350,7 @@ mod tests {
         for bucket_ts in [-1_i64, i64::from(u32::MAX) + 1] {
             let r = MetricRow::new(
                 METRIC_ID,
+                bucket_ts,
                 bucket_ts,
                 Granularity::BAYOU,
                 LabelSet::new(),

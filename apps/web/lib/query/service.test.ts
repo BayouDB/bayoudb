@@ -44,6 +44,25 @@ describe("aggregate query service", () => {
     expect(calls).toBe(0);
   });
 
+  /**
+   * A string metric asking for a numeric kind is rejected before ClickHouse.
+   * This matters: a string-metric row reads `argMaxMerge(num_last)` as `0` —
+   * a plausible number — and `varPopMerge(num_var)` as `nan`. The value-type
+   * check is what keeps either from reaching a caller.
+   */
+  test("a string metric cannot request a numeric kind", async () => {
+    let calls = 0;
+    const execute = async () => { calls += 1; return ""; };
+    const stringMetric = { ...metric, valueType: "string" as const };
+    for (const kind of ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev"]) {
+      await expect(executeMetricQueryUsing(parseQueryRequest({ ...base, aggregation: { kind } }), {
+        resolve: async () => [stringMetric],
+        execute,
+      })).rejects.toThrow();
+    }
+    expect(calls).toBe(0);
+  });
+
   test("maps multiple percentiles from one row", async () => {
     const request = parseQueryRequest({ ...base, aggregation: { kind: "percentiles", values: [0.99, 0.5] } });
     const response = await executeMetricQueryUsing(request, {

@@ -16,7 +16,8 @@
 //!
 //! **Layer one — the client cannot express an accuracy at all.** The
 //! `-State` combinators live in `mv_metrics_ingest`
-//! (`migrations/clickhouse/0003_create_metrics_ingest_mv.sql`), not in client
+//! (`migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql`, which
+//! replaced 0003), not in client
 //! SQL. The write path sends raw `f64` observations. There is no code path
 //! from a caller-supplied number to a `quantilesDDState` parameter, because
 //! the crate never emits that call site. That is the strongest guard
@@ -301,9 +302,15 @@ mod tests {
 
     /// The migration is the deployed writer. This is the check that the SQL on
     /// disk agrees with the constant in Rust.
+    ///
+    /// 0016, not 0003: 0013 dropped 0003's view and 0016 recreated it, so
+    /// 0003's `quantilesDDState(0.01, 0.5)` no longer describes any deployed
+    /// object. Guarding it would keep passing while the live view's accuracy
+    /// went unchecked — the dangerous kind of green.
     #[test]
     fn the_shipped_migration_builds_states_at_the_pinned_accuracy() {
-        let sql = include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql");
+        let sql =
+            include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql");
         assert_eq!(
             QuantileAccuracy::verify_sql(sql),
             Ok(QuantileAccuracy::PINNED)

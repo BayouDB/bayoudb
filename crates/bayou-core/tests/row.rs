@@ -26,6 +26,9 @@ fn a_row_carries_the_bucketed_timestamp_and_a_hash_of_its_labels() {
 
     assert_eq!(row.metric_id(), METRIC_ID);
     assert_eq!(row.bucket_ts(), 1_700_000_010);
+    // The unrounded observation timestamp survives, which is what
+    // `num_first`/`num_last` order by inside the bucket.
+    assert_eq!(row.event_ts(), 1_700_000_029);
     assert_eq!(row.granularity(), Granularity::BAYOU);
     assert_eq!(row.value(), &bayou_core::MetricValue::Numeric(42.5));
     assert_eq!(row.labels(), &labels);
@@ -156,7 +159,7 @@ fn constructing_a_row_directly_derives_the_hash_from_the_labels() {
         LabelSet::from_pairs([("platform", "pc"), ("region", "us-east")]),
         LabelSet::from_pairs([("a", "x\nb\0y")]),
     ] {
-        let row = MetricRow::new(METRIC_ID, 30, Granularity::BAYOU, labels.clone(), 1.0);
+        let row = MetricRow::new(METRIC_ID, 30, 41, Granularity::BAYOU, labels.clone(), 1.0);
         assert_eq!(row.label_hash(), labels.label_hash());
         assert_eq!(row.labels(), &labels);
     }
@@ -183,12 +186,13 @@ fn extract_row_also_derives_the_hash_from_the_labels() {
 #[test]
 fn into_parts_hands_over_owned_fields_consistent_with_the_accessors() {
     let labels = LabelSet::from_pairs([("a", "1")]);
-    let row = MetricRow::new(METRIC_ID, 30, Granularity::BAYOU, labels.clone(), 2.5);
+    let row = MetricRow::new(METRIC_ID, 30, 41, Granularity::BAYOU, labels.clone(), 2.5);
     let expected_hash = row.label_hash();
 
     let parts = row.into_parts();
     assert_eq!(parts.metric_id, METRIC_ID);
     assert_eq!(parts.bucket_ts, 30);
+    assert_eq!(parts.event_ts, 41);
     assert_eq!(parts.granularity, Granularity::BAYOU);
     assert_eq!(parts.labels, labels);
     assert_eq!(parts.label_hash, expected_hash);
@@ -200,6 +204,7 @@ fn into_parts_hands_over_owned_fields_consistent_with_the_accessors() {
     let rebuilt = MetricRow::new_typed(
         parts.metric_id,
         parts.bucket_ts,
+        parts.event_ts,
         parts.granularity,
         parts.labels,
         parts.value,

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { parseQueryRequest } from "./contract";
 import { buildMetricQuery } from "./sql";
@@ -56,6 +57,43 @@ describe("pure aggregate SQL builder", () => {
     const built = buildMetricQuery(request({ aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99] } }), metric);
     expect(built.sql.match(/quantilesDDMerge/g)?.length).toBe(1);
     expect(built.sql).toContain("quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)");
+  });
+
+  test("each scalar kind renders its own merge expression", () => {
+    for (const [kind, expression] of [
+      ["count", "countMerge(num_count) AS value"],
+      ["min", "minMerge(num_min) AS value"],
+      ["max", "maxMerge(num_max) AS value"],
+      ["sum", "sumMerge(num_sum) AS value"],
+      ["avg", "avgMerge(num_avg) AS value"],
+      ["first", "argMinMerge(num_first) AS value"],
+      ["last", "argMaxMerge(num_last) AS value"],
+      ["variance", "varPopMerge(num_var) AS value"],
+      // One stored variance state serves both dispersion readings.
+      ["stddev", "sqrt(varPopMerge(num_var)) AS value"],
+      ["approx_distinct", "uniqCombinedMerge(14)(str_uniq) AS value"],
+    ]) {
+      const built = buildMetricQuery(request({ aggregation: { kind } }), metric);
+      expect(built.sql).toContain(expression);
+    }
+  });
+
+  /**
+   * The `uniqCombined` precision is named in two places — the migration that
+   * declares the column and the read above. The server rejects a mismatch with
+   * `Code: 43 ILLEGAL_TYPE_OF_ARGUMENT` rather than answering wrongly, so a
+   * plain agreement test is sufficient and a guard newtype would be overkill.
+   */
+  test("the read precision matches the precision the migration stores", () => {
+    const migration = readFileSync(
+      new URL("../../../../migrations/clickhouse/0015_swap_str_uniq_to_uniq_combined.sql", import.meta.url),
+      "utf8",
+    );
+    const declared = migration.match(/AggregateFunction\(uniqCombined\((\d+)\), String\)/);
+    expect(declared?.[1]).toBeDefined();
+
+    const built = buildMetricQuery(request({ aggregation: { kind: "approx_distinct" } }), metric);
+    expect(built.sql).toContain(`uniqCombinedMerge(${declared![1]})(str_uniq)`);
   });
 
   test("empty and reordered projections are parameters, never hashes", () => {

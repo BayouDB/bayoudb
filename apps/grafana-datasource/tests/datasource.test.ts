@@ -117,21 +117,23 @@ describe("BayouDB Grafana datasource", () => {
     const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
     const result = await datasource.query({
       targets: [
-        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
+        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "last", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
         { refId: "hidden", definitionId: "definition", hide: true },
         { refId: "unbuilt" },
       ],
       range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },
     });
-    expect(requests).toHaveLength(3);
-    expect(requests.map(({ data }) => data.aggregation.kind)).toEqual(["count", "sum", "percentiles"]);
+    expect(requests).toHaveLength(4);
+    expect(requests.map(({ data }) => data.aggregation.kind)).toEqual(["count", "sum", "last", "percentiles"]);
     // Each function is charted at its own projection, so one panel can hold a
     // global count beside a per-region sum.
-    expect(requests.map(({ data }) => data.groupBy)).toEqual([[], ["region"], ["region", "platform"]]);
+    expect(requests.map(({ data }) => data.groupBy)).toEqual([[], ["region"], ["region"], ["region", "platform"]]);
     expect(requests[0]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
     // `query` returns Grafana's opaque frame list; the datasource builds them with responseToFrames.
     const frames = result.data as GrafanaFrame[];
-    expect(frames.map(({ name }) => name)).toEqual(["count v1 global", "sum v1 global", "p50 v1 global", "p99 v1 global"]);
+    // A new scalar kind needs no rendering work: `functionLabel` reads any of
+    // them as `kind(keys)` and the frame name leads with the function.
+    expect(frames.map(({ name }) => name)).toEqual(["count v1 global", "sum v1 global", "last v1 global", "p50 v1 global", "p99 v1 global"]);
     expect(new Set(frames.map(({ refId }) => refId))).toEqual(new Set(["A"]));
   });
 
