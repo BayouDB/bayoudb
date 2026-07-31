@@ -5,7 +5,7 @@ Two changes to the `metrics` aggregate vocabulary, deliberately bundled:
 1. **Add** four Query API aggregation kinds — `first`, `last`, `variance`, `stddev` — backed by three new columns, plus one new column on the numeric ingest lane.
 2. **Swap** `str_uniq` from `AggregateFunction(uniq, String)` to `AggregateFunction(uniqCombined(14), String)`, bounding the least bounded column in the table.
 
-Rationale and the rejected alternatives live in [plan.md § Aggregate Vocabulary: Candidates Beyond v1](../plan.md#aggregate-vocabulary-candidates-beyond-v1); this file is the execution plan only.
+Rationale and the rejected alternatives lie in [`plan.md` § Aggregate Vocabulary: Candidates Beyond v1](../../plan.md#aggregate-vocabulary-candidates-beyond-v1); this file is the execution plan only.
 
 Every SQL fragment below was applied and read back on ClickHouse **26.3.17.56** against a scratch database built from the real `0001`–`0005` files. Measurements quoted are from that server.
 

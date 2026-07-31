@@ -17,7 +17,7 @@ edited or removed without touching a producer.
 
 ## Status
 
-**Early, but end-to-end.** Phases 1–5 are accepted; Phase 6 query/Grafana acceptance and Phase 7 recommendation remediation remain in progress. The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries. Read [`EXECUTION.md`](./EXECUTION.md) for the exact boundary.
+**Early, but end-to-end.** The engine, control plane, query API, Grafana datasource, event sampling, and AI recommendations are all shipped; the only open work is re-baselining the Playwright acceptance journeys to the console DOM (see [`plans/active/`](./plans/active/)). The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries.
 
 ## Architecture
 
@@ -183,10 +183,8 @@ is unsupported because ingestion bearer keys would traverse plaintext HTTP.
 
 ## Where the plans live
 
-- [`plan.md`](./plan.md) — design and rationale. The *why*. Long, and the
-  execution plan assumes it.
-- [`EXECUTION.md`](./EXECUTION.md) — the phased breakdown. The *what* and
-  *when*, as a working checklist.
+- [`plan.md`](./plan.md) — design and rationale. The *why* — architecture, contracts, and decisions that are still load-bearing.
+- [`plans/active/`](./plans/active/) — open initiatives as resumable checkpoints; [`plans/completed/milestones.md`](./plans/completed/milestones.md) records what each shipped phase delivered.
 - [`docs/testing.md`](./docs/testing.md) — test strategy.
 
 ## Known limitations

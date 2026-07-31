@@ -9,7 +9,7 @@
 -- and enqueues nothing in `system.mutations`. Existing rows read the new
 -- columns as empty states, which is exactly why the deployment step that
 -- accompanies this chain is a TRUNCATE (see README and
--- plans/metrics-aggregate-vocabulary.md): an empty `argMax` state reads as `0`,
+-- plans/completed/metrics-aggregate-vocabulary.md): an empty `argMax` state reads as `0`,
 -- indistinguishable from a real zero, and an empty `varPop` state reads as
 -- `nan`, which the query service rejects as upstream corruption. Raw
 -- observations were never stored, so there is nothing to backfill from.

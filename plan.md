@@ -2,7 +2,7 @@
 
 A multi-module database system for ingesting raw JSON events and extracting user-defined metrics from them.
 
-> **This document holds design and rationale.** For the phased task breakdown and progress tracking, see [EXECUTION.md](./EXECUTION.md).
+> **This document holds design and rationale** — architecture, contracts, and the reasoning behind every decision that is still load-bearing. For active and completed implementation initiatives, see [`plans/`](./plans/): active plans there are resumable checkpoints, not work journals.
 
 ## Overview
 
@@ -296,7 +296,7 @@ ClickHouse **data-skipping indices work on `Map` keys and values** (e.g. a bloom
 
 #### Aggregate Vocabulary: Candidates Beyond v1
 
-v1 stored seven states: `min`, `max`, `sum`, `count`, `avg`, `quantilesDD` for numerics and `uniq` for strings. It now stores ten — `argMin`, `argMax` and `varPop` were added and `uniq` became `uniqCombined(14)` (see [migrations 0011–0017](./migrations/clickhouse/) and [plans/metrics-aggregate-vocabulary.md](./plans/metrics-aggregate-vocabulary.md)). This subsection records what else was evaluated and why, because the question "can we add function X?" has a *structural* answer here that is easy to get wrong. Findings below were measured against ClickHouse **26.3.17.56**, the same server the percentile decisions were verified on.
+v1 stored seven states: `min`, `max`, `sum`, `count`, `avg`, `quantilesDD` for numerics and `uniq` for strings. It now stores ten — `argMin`, `argMax` and `varPop` were added and `uniq` became `uniqCombined(14)` (see [migrations 0011–0017](./migrations/clickhouse/) and [plans/completed/metrics-aggregate-vocabulary.md](./plans/completed/metrics-aggregate-vocabulary.md)). This subsection records what else was evaluated and why, because the question "can we add function X?" has a *structural* answer here that is easy to get wrong. Findings below were measured against ClickHouse **26.3.17.56**, the same server the percentile decisions were verified on.
 
 **The admission test.** A ClickHouse aggregate is offerable by BayouDB only if it passes all four:
 
@@ -318,7 +318,7 @@ v1 stored seven states: `min`, `max`, `sum`, `count`, `avg`, `quantilesDD` for n
 
 **Viable and cheap — dispersion, for one column.** `varSamp` is interleave-invariant and one state answers all four dispersion questions: `varSamp` directly, `varPop` as `varSamp·(n−1)/n` using the `count` already stored, and both standard deviations as their square roots (verified identical to the direct `varPop`/`stddevPop` to nine decimals). So "is this metric stable or erratic?" costs **one** 24-byte column, not four. This is the cheapest genuinely new numeric capability available.
 
-**`first`, `last`, `variance` and `stddev` shipped**, bundled with the `str_uniq` swap below, in migrations 0011–0017. The execution breakdown is [plans/metrics-aggregate-vocabulary.md](./plans/metrics-aggregate-vocabulary.md). Two details settled there changed the shape above: the ordering key is the composite `(event_ts, value)`, because `extract_row` supplies whole **seconds** and a 5s bucket therefore ties constantly, and the tuple is a *total* order on observable rows — so no per-observation sequence number and no cross-replica coordination, at 22 bytes rather than 18; and the stored state is `varPop`, not `varSamp`, because `varSamp` is `nan` at *n* = 1 and the query service rejects non-finite values as upstream corruption. Sample variance stays derivable as `varPop · n/(n−1)` from the stored `count`.
+**`first`, `last`, `variance` and `stddev` shipped**, bundled with the `str_uniq` swap below, in migrations 0011–0017. The execution breakdown is [plans/completed/metrics-aggregate-vocabulary.md](./plans/completed/metrics-aggregate-vocabulary.md). Two details settled there changed the shape above: the ordering key is the composite `(event_ts, value)`, because `extract_row` supplies whole **seconds** and a 5s bucket therefore ties constantly, and the tuple is a *total* order on observable rows — so no per-observation sequence number and no cross-replica coordination, at 22 bytes rather than 18; and the stored state is `varPop`, not `varSamp`, because `varSamp` is `nan` at *n* = 1 and the query service rejects non-finite values as upstream corruption. Sample variance stays derivable as `varPop · n/(n−1)` from the stored `count`.
 
 **Viable and high-value — `topK` is the missing string aggregation.** String metrics currently support exactly one aggregation, `approx_distinct`, which answers "how many distinct values" but never "**which** values". `topK(n)` answers the question users actually ask of a string metric — top error codes, endpoints, user agents — and it is the rare approximate function whose state is genuinely **bounded**: measured 399 → 1,125 → 1,159 → **1,189** bytes as per-series distinct values went 5 → 50 → 500 → 5,000, because the reservoir caps at a multiple of `n`. It is faithful where it matters: with `z`×10,000, `y`×5,000, `x`×2,500 against 20,000 singleton noise values it returned exactly `['z','y','x']`, both computed directly and merged from 40 interleaved partial states. Ranking below the true heavy hitters is arbitrary, so `n` should be presented as "top n", never as a ranked tail. `topKWeighted` is the variant to use if a row ever carries multiplicity.
 
@@ -870,18 +870,7 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 
 Decisions made have moved into the sections they belong to; deliberate deferrals are in [Non-Goals](#non-goals). What remains genuinely open:
 
-### Resolved for Phase 6
-
-**Label layout cost:** measured and settled in [Static Schema](#static-schema-not-per-metric-ddl). Keep query-time `mapFilter` and group directly by the exact projected `Map`; canonical hashing was slower, used more CPU and memory, worsened p95, and would add collision semantics. Materialized views remain a later option only for a defined hot-rollup latency target, not a response to this benchmark.
-
-### Specify before the relevant module is built
-
-- **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric.
-- ~~**AI prompt/context strategy**~~ — **Resolved for Phase 7:** at most 20 whole samples, 24 hours, and 256 KiB total, selected deterministically by shape diversity then recency; oversized payloads are skipped, never truncated.
-
-### Initially sized
-
-**Performance targets.** The first workload-specific targets and reference evidence are recorded in [Performance & Benchmarking](#performance--benchmarking): 1,500 acknowledged events/s/node, 1,000,000 compiled definition evaluations/s/core, and POST-start→queryable p95 under 500 ms on the stated M1/Docker fixture. They are evaluation targets, not hardware-independent SLOs, and must be re-baselined before a production capacity claim.
+- **Index staleness ceiling** — is there a point where the engine should alarm rather than quietly run on an old index? Depends on the index-age metric, which is already emitted (see [Observability](#observability)); the policy is what is undecided.
 
 ### Knowingly shipping without
 
@@ -891,6 +880,6 @@ Tracked here rather than in Non-Goals because these are hazards rather than scop
 - **Duplicate-driven inflation.** At-least-once plus client retries means `SUM`/`COUNT`/`AVG` can overcount during an outage recovery.
 - **Unbounded late arrival.** Events may write into arbitrarily old buckets.
 
-## Milestones / Phasing
+## Milestones
 
-See [EXECUTION.md](./EXECUTION.md) — phased task breakdown, progress tracking, and which decisions each phase forces.
+Finished and in-progress initiatives are tracked as scoped plans under [`plans/`](./plans/) — `plans/active/` for open work, `plans/completed/` for shipped initiatives (see [`plans/completed/milestones.md`](./plans/completed/milestones.md) for the phase record). Each plan is a resumable checkpoint; durable design and rationale stay in this document. Detailed progress lives in Git history.
