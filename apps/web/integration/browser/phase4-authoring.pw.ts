@@ -172,12 +172,43 @@ test("an administrator authors a metric and visibly observes collection", async 
     .filter({ hasText: "Browser amount" });
   await metricRow.getByRole("link", { name: "Edit Browser amount" }).click();
   await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
+  let catalogRequests = 0;
+  let releaseCatalogRefresh: (() => void) | undefined;
+  let resolveCatalogRefreshHandled: (() => void) | undefined;
+  let catalogRefreshHandled: Promise<void> | undefined;
+  const catalogRoute = /\/api\/control\/descriptors\/[^/]+\/catalog\?limit=200$/;
+  if (phase5) {
+    await page.route(catalogRoute, async (route) => {
+      catalogRequests += 1;
+      if (catalogRequests === 2) {
+        catalogRefreshHandled = new Promise<void>((resolve) => {
+          resolveCatalogRefreshHandled = resolve;
+        });
+        await new Promise<void>((resolve) => {
+          releaseCatalogRefresh = resolve;
+        });
+        await route.continue();
+        resolveCatalogRefreshHandled?.();
+        return;
+      }
+      await route.continue();
+    });
+  }
   await page.getByRole("button", { name: "Change index values" }).click();
 
-  if (phase5) {
-    await expect(page.getByLabel("Automatically loaded grounding payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
-  } else {
-    await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
+  try {
+    if (phase5) {
+      await expect(page.getByLabel("Automatically loaded grounding payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
+      await expect.poll(() => catalogRequests).toBeGreaterThanOrEqual(2);
+      await expect(page.getByText("Loading the matching retained payload…", { exact: true })).toBeHidden();
+      await expect(page.getByRole("button", { name: "Use this index" })).toBeEnabled();
+    } else {
+      await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
+    }
+  } finally {
+    releaseCatalogRefresh?.();
+    if (catalogRefreshHandled) await catalogRefreshHandled;
+    if (phase5) await page.unroute(catalogRoute);
   }
   await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
