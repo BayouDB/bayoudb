@@ -1,0 +1,15 @@
+bugs:
+  - bug_id: BUG-2026-07-31T113006
+    date: 2026-07-31
+    severity: medium
+    priority: high
+    scope: console metric authoring
+    summary: Background catalog polling makes the selected retained-payload loading state flicker.
+    file: specs/bugs/BUG-2026-07-31T113006-metric-grounding-payload-flicker.md
+    status: fixed
+    files_changed:
+      - apps/web/components/console/metric-wizard.tsx
+      - apps/web/integration/browser/phase4-authoring.pw.ts
+    approach: Use initial query loading, not background fetching, for blocking dialog state.
+    risk_level: low
+    commit_message: "fix(console): ignore catalog background refresh while authoring"
