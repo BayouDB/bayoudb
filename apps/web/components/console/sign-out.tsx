@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+
 import { api } from "./api";
 
 export function SignOut() {
@@ -21,9 +23,9 @@ export function SignOut() {
           });
       }}
     >
-      <button className="btn ghost sm" type="submit" disabled={pending}>
+      <Button variant="ghost" size="sm" type="submit" disabled={pending}>
         {pending ? "Signing out…" : "Sign out"}
-      </button>
+      </Button>
     </form>
   );
 }

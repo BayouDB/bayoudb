@@ -1,9 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { api } from "@/components/console/api";
-import { Badge, Disclosure, EmptyState, Notice, Spinner } from "@/components/console/primitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { AI_DISCLOSURE } from "@/lib/recommendations/types";
 
 type AiSetting = {
@@ -27,48 +42,44 @@ export function AiConsentControl({
   samplingEnabled,
   canManage,
 }: AiConsentControlProps) {
-  const [context, setContext] = useState({ scope, canManage });
-  if (context.scope !== scope || context.canManage !== canManage) {
-    setContext({ scope, canManage });
-  }
+  const queryClient = useQueryClient();
+  const queryKey = ["control", "ai-settings", scope] as const;
+  const [messageState, setMessageState] = useState<{ scope: string; value: string } | null>(null);
 
-  const [settingState, setSettingState] = useState<{
-    context: typeof context;
-    value: AiSetting;
-  } | null>(null);
-  const [pending, setPending] = useState(false);
-  const [messageState, setMessageState] = useState<{
-    context: typeof context;
-    value: string;
-  } | null>(null);
-  const setting = settingState?.context === context ? settingState.value : null;
-  const message = messageState?.context === context ? messageState.value : null;
+  const settingQuery = useQuery({
+    queryKey,
+    queryFn: () => api<AiSetting>(`/api/control/ai-settings/${scope}`),
+    enabled: canManage,
+  });
+  const setting = settingQuery.data ?? null;
+  const message = messageState?.scope === scope ? messageState.value : null;
 
-  useEffect(() => {
-    if (!canManage) return;
-
-    const controller = new AbortController();
-    void api<AiSetting>(`/api/control/ai-settings/${scope}`, { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) {
-          setSettingState({ context, value });
-        }
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) {
-          setMessageState({
-            context,
-            value: error instanceof Error ? error.message : "Could not load AI consent.",
-          });
-        }
+  const updateMutation = useMutation({
+    mutationFn: (enabled: boolean) => api(`/api/control/ai-settings/${scope}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+    onSuccess: async (_result, enabled) => {
+      setMessageState({
+        scope,
+        value: enabled
+          ? "AI recommendations enabled. Eligible retained samples may now be sent."
+          : "AI recommendations disabled. No future samples will be sent for this scope.",
       });
-    return () => controller.abort();
-  }, [canManage, context, scope]);
+      await queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (error) => {
+      setMessageState({
+        scope,
+        value: error instanceof Error ? error.message : "Could not update AI consent.",
+      });
+    },
+  });
 
-  async function update(enabled: boolean) {
+  function update(enabled: boolean) {
     if (enabled && !samplingEnabled) {
       setMessageState({
-        context,
+        scope,
         value: "Enable retained sampling for this scope before AI recommendations.",
       });
       return;
@@ -76,80 +87,75 @@ export function AiConsentControl({
     if (enabled && !window.confirm(`${AI_DISCLOSURE}\n\nEnable AI recommendations for ${scopeLabel}?`)) return;
     if (!enabled && !window.confirm("Disable AI recommendations? Future payload sends stop, but prior third-party processing cannot be retracted.")) return;
 
-    setPending(true);
     setMessageState(null);
-    try {
-      await api(`/api/control/ai-settings/${scope}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled }),
-      });
-      setSettingState((current) => ({
-        context,
-        value: {
-          scope,
-          enabled,
-          consentedAt: enabled ? new Date().toISOString() : null,
-          disclosureVersion:
-            current?.context === context ? current.value.disclosureVersion : "",
-          disclosure:
-            current?.context === context ? current.value.disclosure : AI_DISCLOSURE,
-        },
-      }));
-      setMessageState({
-        context,
-        value: enabled
-          ? "AI recommendations enabled. Eligible retained samples may now be sent."
-          : "AI recommendations disabled. No future samples will be sent for this scope.",
-      });
-    } catch (error) {
-      setMessageState({
-        context,
-        value: error instanceof Error ? error.message : "Could not update AI consent.",
-      });
-    } finally {
-      setPending(false);
-    }
+    updateMutation.mutate(enabled);
   }
 
   if (!canManage) {
     return (
-      <EmptyState
-        title="AI consent unavailable"
-        detail={<>This session is missing the <code>ai_settings:write</code> capability.</>}
-      />
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>AI consent unavailable</EmptyTitle>
+          <EmptyDescription>
+            This session is missing the <code className="font-mono">ai_settings:write</code> capability.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
+  const errorMessage = settingQuery.error instanceof Error ? settingQuery.error.message : null;
+
   return (
-    <div className="form-rows">
+    <div className="grid gap-3">
       <div>
         <strong>AI recommendations</strong>{" "}
-        {setting ? <Badge tone={setting.enabled ? "ok" : "off"}>{setting.enabled ? "Opted in" : "Off"}</Badge> : <Spinner label="Loading AI consent" />}
+        {setting ? (
+          <Badge variant={setting.enabled ? "ok" : "off"}>
+            {setting.enabled ? "Opted in" : "Off"}
+          </Badge>
+        ) : (
+          <Spinner aria-label="Loading AI consent" className="inline-block" />
+        )}
       </div>
 
-      <Disclosure label="AI processing disclosure" tone="warn">
-        <p>{setting?.disclosure ?? AI_DISCLOSURE}</p>
-        <p>
-          <strong>Separate consent.</strong> Sampling alone never authorizes third-party processing.
-          OpenRouter and its routed model provider receive selected raw payloads;
-          zero-data-retention/data-collection-deny routing is required.
-        </p>
-      </Disclosure>
+      <Collapsible className="rounded-lg border border-amber-500/30 bg-amber-500/10">
+        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-amber-400 before:font-mono before:text-amber-400/70 before:content-['›'] data-[panel-open]:before:rotate-90">
+          AI processing disclosure
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
+          <p>{setting?.disclosure ?? AI_DISCLOSURE}</p>
+          <p>
+            <strong>Separate consent.</strong> Sampling alone never authorizes third-party processing.
+            OpenRouter and its routed model provider receive selected raw payloads;
+            zero-data-retention/data-collection-deny routing is required.
+          </p>
+        </CollapsibleContent>
+      </Collapsible>
 
       {!samplingEnabled ? (
-        <Notice tone="warn">Retained sampling is off. AI execution remains blocked even if consent was previously recorded.</Notice>
+        <Alert variant="warn">
+          <AlertDescription>
+            Retained sampling is off. AI execution remains blocked even if consent was previously recorded.
+          </AlertDescription>
+        </Alert>
       ) : null}
 
-      <button
+      <Button
         type="button"
-        className={setting?.enabled ? "btn danger" : "btn primary"}
-        disabled={pending || !setting || (!setting.enabled && !samplingEnabled)}
-        onClick={() => void update(!setting?.enabled)}
+        variant={setting?.enabled ? "destructive" : "default"}
+        size="sm"
+        disabled={updateMutation.isPending || !setting || (!setting.enabled && !samplingEnabled)}
+        onClick={() => update(!setting?.enabled)}
       >
-        {pending ? "Saving…" : setting?.enabled ? "Disable AI recommendations…" : "Review and opt in…"}
-      </button>
+        {updateMutation.isPending ? "Saving…" : setting?.enabled ? "Disable AI recommendations…" : "Review and opt in…"}
+      </Button>
 
-      {message ? <Notice tone={setting?.enabled ? "ok" : "info"}>{message}</Notice> : null}
+      {message || errorMessage ? (
+        <Alert variant={settingQuery.error ? "danger" : setting?.enabled ? "ok" : "info"}>
+          <AlertDescription>{message ?? errorMessage}</AlertDescription>
+        </Alert>
+      ) : null}
     </div>
   );
 }

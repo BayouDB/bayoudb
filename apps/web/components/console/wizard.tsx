@@ -2,6 +2,9 @@
 
 import type { ReactNode } from "react";
 
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
 export type WizardStep = {
   id: string;
   label: string;
@@ -48,33 +51,45 @@ export function Wizard({
   const reachable = firstBlocked === -1 ? steps.length - 1 : firstBlocked;
 
   return (
-    <div className="wizard">
-      <nav className="steps" aria-label="Wizard steps">
+    <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
+      <nav
+        className="flex h-9 items-center gap-0.5 overflow-x-auto border-b px-4"
+        aria-label="Wizard steps"
+      >
         {steps.map((step, position) => (
-          <span key={step.id} style={{ display: "contents" }}>
+          <span key={step.id} className="contents">
             {position > 0 ? (
-              <span className="sep" aria-hidden="true">
+              <span className="text-border font-mono" aria-hidden="true">
                 ›
               </span>
             ) : null}
-            <button
+            <Button
               type="button"
-              className={`step${position === index ? " current" : position < index ? " done" : ""}`}
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "text-muted-foreground h-6 gap-1.5 px-2 text-xs",
+                position < index && "text-foreground/75",
+                position === index && "bg-muted text-foreground shadow-[inset_0_-2px_0_var(--primary)]",
+              )}
+              data-current={position === index || undefined}
               aria-current={position === index ? "step" : undefined}
               disabled={position > Math.max(index, reachable)}
               onClick={() => onStep(step.id)}
             >
-              <span className="ord">{position + 1}</span>
+              <span className="font-mono text-[10px] opacity-75" aria-hidden="true">
+                {position + 1}
+              </span>
               {step.label}
-            </button>
+            </Button>
           </span>
         ))}
       </nav>
-      <div className="wizard-body">{children}</div>
-      <footer className="wizard-foot">
+      <div className="min-h-0 overflow-hidden">{children}</div>
+      <footer className="flex items-center gap-2 border-t px-4 py-2">
         {back}
-        {status ? <span className="status">{status}</span> : null}
-        <span className="spacer" />
+        {status ? <span className="text-muted-foreground text-xs">{status}</span> : null}
+        <span className="ml-auto" />
         {next}
         {commit}
       </footer>
@@ -93,8 +108,13 @@ export function WizardStepBody({
   full?: boolean;
 }) {
   return (
-    <div className={`surface wizard-step${full ? " full" : ""}`}>
-      {lede ? <p className="step-lede">{lede}</p> : null}
+    <div
+      className={cn(
+        "grid max-h-full max-w-3xl content-start gap-3.5 overflow-auto p-4",
+        full && "max-w-none",
+      )}
+    >
+      {lede ? <p className="text-muted-foreground max-w-[60ch] text-xs">{lede}</p> : null}
       {children}
     </div>
   );

@@ -219,17 +219,17 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
 
   await expect(page).toHaveURL(/\/metrics\/new\?suggestion=/);
   const metricAuthoring = page.getByRole("main");
+  const indexDialog = page.getByRole("dialog", { name: "Login events" });
+  const retainedPayload = indexDialog.getByLabel("Automatically loaded grounding payload");
+  await expect(indexDialog).toBeVisible();
+  await expect(retainedPayload).toContainText(/"duration": 52/);
+  await indexDialog.getByRole("button", { name: "Use this index" }).click();
   await expect(metricAuthoring.getByRole("heading", { name: "New metric", level: 1 })).toBeVisible();
   await expect(metricAuthoring.getByRole("status").filter({
     hasText: "Suggestion opened as an editable draft. Nothing has been applied.",
   })).toBeVisible();
   await expect(metricAuthoring.getByLabel("Descriptor / index")).toHaveValue(loginDescriptor.id);
   await expect(metricAuthoring.getByLabel("Metric name")).toHaveCount(0);
-
-  const retainedPayload = metricAuthoring.getByLabel("Automatically loaded grounding payload");
-  await expect(retainedPayload).toBeVisible();
-  await expect(retainedPayload).toContainText(/"duration": 52/);
-  await metricAuthoring.getByRole("button", { name: "Use this index" }).click();
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 
   await expect(metricAuthoring.getByLabel("Value path")).toHaveValue("duration");

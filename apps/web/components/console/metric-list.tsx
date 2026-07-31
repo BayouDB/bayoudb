@@ -1,58 +1,38 @@
 "use client";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { granularityPreset, keyBindingLines } from "@/lib/ui/authoring-model";
 
-import { api, ApiRequestError, type Definition, type DefinitionActivity } from "./api";
-import { DataTable, type Column } from "./data-table";
-import { Badge, EmptyState, Notice, StatusDot, Surface, Toolbar, ViewHeader } from "./primitives";
-
-const ACTIVITY_POLL_MS = 1_000;
+import { api, type Definition, type DefinitionActivity } from "./api";
+import { DataTable } from "./data-table";
+import { StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
 
 function CollectionActivity({ metricId }: { metricId: string }) {
-  const [activity, setActivity] = useState<DefinitionActivity | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    let timer: number | undefined;
-
-    const poll = async () => {
-      if (!active || document.visibilityState !== "visible") return;
-      try {
-        const next = await api<DefinitionActivity>(`/api/control/definitions/${metricId}/activity`);
-        if (active) setActivity(next);
-      } catch (error) {
-        if (error instanceof ApiRequestError && error.status === 401) {
-          active = false;
-          return;
-        }
-      }
-      if (active && document.visibilityState === "visible") {
-        timer = window.setTimeout(() => void poll(), ACTIVITY_POLL_MS);
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = undefined;
-      if (document.visibilityState === "visible") void poll();
-    };
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    if (document.visibilityState === "visible") void poll();
-    return () => {
-      active = false;
-      if (timer !== undefined) window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [metricId]);
+  const { data: activity } = useQuery({
+    queryKey: ["control", "definition-activity", metricId],
+    queryFn: ({ signal }) => api<DefinitionActivity>(`/api/control/definitions/${metricId}/activity`, { signal }),
+    refetchInterval: 1_000,
+    refetchIntervalInBackground: false,
+  });
 
   const received = activity?.hasRows === true;
   return (
-    <span className="nowrap" title={activity?.latestBucket ? `Latest bucket ${activity.latestBucket}; ${activity.rowCount} stored rows` : undefined}>
+    <span className="whitespace-nowrap" title={activity?.latestBucket ? `Latest bucket ${activity.latestBucket}; ${activity.rowCount} stored rows` : undefined}>
       <StatusDot tone={received ? "ok" : "off"} label={received ? "Data received" : "Awaiting data"} />{" "}
       {received ? "Data received" : "Awaiting data"}
     </span>
@@ -69,34 +49,53 @@ export function MetricList({
   initialNotice?: string | null;
 }) {
   const router = useRouter();
-  const [definitions, setDefinitions] = useState(initialDefinitions);
+  const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(initialNotice ?? null);
   const [error, setError] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const { data } = useQuery({
+    queryKey: ["control", "definitions"],
+    queryFn: ({ signal }) => api<{ definitions: Definition[] }>("/api/control/definitions", { signal }),
+    initialData: { definitions: initialDefinitions },
+  });
+  const definitions = data.definitions;
 
   const refreshDefinitions = useCallback(async () => {
-    const result = await api<{ definitions: Definition[] }>("/api/control/definitions");
-    setDefinitions(result.definitions);
+    await queryClient.invalidateQueries({ queryKey: ["control", "definitions"], exact: true });
     router.refresh();
-  }, [router]);
+  }, [queryClient, router]);
+
+  const toggleMutation = useMutation({
+    mutationFn: (definition: Definition) => api(`/api/control/definitions/${definition.id}/enabled`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !definition.enabled, revision: definition.revision }),
+    }),
+    onSuccess: async (_, definition) => {
+      await refreshDefinitions();
+      setMessage(`Definition ${definition.enabled ? "disabled" : "enabled"}.`);
+    },
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: (definition: Definition) => api(`/api/control/definitions/${definition.id}?revision=${definition.revision}`, { method: "DELETE" }),
+    onSuccess: async () => {
+      await refreshDefinitions();
+      setMessage("Definition soft-deleted; versions, associations, and historical data were preserved.");
+    },
+  });
 
   const toggle = useCallback(async (definition: Definition) => {
     setPendingId(definition.id);
     setMessage(null);
     setError(null);
     try {
-      await api(`/api/control/definitions/${definition.id}/enabled`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled: !definition.enabled, revision: definition.revision }),
-      });
-      await refreshDefinitions();
-      setMessage(`Definition ${definition.enabled ? "disabled" : "enabled"}.`);
+      await toggleMutation.mutateAsync(definition);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update definition.");
     } finally {
       setPendingId(null);
     }
-  }, [refreshDefinitions]);
+  }, [toggleMutation]);
 
   const remove = useCallback(async (definition: Definition) => {
     if (!window.confirm(`Soft-delete “${definition.name}”? Collection stops, while versions and ClickHouse history are preserved. Phase 4 does not provide restore.`)) return;
@@ -104,79 +103,105 @@ export function MetricList({
     setMessage(null);
     setError(null);
     try {
-      await api(`/api/control/definitions/${definition.id}?revision=${definition.revision}`, { method: "DELETE" });
-      await refreshDefinitions();
-      setMessage("Definition soft-deleted; versions, associations, and historical data were preserved.");
+      await removeMutation.mutateAsync(definition);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete definition.");
     } finally {
       setPendingId(null);
     }
-  }, [refreshDefinitions]);
+  }, [removeMutation]);
 
-  const columns = useMemo<Array<Column<Definition>>>(() => [
+  const columns = useMemo<Array<ColumnDef<Definition, unknown>>>(() => [
     {
+      id: "name",
       header: "Metric",
-      cell: (definition) => (
+      accessorFn: (definition) => definition.name,
+      cell: ({ row }) => (
         <span>
-          <strong>{definition.name}</strong>{" "}
-          <code className="faint">{definition.id}</code>
+          <strong>{row.original.name}</strong>{" "}
+          <code className="text-muted-foreground">{row.original.id}</code>
         </span>
       ),
     },
     {
+      id: "state",
       header: "State",
-      cell: (definition) => (
-        <Badge tone={definition.schedulingStatus === "scheduled" ? "ok" : definition.schedulingStatus === "unscheduled" ? "warn" : "off"}>
-          {definition.schedulingStatus}
+      accessorFn: (definition) => definition.schedulingStatus,
+      cell: ({ row }) => (
+        <Badge variant={row.original.schedulingStatus === "scheduled" ? "ok" : row.original.schedulingStatus === "unscheduled" ? "warn" : "off"}>
+          {row.original.schedulingStatus}
         </Badge>
       ),
     },
-    { header: "Value", cell: (definition) => <code>{definition.valueType}</code> },
+    {
+      id: "value",
+      header: "Value",
+      accessorFn: (definition) => definition.valueType,
+      cell: ({ row }) => <code>{row.original.valueType}</code>,
+    },
     {
       // Which events a metric actually fires on is not visible from its
       // descriptors alone: an unbound association means every value on that
-      // index, a bound one means only the values listed. Showing both side by
-      // side is how an operator spots the metric that is wider than intended.
+      // index, a bound one means only the values listed.
+      id: "index",
       header: "Index",
-      cell: (definition) => definition.descriptors.length ? (
+      accessorFn: (definition) => definition.descriptors.map(({ name, keyBinding }) => `${name}:${keyBindingLines(keyBinding).join("|")}`).join(";"),
+      cell: ({ row }) => row.original.descriptors.length ? (
         <ul>
-          {definition.descriptors.map(({ id, name, keyBinding }) => (
-            <li key={id} className="nowrap">
+          {row.original.descriptors.map(({ id, name, keyBinding }) => (
+            <li key={id} className="whitespace-nowrap">
               {name}{" "}
               {keyBinding?.length
                 ? <code>{keyBindingLines(keyBinding).join(" · ")}</code>
-                : <span className="faint">every value</span>}
+                : <span className="text-muted-foreground">every value</span>}
             </li>
           ))}
         </ul>
-      ) : <span className="faint">—</span>,
+      ) : <span className="text-muted-foreground">—</span>,
     },
     {
+      id: "bucket",
       header: "Bucket",
-      numeric: true,
-      cell: (definition) => <span>{definition.granularitySeconds}s · {granularityPreset(String(definition.granularitySeconds))}</span>,
+      accessorFn: (definition) => definition.granularitySeconds,
+      meta: { numeric: true },
+      cell: ({ row }) => <span>{row.original.granularitySeconds}s · {granularityPreset(String(row.original.granularitySeconds))}</span>,
     },
-    { header: "Version", numeric: true, cell: (definition) => `v${definition.version}` },
-    { header: "Collection", cell: (definition) => <CollectionActivity metricId={definition.metricId} /> },
     {
+      id: "metric-version",
+      header: "Version",
+      accessorFn: (definition) => definition.version,
+      meta: { numeric: true },
+      cell: ({ row }) => `v${row.original.version}`,
+    },
+    {
+      id: "collection",
+      header: "Collection",
+      enableSorting: false,
+      cell: ({ row }) => <CollectionActivity metricId={row.original.metricId} />,
+    },
+    {
+      id: "actions",
       header: "Actions",
-      actions: true,
-      cell: (definition) => (
-        <>
-          <Link className="btn sm" href={`/metrics/${definition.id}`} aria-label={`Edit ${definition.name}`}>Edit</Link>
-          {canWrite ? (
-            <>
-              <button className="btn sm" type="button" disabled={pendingId === definition.id} onClick={() => void toggle(definition)} aria-label={`${definition.enabled ? "Disable" : "Enable"} ${definition.name}`}>
-                {definition.enabled ? "Disable" : "Enable"}
-              </button>
-              <button className="btn danger sm" type="button" disabled={pendingId === definition.id} onClick={() => void remove(definition)} aria-label={`Soft-delete ${definition.name}`}>
-                Delete…
-              </button>
-            </>
-          ) : null}
-        </>
-      ),
+      enableSorting: false,
+      meta: { actions: true },
+      cell: ({ row }) => {
+        const definition = row.original;
+        return (
+          <div className="inline-flex items-center gap-1">
+            <Link className={buttonVariants({ variant: "outline", size: "xs" })} href={`/metrics/${definition.id}`} aria-label={`Edit ${definition.name}`}>Edit</Link>
+            {canWrite ? (
+              <>
+                <Button variant="outline" size="xs" type="button" disabled={pendingId === definition.id} onClick={() => void toggle(definition)} aria-label={`${definition.enabled ? "Disable" : "Enable"} ${definition.name}`}>
+                  {definition.enabled ? "Disable" : "Enable"}
+                </Button>
+                <Button variant="destructive" size="xs" type="button" disabled={pendingId === definition.id} onClick={() => void remove(definition)} aria-label={`Soft-delete ${definition.name}`}>
+                  Delete…
+                </Button>
+              </>
+            ) : null}
+          </div>
+        );
+      },
     },
   ], [canWrite, pendingId, remove, toggle]);
 
@@ -184,31 +209,39 @@ export function MetricList({
   const unscheduled = definitions.filter(({ schedulingStatus }) => schedulingStatus === "unscheduled").length;
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Metrics"
         caption="Extraction definitions and collection state"
-        actions={canWrite ? <Link className="btn primary" href="/metrics/new">New metric</Link> : undefined}
+        actions={canWrite ? <Button size="sm" render={<Link href="/metrics/new" />}>New metric</Button> : undefined}
       />
       <Toolbar>
-        <span><strong className="num">{definitions.length}</strong> definitions</span>
-        <Badge tone="ok">{scheduled} scheduled</Badge>
-        {unscheduled ? <Badge tone="warn">{unscheduled} unscheduled</Badge> : null}
-        <span className="spacer" />
-        <span className="faint">Breaking edits preserve history as a new version.</span>
+        <span><strong className="font-mono tabular-nums">{definitions.length}</strong> definitions</span>
+        <Badge variant="ok">{scheduled} scheduled</Badge>
+        {unscheduled ? <Badge variant="warn">{unscheduled} unscheduled</Badge> : null}
+        <span className="ml-auto text-muted-foreground">Breaking edits preserve history as a new version.</span>
       </Toolbar>
       <Surface label="Metric definitions">
-        {message ? <Notice tone="ok">{message}</Notice> : null}
-        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {message ? <Alert variant="ok" className="m-2"><AlertDescription>{message}</AlertDescription></Alert> : null}
+        {error ? <Alert variant="danger" className="m-2"><AlertDescription>{error}</AlertDescription></Alert> : null}
         <DataTable
           columns={columns}
           rows={definitions}
-          rowKey={(definition) => definition.id}
-          empty={<EmptyState title="No metric definitions" detail="Create a definition from a retained event instance." action={canWrite ? <Link className="btn primary" href="/metrics/new">New metric</Link> : undefined} />}
+          getRowId={(definition) => definition.id}
+          empty={(
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No metric definitions</EmptyTitle>
+                <EmptyDescription>Create a definition from a retained event instance.</EmptyDescription>
+              </EmptyHeader>
+              {canWrite ? <EmptyContent><Button size="sm" render={<Link href="/metrics/new" />}>New metric</Button></EmptyContent> : null}
+            </Empty>
+          )}
           label="Metric definitions"
-          rowClass={(definition) => definition.schedulingStatus === "disabled" ? "dim" : undefined}
+          rowMuted={(definition) => definition.schedulingStatus === "disabled"}
+          initialSorting={[{ id: "name", desc: false }]}
         />
       </Surface>
-    </main>
+    </View>
   );
 }

@@ -1,10 +1,14 @@
 "use client";
 
 import { useMemo } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
 
 import { keyValueText, type CatalogEntry, type CatalogFacet } from "./api";
-import { DataTable, type Column } from "./data-table";
-import { Badge, EmptyState } from "./primitives";
+import { DataTable } from "./data-table";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 /**
  * Pick a concrete instance of an event by its key values.
@@ -58,39 +62,47 @@ export function KeyCombinationPicker({
 
   const paths = useMemo(() => facets.map(({ path }) => path), [facets]);
 
-  const columns: Array<Column<CatalogEntry>> = useMemo(
+  const columns = useMemo<ColumnDef<CatalogEntry, unknown>[]>(
     () => [
-      ...paths.map((path) => ({
+      ...paths.map((path): ColumnDef<CatalogEntry, unknown> => ({
+        id: `key:${path}`,
         header: path || "(root)",
-        cell: (entry: CatalogEntry) => {
-          const raw = entry.keyValues[path];
+        accessorFn: (entry) => entry.keyValues[path] ?? "",
+        cell: ({ row }) => {
+          const raw = row.original.keyValues[path];
           return raw === undefined ? (
-            <span className="cell-empty">—</span>
+            <span className="text-muted-foreground">—</span>
           ) : (
-            <span className="mono">{keyValueText(raw)}</span>
+            <span className="font-mono">{keyValueText(raw)}</span>
           );
         },
       })),
       {
+        id: "lastSeen",
         header: "Last seen",
-        cell: (entry: CatalogEntry) => (
-          <span className="mono faint">{new Date(entry.lastSeenAt).toLocaleTimeString()}</span>
+        accessorFn: (entry) => entry.lastSeenAt,
+        cell: ({ row }) => (
+          <span className="text-muted-foreground font-mono">
+            {new Date(row.original.lastSeenAt).toLocaleTimeString()}
+          </span>
         ),
       },
       {
+        id: "bytes",
         header: "Bytes",
-        numeric: true,
-        cell: (entry: CatalogEntry) => entry.payloadBytes.toLocaleString(),
+        accessorFn: (entry) => entry.payloadBytes,
+        cell: ({ row }) => row.original.payloadBytes.toLocaleString(),
+        meta: { numeric: true },
       },
     ],
     [paths],
   );
 
   return (
-    <div className="form-rows">
+    <div className="grid gap-3">
       {facets.length ? (
-        <div className="form-rows">
-          {caption ? <p className="faint" style={{ fontSize: 11 }}>{caption}</p> : null}
+        <div className="grid gap-3">
+          {caption ? <p className="text-muted-foreground text-[11px]">{caption}</p> : null}
           {facets.map((facet) => {
             const chosen = selection[facet.path] ?? [];
             const observed = new Set(facet.values.map(({ value }) => value));
@@ -101,34 +113,32 @@ export function KeyCombinationPicker({
               ...facet.values,
               ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
             ];
+            const label = facet.path || "(root)";
             return (
-              <div className="field" key={facet.path}>
-                <span className="label">
-                  {facet.path || "(root)"}
-                  <span className="optional">{chosen.length ? `${chosen.length} of ${facet.values.length} selected` : "every value"}</span>
+              <div className="grid min-w-0 gap-1" key={facet.path}>
+                <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
+                  {label}
+                  <span className="text-muted-foreground font-mono text-[10px] tracking-[0.08em] uppercase">
+                    {chosen.length ? `${chosen.length} of ${facet.values.length} selected` : "every value"}
+                  </span>
                 </span>
-                <div className="toolbar" style={{ padding: 0, border: 0, background: "none", minHeight: 0 }}>
-                  {values.map(({ value, entries: count }) => {
-                    const selected = chosen.includes(value);
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        className="chip"
-                        aria-pressed={selected}
-                        onClick={() => onSelection({
-                          ...selection,
-                          [facet.path]: selected
-                            ? chosen.filter((item) => item !== value)
-                            : [...chosen, value],
-                        })}
-                      >
-                        <span className="mono">{keyValueText(value)}</span>
-                        <span className="tally">{count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                {/* Several values on one path narrow to their union, so the group is multi-select. */}
+                <ToggleGroup
+                  aria-label={label}
+                  multiple
+                  className="flex-wrap"
+                  size="sm"
+                  variant="outline"
+                  value={chosen}
+                  onValueChange={(next) => onSelection({ ...selection, [facet.path]: next as string[] })}
+                >
+                  {values.map(({ value, entries: count }) => (
+                    <ToggleGroupItem key={value} value={value}>
+                      <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">{keyValueText(value)}</span>
+                      <span className="text-muted-foreground text-[10px]">{count}</span>
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
               </div>
             );
           })}
@@ -136,40 +146,49 @@ export function KeyCombinationPicker({
       ) : null}
 
       {truncated ? (
-        <p className="notice warn">
-          <strong>Catalog window is full.</strong>
-          <span>
+        <Alert variant="warn">
+          <AlertTitle>Catalog window is full.</AlertTitle>
+          <AlertDescription>
             More combinations exist than this page returned. Narrow with a key value, or key the
             descriptor on a coarser field.
-          </span>
-        </p>
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       <DataTable
         label="Key combinations"
         columns={columns}
         rows={visible}
-        rowKey={(entry) => entry.keyHash}
-        selectedKey={selectedKeyHash}
+        getRowId={(entry) => entry.keyHash}
+        selectedId={selectedKeyHash}
         onSelect={onSelect}
         empty={
           entries.length ? (
-            <EmptyState title="No combination matches these values" detail="Deselect a value above." />
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No combination matches these values</EmptyTitle>
+                <EmptyDescription>Deselect a value above.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
-            <EmptyState
-              title="No retained combinations"
-              detail="Nothing has been sampled for this scope yet. Retention must be on, and traffic must have arrived since."
-            />
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No retained combinations</EmptyTitle>
+                <EmptyDescription>
+                  Nothing has been sampled for this scope yet. Retention must be on, and traffic must have arrived since.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           )
         }
       />
       {visible.length ? (
-        <p className="faint" style={{ fontSize: 11 }}>
+        <p className="text-muted-foreground text-[11px]">
           {visible.length} of {entries.length} combination{entries.length === 1 ? "" : "s"}
           {selectedKeyHash ? (
             <>
               {" · selected "}
-              <Badge tone="info">key {selectedKeyHash.slice(0, 8)}</Badge>
+              <Badge variant="info">key {selectedKeyHash.slice(0, 8)}</Badge>
             </>
           ) : null}
         </p>

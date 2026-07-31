@@ -1,14 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
-import { canAccessSampling, previewSourceKey, validateSampleTtlHours } from "./sampling-model";
+import { canAccessSampling, previewSourceKey, sampleTtlHoursSchema } from "./sampling-model";
 
 describe("sampling UI model", () => {
   test("accepts only the backend TTL range as whole hours", () => {
-    expect(validateSampleTtlHours("1")).toBeNull();
-    expect(validateSampleTtlHours("720")).toBeNull();
-    expect(validateSampleTtlHours("0")).toContain("1–720");
-    expect(validateSampleTtlHours("721")).toContain("1–720");
-    expect(validateSampleTtlHours("1.5")).toContain("whole number");
+    expect(sampleTtlHoursSchema.safeParse("1").success).toBeTrue();
+    expect(sampleTtlHoursSchema.safeParse("720").success).toBeTrue();
+    expect(sampleTtlHoursSchema.safeParse("0").error?.issues).toEqual([
+      { code: "custom", path: [], message: "Use 1–720 hours." },
+    ]);
+    expect(sampleTtlHoursSchema.safeParse("721").error?.issues[0]?.message).toContain("1–720");
+    expect(sampleTtlHoursSchema.safeParse("1.5").error?.issues[0]?.message).toContain("whole number");
   });
 
   test("invalidates preview identity when the selected sample changes even for equal payloads", () => {

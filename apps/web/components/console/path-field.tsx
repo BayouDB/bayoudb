@@ -1,7 +1,21 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import {
   highlightPath,
   rankPaths,
@@ -31,12 +45,12 @@ function DiagnosticBlock({ source, start, end, message }: { source: string; star
   const column = Math.max(0, start - lineStart);
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   return (
-    <div className="zen-diagnostic">
-      <span className="message">{message}</span>
-      <pre className="excerpt" aria-hidden="true">
+    <div>
+      <span className="text-destructive block text-xs">{message}</span>
+      <pre className="text-muted-foreground mt-px whitespace-pre-wrap break-all font-mono text-xs leading-snug" aria-hidden="true">
         <span>{line}</span>
         {"\n"}
-        <span className="carets">{" ".repeat(column)}{"^".repeat(width)}</span>
+        <span className="text-destructive">{" ".repeat(column)}{"^".repeat(width)}</span>
       </pre>
     </div>
   );
@@ -45,25 +59,10 @@ function DiagnosticBlock({ source, start, end, message }: { source: string; star
 /**
  * Type-ahead over a real retained payload.
  *
- * This is the component the authoring wizard is built around. The interaction
- * is deliberately keyboard-first: type a few characters of the field you want,
- * the subsequence matcher puts it first, `Enter` or `Tab` takes it. No tree to
- * expand, nothing to hunt for with a pointer.
- *
- * The readout underneath is the part that earns the component. It shows the
- * value the *selected sample* holds at the path as characters arrive, so a typo
- * or a wrong nesting level is visible immediately instead of at preview time —
- * and it shows numbers exactly, so `9007199254740993` is not quietly rounded.
- *
- * `mode="expression"` completes the trailing identifier of a Zen expression
- * rather than the whole value, so `payload.amount / dur…` still completes
- * `dur…` into `payload.duration_ms`.
- *
- * When the content is a Zen expression rather than a plain path, the parent
- * supplies `evaluation` — the expression evaluated against the same sample —
- * so the readout shows the computed value instead of a misleading "not
- * present". Parser diagnostics (`diagnostics`, or an `invalid` evaluation)
- * render with a caret under the offending character span.
+ * Base UI owns combobox focus, virtual focus, keyboard navigation, selection,
+ * and dismissal. The console still owns ranking because the domain-specific
+ * subsequence matcher knows more about dotted payload paths than a generic
+ * string filter can.
  */
 export function PathField({
   id,
@@ -101,10 +100,7 @@ export function PathField({
 }) {
   const generated = useId();
   const inputId = id ?? generated;
-  const listId = `${inputId}-suggestions`;
-  const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
 
   // In expression mode only the trailing identifier is a completion candidate.
   const fragment = useMemo(() => {
@@ -114,14 +110,9 @@ export function PathField({
   }, [mode, value]);
 
   const matches = useMemo(() => rankPaths(paths, fragment, 40), [paths, fragment]);
-  // In expression mode an empty trailing fragment means the operator just
-  // typed a space or an operator; opening the full path list there bombards
-  // every keystroke of hand-written arithmetic. A completely empty field
-  // still opens for discovery, and one typed letter brings the list back.
+  // A completely empty expression opens for discovery. After an operator or a
+  // space there is no identifier to complete, so keep the popup quiet.
   const suggestible = mode === "path" || fragment.length > 0 || !value.trim();
-  // The dropdown and its keyboard handling only exist while suggestions are
-  // being offered; a hidden list must never swallow Enter or arrows.
-  const expanded = open && suggestible;
   const local = useMemo(
     () => (payload && value.trim() ? valueAtPath(payload, value) : null),
     [payload, value],
@@ -141,119 +132,86 @@ export function PathField({
       onChange(`${value.slice(0, value.length - fragment.length)}${path}`);
     }
     setOpen(false);
-    setActive(0);
-    input.current?.focus();
   }
 
   return (
-    <div className="field pathfield">
-      <label className="label" htmlFor={inputId}>
+    <Field data-invalid={invalid || Boolean(error) || undefined} className="min-w-0 gap-1">
+      <FieldLabel htmlFor={inputId} className="text-xs">
         {label}
-        {optional ? <span className="optional">optional</span> : null}
-      </label>
-      <input
-        ref={input}
-        id={inputId}
-        className="input mono"
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        autoComplete="off"
-        role="combobox"
-        aria-expanded={expanded && matches.length > 0}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-invalid={invalid || Boolean(error) ? true : undefined}
-        aria-activedescendant={expanded && matches[active] ? `${listId}-${active}` : undefined}
-        onChange={(event) => {
-          onChange(event.target.value);
-          setOpen(true);
-          setActive(0);
+        {optional ? <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span> : null}
+      </FieldLabel>
+      <Combobox<PayloadPath>
+        items={matches}
+        filter={null}
+        inputValue={value}
+        open={open && suggestible && matches.length > 0}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setOpen(false);
         }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => window.setTimeout(() => setOpen(false), 120)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            setOpen(false);
-            return;
-          }
-          if (!expanded && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-            setOpen(true);
-            return;
-          }
-          if (!expanded || !matches.length) return;
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setActive((current) => (current + 1) % matches.length);
-          } else if (event.key === "ArrowUp") {
-            event.preventDefault();
-            setActive((current) => (current - 1 + matches.length) % matches.length);
-          } else if (event.key === "Enter" || event.key === "Tab") {
-            const chosen = matches[active];
-            if (!chosen) return;
-            // Enter must complete, never submit the surrounding form.
-            event.preventDefault();
-            commit(chosen.path);
-          }
+        onInputValueChange={(nextValue, details) => {
+          if (details.reason !== "input-change") return;
+          onChange(nextValue);
+          setOpen(!paths.some((path) => path.path === nextValue));
         }}
-      />
+        onValueChange={(match: PayloadPath | null) => {
+          if (match) commit(match.path);
+        }}
+        itemToStringLabel={(match: PayloadPath) => match.path}
+        autoHighlight
+      >
+        <ComboboxInput
+          id={inputId}
+          className="w-full font-mono"
+          placeholder={placeholder}
+          spellCheck={false}
+          aria-invalid={invalid || Boolean(error) ? true : undefined}
+          showTrigger={false}
+        />
+        <ComboboxContent>
+          <ComboboxEmpty>
+            {paths.length ? "No matching path in this sample." : "Select a sample to complete paths."}
+          </ComboboxEmpty>
+          <ComboboxList>
+            {matches.map((match) => (
+              <ComboboxItem key={match.path} value={match} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 text-xs">
+                <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">
+                  {highlightPath(match.path, fragment).map((part, index) =>
+                    part.hit ? <b className="text-amber-400 font-semibold" key={index}>{part.text}</b> : <span key={index}>{part.text}</span>,
+                  )}
+                </span>
+                <span className="text-muted-foreground font-mono text-[10px]">{match.kind}</span>
+                {match.leaf ? <span className="text-muted-foreground col-span-2 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[10px]">{match.preview}</span> : null}
+              </ComboboxItem>
+            ))}
+          </ComboboxList>
+        </ComboboxContent>
+      </Combobox>
       {showReadout ? (
-        <span className="readout">
+        <span className="text-muted-foreground flex min-h-4 items-baseline gap-1.5 overflow-hidden font-mono text-xs leading-snug">
           {local?.found ? (
             <>
               <span>{local.kind}</span>
-              <span className="value">{local.text}</span>
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-emerald-400">{local.text}</span>
             </>
           ) : resolved?.state === "value" ? (
             <>
               <span>{resolved.kind}</span>
-              <span className="value">{resolved.text}</span>
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-emerald-400">{resolved.text}</span>
             </>
           ) : resolved?.state === "error" ? (
-            <span className="missing">{resolved.message}</span>
+            <span className="text-amber-400">{resolved.message}</span>
           ) : (
-            <span className="missing">not present in this sample</span>
+            <span className="text-amber-400">not present in this sample</span>
           )}
         </span>
       ) : null}
       {error ? (
-        <small className="error">{error}</small>
+        <FieldError>{error}</FieldError>
       ) : diagnostic ? (
         <DiagnosticBlock source={value} start={diagnostic.start} end={diagnostic.end} message={diagnostic.message} />
       ) : hint ? (
-        <small className="hint">{hint}</small>
+        <FieldDescription className="text-xs">{hint}</FieldDescription>
       ) : null}
-      {expanded ? (
-        <ul className="suggest" id={listId} role="listbox" aria-label={`${label} paths`}>
-          {matches.length === 0 ? (
-            <li className="none" role="presentation">
-              {paths.length ? "No matching path in this sample." : "Select a sample to complete paths."}
-            </li>
-          ) : (
-            matches.map((match, position) => (
-              <li
-                key={match.path}
-                id={`${listId}-${position}`}
-                role="option"
-                aria-selected={position === active}
-                onMouseEnter={() => setActive(position)}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  commit(match.path);
-                }}
-              >
-                <span className="path">
-                  {highlightPath(match.path, fragment).map((part, index) =>
-                    part.hit ? <b key={index}>{part.text}</b> : <span key={index}>{part.text}</span>,
-                  )}
-                </span>
-                <span className="kind">{match.kind}</span>
-                {match.leaf ? <span className="preview">{match.preview}</span> : null}
-              </li>
-            ))
-          )}
-        </ul>
-      ) : null}
-    </div>
+    </Field>
   );
 }

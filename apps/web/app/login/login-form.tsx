@@ -3,6 +3,11 @@
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+
 export function LoginForm() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -33,17 +38,21 @@ export function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit} className="form-rows">
-      <div className="field">
-        <label className="label" htmlFor="username">Username</label>
-        <input className="input" id="username" name="username" autoComplete="username" required />
-      </div>
-      <div className="field">
-        <label className="label" htmlFor="password">Password</label>
-        <input className="input" id="password" name="password" type="password" autoComplete="current-password" required />
-      </div>
-      {error ? <p className="notice danger" role="alert">{error}</p> : null}
-      <button className="btn primary wide" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+    <form onSubmit={submit} className="grid gap-3">
+      <Field>
+        <FieldLabel className="text-xs" htmlFor="username">Username</FieldLabel>
+        <Input id="username" name="username" autoComplete="username" required />
+      </Field>
+      <Field>
+        <FieldLabel className="text-xs" htmlFor="password">Password</FieldLabel>
+        <Input id="password" name="password" type="password" autoComplete="current-password" required />
+      </Field>
+      {error ? (
+        <Alert variant="danger" role="alert">
+          <AlertDescription className="text-xs text-inherit">{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <Button className="w-full" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</Button>
     </form>
   );
 }

@@ -1,29 +1,35 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
 
 import { api, type Descriptor } from "./api";
-import { DataTable, type Column } from "./data-table";
-import {
-  Badge,
-  EmptyState,
-  Notice,
-  Segmented,
-  StatusDot,
-  Surface,
-  Toolbar,
-  ViewHeader,
-} from "./primitives";
+import { DataTable } from "./data-table";
+import { StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
 
 type DescriptorStatus = "all" | "active" | "disabled";
 type DescriptorMutationResponse = {
   value: { descriptorId: string; revision: number };
   snapshotVersion: string;
 };
+
+type DescriptorsResponse = { descriptors: Descriptor[] };
 
 export function DescriptorListView({
   initialDescriptors,
@@ -35,11 +41,50 @@ export function DescriptorListView({
   canWrite: boolean;
 }) {
   const router = useRouter();
-  const [descriptors, setDescriptors] = useState(initialDescriptors);
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<DescriptorStatus>("all");
-  const [pendingId, setPendingId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+
+  const descriptorsQuery = useQuery({
+    queryKey: ["control", "descriptors"],
+    queryFn: async () => (await api<DescriptorsResponse>("/api/control/descriptors")).descriptors,
+    initialData: initialDescriptors,
+    enabled: canRead,
+  });
+  const descriptors = descriptorsQuery.data;
+
+  const toggleMutation = useMutation({
+    mutationFn: async (descriptor: Descriptor) => {
+      const result = await api<DescriptorMutationResponse>(`/api/control/descriptors/${descriptor.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !descriptor.enabled, revision: descriptor.revision }),
+      });
+      return { descriptor, result };
+    },
+    onMutate: () => setMessage(null),
+    onSuccess: ({ descriptor, result }) => {
+      queryClient.setQueryData<Descriptor[]>(["control", "descriptors"], (current) =>
+        current?.map((item) => item.id === descriptor.id
+          ? { ...item, enabled: !descriptor.enabled, revision: result.value.revision }
+          : item),
+      );
+      setMessage({ tone: "ok", text: `Descriptor ${descriptor.enabled ? "disabled" : "enabled"}.` });
+      void queryClient.invalidateQueries({ queryKey: ["control", "descriptors"] });
+      router.refresh();
+    },
+    onError: (cause) => {
+      setMessage({
+        tone: "danger",
+        text: cause instanceof Error ? cause.message : "Could not update the descriptor.",
+      });
+    },
+  });
+  const {
+    isPending: togglePending,
+    mutate: mutateToggle,
+    variables: toggleVariables,
+  } = toggleMutation;
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -53,160 +98,188 @@ export function DescriptorListView({
     });
   }, [descriptors, query, status]);
 
-  async function toggle(descriptor: Descriptor) {
-    if (
-      descriptor.enabled
-      && descriptor.definitions.length > 0
-      && !window.confirm("Disable this descriptor? Enabled definitions must remain assigned to another active descriptor.")
-    ) return;
-    setPendingId(descriptor.id);
-    setMessage(null);
-    try {
-      const result = await api<DescriptorMutationResponse>(`/api/control/descriptors/${descriptor.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled: !descriptor.enabled, revision: descriptor.revision }),
-      });
-      setDescriptors((current) => current.map((item) => item.id === descriptor.id
-        ? { ...item, enabled: !descriptor.enabled, revision: result.value.revision }
-        : item));
-      setMessage({ tone: "ok", text: `Descriptor ${descriptor.enabled ? "disabled" : "enabled"}.` });
-      router.refresh();
-    } catch (cause) {
-      setMessage({
-        tone: "danger",
-        text: cause instanceof Error ? cause.message : "Could not update the descriptor.",
-      });
-    } finally {
-      setPendingId(null);
-    }
-  }
 
-  const columns: Array<Column<Descriptor>> = [
+  const columns = useMemo<ColumnDef<Descriptor, unknown>[]>(() => [
     {
+      id: "descriptor",
+      accessorFn: (descriptor) => descriptor.name,
       header: "Descriptor",
-      cell: (descriptor) => (
-        <span>
-          <StatusDot
-            tone={descriptor.enabled ? "ok" : "off"}
-            label={descriptor.enabled ? "Active descriptor" : "Disabled descriptor"}
-          />{" "}
-          <strong>{descriptor.name}</strong>
-          <br />
-          <code className="faint">{descriptor.id}</code>
-        </span>
-      ),
+      cell: ({ row }) => {
+        const descriptor = row.original;
+        return (
+          <span>
+            <StatusDot
+              tone={descriptor.enabled ? "ok" : "off"}
+              label={descriptor.enabled ? "Active descriptor" : "Disabled descriptor"}
+            />{" "}
+            <strong>{descriptor.name}</strong>
+            <br />
+            <code className="text-muted-foreground font-mono">{descriptor.id}</code>
+          </span>
+        );
+      },
     },
     {
+      id: "selectors",
+      accessorFn: (descriptor) => descriptor.selectors.length,
       header: "Selectors",
-      cell: (descriptor) => {
+      cell: ({ row }) => {
+        const descriptor = row.original;
         const keys = descriptor.selectors.filter(isKeySelector).length;
         const matches = descriptor.selectors.length - keys;
         return (
-          <span>
-            {keys ? <Badge tone="info">{keys} key{keys === 1 ? "" : "s"}</Badge> : null}{" "}
+          <span className="inline-flex items-center gap-1">
+            {keys ? <Badge variant="info">{keys} key{keys === 1 ? "" : "s"}</Badge> : null}
             {matches ? <Badge>{matches} match{matches === 1 ? "" : "es"}</Badge> : null}
           </span>
         );
       },
-      numeric: true,
+      meta: { numeric: true },
     },
     {
+      id: "metrics",
+      accessorFn: (descriptor) => descriptor.definitions.length,
       header: "Metrics",
-      cell: (descriptor) => descriptor.definitions.length,
-      numeric: true,
+      cell: ({ row }) => row.original.definitions.length,
+      meta: { numeric: true },
     },
     {
+      id: "retention",
+      accessorFn: (descriptor) => descriptor.samplingEnabled ? descriptor.samplingTtlHours : -1,
       header: "Retention",
-      cell: (descriptor) => descriptor.samplingEnabled
-        ? <Badge tone="ok">{descriptor.samplingTtlHours}h</Badge>
-        : <Badge tone="off">off</Badge>,
+      cell: ({ row }) => row.original.samplingEnabled
+        ? <Badge variant="ok">{row.original.samplingTtlHours}h</Badge>
+        : <Badge variant="off">off</Badge>,
     },
     {
+      id: "actions",
       header: "Actions",
-      actions: true,
-      cell: (descriptor) => (
-        <>
-          <Link
-            className="btn sm"
-            href={`/descriptors/${descriptor.id}`}
-            aria-label={`Edit descriptor ${descriptor.name}`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            Edit
-          </Link>
-          {canWrite ? (
-            <button
-              type="button"
-              className="btn sm"
-              aria-label={`${descriptor.enabled ? "Disable" : "Enable"} descriptor ${descriptor.name}`}
-              disabled={pendingId === descriptor.id}
-              onClick={(event) => {
-                event.stopPropagation();
-                void toggle(descriptor);
-              }}
+      enableSorting: false,
+      cell: ({ row }) => {
+        const descriptor = row.original;
+        const pending = togglePending && toggleVariables?.id === descriptor.id;
+        return (
+          <span className="inline-flex items-center gap-1">
+            <Link
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+              href={`/descriptors/${descriptor.id}`}
+              aria-label={`Edit descriptor ${descriptor.name}`}
+              onClick={(event) => event.stopPropagation()}
             >
-              {pendingId === descriptor.id ? "Saving…" : descriptor.enabled ? "Disable" : "Enable"}
-            </button>
-          ) : null}
-        </>
-      ),
+              Edit
+            </Link>
+            {canWrite ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={`${descriptor.enabled ? "Disable" : "Enable"} descriptor ${descriptor.name}`}
+                disabled={pending}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (
+                    descriptor.enabled
+                    && !window.confirm(
+                      descriptor.definitions.length > 0
+                        ? "Disable this descriptor? Enabled definitions must remain assigned to another active descriptor."
+                        : "Disable this descriptor? New matching events will no longer be collected.",
+                    )
+                  ) return;
+                  mutateToggle(descriptor);
+                }}
+              >
+                {pending ? "Saving…" : descriptor.enabled ? "Disable" : "Enable"}
+              </Button>
+            ) : null}
+          </span>
+        );
+      },
+      meta: { actions: true },
     },
-  ];
+  ], [canWrite, mutateToggle, togglePending, toggleVariables]);
+
+  const empty = (
+    <Empty className="py-8">
+      <EmptyHeader>
+        <EmptyTitle>
+          {query || status !== "all"
+            ? "No descriptors match the current filters."
+            : "No descriptors yet. Create the first routing identity."}
+        </EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Descriptors"
         caption="Ordered key and exact-match selectors route events to metrics"
-        actions={canWrite ? <Link className="btn primary" href="/descriptors/new">New descriptor</Link> : null}
+        actions={canWrite ? (
+          <Link className={buttonVariants({ size: "sm" })} href="/descriptors/new">
+            New descriptor
+          </Link>
+        ) : null}
       />
       <Toolbar>
         <label htmlFor="descriptor-filter">Filter</label>
-        <input
+        <Input
           id="descriptor-filter"
-          className="input"
+          className="h-7 w-64 text-xs"
           type="search"
           value={query}
           placeholder="name, id, or path"
           aria-label="Filter descriptors"
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Segmented
-          label="Descriptor status"
-          value={status}
-          options={[
-            { value: "all", label: "All" },
-            { value: "active", label: "Active" },
-            { value: "disabled", label: "Disabled" },
-          ]}
-          onChange={setStatus}
-        />
-        <span className="spacer" />
-        <span className="faint">Showing</span>
-        <span className="num">{visible.length} / {descriptors.length}</span>
+        <ToggleGroup
+          aria-label="Descriptor status"
+          value={[status]}
+          onValueChange={([next]) => next && setStatus(next as DescriptorStatus)}
+          size="sm"
+          variant="outline"
+          spacing={0}
+        >
+          <ToggleGroupItem value="all">All</ToggleGroupItem>
+          <ToggleGroupItem value="active">Active</ToggleGroupItem>
+          <ToggleGroupItem value="disabled">Disabled</ToggleGroupItem>
+        </ToggleGroup>
+        <span className="ml-auto" />
+        <span className="text-muted-foreground">Showing</span>
+        <span className="font-mono tabular-nums">{visible.length} / {descriptors.length}</span>
       </Toolbar>
       {!canRead ? (
         <Surface center label="Descriptor access">
-          <EmptyState
-            title="Descriptor access is unavailable"
-            detail="This session is missing descriptors:read."
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Descriptor access is unavailable</EmptyTitle>
+              <EmptyDescription>This session is missing descriptors:read.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
       ) : (
         <Surface label="Descriptors">
-          {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+          {message ? (
+            <Alert variant={message.tone}>
+              <AlertDescription>{message.text}</AlertDescription>
+            </Alert>
+          ) : descriptorsQuery.error ? (
+            <Alert variant="danger">
+              <AlertDescription>{descriptorsQuery.error.message}</AlertDescription>
+            </Alert>
+          ) : null}
           <DataTable
             columns={columns}
             rows={visible}
-            rowKey={(descriptor) => descriptor.id}
+            getRowId={(descriptor) => descriptor.id}
             onSelect={(descriptor) => router.push(`/descriptors/${descriptor.id}`)}
-            empty={query || status !== "all"
-              ? "No descriptors match the current filters."
-              : "No descriptors yet. Create the first routing identity."}
+            rowMuted={(descriptor) => !descriptor.enabled}
+            empty={empty}
             label="Descriptors"
+            initialSorting={[{ id: "descriptor", desc: false }]}
           />
         </Surface>
       )}
-    </main>
+    </View>
   );
 }

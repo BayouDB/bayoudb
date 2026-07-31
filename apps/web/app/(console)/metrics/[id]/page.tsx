@@ -1,7 +1,13 @@
 import { notFound, redirect } from "next/navigation";
 
 import { MetricWizard } from "@/components/console/metric-wizard";
-import { EmptyState, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { getSession } from "@/lib/auth/session";
 
 import { metricDefinitions, metricDescriptors } from "../data";
@@ -17,13 +23,18 @@ export default async function EditMetricPage({
   const missing = required.filter((capability) => !session.capabilities.includes(capability));
   if (missing.length) {
     return (
-      <main className="view">
+      <View>
         <ViewHeader title="Edit metric" />
-        <Toolbar><span className="faint">Capability required</span></Toolbar>
+        <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
         <Surface center label="Metric editing unavailable">
-          <EmptyState title="Metric editing unavailable" detail={`This session is missing ${missing.join(", ")}.`} />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Metric editing unavailable</EmptyTitle>
+              <EmptyDescription>This session is missing {missing.join(", ")}.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
-      </main>
+      </View>
     );
   }
 

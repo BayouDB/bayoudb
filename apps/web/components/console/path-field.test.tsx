@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
-import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, test } from "bun:test";
+import { cleanup, render, screen } from "@testing-library/react";
 
 import { PathField } from "@/components/console/path-field";
 
+afterEach(cleanup);
+
 test("an editor without a grounding payload does not claim the path is absent", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Selector path"
       value="eventName"
@@ -13,12 +15,11 @@ test("an editor without a grounding payload does not claim the path is absent", 
       payload=""
     />,
   );
-
-  expect(html).not.toContain("not present in this sample");
+  expect(screen.queryByText(/not present in this sample/i)).toBeNull();
 });
 
 test("a grounded editor still reports a genuinely absent path", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="missing"
@@ -27,12 +28,11 @@ test("a grounded editor still reports a genuinely absent path", () => {
       payload="{}"
     />,
   );
-
-  expect(html).toContain("not present in this sample");
+  expect(screen.getByText(/not present in this sample/i)).toBeTruthy();
 });
 
 test("an evaluated expression renders its computed value instead of a missing-path claim", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="duration_ms - 2"
@@ -43,14 +43,13 @@ test("an evaluated expression renders its computed value instead of a missing-pa
       evaluation={{ state: "value", kind: "number", text: "48" }}
     />,
   );
-
-  expect(html).toContain("48");
-  expect(html).toContain("number");
-  expect(html).not.toContain("not present in this sample");
+  expect(screen.getByText("48")).toBeTruthy();
+  expect(screen.getByText("number")).toBeTruthy();
+  expect(screen.queryByText(/not present in this sample/i)).toBeNull();
 });
 
 test("a locally resolved path wins over the evaluated readout", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="duration_ms"
@@ -61,13 +60,12 @@ test("a locally resolved path wins over the evaluated readout", () => {
       evaluation={{ state: "value", kind: "number", text: "50" }}
     />,
   );
-
-  expect(html).toContain("50");
-  expect(html).not.toContain("not present in this sample");
+  expect(screen.getByText("50")).toBeTruthy();
+  expect(screen.queryByText(/not present in this sample/i)).toBeNull();
 });
 
 test("an expression evaluating to null still reports the value as absent", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="missing + 0"
@@ -78,12 +76,11 @@ test("an expression evaluating to null still reports the value as absent", () =>
       evaluation={{ state: "missing" }}
     />,
   );
-
-  expect(html).toContain("not present in this sample");
+  expect(screen.getByText(/not present in this sample/i)).toBeTruthy();
 });
 
 test("a diagnostic renders a caret under the offending span", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="payload."
@@ -94,14 +91,13 @@ test("a diagnostic renders a caret under the offending span", () => {
       diagnostics={[{ code: "zen_parse_error", section: "value", start: 8, end: 8, message: "Expected a property" }]}
     />,
   );
-
-  expect(html).toContain("Expected a property");
-  expect(html).toContain("payload.");
-  expect(html).toContain("^");
+  expect(screen.getByText("Expected a property")).toBeTruthy();
+  expect(screen.getByText("payload.")).toBeTruthy();
+  expect(screen.getByText("^")).toBeTruthy();
 });
 
 test("an invalid evaluation renders its span when no diagnostics are supplied", () => {
-  const html = renderToStaticMarkup(
+  render(
     <PathField
       label="Value path"
       value="duration_ms -"
@@ -112,8 +108,7 @@ test("an invalid evaluation renders its span when no diagnostics are supplied", 
       evaluation={{ state: "invalid", start: 13, end: 13, message: "Expected an expression" }}
     />,
   );
-
-  expect(html).toContain("Expected an expression");
-  expect(html).toContain("^");
-  expect(html).not.toContain("not present in this sample");
+  expect(screen.getByText("Expected an expression")).toBeTruthy();
+  expect(screen.getByText("^")).toBeTruthy();
+  expect(screen.queryByText(/not present in this sample/i)).toBeNull();
 });

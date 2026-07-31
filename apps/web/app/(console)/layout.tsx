@@ -1,4 +1,6 @@
 import { redirect } from "next/navigation";
+import { Droplets } from "lucide-react";
+
 
 import { Rail, type RailGroup } from "@/components/console/rail";
 import { SignOut } from "@/components/console/sign-out";
@@ -32,17 +34,17 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     {
       label: "Observe",
       items: [
-        { href: "/", label: "Overview", glyph: "◉" },
+        { href: "/", label: "Overview", icon: "activity" },
         {
           href: "/query",
           label: "Query",
-          glyph: "▤",
+          icon: "table",
           disabled: !session.capabilities.includes("queries:read"),
         },
         {
           href: "/catalog",
           label: "Event catalog",
-          glyph: "≡",
+          icon: "listTree",
           disabled: !session.capabilities.includes("descriptor_samples:read"),
         },
       ],
@@ -50,18 +52,18 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     {
       label: "Shape",
       items: [
-        { href: "/descriptors", label: "Descriptors", glyph: "◈", tally: descriptors.length },
+        { href: "/descriptors", label: "Descriptors", icon: "boxes", tally: descriptors.length },
         {
           href: "/metrics",
           label: "Metrics",
-          glyph: "∑",
+          icon: "sigma",
           tally: definitions.length,
           alert: unscheduled > 0,
         },
         {
           href: "/suggestions",
           label: "Suggestions",
-          glyph: "✦",
+          icon: "sparkles",
           tally: canReadSuggestions ? pendingSuggestions : undefined,
           alert: pendingSuggestions > 0,
           disabled: !canReadSuggestions,
@@ -71,27 +73,27 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     {
       label: "Operate",
       items: [
-        { href: "/keys", label: "Ingestion keys", glyph: "⚿" },
-        { href: "/settings", label: "Retention & AI", glyph: "⚙" },
+        { href: "/keys", label: "Ingestion keys", icon: "key" },
+        { href: "/settings", label: "Retention & AI", icon: "settings" },
       ],
     },
   ];
 
   return (
-    <div className="console">
-      <aside className="rail">
-        <div className="rail-brand">
-          <span className="glyph" aria-hidden="true">
-            B
+    <div className="grid h-dvh grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-[52px_minmax(0,1fr)]">
+      <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r p-2">
+        <div className="flex h-9 items-center gap-2 px-2">
+          <Droplets className="size-4 shrink-0" aria-hidden="true" />
+          <strong className="text-sm max-[900px]:hidden">BayouDB</strong>
+          <span className="text-muted-foreground font-mono text-[10px] max-[900px]:hidden">
+            v1
           </span>
-          <strong>BayouDB</strong>
-          <span className="version">v1</span>
         </div>
         <Rail groups={groups}>{null}</Rail>
-        <div className="rail-foot">
-          <span className="who">
-            <strong>{session.subject}</strong>
-            <span>administrator</span>
+        <div className="mt-auto flex items-center gap-2 border-t pt-2">
+          <span className="grid min-w-0 leading-tight max-[900px]:hidden">
+            <strong className="truncate text-xs">{session.subject}</strong>
+            <span className="text-muted-foreground text-[10px]">administrator</span>
           </span>
           <SignOut />
         </div>

@@ -2,16 +2,30 @@
 
 import type { ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
+
 /**
- * Console primitives.
+ * Console layout primitives.
  *
- * Every view is built from these, and the reason is structural rather than
- * aesthetic: `ViewHeader` + `Toolbar` + exactly one `Surface` is what keeps a
- * view inside its viewport (plan.md § Product visual language). A view that
- * reaches for a bare `<div>` instead is how page-length scroll comes back.
+ * These seven exports have no shadcn equivalent because they encode the
+ * console's layout invariants rather than an appearance: `View` +
+ * `ViewHeader` + `Toolbar` + exactly one `Surface` is what keeps a view inside
+ * its viewport (plan.md § Product visual language). A view that reaches for a
+ * bare `<div>` instead is how page-length scroll comes back.
+ *
+ * Everything with a shadcn counterpart — badges, alerts, fields, empty states,
+ * disclosures, segmented controls, spinners, tiles — lives in
+ * `@/components/ui/*` and is imported directly.
  */
 
 export type Tone = "ok" | "warn" | "info" | "danger" | "off";
+
+/** The routed shell of a view: header row, toolbar row, one scrolling body. */
+export function View({ children }: { children: ReactNode }) {
+  return (
+    <main className="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">{children}</main>
+  );
+}
 
 export function ViewHeader({
   title,
@@ -19,21 +33,25 @@ export function ViewHeader({
   actions,
 }: {
   title: string;
-  /** One line. If it needs two, it belongs in a `Disclosure`. */
+  /** One line. If it needs two, it belongs in a `Collapsible`. */
   caption?: ReactNode;
   actions?: ReactNode;
 }) {
   return (
-    <header className="view-header">
-      <h1>{title}</h1>
-      {caption ? <p className="caption">{caption}</p> : null}
-      {actions ? <div className="view-actions">{actions}</div> : null}
+    <header className="flex shrink-0 items-baseline gap-3 border-b px-4 py-3">
+      <h1 className="text-sm font-semibold whitespace-nowrap">{title}</h1>
+      {caption ? <p className="text-muted-foreground text-xs">{caption}</p> : null}
+      {actions ? <div className="ml-auto flex items-center gap-2">{actions}</div> : null}
     </header>
   );
 }
 
 export function Toolbar({ children }: { children: ReactNode }) {
-  return <div className="toolbar">{children}</div>;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-1.5 text-xs">
+      {children}
+    </div>
+  );
 }
 
 /** The one scrolling region in a view. */
@@ -49,7 +67,14 @@ export function Surface({
   label?: string;
 }) {
   return (
-    <div className={`surface${pad ? " pad" : ""}${center ? " center" : ""}`} aria-label={label}>
+    <div
+      className={cn(
+        "min-h-0 flex-1 overflow-auto overscroll-contain",
+        pad && "p-4",
+        center && "grid place-items-center p-4",
+      )}
+      aria-label={label}
+    >
       {children}
     </div>
   );
@@ -62,7 +87,20 @@ export function Split({
   children: ReactNode;
   weight?: "even" | "wide-left" | "wide-right";
 }) {
-  return <div className={`split${weight === "even" ? "" : ` ${weight}`}`}>{children}</div>;
+  return (
+    <div
+      className={cn(
+        "grid min-h-0 [&>*+*]:border-l",
+        weight === "wide-left"
+          ? "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+          : weight === "wide-right"
+            ? "grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
+            : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function Pane({
@@ -77,162 +115,33 @@ export function Pane({
   pad?: boolean;
 }) {
   return (
-    <section className="pane" aria-label={title}>
-      <div className="pane-head">
+    <section
+      className="grid min-w-0 min-h-0 grid-rows-[auto_minmax(0,1fr)]"
+      aria-label={title}
+    >
+      <div className="text-muted-foreground flex items-center gap-2 border-b px-3 py-1.5 text-xs font-medium">
         <span>{title}</span>
-        {aside ? (
-          <>
-            <span className="spacer" />
-            {aside}
-          </>
-        ) : null}
+        {aside ? <div className="ml-auto flex items-center gap-2">{aside}</div> : null}
       </div>
-      <div className={`pane-body${pad ? " pad" : ""}`}>{children}</div>
+      <div className={cn("min-h-0 overflow-auto", pad && "p-3.5")}>{children}</div>
     </section>
   );
 }
 
-export function Field({
-  label,
-  htmlFor,
-  hint,
-  error,
-  optional = false,
-  children,
-}: {
-  label: string;
-  htmlFor?: string;
-  hint?: ReactNode;
-  error?: string | null;
-  optional?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className="field">
-      <label className="label" htmlFor={htmlFor}>
-        {label}
-        {optional ? <span className="optional">optional</span> : null}
-      </label>
-      {children}
-      {error ? <small className="error">{error}</small> : hint ? <small className="hint">{hint}</small> : null}
-    </div>
-  );
-}
-
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-  disabled = false,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string; disabled?: boolean }>;
-  onChange: (value: T) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="segmented" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={value === option.value}
-          disabled={disabled || option.disabled}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function Badge({ tone = "off", children }: { tone?: Tone; children: ReactNode }) {
-  return <span className={`badge ${tone}`}>{children}</span>;
-}
+const dotTone: Record<Tone, string> = {
+  ok: "bg-emerald-400",
+  warn: "bg-amber-400",
+  info: "bg-sky-400",
+  danger: "bg-destructive",
+  off: "bg-muted-foreground/50",
+};
 
 export function StatusDot({ tone, label }: { tone: Tone; label: string }) {
-  return <span className={`dot ${tone}`} role="img" aria-label={label} />;
-}
-
-/**
- * Where prose goes.
- *
- * Privacy, retention, and rate disclosures are operationally load-bearing and
- * must stay readable, but they must not occupy a screen an operator has to
- * scroll past to reach a control. Collapsed by default, verbatim inside.
- */
-export function Disclosure({
-  label,
-  tone,
-  open = false,
-  children,
-}: {
-  label: string;
-  tone?: "warn";
-  open?: boolean;
-  children: ReactNode;
-}) {
   return (
-    <details className={`disclosure${tone ? ` ${tone}` : ""}`} open={open}>
-      <summary>{label}</summary>
-      <div className="disclosure-body">{children}</div>
-    </details>
-  );
-}
-
-export function Notice({ tone = "info", children }: { tone?: Tone; children: ReactNode }) {
-  return (
-    <p className={`notice ${tone}`} role="status">
-      {children}
-    </p>
-  );
-}
-
-export function EmptyState({
-  title,
-  detail,
-  action,
-}: {
-  title: string;
-  detail?: ReactNode;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="empty-state">
-      <h2>{title}</h2>
-      {detail ? <p>{detail}</p> : null}
-      {action}
-    </div>
-  );
-}
-
-export function Tile({
-  label,
-  value,
-  foot,
-  alert = false,
-}: {
-  label: string;
-  value: ReactNode;
-  foot?: ReactNode;
-  alert?: boolean;
-}) {
-  return (
-    <div className={`tile${alert ? " alert" : ""}`}>
-      <span className="tile-label">{label}</span>
-      <span className="tile-value">{value}</span>
-      {foot ? <span className="tile-foot">{foot}</span> : null}
-    </div>
-  );
-}
-
-export function Spinner({ label }: { label: string }) {
-  return (
-    <span className="spinner" role="status" aria-label={label}>
-      <span className="sr-only">{label}</span>
-    </span>
+    <span
+      role="img"
+      aria-label={label}
+      className={cn("inline-block size-1.5 shrink-0 rounded-full", dotTone[tone])}
+    />
   );
 }

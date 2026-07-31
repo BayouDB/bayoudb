@@ -47,12 +47,12 @@ export function PayloadView({
     });
   }, [json]);
 
-  if (!lines.length) return <pre className="payload">{"// no payload loaded"}</pre>;
+  if (!lines.length) return <pre className="font-mono text-xs whitespace-pre-wrap">{"// no payload loaded"}</pre>;
 
   return (
-    <pre className="payload" aria-label={label}>
+    <pre className="font-mono text-xs whitespace-pre-wrap" aria-label={label}>
       {lines.map((line, index) => (
-        <span key={index} className={highlight && line.path === highlight ? "hl" : undefined}>
+        <span key={index} className={highlight && line.path === highlight ? "bg-amber-500/20 rounded-sm" : undefined}>
           {tokens(line.text)}
           {"\n"}
         </span>
@@ -69,7 +69,7 @@ function tokens(text: string) {
   for (const match of text.matchAll(TOKEN)) {
     const at = match.index ?? 0;
     if (at > last) parts.push({ text: text.slice(last, at) });
-    parts.push({ text: match[0], cls: match[1] ? "key" : match[2] ? "str" : "lit" });
+    parts.push({ text: match[0], cls: match[1] ? "text-violet-400" : match[2] ? "text-emerald-400" : "text-amber-400" });
     last = at + match[0].length;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });

@@ -1,12 +1,40 @@
 "use client";
 
-import { useState } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
 
 import { AiConsentControl } from "@/components/console/ai-consent-control";
 import { api, type UnmatchedSamplingConfig } from "@/components/console/api";
-import { DataTable, type Column } from "@/components/console/data-table";
-import { Badge, Disclosure, EmptyState, Field, Notice, Pane, Split, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
-import { validateSampleTtlHours } from "@/lib/ui/sampling-model";
+import { DataTable } from "@/components/console/data-table";
+import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { sampleTtlHoursSchema } from "@/lib/ui/sampling-model";
 
 export type RetentionDescriptor = {
   id: string;
@@ -37,6 +65,38 @@ type UnmatchedSamplingResponse = {
   value: UnmatchedSamplingConfig;
 };
 
+const retentionEditorSchema = z.object({
+  enabled: z.boolean(),
+  ttlHours: sampleTtlHoursSchema,
+});
+
+type RetentionEditorForm = z.infer<typeof retentionEditorSchema>;
+
+function RetentionDisclosure({
+  label,
+  warn = false,
+  children,
+}: {
+  label: string;
+  warn?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Collapsible className={warn ? "rounded-lg border border-amber-500/30 bg-amber-500/10" : "rounded-lg border bg-card"}>
+      <CollapsibleTrigger
+        className={warn
+          ? "flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-amber-400 before:font-mono before:text-amber-400/70 before:content-['›'] data-[panel-open]:before:rotate-90"
+          : "flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90"}
+      >
+        {label}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function RetentionEditor({
   scope,
   canWriteSampling,
@@ -48,18 +108,87 @@ function RetentionEditor({
   canManageAi: boolean;
   onSaved: (scope: RetentionScope) => void;
 }) {
-  const [enabled, setEnabled] = useState(scope.enabled);
-  const [ttlHours, setTtlHours] = useState(String(scope.ttlHours));
-  const [pending, setPending] = useState(false);
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
-  const ttlError = validateSampleTtlHours(ttlHours);
+  const form = useForm<RetentionEditorForm>({
+    resolver: zodResolver(retentionEditorSchema),
+    mode: "onChange",
+    defaultValues: {
+      enabled: scope.enabled,
+      ttlHours: String(scope.ttlHours),
+    },
+  });
+  const enabled = form.watch("enabled");
+  const ttlHours = form.watch("ttlHours");
+  const ttlError = form.formState.errors.ttlHours?.message;
   const unchanged = enabled === scope.enabled && Number(ttlHours) === scope.ttlHours;
 
-  async function save() {
-    if (ttlError || !canWriteSampling) return;
+  const saveMutation = useMutation({
+    mutationFn: async (values: RetentionEditorForm): Promise<RetentionScope> => {
+      if (scope.kind === "descriptor") {
+        const result = await api<DescriptorSamplingResponse>(`/api/control/descriptors/${scope.key}/sampling`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            enabled: values.enabled,
+            ttlHours: Number(values.ttlHours),
+            revision: scope.revision,
+          }),
+        });
+        return {
+          ...scope,
+          enabled: result.value.sampling.enabled,
+          ttlHours: result.value.sampling.ttlHours,
+          revision: result.value.revision,
+        };
+      }
+
+      const result = await api<UnmatchedSamplingResponse>("/api/control/sampling/unmatched", {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: values.enabled, ttlHours: Number(values.ttlHours) }),
+      });
+      return {
+        ...scope,
+        enabled: result.value.enabled,
+        ttlHours: result.value.ttlHours,
+      };
+    },
+    onSuccess: async (updated) => {
+      if (scope.kind === "unmatched") {
+        queryClient.setQueryData<UnmatchedSamplingConfig>(
+          ["control", "sampling", "unmatched"],
+          (current) => current
+            ? { ...current, enabled: updated.enabled, ttlHours: updated.ttlHours }
+            : current,
+        );
+      }
+      onSaved(updated);
+      setMessage(
+        updated.enabled
+          ? scope.kind === "unmatched"
+            ? "Unmatched sampling settings saved."
+            : "Sampling settings saved."
+          : scope.kind === "unmatched"
+            ? "Unmatched sampling disabled; retained rows were not purged."
+            : "Sampling disabled; retained rows were not purged.",
+      );
+      await queryClient.invalidateQueries({
+        queryKey: scope.kind === "descriptor"
+          ? ["control", "descriptors"]
+          : ["control", "sampling", "unmatched"],
+      });
+      router.refresh();
+    },
+    onError: (error) => {
+      setMessage(error instanceof Error ? error.message : "Could not update sampling.");
+    },
+  });
+
+  function save(values: RetentionEditorForm) {
+    if (!canWriteSampling) return;
     if (
       scope.enabled
-      && !enabled
+      && !values.enabled
       && !window.confirm(
         scope.kind === "unmatched"
           ? "Disable unmatched sampling? Existing samples remain until their original expiry."
@@ -67,112 +196,90 @@ function RetentionEditor({
       )
     ) return;
 
-    setPending(true);
     setMessage(null);
-    try {
-      if (scope.kind === "descriptor") {
-        const result = await api<DescriptorSamplingResponse>(`/api/control/descriptors/${scope.key}/sampling`, {
-          method: "PATCH",
-          body: JSON.stringify({ enabled, ttlHours: Number(ttlHours), revision: scope.revision }),
-        });
-        onSaved({
-          ...scope,
-          enabled: result.value.sampling.enabled,
-          ttlHours: result.value.sampling.ttlHours,
-          revision: result.value.revision,
-        });
-        setMessage(enabled ? "Sampling settings saved." : "Sampling disabled; retained rows were not purged.");
-      } else {
-        const result = await api<UnmatchedSamplingResponse>("/api/control/sampling/unmatched", {
-          method: "PATCH",
-          body: JSON.stringify({ enabled, ttlHours: Number(ttlHours) }),
-        });
-        onSaved({
-          ...scope,
-          enabled: result.value.enabled,
-          ttlHours: result.value.ttlHours,
-        });
-        setMessage(enabled ? "Unmatched sampling settings saved." : "Unmatched sampling disabled; retained rows were not purged.");
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not update sampling.");
-    } finally {
-      setPending(false);
-    }
+    saveMutation.mutate(values);
   }
 
   const scopeLabel = scope.kind === "unmatched" ? "unmatched events" : `descriptor “${scope.name}”`;
+  const collectionLabel = scope.kind === "unmatched" ? "Retain future unmatched events" : "Retain future matching events";
+  const collectionId = `retention-enabled-${scope.key}`;
 
   return (
-    <div className="form-rows">
+    <div className="grid gap-3">
       <div>
         <strong>Raw event sampling</strong>{" "}
-        <Badge tone={scope.enabled ? "ok" : "off"}>{scope.enabled ? "On" : "Off"}</Badge>
+        <Badge variant={scope.enabled ? "ok" : "off"}>{scope.enabled ? "On" : "Off"}</Badge>
       </div>
 
-      <Field
-        label="Collection"
-        hint={canWriteSampling ? "Sampling is opt-in and off by default." : "Settings are read-only for this session; the sampling:write capability is absent."}
-      >
-        <label className="check">
+      <Field>
+        <FieldTitle>Collection</FieldTitle>
+        <label className="flex items-center gap-2 text-xs" htmlFor={collectionId}>
           <input
+            id={collectionId}
             type="checkbox"
+            className="size-4 rounded border-input accent-primary"
             checked={enabled}
-            disabled={!canWriteSampling || pending}
-            onChange={(event) => setEnabled(event.target.checked)}
+            disabled={!canWriteSampling || saveMutation.isPending}
+            onChange={(event) => form.setValue("enabled", event.target.checked, { shouldDirty: true, shouldValidate: true })}
           />
-          {scope.kind === "unmatched" ? "Retain future unmatched events" : "Retain future matching events"}
+          {collectionLabel}
         </label>
+        <FieldDescription>
+          {canWriteSampling
+            ? "Sampling is opt-in and off by default."
+            : "Settings are read-only for this session; the sampling:write capability is absent."}
+        </FieldDescription>
       </Field>
 
-      <Field
-        label="Retention (hours)"
-        htmlFor={`retention-hours-${scope.key}`}
-        error={ttlError}
-        hint="Whole hours from 1 through 720."
-      >
-        <input
+      <Field data-invalid={Boolean(ttlError)}>
+        <FieldLabel htmlFor={`retention-hours-${scope.key}`}>Retention (hours)</FieldLabel>
+        <Input
           id={`retention-hours-${scope.key}`}
-          className="input mono"
+          className="font-mono tabular-nums"
           inputMode="numeric"
-          value={ttlHours}
-          disabled={!canWriteSampling || pending}
+          disabled={!canWriteSampling || saveMutation.isPending}
           aria-invalid={Boolean(ttlError)}
-          onChange={(event) => setTtlHours(event.target.value)}
+          {...form.register("ttlHours")}
         />
+        <FieldDescription>Whole hours from 1 through 720.</FieldDescription>
+        <FieldError errors={[form.formState.errors.ttlHours]} />
       </Field>
 
-      <button
+      <Button
         type="button"
-        className="btn primary"
-        disabled={!canWriteSampling || pending || Boolean(ttlError) || unchanged}
-        onClick={() => void save()}
+        size="sm"
+        disabled={!canWriteSampling || saveMutation.isPending || Boolean(ttlError) || unchanged}
+        onClick={form.handleSubmit(save)}
       >
-        {pending ? "Saving…" : scope.kind === "unmatched" ? "Save unmatched sampling" : "Save sampling"}
-      </button>
+        {saveMutation.isPending ? "Saving…" : scope.kind === "unmatched" ? "Save unmatched sampling" : "Save sampling"}
+      </Button>
 
-      {message ? <Notice>{message}</Notice> : null}
+      {message ? (
+        <Alert>
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      ) : null}
 
-      <Disclosure label="Full payload retention" tone="warn">
+      <RetentionDisclosure label="Full payload retention" warn>
         {scope.kind === "unmatched" ? (
           <p>Samples are unredacted and may contain credentials, personal data, or other sensitive fields. Access requires the explicit unmatched-sample capability.</p>
         ) : (
           <p>Opt-in stores the full, unredacted event payload. It may contain credentials, personal data, or other sensitive fields.</p>
         )}
-      </Disclosure>
+      </RetentionDisclosure>
 
-      <Disclosure label="Retention behavior">
+      <RetentionDisclosure label="Retention behavior">
         {scope.kind === "unmatched" ? (
           <p>TTL changes affect only future rows. Disabling stops new writes without purging retained samples.</p>
         ) : (
           <p>TTL changes apply only to rows sampled afterward. Disabling does not purge retained rows.</p>
         )}
-      </Disclosure>
+      </RetentionDisclosure>
 
       {scope.kind === "unmatched" ? (
-        <Disclosure label="Unmatched-event rate">
+        <RetentionDisclosure label="Unmatched-event rate">
           <p>The true rate counts every accepted unmatched event and is emitted through OpenTelemetry. Retained samples are quota-capped and are never presented as a traffic rate; fleet-wide rate display awaits the observability query backend.</p>
-        </Disclosure>
+        </RetentionDisclosure>
       ) : null}
 
       <AiConsentControl
@@ -198,6 +305,12 @@ export function SettingsView({
   canWriteSampling: boolean;
   canManageAi: boolean;
 }) {
+  const unmatchedQuery = useQuery({
+    queryKey: ["control", "sampling", "unmatched"],
+    queryFn: () => api<UnmatchedSamplingConfig>("/api/control/sampling/unmatched"),
+    initialData: initialUnmatched ?? undefined,
+    enabled: canReadUnmatched,
+  });
   const [scopes, setScopes] = useState<RetentionScope[]>(() => [
     ...(canReadUnmatched && initialUnmatched
       ? [{
@@ -218,66 +331,112 @@ export function SettingsView({
       revision: descriptor.revision,
     })),
   ]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(scopes[0]?.key ?? null);
-  const selected = scopes.find(({ key }) => key === selectedKey) ?? scopes[0] ?? null;
-  const retaining = scopes.filter(({ enabled }) => enabled).length;
+  const currentScopes = useMemo(
+    () => scopes.map((scope) => scope.kind === "unmatched" && unmatchedQuery.data
+      ? { ...scope, enabled: unmatchedQuery.data.enabled, ttlHours: unmatchedQuery.data.ttlHours }
+      : scope),
+    [scopes, unmatchedQuery.data],
+  );
+  const [selectedKey, setSelectedKey] = useState<string | null>(currentScopes[0]?.key ?? null);
+  const selected = currentScopes.find(({ key }) => key === selectedKey) ?? currentScopes[0] ?? null;
+  const retaining = currentScopes.filter(({ enabled }) => enabled).length;
 
   function updateScope(updated: RetentionScope) {
     setScopes((current) => current.map((scope) => scope.key === updated.key ? updated : scope));
   }
 
-  const columns: Column<RetentionScope>[] = [
+  const columns = useMemo<ColumnDef<RetentionScope, unknown>[]>(() => [
     {
+      id: "scope",
       header: "Scope",
-      cell: (scope) => (
+      accessorFn: (scope) => scope.name,
+      cell: ({ row }) => (
         <span>
-          {scope.name}{" "}
-          {scope.kind === "descriptor" ? <code>{scope.key.slice(0, 8)}</code> : null}
+          {row.original.name}{" "}
+          {row.original.kind === "descriptor" ? <code className="font-mono">{row.original.key.slice(0, 8)}</code> : null}
         </span>
       ),
     },
-    { header: "Kind", cell: (scope) => scope.kind === "descriptor" ? "Descriptor" : "Deployment" },
-    { header: "Retention", numeric: true, cell: (scope) => `${scope.ttlHours}h` },
-    { header: "Sampling", cell: (scope) => <Badge tone={scope.enabled ? "ok" : "off"}>{scope.enabled ? "On" : "Off"}</Badge> },
-  ];
+    {
+      id: "kind",
+      header: "Kind",
+      accessorFn: (scope) => scope.kind,
+      cell: ({ row }) => row.original.kind === "descriptor" ? "Descriptor" : "Deployment",
+    },
+    {
+      id: "retention",
+      header: "Retention",
+      accessorFn: (scope) => scope.ttlHours,
+      meta: { numeric: true },
+      cell: ({ row }) => `${row.original.ttlHours}h`,
+    },
+    {
+      id: "sampling",
+      header: "Sampling",
+      accessorFn: (scope) => scope.enabled,
+      cell: ({ row }) => (
+        <Badge variant={row.original.enabled ? "ok" : "off"}>
+          {row.original.enabled ? "On" : "Off"}
+        </Badge>
+      ),
+    },
+  ], []);
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Retention & AI"
         caption="Raw payload retention and separate third-party processing consent"
       />
       <Toolbar>
-        <span className="faint">Scopes</span>
-        <span className="num">{scopes.length}</span>
-        <span className="faint">Retaining</span>
-        <span className="num">{retaining}</span>
-        <span className="spacer" />
-        <Badge tone={canWriteSampling ? "ok" : "off"}>sampling:write</Badge>
-        <Badge tone={canManageAi ? "ok" : "off"}>ai_settings:write</Badge>
+        <span className="text-muted-foreground">Scopes</span>
+        <span className="font-mono tabular-nums">{currentScopes.length}</span>
+        <span className="text-muted-foreground">Retaining</span>
+        <span className="font-mono tabular-nums">{retaining}</span>
+        <span className="ml-auto" />
+        <Badge variant={canWriteSampling ? "ok" : "off"}>sampling:write</Badge>
+        <Badge variant={canManageAi ? "ok" : "off"}>ai_settings:write</Badge>
       </Toolbar>
       <Surface label="Retention and AI settings">
         {!selected ? (
-          <EmptyState
-            title="Retention settings unavailable"
-            detail={canReadUnmatched
-              ? "Create a descriptor to configure a retained sample scope."
-              : <>This session is missing the <code>unmatched_samples:read</code> capability, and there are no descriptor scopes.</>}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Retention settings unavailable</EmptyTitle>
+              <EmptyDescription>
+                {canReadUnmatched
+                  ? "Create a descriptor to configure a retained sample scope."
+                  : <>This session is missing the <code className="font-mono">unmatched_samples:read</code> capability, and there are no descriptor scopes.</>}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <Split weight="wide-left">
-            <Pane title="Retention scopes" aside={<span className="num">{scopes.length}</span>}>
+            <Pane title="Retention scopes" aside={<span className="font-mono tabular-nums">{currentScopes.length}</span>}>
               <DataTable
                 columns={columns}
-                rows={scopes}
-                rowKey={(scope) => scope.key}
-                selectedKey={selected.key}
+                rows={currentScopes}
+                getRowId={(scope) => scope.key}
+                selectedId={selected.key}
                 onSelect={(scope) => setSelectedKey(scope.key)}
-                empty="No retention scopes."
+                empty={
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>No retention scopes.</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                }
                 label="Retention scopes"
               />
             </Pane>
-            <Pane title={selected.name} aside={<Badge tone={selected.enabled ? "ok" : "off"}>{selected.enabled ? "Sampling on" : "Sampling off"}</Badge>} pad>
+            <Pane
+              title={selected.name}
+              aside={
+                <Badge variant={selected.enabled ? "ok" : "off"}>
+                  {selected.enabled ? "Sampling on" : "Sampling off"}
+                </Badge>
+              }
+              pad
+            >
               <RetentionEditor
                 key={selected.key}
                 scope={selected}
@@ -289,6 +448,6 @@ export function SettingsView({
           </Split>
         )}
       </Surface>
-    </main>
+    </View>
   );
 }

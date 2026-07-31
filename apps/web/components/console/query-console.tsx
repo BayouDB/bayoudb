@@ -1,14 +1,42 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  XAxis,
+  YAxis,
+} from "recharts";
 
-import type { Aggregation, LabelFilter } from "@/lib/query/contract";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import type { Aggregation, LabelFilter, QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 import {
   buildBrowserQuery,
   deriveHistoryQueryShape,
   initialBrowserQuery,
-  queryChartLines,
+  queryChartData,
   queryTableRows,
   type BrowserFilterDraft,
   type BrowserQueryState,
@@ -17,8 +45,8 @@ import {
 } from "@/lib/ui/query-browser";
 
 import { api } from "./api";
-import { DataTable, type Column } from "./data-table";
-import { Badge, EmptyState, Field, Notice, Pane, Segmented, Split, Surface, Toolbar, ViewHeader } from "./primitives";
+import { DataTable } from "./data-table";
+import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
 
 type QueryDefinition = {
   definitionId: string;
@@ -30,6 +58,12 @@ type QueryDefinition = {
 
 type ResultMode = "chart" | "table";
 
+type ChartSeries = {
+  configKey: string;
+  dataKey: string;
+};
+
+const EMPTY_DEFINITIONS: QueryDefinition[] = [];
 const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "percentiles"];
 const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
@@ -37,44 +71,51 @@ function currentVersion(definition: QueryDefinition | undefined): VersionQueryMe
   return definition?.versions.find(({ version }) => version === definition.currentVersion);
 }
 
-export function QueryConsole() {
-  const [definitions, setDefinitions] = useState<QueryDefinition[]>([]);
-  const [metadataLoading, setMetadataLoading] = useState(true);
-  const [state, setState] = useState<BrowserQueryState>(() => initialBrowserQuery([]));
-  const [result, setResult] = useState<QueryResponse | null>(null);
-  const [resultMode, setResultMode] = useState<ResultMode>("chart");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<{ definitions: QueryDefinition[] }>("/api/query/v1/metadata", { signal: controller.signal })
-      .then(({ definitions: next }) => {
-        if (controller.signal.aborted) return;
-        setDefinitions(next);
-        const first = next[0];
-        const version = currentVersion(first);
-        if (first && version) {
-          setState((current) => ({
-            ...current,
-            definitionId: first.definitionId,
-            versionMode: "current",
-            versionNumber: String(version.version),
-            bucketSeconds: String(version.granularitySeconds),
-            aggregation: version.valueType === "string" ? "approx_distinct" : "sum",
-            groupBy: version.labels.map(({ name }) => name),
-            filters: [],
-          }));
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load query metadata.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setMetadataLoading(false);
-      });
-    return () => controller.abort();
-  }, []);
+function QueryEmpty({ title, detail }: { title: string; detail?: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyTitle>{title}</EmptyTitle>
+        {detail ? <EmptyDescription>{detail}</EmptyDescription> : null}
+      </EmptyHeader>
+    </Empty>
+  );
+}
+
+export function QueryConsole() {
+  const metadata = useQuery({
+    queryKey: ["query", "metadata"],
+    queryFn: () => api<{ definitions: QueryDefinition[] }>("/api/query/v1/metadata"),
+  });
+  const definitions = metadata.data?.definitions ?? EMPTY_DEFINITIONS;
+  const [state, setState] = useState<BrowserQueryState>(() => initialBrowserQuery([]));
+  const [resultMode, setResultMode] = useState<ResultMode>("chart");
+  const query = useMutation({
+    mutationFn: (request: QueryRequest) => api<QueryResponse>("/api/query/v1", {
+      method: "POST",
+      body: JSON.stringify(request),
+    }),
+  });
+
+  // Seed the form defaults from the first definition once metadata arrives.
+  // Runs at render under a guard so it cannot cascade, instead of in an effect.
+  if (!state.definitionId && definitions.length) {
+    const first = definitions[0];
+    const version = currentVersion(first);
+    if (first && version) {
+      setState((current) => ({
+        ...current,
+        definitionId: first.definitionId,
+        versionMode: "current",
+        versionNumber: String(version.version),
+        bucketSeconds: String(version.granularitySeconds),
+        aggregation: version.valueType === "string" ? "approx_distinct" : "sum",
+        groupBy: version.labels.map(({ name }) => name),
+        filters: [],
+      }));
+    }
+  }
 
   const selectedDefinition = useMemo(
     () => definitions.find(({ definitionId }) => definitionId === state.definitionId),
@@ -87,8 +128,26 @@ export function QueryConsole() {
     : currentVersion(selectedDefinition);
   const queryShape = state.versionMode === "all" ? (historyShape.compatible ? historyShape : undefined) : selectedVersion;
   const historyError = state.versionMode === "all" && !historyShape.compatible ? historyShape.reason : null;
+  const result = query.data ?? null;
   const rows = useMemo(() => result ? queryTableRows(result) : [], [result]);
-  const chartLines = useMemo(() => queryChartLines(rows), [rows]);
+  const chartData = useMemo(() => queryChartData(rows), [rows]);
+  const chart = useMemo(() => {
+    const firstRowBySeries = new Map<string, BrowserTableRow>();
+    for (const row of rows) {
+      if (!firstRowBySeries.has(row.chartSeriesKey)) firstRowBySeries.set(row.chartSeriesKey, row);
+    }
+    const config: ChartConfig = {};
+    const series: ChartSeries[] = chartData.series.map((dataKey, index) => {
+      const configKey = `series${index + 1}`;
+      const row = firstRowBySeries.get(dataKey);
+      config[configKey] = {
+        label: row ? `v${row.version} · ${row.labels} · ${row.measurement}` : `Series ${index + 1}`,
+        color: `var(--chart-${index % 5 + 1})`,
+      };
+      return { configKey, dataKey };
+    });
+    return { config, series };
+  }, [chartData.series, rows]);
 
   function patch(changes: Partial<BrowserQueryState>) {
     setState((current) => ({ ...current, ...changes }));
@@ -107,7 +166,7 @@ export function QueryConsole() {
       groupBy: version.labels.map(({ name }) => name),
       filters: [],
     });
-    setResult(null);
+    query.reset();
   }
 
   function selectVersionMode(versionMode: BrowserQueryState["versionMode"]) {
@@ -126,7 +185,7 @@ export function QueryConsole() {
         filters: [],
       } : {}),
     });
-    setResult(null);
+    query.reset();
   }
 
   function selectVersionNumber(versionNumber: string) {
@@ -140,7 +199,7 @@ export function QueryConsole() {
         filters: [],
       } : {}),
     });
-    setResult(null);
+    query.reset();
   }
 
   function setGroup(label: string, checked: boolean) {
@@ -156,156 +215,244 @@ export function QueryConsole() {
     if (label) patch({ filters: [...state.filters, { label, op: "in", values: "" }] });
   }
 
-  async function runQuery() {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await api<QueryResponse>("/api/query/v1", {
-        method: "POST",
-        body: JSON.stringify(buildBrowserQuery(state)),
-      });
-      setResult(response);
-    } catch (cause) {
-      setResult(null);
-      setError(cause instanceof Error ? cause.message : "Query failed.");
-    } finally {
-      setLoading(false);
-    }
+  function runQuery() {
+    query.mutate(buildBrowserQuery(state));
   }
 
-  const columns = useMemo<Array<Column<BrowserTableRow>>>(() => [
-    { header: "Version", numeric: true, cell: (row) => `v${row.version}` },
-    { header: "Labels", cell: (row) => <code>{row.labels}</code> },
-    { header: "Bucket (UTC)", cell: (row) => <code>{row.bucket}</code> },
-    { header: "Measurement", cell: (row) => row.measurement },
-    { header: "Value", numeric: true, cell: (row) => row.value },
+  const columns = useMemo<Array<ColumnDef<BrowserTableRow, unknown>>>(() => [
+    {
+      id: "version",
+      header: "Version",
+      accessorFn: (row) => row.version,
+      cell: ({ row }) => `v${row.original.version}`,
+      meta: { numeric: true },
+    },
+    {
+      id: "labels",
+      header: "Labels",
+      accessorFn: (row) => row.labels,
+      cell: ({ row }) => <code className="font-mono text-xs">{row.original.labels}</code>,
+    },
+    {
+      id: "bucket",
+      header: "Bucket (UTC)",
+      accessorFn: (row) => row.bucket,
+      cell: ({ row }) => <code className="font-mono text-xs">{row.original.bucket}</code>,
+    },
+    {
+      id: "measurement",
+      header: "Measurement",
+      accessorFn: (row) => row.measurement,
+      cell: ({ row }) => row.original.measurement,
+    },
+    {
+      id: "value",
+      header: "Value",
+      accessorFn: (row) => row.value,
+      cell: ({ row }) => row.original.value,
+      meta: { numeric: true },
+    },
   ], []);
 
+  const loading = query.isPending;
+  const error = metadata.error
+    ? metadata.error instanceof Error ? metadata.error.message : "Could not load query metadata."
+    : query.error
+      ? query.error instanceof Error ? query.error.message : "Query failed."
+      : null;
+
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Query"
         caption="Aggregate metric versions over a half-open UTC range"
-        actions={<button className="btn primary" type="submit" form="query-builder" disabled={loading || metadataLoading || !state.definitionId || Boolean(historyError)}>{loading ? "Running…" : "Run query"}</button>}
+        actions={(
+          <Button size="sm" type="submit" form="query-builder" disabled={loading || metadata.isPending || !state.definitionId || Boolean(historyError)}>
+            {loading ? "Running…" : "Run query"}
+          </Button>
+        )}
       />
       <Toolbar>
-        <Badge tone="info">{definitions.length} metrics</Badge>
-        <Badge tone={result?.series.length ? "ok" : "off"}>{result?.series.length ?? 0} series</Badge>
-        {result ? <span className="num">{rows.length} points</span> : null}
-        <span className="spacer" />
-        <Segmented label="Result display" value={resultMode} options={[{ value: "chart", label: "Chart" }, { value: "table", label: "Table" }]} onChange={setResultMode} disabled={!result} />
+        <Badge variant="info">{definitions.length} metrics</Badge>
+        <Badge variant={result?.series.length ? "ok" : "off"}>{result?.series.length ?? 0} series</Badge>
+        {result ? <span className="font-mono tabular-nums">{rows.length} points</span> : null}
+        <ToggleGroup
+          className="ml-auto"
+          role="group"
+          aria-label="Result display"
+          value={[resultMode]}
+          onValueChange={([next]) => next && setResultMode(next as ResultMode)}
+          disabled={!result}
+          size="sm"
+          variant="outline"
+          spacing={0}
+        >
+          <ToggleGroupItem value="chart">Chart</ToggleGroupItem>
+          <ToggleGroupItem value="table">Table</ToggleGroupItem>
+        </ToggleGroup>
       </Toolbar>
       <Surface label="Query builder and results">
-        {metadataLoading ? <Notice>Loading query metadata…</Notice> : null}
-        {error ? <Notice tone="danger">{error}</Notice> : null}
-        {!metadataLoading && !definitions.length ? (
-          <EmptyState title="No queryable metrics" detail="Create a metric definition before querying aggregate data." />
+        {metadata.isPending ? (
+          <Alert variant="info"><AlertDescription>Loading query metadata…</AlertDescription></Alert>
+        ) : null}
+        {error ? (
+          <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert>
+        ) : null}
+        {!metadata.isPending && !definitions.length ? (
+          <QueryEmpty title="No queryable metrics" detail="Create a metric definition before querying aggregate data." />
         ) : (
           <Split weight="wide-left">
-            <Pane title="Result" aside={result ? <code>[{result.from}, {result.to})</code> : undefined}>
-              {loading ? <Notice>Scanning aggregate states…</Notice> : result ? rows.length ? resultMode === "chart" ? (
-                <svg className="chart" viewBox="0 0 900 220" role="img" aria-labelledby="query-chart-title query-chart-description">
-                  <title id="query-chart-title">Aggregate query chart</title>
-                  <desc id="query-chart-description">Separate visual trends for each series and measurement available in the table view.</desc>
-                  <line className="axis" x1="0" y1="208" x2="900" y2="208" />
-                  {chartLines.map((line) => (
-                    <g key={line.key} data-query-series={line.key}>
-                      <polyline points={line.points} />
-                      {line.markers.map(({ x, y }, index) => <circle key={index} cx={x} cy={y} r="3" />)}
-                    </g>
-                  ))}
-                </svg>
+            <Pane title="Result" aside={result ? <code className="font-mono text-xs">[{result.from}, {result.to})</code> : undefined}>
+              {loading ? (
+                <Alert variant="info"><AlertDescription>Scanning aggregate states…</AlertDescription></Alert>
+              ) : result ? rows.length ? resultMode === "chart" ? (
+                <div className="p-3">
+                  <ChartContainer
+                    className="min-h-56 w-full rounded-lg border bg-muted/20 p-2"
+                    config={chart.config}
+                    role="img"
+                    aria-label="Aggregate query chart"
+                    aria-describedby="query-chart-description"
+                  >
+                    <LineChart accessibilityLayer data={chartData.points} margin={{ top: 12, right: 12, bottom: 8, left: 0 }}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} />
+                      <YAxis axisLine={false} tickLine={false} width={56} />
+                      <ChartTooltip content={<ChartTooltipContent />} />
+                      {chart.series.map(({ configKey, dataKey }) => (
+                        <Line
+                          key={dataKey}
+                          type="monotone"
+                          dataKey={dataKey}
+                          name={configKey}
+                          data-query-series={dataKey}
+                          stroke={`var(--color-${configKey})`}
+                          strokeWidth={2}
+                          connectNulls={false}
+                          dot={{ r: 2 }}
+                          isAnimationActive={false}
+                        />
+                      ))}
+                    </LineChart>
+                  </ChartContainer>
+                  <p id="query-chart-description" className="sr-only">Separate visual trends for each series and measurement available in the table view.</p>
+                </div>
               ) : (
-                <DataTable columns={columns} rows={rows} rowKey={(row) => row.key} empty="No result rows" label="Aggregate query values" />
+                <DataTable
+                  columns={columns}
+                  rows={rows}
+                  getRowId={(row) => row.key}
+                  empty={<QueryEmpty title="No result rows" />}
+                  label="Aggregate query values"
+                />
               ) : (
-                <EmptyState title="No rows matched" detail="No aggregate rows matched this half-open time range and filter set." />
+                <QueryEmpty title="No rows matched" detail="No aggregate rows matched this half-open time range and filter set." />
               ) : (
-                <EmptyState title="Build a query" detail="Choose a metric, version, range, rollup, aggregation, labels, and filters." />
+                <QueryEmpty title="Build a query" detail="Choose a metric, version, range, rollup, aggregation, labels, and filters." />
               )}
             </Pane>
-            <Pane title="Builder" aside={queryShape ? <Badge tone="info">{queryShape.valueType}</Badge> : undefined} pad>
-              <form id="query-builder" className="form-rows" onSubmit={(event) => { event.preventDefault(); void runQuery(); }}>
-                <Field label="Metric definition" htmlFor="query-definition">
-                  <select id="query-definition" className="select" value={state.definitionId} onChange={(event) => selectDefinition(event.target.value)}>
+            <Pane title="Builder" aside={queryShape ? <Badge variant="info">{queryShape.valueType}</Badge> : undefined} pad>
+              <form id="query-builder" className="grid gap-3" onSubmit={(event) => { event.preventDefault(); runQuery(); }}>
+                <Field>
+                  <FieldLabel htmlFor="query-definition">Metric definition</FieldLabel>
+                  <NativeSelect className="w-full" id="query-definition" value={state.definitionId} onChange={(event) => selectDefinition(event.target.value)}>
                     {definitions.map((definition) => <option key={definition.definitionId} value={definition.definitionId}>{definition.name}</option>)}
-                  </select>
+                  </NativeSelect>
                 </Field>
-                <Segmented
-                  label="Metric version"
-                  value={state.versionMode}
-                  options={[{ value: "current", label: "Current" }, { value: "number", label: "Specific" }, { value: "all", label: "All history" }]}
-                  onChange={selectVersionMode}
-                />
+                <Field>
+                  <FieldLabel>Metric version</FieldLabel>
+                  <ToggleGroup
+                    role="group"
+                    aria-label="Metric version"
+                    value={[state.versionMode]}
+                    onValueChange={([next]) => next && selectVersionMode(next as BrowserQueryState["versionMode"])}
+                    size="sm"
+                    variant="outline"
+                    spacing={0}
+                  >
+                    <ToggleGroupItem value="current">Current</ToggleGroupItem>
+                    <ToggleGroupItem value="number">Specific</ToggleGroupItem>
+                    <ToggleGroupItem value="all">All history</ToggleGroupItem>
+                  </ToggleGroup>
+                </Field>
                 {state.versionMode === "number" ? (
-                  <Field label="Version number" htmlFor="query-version">
-                    <select id="query-version" className="select" value={state.versionNumber} onChange={(event) => selectVersionNumber(event.target.value)}>
+                  <Field>
+                    <FieldLabel htmlFor="query-version">Version number</FieldLabel>
+                    <NativeSelect className="w-full" id="query-version" value={state.versionNumber} onChange={(event) => selectVersionNumber(event.target.value)}>
                       {versions.map((version) => <option key={version.metricId} value={version.version}>v{version.version} · {version.granularitySeconds}s · {version.labels.map(({ name }) => name).join(", ") || "global"}</option>)}
-                    </select>
+                    </NativeSelect>
                   </Field>
                 ) : null}
-                <div className="form-cols">
-                  <Field label="From (local time)" htmlFor="query-from">
-                    <input id="query-from" className="input mono" type="datetime-local" step="1" value={state.fromLocal} onChange={(event) => patch({ fromLocal: event.target.value })} />
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+                  <Field>
+                    <FieldLabel htmlFor="query-from">From (local time)</FieldLabel>
+                    <Input id="query-from" className="font-mono" type="datetime-local" step="1" value={state.fromLocal} onChange={(event) => patch({ fromLocal: event.target.value })} />
                   </Field>
-                  <Field label="To (local time)" htmlFor="query-to">
-                    <input id="query-to" className="input mono" type="datetime-local" step="1" value={state.toLocal} onChange={(event) => patch({ toLocal: event.target.value })} />
+                  <Field>
+                    <FieldLabel htmlFor="query-to">To (local time)</FieldLabel>
+                    <Input id="query-to" className="font-mono" type="datetime-local" step="1" value={state.toLocal} onChange={(event) => patch({ toLocal: event.target.value })} />
                   </Field>
                 </div>
-                <div className="form-cols">
-                  <Field label="Output bucket (seconds)" htmlFor="query-bucket" hint={queryShape ? `Minimum and step: ${queryShape.granularitySeconds}s` : undefined}>
-                    <input id="query-bucket" className="input mono" type="number" min={queryShape?.granularitySeconds ?? 1} step={queryShape?.granularitySeconds ?? 1} value={state.bucketSeconds} onChange={(event) => patch({ bucketSeconds: event.target.value })} />
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+                  <Field>
+                    <FieldLabel htmlFor="query-bucket">Output bucket (seconds)</FieldLabel>
+                    <Input id="query-bucket" className="font-mono" type="number" min={queryShape?.granularitySeconds ?? 1} step={queryShape?.granularitySeconds ?? 1} value={state.bucketSeconds} onChange={(event) => patch({ bucketSeconds: event.target.value })} />
+                    {queryShape ? <FieldDescription>Minimum and step: {queryShape.granularitySeconds}s</FieldDescription> : null}
                   </Field>
-                  <Field label="Aggregation" htmlFor="query-aggregation">
-                    <select id="query-aggregation" className="select" value={state.aggregation} onChange={(event) => patch({ aggregation: event.target.value as Aggregation["kind"] })}>
+                  <Field>
+                    <FieldLabel htmlFor="query-aggregation">Aggregation</FieldLabel>
+                    <NativeSelect className="w-full" id="query-aggregation" value={state.aggregation} onChange={(event) => patch({ aggregation: event.target.value as Aggregation["kind"] })}>
                       {(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => <option key={kind} value={kind}>{kind.replace("_", " ")}</option>)}
-                    </select>
+                    </NativeSelect>
                   </Field>
                 </div>
                 {state.aggregation === "percentiles" ? (
-                  <Field label="Percentiles" htmlFor="query-percentiles" hint="Comma-separated levels, e.g. 0.5, 0.99, 0.999">
-                    <input id="query-percentiles" className="input mono" value={state.percentiles} onChange={(event) => patch({ percentiles: event.target.value })} />
+                  <Field>
+                    <FieldLabel htmlFor="query-percentiles">Percentiles</FieldLabel>
+                    <Input id="query-percentiles" className="font-mono" value={state.percentiles} onChange={(event) => patch({ percentiles: event.target.value })} />
+                    <FieldDescription>Comma-separated levels, e.g. 0.5, 0.99, 0.999</FieldDescription>
                   </Field>
                 ) : null}
-                <Field label="Group by declared labels" hint="Clear every label for a global rollup. Specific versions use their historical declarations.">
-                  <div className="form-rows">
+                <Field>
+                  <FieldLabel>Group by declared labels</FieldLabel>
+                  <FieldDescription>Clear every label for a global rollup. Specific versions use their historical declarations.</FieldDescription>
+                  <div className="grid gap-2">
                     {queryShape?.labels.length ? queryShape.labels.map(({ name }) => (
-                      <label key={name}><input type="checkbox" checked={state.groupBy.includes(name)} onChange={(event) => setGroup(name, event.target.checked)} /> <code>{name}</code></label>
-                    )) : <span className="faint">This metric has no declared labels.</span>}
+                      <label className="flex items-center gap-2 text-sm" key={name}>
+                        <input className="size-4 accent-primary" type="checkbox" checked={state.groupBy.includes(name)} onChange={(event) => setGroup(name, event.target.checked)} />
+                        <code className="font-mono text-xs">{name}</code>
+                      </label>
+                    )) : <span className="text-muted-foreground text-xs">This metric has no declared labels.</span>}
                   </div>
                 </Field>
-                <Field label="Label filters" hint="Comma-separated values; in/not_in test set membership and not_like tests each value as a LIKE pattern. Negative operators include rows where the label is missing.">
-                  <div className="form-rows">
+                <Field>
+                  <FieldLabel>Label filters</FieldLabel>
+                  <FieldDescription>Comma-separated values; in/not_in test set membership and not_like tests each value as a LIKE pattern. Negative operators include rows where the label is missing.</FieldDescription>
+                  <div className="grid gap-2">
                     {state.filters.map((filter, index) => (
-                      <div className="form-cols" key={`${index}:${filter.label}`}>
-                        <label>
-                          <span className="sr-only">Filter {index + 1} label</span>
-                          <select className="select" aria-label={`Filter ${index + 1} label`} value={filter.label} onChange={(event) => patchFilter(index, { label: event.target.value })}>
-                            {queryShape?.labels.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-                          </select>
-                        </label>
-                        <label>
-                          <span className="sr-only">Filter {index + 1} operator</span>
-                          <select className="select" aria-label={`Filter ${index + 1} operator`} value={filter.op} onChange={(event) => patchFilter(index, { op: event.target.value as LabelFilter["op"] })}>
-                            {filterOperators.map((operator) => <option key={operator} value={operator}>{operator}</option>)}
-                          </select>
-                        </label>
-                        <label>
-                          <span className="sr-only">Filter {index + 1} values</span>
-                          <input className="input mono" aria-label={`Filter ${index + 1} values`} value={filter.values} onChange={(event) => patchFilter(index, { values: event.target.value })} placeholder="pc, mobile" />
-                        </label>
-                        <button className="btn danger sm" type="button" aria-label={`Remove filter ${index + 1}`} onClick={() => patch({ filters: state.filters.filter((_, position) => position !== index) })}>Remove</button>
+                      <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2" key={`${index}:${filter.label}`}>
+                        <NativeSelect className="w-full" aria-label={`Filter ${index + 1} label`} value={filter.label} onChange={(event) => patchFilter(index, { label: event.target.value })}>
+                          {queryShape?.labels.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+                        </NativeSelect>
+                        <NativeSelect className="w-full" aria-label={`Filter ${index + 1} operator`} value={filter.op} onChange={(event) => patchFilter(index, { op: event.target.value as LabelFilter["op"] })}>
+                          {filterOperators.map((operator) => <option key={operator} value={operator}>{operator}</option>)}
+                        </NativeSelect>
+                        <Input className="font-mono" aria-label={`Filter ${index + 1} values`} value={filter.values} onChange={(event) => patchFilter(index, { values: event.target.value })} placeholder="pc, mobile" />
+                        <Button variant="destructive" size="sm" type="button" aria-label={`Remove filter ${index + 1}`} onClick={() => patch({ filters: state.filters.filter((_, position) => position !== index) })}>Remove</Button>
                       </div>
                     ))}
-                    <button className="btn" type="button" disabled={!queryShape?.labels.length} onClick={addFilter}>Add filter</button>
+                    <Button className="justify-self-start" variant="outline" size="sm" type="button" disabled={!queryShape?.labels.length} onClick={addFilter}>Add filter</Button>
                   </div>
                 </Field>
-                {historyError ? <Notice tone="danger">{historyError} Select one compatible version instead.</Notice> : null}
-                <button className="btn primary wide" type="submit" disabled={loading || Boolean(historyError)}>{loading ? "Running query…" : "Run query"}</button>
+                {historyError ? (
+                  <Alert variant="danger"><AlertDescription>{historyError} Select one compatible version instead.</AlertDescription></Alert>
+                ) : null}
+                <Button className="w-full" type="submit" disabled={loading || Boolean(historyError)}>{loading ? "Running query…" : "Run query"}</Button>
               </form>
             </Pane>
           </Split>
         )}
       </Surface>
-    </main>
+    </View>
   );
 }

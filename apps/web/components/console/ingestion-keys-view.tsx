@@ -1,10 +1,29 @@
 "use client";
 
-import { type FormEvent, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { useRouter } from "next/navigation";
+import { type FormEvent, useCallback, useMemo, useState } from "react";
 
-import { DataTable, type Column } from "@/components/console/data-table";
 import { api, type IngestionKey } from "@/components/console/api";
-import { Badge, Disclosure, EmptyState, Field, Notice, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
+import { DataTable } from "@/components/console/data-table";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 
 type CreatedKeyResponse = {
   value: { id: string; name: string; keyPrefix: string; apiKey: string };
@@ -12,6 +31,9 @@ type CreatedKeyResponse = {
 };
 
 type RevokeKeyResponse = { value: { alreadyRevoked: boolean } };
+type IngestionKeysResponse = { ingestionKeys: IngestionKey[] };
+
+const ingestionKeysQueryKey = ["control", "ingestion-keys"] as const;
 
 function ingestExample(ingestUrl: string, apiKey: string | null): string {
   return `curl --request POST '${ingestUrl}' \\
@@ -37,20 +59,59 @@ export function IngestionKeysView({
   canRead: boolean;
   canWrite: boolean;
 }) {
-  const [keys, setKeys] = useState(initialKeys);
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [plaintext, setPlaintext] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
 
+  const keysQuery = useQuery({
+    queryKey: ingestionKeysQueryKey,
+    queryFn: () => api<IngestionKeysResponse>("/api/control/ingestion-keys"),
+    initialData: { ingestionKeys: initialKeys },
+    enabled: canRead,
+  });
+  const keys = keysQuery.data.ingestionKeys;
+
+  const createMutation = useMutation({
+    mutationFn: (keyName: string) => api<CreatedKeyResponse>("/api/control/ingestion-keys", {
+      method: "POST",
+      body: JSON.stringify({ name: keyName }),
+    }),
+    onSuccess: async (result) => {
+      setPlaintext(result.value.apiKey);
+      setName("");
+      await queryClient.invalidateQueries({ queryKey: ingestionKeysQueryKey });
+      router.refresh();
+    },
+    onError: (error) => {
+      setMessage(error instanceof Error ? error.message : "Could not create key.");
+    },
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: (key: IngestionKey) => api<RevokeKeyResponse>(`/api/control/ingestion-keys/${key.id}/revoke`, {
+      method: "POST",
+    }),
+    onSuccess: async (result) => {
+      setMessage(
+        result.value.alreadyRevoked
+          ? "Key was already revoked; no snapshot change was made."
+          : "Key revoked. Audit metadata remains visible.",
+      );
+      await queryClient.invalidateQueries({ queryKey: ingestionKeysQueryKey });
+      router.refresh();
+    },
+    onError: (error) => {
+      setMessage(error instanceof Error ? error.message : "Could not revoke key.");
+    },
+  });
+  const revokeKey = revokeMutation.mutate;
+
+  const pending = createMutation.isPending || revokeMutation.isPending;
   const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
 
-  async function refresh() {
-    const result = await api<{ ingestionKeys: IngestionKey[] }>("/api/control/ingestion-keys");
-    setKeys(result.ingestionKeys);
-  }
-
-  async function create(event: FormEvent<HTMLFormElement>) {
+  function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setMessage(null);
     setPlaintext(null);
@@ -58,46 +119,16 @@ export function IngestionKeysView({
       setMessage("Enter a key name.");
       return;
     }
-
-    setPending("create");
-    try {
-      const result = await api<CreatedKeyResponse>("/api/control/ingestion-keys", {
-        method: "POST",
-        body: JSON.stringify({ name }),
-      });
-      setPlaintext(result.value.apiKey);
-      setName("");
-      await refresh();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not create key.");
-    } finally {
-      setPending(null);
-    }
+    createMutation.mutate(name);
   }
 
-  async function revoke(key: IngestionKey) {
+  const revoke = useCallback((key: IngestionKey) => {
     if (!window.confirm(`Revoke “${key.name}”? Producers using it will be rejected after the engine's next snapshot poll.`)) {
       return;
     }
-
-    setPending(key.id);
     setMessage(null);
-    try {
-      const result = await api<RevokeKeyResponse>(`/api/control/ingestion-keys/${key.id}/revoke`, {
-        method: "POST",
-      });
-      setMessage(
-        result.value.alreadyRevoked
-          ? "Key was already revoked; no snapshot change was made."
-          : "Key revoked. Audit metadata remains visible.",
-      );
-      await refresh();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not revoke key.");
-    } finally {
-      setPending(null);
-    }
-  }
+    revokeKey(key);
+  }, [revokeKey]);
 
   async function copy(text: string, success: string) {
     try {
@@ -108,133 +139,183 @@ export function IngestionKeysView({
     }
   }
 
-  const columns: Column<IngestionKey>[] = [
-    { header: "Name", cell: (key) => key.name },
-    { header: "Prefix", cell: (key) => <code>{key.keyPrefix}…</code> },
+  const columns = useMemo<ColumnDef<IngestionKey, unknown>[]>(() => [
     {
+      id: "name",
+      header: "Name",
+      accessorFn: (key) => key.name,
+      cell: ({ row }) => row.original.name,
+    },
+    {
+      id: "prefix",
+      header: "Prefix",
+      accessorFn: (key) => key.keyPrefix,
+      cell: ({ row }) => <code className="font-mono">{row.original.keyPrefix}…</code>,
+    },
+    {
+      id: "created",
       header: "Created",
-      cell: (key) => <time dateTime={key.createdAt}>{new Date(key.createdAt).toLocaleDateString()}</time>,
+      accessorFn: (key) => key.createdAt,
+      cell: ({ row }) => (
+        <time dateTime={row.original.createdAt}>
+          {new Date(row.original.createdAt).toLocaleDateString()}
+        </time>
+      ),
     },
     {
+      id: "status",
       header: "Status",
-      cell: (key) => key.revokedAt
-        ? <Badge tone="off">Revoked {new Date(key.revokedAt).toLocaleDateString()}</Badge>
-        : <Badge tone="ok">Active</Badge>,
+      accessorFn: (key) => key.revokedAt ?? "",
+      cell: ({ row }) => row.original.revokedAt ? (
+        <Badge variant="off">Revoked {new Date(row.original.revokedAt).toLocaleDateString()}</Badge>
+      ) : (
+        <Badge variant="ok">Active</Badge>
+      ),
     },
     {
+      id: "actions",
       header: "Actions",
-      actions: true,
-      cell: (key) => key.revokedAt
-        ? <span className="faint">Audit only</span>
-        : (
-          <button
-            type="button"
-            className="btn danger sm"
-            disabled={!canWrite || pending !== null}
-            aria-label={`Revoke ingestion key ${key.name}`}
-            onClick={() => void revoke(key)}
-          >
-            {pending === key.id ? "Revoking…" : "Revoke…"}
-          </button>
-        ),
+      enableSorting: false,
+      meta: { actions: true },
+      cell: ({ row }) => row.original.revokedAt ? (
+        <span className="text-muted-foreground">Audit only</span>
+      ) : (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={!canWrite || pending}
+          aria-label={`Revoke ingestion key ${row.original.name}`}
+          onClick={() => revoke(row.original)}
+        >
+          {revokeMutation.isPending && revokeMutation.variables?.id === row.original.id ? "Revoking…" : "Revoke…"}
+        </Button>
+      ),
     },
-  ];
+  ], [canWrite, pending, revoke, revokeMutation.isPending, revokeMutation.variables]);
+
+  const queryMessage = keysQuery.error instanceof Error ? keysQuery.error.message : null;
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Ingestion keys"
         caption="Producer bearer credentials for the ingestion endpoint"
         actions={
-          <button
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
+            size="sm"
             onClick={() => void copy(ingestExample(ingestUrl, plaintext), "cURL example copied to clipboard.")}
           >
             Copy cURL
-          </button>
+          </Button>
         }
       />
       <Toolbar>
-        <span className="faint">Active</span>
-        <span className="num">{activeKeys}</span>
-        <span className="faint">Revoked</span>
-        <span className="num">{keys.length - activeKeys}</span>
-        <span className="spacer" />
-        <span className="faint">POST</span>
-        <code>{ingestUrl}</code>
+        <span className="text-muted-foreground">Active</span>
+        <span className="font-mono tabular-nums">{activeKeys}</span>
+        <span className="text-muted-foreground">Revoked</span>
+        <span className="font-mono tabular-nums">{keys.length - activeKeys}</span>
+        <span className="ml-auto text-muted-foreground">POST</span>
+        <code className="font-mono">{ingestUrl}</code>
       </Toolbar>
       <Surface pad label="Ingestion key management">
         {!canRead ? (
-          <EmptyState
-            title="Ingestion keys unavailable"
-            detail={<>This session is missing the <code>ingestion_keys:read</code> capability.</>}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Ingestion keys unavailable</EmptyTitle>
+              <EmptyDescription>
+                This session is missing the <code className="font-mono">ingestion_keys:read</code> capability.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
-          <div className="form-rows">
+          <div className="grid gap-3">
             {plaintext ? (
-              <div className="notice warn" role="alert">
-                <strong>Copy this key now</strong>
-                <span>It is shown once and cannot be recovered after dismissal, navigation, or reload.</span>
-                <code>{plaintext}</code>
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => void copy(plaintext, "Key copied to clipboard.")}
-                >
-                  Copy key
-                </button>
-                <button type="button" className="btn primary sm" onClick={() => setPlaintext(null)}>
-                  I saved it
-                </button>
-              </div>
+              <Alert variant="warn" role="alert">
+                <AlertDescription className="flex flex-wrap items-center gap-2">
+                  <strong>Copy this key now</strong>
+                  <span>It is shown once and cannot be recovered after dismissal, navigation, or reload.</span>
+                  <code className="font-mono">{plaintext}</code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="ml-auto"
+                    onClick={() => void copy(plaintext, "Key copied to clipboard.")}
+                  >
+                    Copy key
+                  </Button>
+                  <Button type="button" size="sm" onClick={() => setPlaintext(null)}>
+                    I saved it
+                  </Button>
+                </AlertDescription>
+              </Alert>
             ) : null}
 
-            {message ? <Notice>{message}</Notice> : null}
+            {message || queryMessage ? (
+              <Alert variant={keysQuery.error ? "danger" : "default"}>
+                <AlertDescription>{message ?? queryMessage}</AlertDescription>
+              </Alert>
+            ) : null}
 
-            <div className="form-cols">
-              <form className="form-rows" onSubmit={create}>
-                <Field
-                  label="Key name"
-                  htmlFor="ingestion-key-name"
-                  hint={canWrite ? "Use the producer or environment this credential belongs to." : "The ingestion_keys:write capability is absent."}
-                >
-                  <input
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+              <form className="grid content-start gap-3" onSubmit={create}>
+                <Field>
+                  <FieldLabel htmlFor="ingestion-key-name">Key name</FieldLabel>
+                  <Input
                     id="ingestion-key-name"
-                    className="input"
                     value={name}
-                    disabled={!canWrite || pending !== null}
+                    disabled={!canWrite || pending}
                     placeholder="Production checkout"
                     autoComplete="off"
                     onChange={(event) => setName(event.target.value)}
                   />
+                  <FieldDescription>
+                    {canWrite
+                      ? "Use the producer or environment this credential belongs to."
+                      : "The ingestion_keys:write capability is absent."}
+                  </FieldDescription>
                 </Field>
-                <button className="btn primary" disabled={!canWrite || pending !== null}>
-                  {pending === "create" ? "Generating…" : "Generate key"}
-                </button>
+                <Button type="submit" size="sm" disabled={!canWrite || pending}>
+                  {createMutation.isPending ? "Generating…" : "Generate key"}
+                </Button>
               </form>
 
-              <Disclosure label="Send your first event">
-                <p>
-                  Generate an API key and save it when it appears—the plaintext is shown only once.
-                  POST JSON directly to the engine and authenticate with the key as a Bearer token.
-                </p>
-                <p>Send one JSON object or batch multiple objects in an array. Batching is recommended.</p>
-                <pre className="payload"><code>{ingestExample(ingestUrl, plaintext)}</code></pre>
-              </Disclosure>
+              <Collapsible className="rounded-lg border bg-card">
+                <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
+                  Send your first event
+                </CollapsibleTrigger>
+                <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
+                  <p>
+                    Generate an API key and save it when it appears—the plaintext is shown only once.
+                    POST JSON directly to the engine and authenticate with the key as a Bearer token.
+                  </p>
+                  <p>Send one JSON object or batch multiple objects in an array. Batching is recommended.</p>
+                  <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                    <code>{ingestExample(ingestUrl, plaintext)}</code>
+                  </pre>
+                </CollapsibleContent>
+              </Collapsible>
             </div>
 
             <DataTable
               columns={columns}
               rows={keys}
-              rowKey={(key) => key.id}
-              empty="No ingestion keys."
+              getRowId={(key) => key.id}
+              empty={
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>No ingestion keys.</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
+              }
               label="Ingestion API keys"
             />
           </div>
         )}
       </Surface>
-    </main>
+    </View>
   );
 }

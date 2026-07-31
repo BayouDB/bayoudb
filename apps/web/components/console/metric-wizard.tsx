@@ -1,22 +1,53 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { useFieldArray, useForm, useWatch } from "react-hook-form";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
 import {
+  definitionDraftSchema,
   definitionPayload,
   GRANULARITY_PRESETS,
   isBreakingDefinitionEdit,
   keyBindingFromSelection,
   keyBindingLines,
-  moveItem,
   selectionFromKeyBinding,
-  validateDefinitionDraft,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
 import { payloadPaths, valueAtPath } from "@/lib/ui/payload-paths";
-import { RequestSequence } from "@/lib/ui/request-sequence";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 import { definitionDraftFromSuggestion, type SuggestionView } from "@/lib/ui/suggestion-model";
 
@@ -36,7 +67,7 @@ import {
 } from "./api";
 import { PathField, type ExpressionReadout } from "./path-field";
 import { PayloadView } from "./payload-view";
-import { Badge, Disclosure, Field, Notice, Segmented, Split, Pane, Surface, Toolbar, ViewHeader } from "./primitives";
+import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
 import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
 
 type PreviewResult = {
@@ -57,6 +88,8 @@ type PreviewResult = {
 
 type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
 type StepId = "event" | "extraction" | "review";
+
+const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
 
 const blankDraft = (): DefinitionDraftModel => ({
   name: "",
@@ -85,8 +118,6 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
     enabled: definition.enabled,
     descriptors: definition.descriptors.map(({ id, keyBinding }) => ({
       descriptorId: id,
-      // Reopening a bound definition must not silently widen it back to every
-      // value; the binding is part of the draft, not a view preference.
       ...(keyBinding?.length ? { keyBinding: structuredClone(keyBinding) } : {}),
     })),
     valueExpression: definition.valueExpression,
@@ -100,32 +131,12 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
   };
 }
 
-/**
- * The part of a draft an extraction preview actually depends on.
- *
- * A preview runs the definition against one concrete payload. An index binding
- * decides which events reach the definition *at all*, by index lookup before
- * any expression runs, so narrowing or widening it cannot change a result
- * already produced from that payload. Keying the preview cache on the binding
- * would therefore discard a good preview and re-block save every time a chip
- * is clicked. Descriptor identity is kept because the wizard's grounding
- * payload comes from that descriptor's catalog; everything else is verbatim,
- * so every real extraction edit still invalidates.
- */
+/** The extraction-preview identity; index bindings do not affect extraction. */
 export function previewDraftOf(draft: DefinitionDraftModel) {
   return { ...definitionPayload(draft), descriptors: draft.descriptors.map(({ descriptorId }) => descriptorId) };
 }
 
-/**
- * The scalar type the extraction step actually observed for the value
- * expression, or `null` when the grounding payload cannot say yet.
- *
- * Reads the same two sources the extraction readout renders from: a plain
- * dotted path resolves locally through `valueAtPath`, anything else comes back
- * from the server-side Zen evaluation. Only `number` and `string` map onto a
- * metric value type — booleans and containers are not extractable values, so
- * they infer nothing rather than guessing.
- */
+/** The metric scalar type observed in the selected sample, if extractable. */
 export function observedValueType(
   eventJson: string,
   expression: string,
@@ -150,15 +161,16 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
   }
 }
 
-/**
- * Live evaluation of one expression field against the grounding payload.
- *
- * Plain dotted paths resolve locally in PathField (exact numbers, no
- * round-trip), so the endpoint is only called for content that is a Zen
- * expression proper. While the expression has parser diagnostics the wizard
- * already renders them, and evaluation would only restate them, so it stays
- * off. Debounced like the validation call; stale responses are discarded.
- */
+function useDebouncedValue<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delay);
+    return () => window.clearTimeout(timer);
+  }, [delay, value]);
+  return debounced;
+}
+
+/** Debounced server-side evaluation for a non-path Zen expression. */
 function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, section }: {
   expression: string;
   eventJson: string;
@@ -166,43 +178,32 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
   hasDiagnostics: boolean;
   section: "value" | "filter";
 }): ExpressionReadout | null {
-  const [evaluated, setEvaluated] = useState<{ input: string; readout: ExpressionReadout } | null>(null);
-  const sequence = useRef(new RequestSequence());
   const locallyResolved = useMemo(
     () => (eventJson && expression.trim() ? valueAtPath(eventJson, expression).found : false),
     [eventJson, expression],
   );
-  const enabled = Boolean(expression.trim() && eventJson) && !payloadError && !hasDiagnostics && !locallyResolved;
-  useEffect(() => {
-    // Disabled only invalidates any in-flight request; the stale result is
-    // filtered out below rather than cleared with a cascading setState.
-    if (!enabled) {
-      sequence.current.begin();
-      return;
-    }
-    const input = expression;
-    const ticket = sequence.current.begin();
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
-          method: "POST",
-          signal: controller.signal,
-          body: JSON.stringify({ expression: input, eventJson, section }),
-        });
-        if (!sequence.current.isLatest(ticket)) return;
-        setEvaluated({ input, readout: readoutOf(result) });
-      } catch (cause) {
-        if (controller.signal.aborted || !sequence.current.isLatest(ticket)) return;
-        setEvaluated({ input, readout: { state: "error", message: cause instanceof Error ? cause.message : "Evaluation failed." } });
-      }
-    }, 300);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [enabled, expression, eventJson, section]);
-  return enabled && evaluated && evaluated.input === expression ? evaluated.readout : null;
+  const liveInput = useMemo(
+    () => ({ expression, eventJson, section }),
+    [eventJson, expression, section],
+  );
+  const debouncedInput = useDebouncedValue(liveInput, 300);
+  const enabled = Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson)
+    && !payloadError
+    && !hasDiagnostics
+    && !locallyResolved;
+  const query = useQuery({
+    queryKey: ["control", "definitions", "evaluate", debouncedInput.section, debouncedInput.expression, debouncedInput.eventJson],
+    queryFn: ({ signal }) => api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
+      method: "POST",
+      signal,
+      body: JSON.stringify(debouncedInput),
+    }),
+    enabled,
+  });
+  const current = debouncedInput.expression === expression && debouncedInput.eventJson === eventJson;
+  if (!enabled || !current) return null;
+  if (query.error) return { state: "error", message: query.error.message };
+  return query.data ? readoutOf(query.data) : null;
 }
 
 export function catalogEntryForSelection(
@@ -219,6 +220,24 @@ function expectedText(selector: Descriptor["selectors"][number]): string {
   if (selector.expected.type === "string") return JSON.stringify(selector.expected.value);
   if (selector.expected.type === "null") return "null";
   return String(selector.expected.value);
+}
+
+function CollapsibleSection({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <Collapsible className="rounded-lg border bg-card text-xs">
+      <CollapsibleTrigger className="group flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-muted-foreground hover:text-foreground">
+        <ChevronRight className="size-3.5 transition-transform group-data-[panel-open]:rotate-90" aria-hidden="true" />
+        {label}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="border-t px-3 py-2.5 text-muted-foreground">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function KeyValueList({ children }: { children: React.ReactNode }) {
+  return <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:whitespace-nowrap [&_dd]:font-mono [&_dt]:whitespace-nowrap [&_dt]:font-mono [&_dt]:text-muted-foreground">{children}</dl>;
 }
 
 function IndexValueDialog({
@@ -251,29 +270,31 @@ function IndexValueDialog({
   const ready = Boolean(eventJson) && (entries.length === 0 || concrete);
 
   return (
-    <div className="dialog-backdrop">
-      <section className="index-dialog" role="dialog" aria-modal="true" aria-labelledby="index-dialog-title">
-        <div className="dialog-head">
-          <div>
-            <h2 id="index-dialog-title">{descriptor.name}</h2>
-            <p className="faint">Choose the indexed values this metric applies to. The matching retained payload loads automatically.</p>
+    <Dialog open onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl" showCloseButton={false}>
+        <DialogHeader>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <DialogTitle>{descriptor.name}</DialogTitle>
+              <DialogDescription>Choose the indexed values this metric applies to. The matching retained payload loads automatically.</DialogDescription>
+            </div>
+            <Button variant="outline" size="sm" type="button" aria-label="Close index selection" onClick={onClose}>Close</Button>
           </div>
-          <button className="btn sm" type="button" aria-label="Close index selection" onClick={onClose}>Close</button>
-        </div>
+        </DialogHeader>
 
         {matches.length ? (
-          <dl className="kv">
+          <KeyValueList>
             {matches.map((selector, index) => (
               <Fragment key={`${selector.path}-${index}`}>
                 <dt>{selector.path}</dt>
-                <dd className="mono">matches {expectedText(selector)}</dd>
+                <dd>matches {expectedText(selector)}</dd>
               </Fragment>
             ))}
-          </dl>
+          </KeyValueList>
         ) : null}
 
         {keyPaths.length ? (
-          <div className="form-cols">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
             {keyPaths.map((path) => {
               const facet = facets.find((item) => item.path === path);
               const chosen = selection[path] ?? [];
@@ -284,10 +305,12 @@ function IndexValueDialog({
                 ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
               ];
               return (
-                <Field key={path} label={path} htmlFor={`index-value-${path}`} hint="The saved index binding for this descriptor key.">
-                  <select
+                <Field key={path} className="gap-1">
+                  <FieldLabel htmlFor={`index-value-${path}`} className="text-xs">{path}</FieldLabel>
+                  <NativeSelect
                     id={`index-value-${path}`}
-                    className="select mono"
+                    size="sm"
+                    className="w-full font-mono"
                     aria-label={`Index value for ${path}`}
                     value={current}
                     onChange={(event) => onSelection({
@@ -295,65 +318,88 @@ function IndexValueDialog({
                       [path]: event.target.value ? [event.target.value] : [],
                     })}
                   >
-                    <option value="">Choose a value</option>
-                    {chosen.length > 1 ? <option value="__multiple__" disabled>{chosen.length} values selected</option> : null}
+                    <NativeSelectOption value="">Choose a value</NativeSelectOption>
+                    {chosen.length > 1 ? <NativeSelectOption value="__multiple__" disabled>{chosen.length} values selected</NativeSelectOption> : null}
                     {values.map(({ value, entries: count }) => (
-                      <option key={value} value={value}>{keyValueText(value)} ({count})</option>
+                      <NativeSelectOption key={value} value={value}>{keyValueText(value)} ({count})</NativeSelectOption>
                     ))}
-                  </select>
+                  </NativeSelect>
+                  <FieldDescription className="text-xs">The saved index binding for this descriptor key.</FieldDescription>
                 </Field>
               );
             })}
           </div>
-        ) : <Notice>This descriptor has no variable keys. Its exact matches identify one index.</Notice>}
+        ) : (
+          <Alert><AlertDescription>This descriptor has no variable keys. Its exact matches identify one index.</AlertDescription></Alert>
+        )}
 
         {keyPaths.length ? (
-          <Disclosure label="Advanced: apply to multiple values">
-            <div className="form-rows">
+          <CollapsibleSection label="Advanced: apply to multiple values">
+            <div className="grid gap-3">
               {keyPaths.map((path) => {
                 const facet = facets.find((item) => item.path === path);
                 const chosen = selection[path] ?? [];
                 return (
-                  <Field key={path} label={path} hint={chosen.length ? `${chosen.length} selected` : "No values selected"}>
-                    <div className="check-grid">
-                      {(facet?.values ?? []).map(({ value, entries: count }) => (
-                        <label key={value}>
-                          <input
-                            type="checkbox"
-                            checked={chosen.includes(value)}
-                            onChange={(event) => onSelection({
-                              ...selection,
-                              [path]: event.target.checked
-                                ? [...chosen, value]
-                                : chosen.filter((item) => item !== value),
-                            })}
-                          />{" "}
-                          <span className="mono">{keyValueText(value)}</span> <span className="faint">({count})</span>
-                        </label>
-                      ))}
+                  <Field key={path} className="gap-1">
+                    <FieldTitle className="text-xs">{path}</FieldTitle>
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-x-3 gap-y-2">
+                      {(facet?.values ?? []).map(({ value, entries: count }, index) => {
+                        const checkboxId = `index-multiple-${path}-${index}`;
+                        return (
+                          <div key={value} className="flex items-center gap-2">
+                            <Checkbox
+                              id={checkboxId}
+                              checked={chosen.includes(value)}
+                              onCheckedChange={(checked) => onSelection({
+                                ...selection,
+                                [path]: checked
+                                  ? [...chosen, value]
+                                  : chosen.filter((item) => item !== value),
+                              })}
+                            />
+                            <Label htmlFor={checkboxId} className="text-xs">
+                              <span className="font-mono">{keyValueText(value)}</span>{" "}
+                              <span className="text-muted-foreground">({count})</span>
+                            </Label>
+                          </div>
+                        );
+                      })}
                     </div>
+                    <FieldDescription className="text-xs">{chosen.length ? `${chosen.length} selected` : "No values selected"}</FieldDescription>
                   </Field>
                 );
               })}
             </div>
-          </Disclosure>
+          </CollapsibleSection>
         ) : null}
 
-        {error ? <Notice tone="danger">{error}</Notice> : null}
-        {loading ? <Notice>Loading the matching retained payload…</Notice> : null}
+        {error ? <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert> : null}
+        {loading ? <Alert><AlertDescription>Loading the matching retained payload…</AlertDescription></Alert> : null}
         {!entries.length && !loading ? (
-          <Field label="Fallback JSON event" htmlFor="fallback-event" hint="Available only because this descriptor has no retained index values.">
-            <textarea id="fallback-event" className="textarea mono" rows={10} value={eventJson} onChange={(event) => onFallback(event.target.value)} spellCheck={false} />
+          <Field className="gap-1">
+            <FieldLabel htmlFor="fallback-event" className="text-xs">Fallback JSON event</FieldLabel>
+            <Textarea id="fallback-event" className="min-h-56 font-mono text-xs" rows={10} value={eventJson} onChange={(event) => onFallback(event.target.value)} spellCheck={false} />
+            <FieldDescription className="text-xs">Available only because this descriptor has no retained index values.</FieldDescription>
           </Field>
         ) : eventJson ? <PayloadView json={eventJson} label="Automatically loaded grounding payload" /> : null}
 
-        <div className="dialog-actions">
-          <span className="faint">{ready ? "Grounding payload ready." : "Choose a value for every key."}</span>
-          <button className="btn primary" type="button" disabled={!ready || loading} onClick={onClose}>Use this index</button>
-        </div>
-      </section>
-    </div>
+        <DialogFooter className="items-center sm:justify-between">
+          <span className="text-muted-foreground mr-auto text-xs">{ready ? "Grounding payload ready." : "Choose a value for every key."}</span>
+          <Button size="sm" type="button" disabled={!ready || loading} onClick={onClose}>Use this index</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
+}
+
+function issueMap(draft: DefinitionDraftModel): Record<string, string> {
+  const result = definitionDraftSchema.safeParse(draft);
+  if (result.success) return {};
+  return result.error.issues.reduce<Record<string, string>>((errors, issue) => {
+    const path = issue.path.map(String).join(".");
+    errors[path] ??= issue.message;
+    return errors;
+  }, {});
 }
 
 export function MetricWizard({
@@ -368,95 +414,35 @@ export function MetricWizard({
   suggestionId?: string | null;
 }) {
   const router = useRouter();
-  const [authoredDraft, setAuthoredDraft] = useState<DefinitionDraftModel>(() => definition ? fromDefinition(definition) : blankDraft());
+  const queryClient = useQueryClient();
+  const defaultDraft = useMemo(() => definition ? fromDefinition(definition) : blankDraft(), [definition]);
+  const form = useForm<DefinitionDraftModel>({
+    resolver: zodResolver(definitionDraftSchema),
+    mode: "onChange",
+    defaultValues: defaultDraft,
+  });
+  const { control, register, setValue, trigger } = form;
+  const draft = useWatch({ control }) as DefinitionDraftModel;
+  const labels = useFieldArray({ control, name: "labels" });
+  const associations = useFieldArray({ control, name: "descriptors" });
+  const formErrors = form.formState.errors;
+  const timestampPathError = (formErrors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
+
   const [current, setCurrent] = useState<StepId>("event");
   const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
-  const [catalog, setCatalog] = useState<CatalogPage>({ entries: [], facets: [], limit: 200, truncated: false });
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(null);
   const [source, setSource] = useState<"stored" | "pasted">("stored");
-  const [eventJson, setEventJson] = useState("");
-  const [payloadLoading, setPayloadLoading] = useState(false);
+  const [fallbackJson, setFallbackJson] = useState("");
   const [instanceOpen, setInstanceOpen] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [validatedDiagnostics, setValidatedDiagnostics] = useState<ZenDiagnostic[]>([]);
-  const [validatedZenState, setValidatedZenState] = useState<"valid" | "invalid">("invalid");
-  const [validatedInput, setValidatedInput] = useState("");
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [previewInput, setPreviewInput] = useState("");
-  const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(initialSuggestionId ? "Opening suggestion as an editable draft…" : null);
   const [suggestionId, setSuggestionId] = useState<string | null>(initialSuggestionId ?? null);
-  // A reopened definition and an accepted suggestion both carry a value type
-  // that was already decided; only a fresh draft's type is still up for
-  // inference from what extraction observes.
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
-  const validationSequence = useRef(new RequestSequence());
-  const previewSequence = useRef(new RequestSequence());
-  const catalogSequence = useRef(new RequestSequence());
+  const [valueType, setValueType] = useState<DefinitionDraftModel["valueType"]>(defaultDraft.valueType);
+  const [initializedCatalog, setInitializedCatalog] = useState<{ scope: string; updatedAt: number } | null>(null);
+  const [appliedSuggestion, setAppliedSuggestion] = useState(false);
 
-  const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
-  const validationInput = `${authoredDraft.valueExpression}\u0000${authoredDraft.filterExpression}`;
-  const validationCurrent = validatedInput === validationInput;
-  const diagnostics = validationCurrent ? validatedDiagnostics : [];
-  const zenState = !authoredDraft.valueExpression.trim()
-    ? "invalid"
-    : validationCurrent
-      ? validatedZenState
-      : "checking";
-  const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
-  const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
-  const valueReadout = useZenReadout({
-    expression: authoredDraft.valueExpression,
-    eventJson,
-    payloadError: parsedPayload.error,
-    hasDiagnostics: valueDiagnostics.length > 0,
-    section: "value",
-  });
-  const filterReadout = useZenReadout({
-    expression: authoredDraft.filterExpression,
-    eventJson,
-    payloadError: parsedPayload.error,
-    hasDiagnostics: filterDiagnostics.length > 0,
-    section: "filter",
-  });
-  const observedType = observedValueType(eventJson, authoredDraft.valueExpression, valueReadout);
-  /**
-   * The draft as everything downstream sees it: rendering, validation, preview
-   * and save. Value type is *derived* rather than stored, so an untouched
-   * select keeps following what extraction observes; `chooseValueType` freezes
-   * it the moment the operator picks one.
-   */
-  const draft = useMemo(
-    () => valueTypeChosen || !observedType ? authoredDraft : { ...authoredDraft, valueType: observedType },
-    [authoredDraft, observedType, valueTypeChosen],
-  );
-
-  /**
-   * Edits spread the *derived* draft, which would bake an inferred value type
-   * into authored state and silently freeze the inference on the next
-   * unrelated field change. The authored type is put back on every edit;
-   * `chooseValueType` is the only way to set it.
-   */
-  function setDraft(next: DefinitionDraftModel | ((current: DefinitionDraftModel) => DefinitionDraftModel)) {
-    setAuthoredDraft((current) => {
-      const updated = typeof next === "function" ? next(current) : next;
-      return updated.valueType === current.valueType ? updated : { ...updated, valueType: current.valueType };
-    });
-  }
-
-  function chooseValueType(valueType: DefinitionDraftModel["valueType"]) {
-    setValueTypeChosen(true);
-    setAuthoredDraft((current) => ({ ...current, valueType }));
-  }
-
-  const structuralErrors = useMemo(() => validateDefinitionDraft(draft), [draft]);
-  const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
-  const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
-  const shownPreview = previewInput === sourceKey ? preview : null;
-
-  /** The key-selector paths of the descriptor being authored against. */
   const sampleKeyPaths = useMemo(
     () => descriptors.find(({ id }) => id === sampleDescriptorId)?.selectors.filter(isKeySelector).map(({ path }) => path) ?? [],
     [descriptors, sampleDescriptorId],
@@ -465,192 +451,190 @@ export function MetricWizard({
     () => descriptors.find(({ id }) => id === sampleDescriptorId) ?? null,
     [descriptors, sampleDescriptorId],
   );
-  /**
-   * The index-value selection is derived from the saved binding rather than
-   * held beside it. The dialog therefore edits the scheduling contract itself;
-   * it is not a disposable sample filter.
-   */
   const bindingSelection = useMemo(
     () => selectionFromKeyBinding(draft.descriptors.find(({ descriptorId }) => descriptorId === sampleDescriptorId)?.keyBinding),
     [draft.descriptors, sampleDescriptorId],
   );
-  // Catalog fetches depend only on descriptor identity. A ref lets the
-  // completion callback ground an existing binding without refetching while
-  // index values are edited.
-  const bindingSelectionRef = useRef(bindingSelection);
-  useEffect(() => {
-    bindingSelectionRef.current = bindingSelection;
-  }, [bindingSelection]);
+  const scopeBase = sampleDescriptorId ? catalogBase({ kind: "descriptor", descriptorId: sampleDescriptorId }) : "";
+  const catalogQuery = useQuery({
+    queryKey: ["control", "catalog", scopeBase, 200],
+    queryFn: ({ signal }) => api<CatalogPage>(`${scopeBase}?limit=200`, { signal }),
+    enabled: Boolean(scopeBase && canReadSamples),
+    refetchInterval: instanceOpen ? 1_000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const catalog = catalogQuery.data ?? EMPTY_CATALOG;
+
+  // Once a catalog finishes loading for a given scope, pick the entry matching the
+  // association's bound values (or the first one) and start reading from it. Runs
+  // at render under a state guard (render-time setState is the documented React
+  // pattern for "adjust state when a prop changes"); no effect, no ref mutation.
+  if (
+    sampleDescriptorId
+    && canReadSamples
+    && catalogQuery.data
+    && (
+      initializedCatalog?.scope !== scopeBase
+      || initializedCatalog.updatedAt !== catalogQuery.dataUpdatedAt
+    )
+  ) {
+    setInitializedCatalog({ scope: scopeBase, updatedAt: catalogQuery.dataUpdatedAt });
+    const bound = Object.entries(bindingSelection).filter(([, values]) => values.length);
+    if (sampleKeyPaths.length > 0 && bound.length === 0) {
+      setSelectedKeyHash(null);
+    } else {
+      const first = catalogQuery.data.entries.find((entry) =>
+        bound.every(([path, values]) => values.includes(entry.keyValues[path] ?? ""))) ?? catalogQuery.data.entries[0];
+      if (first) {
+        setSource("stored");
+        setSelectedKeyHash(first.keyHash);
+      } else {
+        setSource("pasted");
+        setSelectedKeyHash(null);
+      }
+    }
+  } else if (!sampleDescriptorId || !canReadSamples) {
+    if (source !== "pasted") setSource("pasted");
+    if (selectedKeyHash !== null) setSelectedKeyHash(null);
+  }
+
+  const payloadQuery = useQuery({
+    queryKey: ["control", "catalog-payload", scopeBase, selectedKeyHash],
+    queryFn: ({ signal }) => api<CatalogPayloadResponse>(`${scopeBase}/${selectedKeyHash}`, { signal }),
+    enabled: Boolean(scopeBase && selectedKeyHash && source === "stored"),
+  });
+  const oversized = payloadQuery.data && "oversized" in payloadQuery.data ? payloadQuery.data.oversized : null;
+  const storedEventJson = useMemo(
+    () => payloadQuery.data && !("oversized" in payloadQuery.data) ? decodePayload(payloadQuery.data) : "",
+    [payloadQuery.data],
+  );
+  const eventJson = source === "stored" ? storedEventJson : fallbackJson;
+  const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
+  const catalogError = catalogQuery.error?.message
+    ?? payloadQuery.error?.message
+    ?? (oversized ? `Catalog payload ${oversized.keyHash} is too large to display (${oversized.encodedBytes} encoded bytes).` : null);
+  const catalogLoading = catalogQuery.isFetching;
+  const payloadLoading = payloadQuery.isFetching;
   const bindableFacets = useMemo(
     () => draft.descriptors.some(({ descriptorId }) => descriptorId === sampleDescriptorId)
       ? catalog.facets.filter(({ path }) => sampleKeyPaths.includes(path))
       : [],
     [catalog.facets, draft.descriptors, sampleDescriptorId, sampleKeyPaths],
   );
+  const suggestionQuery = useQuery({
+    queryKey: ["control", "suggestions"],
+    queryFn: ({ signal }) => api<{ suggestions: SuggestionView[] }>("/api/control/suggestions", { signal }),
+    enabled: Boolean(initialSuggestionId && !definition),
+  });
+
+  useEffect(() => {
+    if (!initialSuggestionId || definition || !suggestionQuery.data || appliedSuggestion) return;
+    const suggestion = suggestionQuery.data.suggestions.find(({ id }) => id === initialSuggestionId);
+    const suggested = suggestion ? definitionDraftFromSuggestion(suggestion) : null;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setAppliedSuggestion(true);
+      if (!suggested) {
+        setMessage("That metric suggestion is no longer available as an editable draft.");
+        return;
+      }
+      form.reset(suggested.draft);
+      setValueType(suggested.draft.valueType);
+      setValueTypeChosen(true);
+      setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
+      setSuggestionId(suggested.suggestionId);
+      setInstanceOpen(true);
+      setInitializedCatalog(null);
+      setMessage("Suggestion opened as an editable draft. Nothing has been applied.");
+    });
+    return () => {
+      active = false;
+    };
+  }, [appliedSuggestion, definition, form, initialSuggestionId, suggestionQuery.data]);
+  // Surface a suggestion fetch failure in the same status banner the one-shot
+  // success path uses. Render-time, guarded by equality so it cannot loop.
+  if (suggestionQuery.error && message !== suggestionQuery.error.message) {
+    setMessage(suggestionQuery.error.message);
+  }
+
+  const validationInput = useMemo(
+    () => ({ valueExpression: draft.valueExpression, filterExpression: draft.filterExpression }),
+    [draft.filterExpression, draft.valueExpression],
+  );
+  const debouncedValidationInput = useDebouncedValue(validationInput, 300);
+  const validationQuery = useQuery({
+    queryKey: ["control", "definitions", "validate", debouncedValidationInput.valueExpression, debouncedValidationInput.filterExpression],
+    queryFn: ({ signal }) => api<{ diagnostics: ZenDiagnostic[] }>("/api/control/definitions/validate", {
+      method: "POST",
+      signal,
+      body: JSON.stringify(debouncedValidationInput),
+    }),
+    enabled: Boolean(debouncedValidationInput.valueExpression.trim()),
+  });
+  const validationCurrent = debouncedValidationInput.valueExpression === draft.valueExpression
+    && debouncedValidationInput.filterExpression === draft.filterExpression;
+  const diagnostics = validationCurrent ? validationQuery.data?.diagnostics ?? [] : [];
+  const zenState = !draft.valueExpression.trim()
+    ? "invalid"
+    : !validationCurrent || validationQuery.isFetching
+      ? "checking"
+      : validationQuery.error || diagnostics.length
+        ? "invalid"
+        : "valid";
+  const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
+  const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
+  const valueReadout = useZenReadout({
+    expression: draft.valueExpression,
+    eventJson,
+    payloadError: parsedPayload.error,
+    hasDiagnostics: valueDiagnostics.length > 0,
+    section: "value",
+  });
+  const filterReadout = useZenReadout({
+    expression: draft.filterExpression,
+    eventJson,
+    payloadError: parsedPayload.error,
+    hasDiagnostics: filterDiagnostics.length > 0,
+    section: "filter",
+  });
+  const observedType = observedValueType(eventJson, draft.valueExpression, valueReadout);
+  // The observed type follows the expression until the operator freezes it.
+  // Both syncs run at render under equality guards so they cannot loop, rather
+  // than as effects that would trigger a second render after the first.
+  if (!valueTypeChosen && observedType && valueType !== observedType) {
+    setValueType(observedType);
+  }
+  if (draft.valueType !== valueType) {
+    setValue("valueType", valueType, { shouldDirty: valueTypeChosen, shouldValidate: true });
+  }
+
+  const structuralErrors = useMemo(() => issueMap(draft), [draft]);
+  const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
+  const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
+  const shownPreview = previewInput === sourceKey ? preview : null;
+
+  function chooseValueType(nextValueType: DefinitionDraftModel["valueType"]) {
+    setValueTypeChosen(true);
+    setValueType(nextValueType);
+  }
 
   function bindValues(selection: Record<string, string[]>) {
     const keyBinding = keyBindingFromSelection(selection);
-    setDraft((currentDraft) => ({
-      ...currentDraft,
-      descriptors: currentDraft.descriptors.map((association) => association.descriptorId === sampleDescriptorId
-        ? { descriptorId: association.descriptorId, ...(keyBinding ? { keyBinding } : {}) }
-        : association),
-    }));
+    const index = draft.descriptors.findIndex(({ descriptorId }) => descriptorId === sampleDescriptorId);
+    if (index < 0) return;
+    associations.update(index, { descriptorId: sampleDescriptorId, ...(keyBinding ? { keyBinding } : {}) });
+    void trigger("descriptors");
   }
-
-  useEffect(() => {
-    if (!initialSuggestionId || definition) return;
-    const controller = new AbortController();
-    void api<{ suggestions: SuggestionView[] }>("/api/control/suggestions", { signal: controller.signal })
-      .then(({ suggestions }) => {
-        if (controller.signal.aborted) return;
-        const suggestion = suggestions.find(({ id }) => id === initialSuggestionId);
-        const suggested = suggestion ? definitionDraftFromSuggestion(suggestion) : null;
-        if (!suggested) throw new Error("That metric suggestion is no longer available as an editable draft.");
-        // A suggestion proposes its own value type; it is applied verbatim and
-        // counts as chosen, not inferred.
-        setAuthoredDraft(suggested.draft);
-        setValueTypeChosen(true);
-        setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
-        setSuggestionId(suggested.suggestionId);
-        setInstanceOpen(true);
-        setMessage("Suggestion opened as an editable draft. Nothing has been applied.");
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setMessage(cause instanceof Error ? cause.message : "Could not open suggestion.");
-      });
-    return () => controller.abort();
-  }, [definition, initialSuggestionId]);
-
-  useEffect(() => {
-    previewSequence.current.begin();
-  }, [sourceKey]);
-
-  useEffect(() => {
-    if (!draft.valueExpression.trim()) {
-      validationSequence.current.begin();
-      return;
-    }
-    const input = validationInput;
-    const sequence = validationSequence.current.begin();
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await api<{ diagnostics: ZenDiagnostic[] }>("/api/control/definitions/validate", {
-          method: "POST",
-          signal: controller.signal,
-          body: JSON.stringify({ valueExpression: draft.valueExpression, filterExpression: draft.filterExpression }),
-        });
-        if (!validationSequence.current.isLatest(sequence)) return;
-        setValidatedDiagnostics(result.diagnostics);
-        setValidatedZenState(result.diagnostics.length ? "invalid" : "valid");
-        setValidatedInput(input);
-      } catch (cause) {
-        if (controller.signal.aborted || !validationSequence.current.isLatest(sequence)) return;
-        setValidatedDiagnostics([]);
-        setValidatedZenState("invalid");
-        setValidatedInput(input);
-        setMessage(cause instanceof Error ? cause.message : "Zen validation failed.");
-      }
-    }, 300);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [draft.filterExpression, draft.valueExpression, validationInput]);
-
-  useEffect(() => {
-    const sequence = catalogSequence.current.begin();
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (controller.signal.aborted || !catalogSequence.current.isLatest(sequence)) return;
-      setCatalogLoading(false);
-      setPayloadLoading(false);
-      setCatalog({ entries: [], facets: [], limit: 200, truncated: false });
-      setSelectedKeyHash(null);
-      setEventJson("");
-      setCatalogError(null);
-      if (!sampleDescriptorId || !canReadSamples) {
-        setSource("pasted");
-        return;
-      }
-
-      setCatalogLoading(true);
-      const base = catalogBase({ kind: "descriptor", descriptorId: sampleDescriptorId });
-      void api<CatalogPage>(`${base}?limit=200`, { signal: controller.signal })
-        .then(async (page) => {
-          if (controller.signal.aborted || !catalogSequence.current.isLatest(sequence)) return;
-          setCatalog(page);
-          const bound = Object.entries(bindingSelectionRef.current).filter(([, values]) => values.length);
-          // A new keyed definition must choose its index values before a
-          // payload is selected. Existing bindings, including partial ones,
-          // reopen on the first payload they already admit. All-match
-          // descriptors have one logical instance and need no value dialog.
-          if (sampleKeyPaths.length > 0 && bound.length === 0) return;
-          const first = page.entries.find((entry) =>
-            bound.every(([path, values]) => values.includes(entry.keyValues[path] ?? ""))) ?? page.entries[0];
-          if (!first) {
-            setSource("pasted");
-            return;
-          }
-          setSource("stored");
-          setSelectedKeyHash(first.keyHash);
-          setPayloadLoading(true);
-          const payload = await api<CatalogPayloadResponse>(`${base}/${first.keyHash}`, { signal: controller.signal });
-          if (controller.signal.aborted || !catalogSequence.current.isLatest(sequence)) return;
-          if ("oversized" in payload) {
-            setCatalogError(`Catalog payload ${payload.oversized.keyHash} is too large to display (${payload.oversized.encodedBytes} encoded bytes).`);
-            return;
-          }
-          setEventJson(decodePayload(payload));
-        })
-        .catch((cause) => {
-          if (!controller.signal.aborted && catalogSequence.current.isLatest(sequence)) setCatalogError(cause instanceof Error ? cause.message : "Could not load the event catalog.");
-        })
-        .finally(() => {
-          if (!controller.signal.aborted && catalogSequence.current.isLatest(sequence)) {
-            setCatalogLoading(false);
-            setPayloadLoading(false);
-          }
-        });
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [canReadSamples, sampleDescriptorId, sampleKeyPaths]);
 
   function chooseSampleDescriptor(id: string) {
     setSampleDescriptorId(id);
     setInstanceOpen(Boolean(id));
+    setSelectedKeyHash(null);
+    setFallbackJson("");
+    setInitializedCatalog(null);
     if (id && !draft.descriptors.some(({ descriptorId }) => descriptorId === id)) {
-      setDraft((currentDraft) => ({ ...currentDraft, descriptors: [...currentDraft.descriptors, { descriptorId: id }] }));
-    }
-  }
-
-  async function selectCombination(entry: CatalogEntry) {
-    const sequence = catalogSequence.current.begin();
-    setSelectedKeyHash(entry.keyHash);
-    setPayloadLoading(true);
-    setCatalogError(null);
-    try {
-      const base = catalogBase({ kind: "descriptor", descriptorId: sampleDescriptorId });
-      const payload = await api<CatalogPayloadResponse>(`${base}/${entry.keyHash}`);
-      if (!catalogSequence.current.isLatest(sequence)) return;
-      if ("oversized" in payload) {
-        setEventJson("");
-        setCatalogError(`Catalog payload ${payload.oversized.keyHash} is too large to display (${payload.oversized.encodedBytes} encoded bytes).`);
-        return;
-      }
-      setEventJson(decodePayload(payload));
-      setSource("stored");
-    } catch (cause) {
-      if (catalogSequence.current.isLatest(sequence)) {
-        setEventJson("");
-        setCatalogError(cause instanceof Error ? cause.message : "Could not load this payload.");
-      }
-    } finally {
-      if (catalogSequence.current.isLatest(sequence)) setPayloadLoading(false);
+      associations.append({ descriptorId: id });
     }
   }
 
@@ -658,23 +642,31 @@ export function MetricWizard({
     bindValues(selection);
     const entry = catalogEntryForSelection(catalog.entries, sampleKeyPaths, selection);
     if (entry) {
-      void selectCombination(entry);
+      setSource("stored");
+      setSelectedKeyHash(entry.keyHash);
     } else {
       setSelectedKeyHash(null);
-      setEventJson("");
+      setFallbackJson("");
     }
   }
 
   function setFallbackEvent(json: string) {
     setSource("pasted");
     setSelectedKeyHash(null);
-    setEventJson(json);
+    setFallbackJson(json);
   }
 
+  const previewMutation = useMutation({
+    mutationFn: ({ draft: model, event }: { draft: DefinitionDraftModel; event: string }) => api<PreviewResult>("/api/control/definitions/preview", {
+      method: "POST",
+      body: JSON.stringify({ draft: definitionPayload(model), eventJson: event }),
+    }),
+  });
+
   async function runPreview(): Promise<boolean> {
-    const nextErrors = validateDefinitionDraft(draft);
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length || zenState !== "valid" || diagnostics.length) {
+    const parsed = definitionDraftSchema.safeParse(draft);
+    if (!parsed.success || zenState !== "valid" || diagnostics.length) {
+      await trigger();
       setMessage("Resolve structural and Zen expression errors before previewing.");
       return false;
     }
@@ -682,31 +674,35 @@ export function MetricWizard({
       setMessage(parsedPayload.error ?? "Select a retained event instance before previewing.");
       return false;
     }
-    setPending(true);
     setMessage(null);
-    const sequence = previewSequence.current.begin();
     const input = sourceKey;
     try {
-      const result = await api<PreviewResult>("/api/control/definitions/preview", {
-        method: "POST",
-        body: JSON.stringify({ draft: definitionPayload(draft), eventJson }),
-      });
-      if (!previewSequence.current.isLatest(sequence)) return false;
+      const result = await previewMutation.mutateAsync({ draft, event: eventJson });
       setPreview(result);
       setPreviewInput(input);
       return !result.failure && result.filter.outcome !== "error";
     } catch (cause) {
-      if (previewSequence.current.isLatest(sequence)) setMessage(cause instanceof Error ? cause.message : "Preview failed.");
+      setMessage(cause instanceof Error ? cause.message : "Preview failed.");
       return false;
-    } finally {
-      setPending(false);
     }
   }
 
+  const saveMutation = useMutation({
+    mutationFn: (model: DefinitionDraftModel) => definition
+      ? api<{ value: { breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${definition.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ ...definitionPayload(model), revision: definition.revision }),
+        })
+      : api<{ value: { breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", {
+          method: "POST",
+          body: JSON.stringify({ ...definitionPayload(model), ...(suggestionId ? { suggestionId } : {}) }),
+        }),
+  });
+
   async function save() {
-    const nextErrors = validateDefinitionDraft(draft);
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length || zenState !== "valid" || diagnostics.length) {
+    const parsed = definitionDraftSchema.safeParse(draft);
+    if (!parsed.success || zenState !== "valid" || diagnostics.length) {
+      await trigger();
       setMessage("Resolve structural and Zen expression errors before saving.");
       return;
     }
@@ -717,18 +713,13 @@ export function MetricWizard({
     const breaking = definition ? isBreakingDefinitionEdit(definition, draft) : false;
     if (breaking && !window.confirm("This edit changes metric identity. Save it as a new metric version and preserve the old history?")) return;
 
-    setPending(true);
     setMessage(null);
     try {
-      const result = definition
-        ? await api<{ value: { breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${definition.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ ...definitionPayload(draft), revision: definition.revision }),
-          })
-        : await api<{ value: { breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", {
-            method: "POST",
-            body: JSON.stringify({ ...definitionPayload(draft), ...(suggestionId ? { suggestionId } : {}) }),
-          });
+      const result = await saveMutation.mutateAsync(draft);
+      await queryClient.invalidateQueries({ queryKey: ["control", "definitions"], exact: true });
+      if (suggestionId) {
+        await queryClient.invalidateQueries({ queryKey: ["control", "suggestions"], exact: true });
+      }
       const notice = result.value.breaking
         ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.`
         : suggestionId && "suggestionTransition" in result && result.suggestionTransition === "accepted"
@@ -740,11 +731,10 @@ export function MetricWizard({
       router.refresh();
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : "Could not save definition.");
-    } finally {
-      setPending(false);
     }
   }
 
+  const pending = previewMutation.isPending || saveMutation.isPending;
   const eventBlocked = !sampleDescriptorId
     ? "Choose the descriptor/index this metric applies to."
     : catalogLoading || payloadLoading
@@ -753,7 +743,7 @@ export function MetricWizard({
         ? "Choose index values and load their retained payload."
         : parsedPayload.error;
   const extractionStructuralError = Object.entries(structuralErrors)
-    .find(([field]) => field !== "name")?.[1] ?? null;
+    .find(([name]) => name !== "name")?.[1] ?? null;
   const extractionBlocked = extractionStructuralError
     ? "Resolve the highlighted extraction fields."
     : zenState === "checking"
@@ -781,18 +771,20 @@ export function MetricWizard({
     setCurrent(next.id as StepId);
   }
 
+  const visibleMessage = message ?? validationQuery.error?.message ?? null;
+
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title={definition ? `Edit ${definition.name}` : "New metric"}
         caption={definition ? `current v${definition.version} · ${definition.metricId}` : "Author over a retained real event"}
       />
       <Toolbar>
-        <Badge tone={zenState === "valid" ? "ok" : zenState === "checking" ? "info" : "warn"}>Zen {zenState}</Badge>
-        {definition && isBreakingDefinitionEdit(definition, draft) ? <Badge tone="warn">New version required</Badge> : null}
-        {suggestionId ? <Badge tone="info">Suggestion draft</Badge> : null}
-        <span className="spacer" />
-        {message ? <span role="status">{message}</span> : <span className="faint">Preview and commit use the same server-side Zen evaluator.</span>}
+        <Badge variant={zenState === "valid" ? "ok" : zenState === "checking" ? "info" : "warn"}>Zen {zenState}</Badge>
+        {definition && isBreakingDefinitionEdit(definition, draft) ? <Badge variant="warn">New version required</Badge> : null}
+        {suggestionId ? <Badge variant="info">Suggestion draft</Badge> : null}
+        <span className="ml-auto" />
+        {visibleMessage ? <span role="status">{visibleMessage}</span> : <span className="text-muted-foreground">Preview and commit use the same server-side Zen evaluator.</span>}
       </Toolbar>
       {instanceOpen && selectedDescriptor ? (
         <IndexValueDialog
@@ -815,44 +807,48 @@ export function MetricWizard({
           current={current}
           onStep={(id) => setCurrent(id as StepId)}
           status={steps[stepIndex]?.blocked ?? (current === "review" ? "A successful preview will save this definition." : "Ready to continue.")}
-          back={stepIndex > 0 ? <button className="btn" type="button" onClick={() => setCurrent(steps[stepIndex - 1]!.id as StepId)}>Back</button> : undefined}
-          next={stepIndex < steps.length - 1 ? <button className="btn primary" type="button" disabled={Boolean(steps[stepIndex]?.blocked)} onClick={goNext}>Continue</button> : undefined}
-          commit={current === "review" ? <button className="btn primary" type="button" disabled={pending || Boolean(reviewBlocked)} onClick={() => void save()}>{pending ? "Saving…" : definition ? "Save definition" : "Create definition"}</button> : undefined}
+          back={stepIndex > 0 ? <Button variant="outline" size="sm" type="button" onClick={() => setCurrent(steps[stepIndex - 1]!.id as StepId)}>Back</Button> : undefined}
+          next={stepIndex < steps.length - 1 ? <Button size="sm" type="button" disabled={Boolean(steps[stepIndex]?.blocked)} onClick={goNext}>Continue</Button> : undefined}
+          commit={current === "review" ? <Button size="sm" type="button" disabled={pending || Boolean(reviewBlocked)} onClick={() => void save()}>{saveMutation.isPending ? "Saving…" : definition ? "Save definition" : "Create definition"}</Button> : undefined}
         >
           {current === "event" ? (
             <WizardStepBody lede="Choose the descriptor and indexed values before looking at extraction fields.">
-              <Field label="Descriptor / index" htmlFor="sample-descriptor" hint="Selecting a descriptor opens its key-value dialog and loads the matching retained payload." error={!sampleDescriptorId ? eventBlocked : null}>
-                <select id="sample-descriptor" className="select" value={sampleDescriptorId} onChange={(event) => chooseSampleDescriptor(event.target.value)}>
-                  <option value="">Choose a descriptor</option>
-                  {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <option key={descriptor.id} value={descriptor.id}>{descriptor.name}</option>)}
-                </select>
+              <Field data-invalid={!sampleDescriptorId || undefined} className="gap-1">
+                <FieldLabel htmlFor="sample-descriptor" className="text-xs">Descriptor / index</FieldLabel>
+                <NativeSelect id="sample-descriptor" size="sm" className="w-full" value={sampleDescriptorId} onChange={(event) => chooseSampleDescriptor(event.target.value)}>
+                  <NativeSelectOption value="">Choose a descriptor</NativeSelectOption>
+                  {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <NativeSelectOption key={descriptor.id} value={descriptor.id}>{descriptor.name}</NativeSelectOption>)}
+                </NativeSelect>
+                <FieldDescription className="text-xs">Selecting a descriptor opens its key-value dialog and loads the matching retained payload.</FieldDescription>
+                {!sampleDescriptorId && eventBlocked ? <FieldError>{eventBlocked}</FieldError> : null}
               </Field>
               {selectedDescriptor ? (
-                <div className="form-rows">
-                  <Field label="Selected index">
-                    <dl className="kv">
+                <div className="grid gap-3">
+                  <Field className="gap-1">
+                    <FieldTitle className="text-xs">Selected index</FieldTitle>
+                    <KeyValueList>
                       <dt>Descriptor</dt><dd>{selectedDescriptor.name}</dd>
                       {selectedDescriptor.selectors.filter((selector) => !isKeySelector(selector)).map((selector, index) => (
                         <Fragment key={`${selector.path}-${index}`}>
-                          <dt>{selector.path}</dt><dd className="mono">matches {expectedText(selector)}</dd>
+                          <dt>{selector.path}</dt><dd>matches {expectedText(selector)}</dd>
                         </Fragment>
                       ))}
                       {sampleKeyPaths.map((path) => (
                         <Fragment key={path}>
                           <dt>{path}</dt>
-                          <dd className="mono">{bindingSelection[path]?.length
+                          <dd>{bindingSelection[path]?.length
                             ? bindingSelection[path]!.map(keyValueText).join(" | ")
                             : "not selected"}</dd>
                         </Fragment>
                       ))}
                       <dt>Grounding payload</dt>
                       <dd>{eventJson ? "Loaded automatically" : catalogLoading || payloadLoading ? "Loading…" : "Not loaded"}</dd>
-                    </dl>
+                    </KeyValueList>
                   </Field>
-                  <button className="btn" type="button" onClick={() => setInstanceOpen(true)}>Change index values</button>
-                  <Disclosure label="Payload privacy">
+                  <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => setInstanceOpen(true)}>Change index values</Button>
+                  <CollapsibleSection label="Payload privacy">
                     <p><strong>Unredacted payload.</strong> Viewing requires descriptor sample access. Payloads may contain sensitive fields.</p>
-                  </Disclosure>
+                  </CollapsibleSection>
                 </div>
               ) : null}
             </WizardStepBody>
@@ -864,29 +860,29 @@ export function MetricWizard({
                 id="value-path"
                 label="Value path"
                 value={draft.valueExpression}
-                onChange={(value) => setDraft({ ...draft, valueExpression: value })}
+                onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
                 paths={parsedPayload.paths}
                 payload={eventJson}
                 mode="expression"
                 placeholder="payload.amount"
-                error={errors.valueExpression ?? null}
-                invalid={Boolean(errors.valueExpression || valueDiagnostics.length)}
+                error={formErrors.valueExpression?.message ?? null}
+                invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
                 evaluation={valueReadout}
                 diagnostics={valueDiagnostics}
               />
-              <Disclosure label="Advanced: Zen value and filter expressions">
-                <div className="form-rows">
+              <CollapsibleSection label="Advanced: Zen value and filter expressions">
+                <div className="grid gap-3">
                   <PathField
                     id="value-expression"
                     label="Value expression"
                     value={draft.valueExpression}
-                    onChange={(value) => setDraft({ ...draft, valueExpression: value })}
+                    onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
                     paths={parsedPayload.paths}
                     payload={eventJson}
                     mode="expression"
                     placeholder="payload.amount / 100"
-                    error={errors.valueExpression ?? null}
-                    invalid={Boolean(errors.valueExpression || valueDiagnostics.length)}
+                    error={formErrors.valueExpression?.message ?? null}
+                    invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
                     evaluation={valueReadout}
                     diagnostics={valueDiagnostics}
                   />
@@ -894,7 +890,7 @@ export function MetricWizard({
                     id="filter-expression"
                     label="Filter expression"
                     value={draft.filterExpression}
-                    onChange={(value) => setDraft({ ...draft, filterExpression: value })}
+                    onChange={(value) => setValue("filterExpression", value, { shouldDirty: true, shouldValidate: true })}
                     paths={parsedPayload.paths}
                     payload={eventJson}
                     mode="expression"
@@ -905,166 +901,194 @@ export function MetricWizard({
                     diagnostics={filterDiagnostics}
                   />
                 </div>
-              </Disclosure>
-              <Segmented
-                label="Stored granularity"
-                value={GRANULARITY_PRESETS.some(({ seconds }) => String(seconds) === draft.granularitySeconds) ? draft.granularitySeconds : "custom"}
-                options={[...GRANULARITY_PRESETS.map(({ name, seconds }) => ({ value: String(seconds), label: `${name} · ${seconds}s` })), { value: "custom", label: "Custom" }]}
-                onChange={(value) => { if (value !== "custom") setDraft({ ...draft, granularitySeconds: value }); }}
-              />
-              <Field label="Custom bucket seconds" htmlFor="granularity-seconds" error={errors.granularitySeconds ?? null}>
-                <input id="granularity-seconds" className="input mono" inputMode="numeric" value={draft.granularitySeconds} onChange={(event) => setDraft({ ...draft, granularitySeconds: event.target.value })} aria-invalid={Boolean(errors.granularitySeconds)} />
+              </CollapsibleSection>
+              <ToggleGroup
+                aria-label="Stored granularity"
+                value={[GRANULARITY_PRESETS.some(({ seconds }) => String(seconds) === draft.granularitySeconds) ? draft.granularitySeconds : "custom"]}
+                onValueChange={([next]) => {
+                  if (next && next !== "custom") setValue("granularitySeconds", next, { shouldDirty: true, shouldValidate: true });
+                }}
+                size="sm"
+                variant="outline"
+                spacing={0}
+              >
+                {GRANULARITY_PRESETS.map(({ name, seconds }) => <ToggleGroupItem key={seconds} value={String(seconds)}>{name} · {seconds}s</ToggleGroupItem>)}
+                <ToggleGroupItem value="custom">Custom</ToggleGroupItem>
+              </ToggleGroup>
+              <Field data-invalid={Boolean(formErrors.granularitySeconds) || undefined} className="gap-1">
+                <FieldLabel htmlFor="granularity-seconds" className="text-xs">Custom bucket seconds</FieldLabel>
+                <Input id="granularity-seconds" className="font-mono" inputMode="numeric" {...register("granularitySeconds")} aria-invalid={Boolean(formErrors.granularitySeconds)} />
+                <FieldError>{formErrors.granularitySeconds?.message}</FieldError>
               </Field>
-              <Field label="Ordered breakdown labels" hint="Output names are unique; order is part of metric identity.">
-                <div className="form-rows">
-                  {draft.labels.map((label, index) => (
-                    <div className="form-cols" key={index}>
-                      <Field label={`Label ${index + 1} output name`} error={errors[`labels.${index}.name`] ?? null}>
-                        <input className="input mono" aria-label={`Label ${index + 1} output name`} placeholder="region" value={label.name} onChange={(event) => setDraft({ ...draft, labels: draft.labels.map((item, position) => position === index ? { ...item, name: event.target.value } : item) })} />
+              <Field className="gap-1">
+                <FieldTitle className="text-xs">Ordered breakdown labels</FieldTitle>
+                <FieldDescription className="text-xs">Output names are unique; order is part of metric identity.</FieldDescription>
+                <div className="grid gap-3">
+                  {labels.fields.map((labelField, index) => (
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3" key={labelField.id}>
+                      <Field data-invalid={Boolean(formErrors.labels?.[index]?.name) || undefined} className="gap-1">
+                        <FieldLabel htmlFor={`label-${index + 1}-name`} className="text-xs">Label {index + 1} output name</FieldLabel>
+                        <Input id={`label-${index + 1}-name`} className="font-mono" aria-label={`Label ${index + 1} output name`} placeholder="region" {...register(`labels.${index}.name`)} />
+                        <FieldError>{formErrors.labels?.[index]?.name?.message}</FieldError>
                       </Field>
                       <PathField
                         label={`Label ${index + 1} event path`}
-                        value={label.path}
-                        onChange={(value) => setDraft({ ...draft, labels: draft.labels.map((item, position) => position === index ? { ...item, path: value } : item) })}
+                        value={draft.labels[index]?.path ?? ""}
+                        onChange={(value) => setValue(`labels.${index}.path`, value, { shouldDirty: true, shouldValidate: true })}
                         paths={parsedPayload.paths}
                         payload={eventJson}
                         placeholder="context.region"
-                        error={errors[`labels.${index}.path`] ?? null}
-                        invalid={Boolean(errors[`labels.${index}.path`])}
+                        error={formErrors.labels?.[index]?.path?.message ?? null}
+                        invalid={Boolean(formErrors.labels?.[index]?.path)}
                       />
-                      <div>
-                        <button className="btn sm" type="button" aria-label={`Move label ${index + 1} up`} disabled={index === 0} onClick={() => setDraft({ ...draft, labels: moveItem(draft.labels, index, index - 1) })}>↑</button>{" "}
-                        <button className="btn sm" type="button" aria-label={`Move label ${index + 1} down`} disabled={index === draft.labels.length - 1} onClick={() => setDraft({ ...draft, labels: moveItem(draft.labels, index, index + 1) })}>↓</button>{" "}
-                        <button className="btn danger sm" type="button" aria-label={`Remove label ${index + 1}`} onClick={() => setDraft({ ...draft, labels: draft.labels.filter((_, position) => position !== index) })}>Remove</button>
+                      <div className="flex items-center gap-1">
+                        <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} up`} disabled={index === 0} onClick={() => labels.move(index, index - 1)}>↑</Button>
+                        <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} down`} disabled={index === labels.fields.length - 1} onClick={() => labels.move(index, index + 1)}>↓</Button>
+                        <Button variant="destructive" size="xs" type="button" aria-label={`Remove label ${index + 1}`} onClick={() => labels.remove(index)}>Remove</Button>
                       </div>
                     </div>
                   ))}
-                  <button className="btn" type="button" onClick={() => setDraft({ ...draft, labels: [...draft.labels, { name: "", path: "" }] })}>Add label</button>
+                  <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => labels.append({ name: "", path: "" })}>Add label</Button>
                 </div>
               </Field>
-              <Segmented
-                label="Timestamp source"
-                value={draft.timestampSource.kind}
-                options={[{ value: "wallClock", label: "Arrival time" }, { value: "field", label: "Event field" }]}
-                onChange={(value) => setDraft({ ...draft, timestampSource: value === "wallClock" ? { kind: "wallClock" } : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" } })}
-              />
-              {draft.timestampSource.kind === "field" ? (
-                <div className="form-cols">
-                  <PathField
-                    id="timestamp-path"
-                    label="Timestamp event path"
-                    value={draft.timestampSource.path}
-                    onChange={(value) => setDraft({ ...draft, timestampSource: draft.timestampSource.kind === "field" ? { ...draft.timestampSource, path: value } : draft.timestampSource })}
-                    paths={parsedPayload.paths}
-                    payload={eventJson}
-                    placeholder="timestamp"
-                    error={errors["timestampSource.path"] ?? null}
-                    invalid={Boolean(errors["timestampSource.path"])}
-                  />
-                  <Field label="Timestamp encoding" htmlFor="timestamp-encoding">
-                    <select id="timestamp-encoding" className="select" value={draft.timestampSource.encoding} onChange={(event) => setDraft({ ...draft, timestampSource: draft.timestampSource.kind === "field" ? { ...draft.timestampSource, encoding: event.target.value as "epochSeconds" | "epochMillis" | "iso8601" } : draft.timestampSource })}>
-                      <option value="iso8601">ISO 8601</option>
-                      <option value="epochSeconds">Epoch seconds</option>
-                      <option value="epochMillis">Epoch milliseconds</option>
-                    </select>
-                  </Field>
-                  <Field label="On parse failure" htmlFor="timestamp-failure">
-                    <select id="timestamp-failure" className="select" value={draft.timestampSource.onFailure} onChange={(event) => setDraft({ ...draft, timestampSource: draft.timestampSource.kind === "field" ? { ...draft.timestampSource, onFailure: event.target.value as "wallClockFallback" | "rejectOutput" } : draft.timestampSource })}>
-                      <option value="wallClockFallback">Use arrival time</option>
-                      <option value="rejectOutput">Reject output</option>
-                    </select>
-                  </Field>
-                </div>
-              ) : null}
+              <ToggleGroup
+                aria-label="Timestamp source"
+                value={[draft.timestampSource.kind]}
+                onValueChange={([next]) => {
+                  if (!next) return;
+                  setValue("timestampSource", next === "wallClock" ? { kind: "wallClock" } : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" }, { shouldDirty: true, shouldValidate: true });
+                }}
+                size="sm"
+                variant="outline"
+                spacing={0}
+              >
+                <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
+                <ToggleGroupItem value="field">Event field</ToggleGroupItem>
+              </ToggleGroup>
+              {(() => {
+                const ts = draft.timestampSource;
+                if (ts.kind !== "field") return null;
+                return (
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+                    <PathField
+                      id="timestamp-path"
+                      label="Timestamp event path"
+                      value={ts.path}
+                      onChange={(value) => setValue("timestampSource", { ...ts, path: value }, { shouldDirty: true, shouldValidate: true })}
+                      paths={parsedPayload.paths}
+                      payload={eventJson}
+                      placeholder="timestamp"
+                      error={timestampPathError ?? null}
+                      invalid={Boolean(timestampPathError)}
+                    />
+                    <Field className="gap-1">
+                      <FieldLabel htmlFor="timestamp-encoding" className="text-xs">Timestamp encoding</FieldLabel>
+                      <NativeSelect id="timestamp-encoding" size="sm" value={ts.encoding} onChange={(event) => setValue("timestampSource", { ...ts, encoding: event.target.value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true })}>
+                        <NativeSelectOption value="iso8601">ISO 8601</NativeSelectOption>
+                        <NativeSelectOption value="epochSeconds">Epoch seconds</NativeSelectOption>
+                        <NativeSelectOption value="epochMillis">Epoch milliseconds</NativeSelectOption>
+                      </NativeSelect>
+                    </Field>
+                    <Field className="gap-1">
+                      <FieldLabel htmlFor="timestamp-failure" className="text-xs">On parse failure</FieldLabel>
+                      <NativeSelect id="timestamp-failure" size="sm" value={ts.onFailure} onChange={(event) => setValue("timestampSource", { ...ts, onFailure: event.target.value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true })}>
+                        <NativeSelectOption value="wallClockFallback">Use arrival time</NativeSelectOption>
+                        <NativeSelectOption value="rejectOutput">Reject output</NativeSelectOption>
+                      </NativeSelect>
+                    </Field>
+                  </div>
+                );
+              })()}
             </WizardStepBody>
           ) : null}
 
           {current === "review" ? (
             <WizardStepBody full lede="Now that the extraction is understood, name the metric, confirm its type, preview, and save.">
-              {definition && isBreakingDefinitionEdit(definition, draft) ? <Notice tone="warn"><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</Notice> : null}
-              <div className="form-cols">
-                <Field label="Metric name" htmlFor="metric-name" error={errors.name ?? structuralErrors.name ?? null}>
-                  <input id="metric-name" className="input" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} aria-invalid={Boolean(errors.name || structuralErrors.name)} />
+              {definition && isBreakingDefinitionEdit(definition, draft) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+                <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
+                  <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>
+                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} />
+                  <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
                 </Field>
-                <Field
-                  label="Value type"
-                  htmlFor="metric-value-type"
-                  hint={!valueTypeChosen && observedType
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
+                  <NativeSelect id="metric-value-type" size="sm" value={valueType} onChange={(event) => chooseValueType(event.target.value as "numeric" | "string")}>
+                    <NativeSelectOption value="numeric">Numeric</NativeSelectOption>
+                    <NativeSelectOption value="string">String</NativeSelectOption>
+                  </NativeSelect>
+                  <FieldDescription className="text-xs">{!valueTypeChosen && observedType
                     ? `Defaulted to the ${observedType} value extraction observed. Change it to override.`
-                    : "Confirm the type you observed during extraction."}
-                >
-                  <select
-                    id="metric-value-type"
-                    className="select"
-                    value={draft.valueType}
-                    onChange={(event) => chooseValueType(event.target.value as "numeric" | "string")}
-                  >
-                    <option value="numeric">Numeric</option>
-                    <option value="string">String</option>
-                  </select>
+                    : "Confirm the type you observed during extraction."}</FieldDescription>
                 </Field>
               </div>
-              <Field label="Description" htmlFor="metric-description" optional>
-                <textarea id="metric-description" className="textarea" rows={2} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
+              <Field className="gap-1">
+                <FieldLabel htmlFor="metric-description" className="text-xs">Description <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span></FieldLabel>
+                <Textarea id="metric-description" rows={2} {...register("description")} />
               </Field>
-              <label><input aria-label="Enabled" type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enabled — uncheck to save it disabled</label>
-              <Disclosure label="Advanced: scheduling across descriptors">
-                <div className="form-rows">
-                  {descriptors.map((descriptor) => (
-                    <label key={descriptor.id} className={descriptor.enabled ? "" : "faint"}>
-                      <input
-                        type="checkbox"
-                        disabled={!descriptor.enabled}
-                        checked={draft.descriptors.some(({ descriptorId }) => descriptorId === descriptor.id)}
-                        onChange={(event) => setDraft({
-                          ...draft,
-                          descriptors: event.target.checked
-                            ? [...draft.descriptors, { descriptorId: descriptor.id }]
-                            : draft.descriptors.filter(({ descriptorId }) => descriptorId !== descriptor.id),
-                        })}
-                      />{" "}{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}
-                    </label>
-                  ))}
-                  {errors.descriptors ? <span className="error">{errors.descriptors}</span> : null}
+              <div className="flex items-center gap-2">
+                <Checkbox id="metric-enabled" aria-label="Enabled" checked={draft.enabled} onCheckedChange={(checked) => setValue("enabled", checked, { shouldDirty: true, shouldValidate: true })} />
+                <span className="text-xs">Enabled — uncheck to save it disabled</span>
+              </div>
+              <CollapsibleSection label="Advanced: scheduling across descriptors">
+                <div className="grid gap-2">
+                  {descriptors.map((descriptor) => {
+                    const descriptorIndex = draft.descriptors.findIndex(({ descriptorId }) => descriptorId === descriptor.id);
+                    const checkboxId = `scheduled-descriptor-${descriptor.id}`;
+                    return (
+                      <div key={descriptor.id} className={`flex items-center gap-2${descriptor.enabled ? "" : " text-muted-foreground"}`}>
+                        <Checkbox
+                          id={checkboxId}
+                          disabled={!descriptor.enabled}
+                          checked={descriptorIndex >= 0}
+                          onCheckedChange={(checked) => {
+                            if (checked && descriptorIndex < 0) associations.append({ descriptorId: descriptor.id });
+                            if (!checked && descriptorIndex >= 0) associations.remove(descriptorIndex);
+                          }}
+                        />
+                        <Label htmlFor={checkboxId} className="text-xs">{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}</Label>
+                      </div>
+                    );
+                  })}
+                  {formErrors.descriptors?.message ? <FieldError>{formErrors.descriptors.message}</FieldError> : null}
                 </div>
-              </Disclosure>
-              <Field label="Scheduled for">
-                <dl className="kv">
+              </CollapsibleSection>
+              <Field className="gap-1">
+                <FieldTitle className="text-xs">Scheduled for</FieldTitle>
+                <KeyValueList>
                   {draft.descriptors.length ? draft.descriptors.map(({ descriptorId, keyBinding }) => (
                     <Fragment key={descriptorId}>
                       <dt>{descriptors.find(({ id }) => id === descriptorId)?.name ?? descriptorId}</dt>
-                      <dd>
-                        {keyBinding?.length
-                          ? <span className="mono">{keyBindingLines(keyBinding).join(" · ")}</span>
-                          : "every value on this index"}
-                      </dd>
+                      <dd>{keyBinding?.length ? keyBindingLines(keyBinding).join(" · ") : "every value on this index"}</dd>
                     </Fragment>
                   )) : <><dt>Descriptors</dt><dd>none — this definition will not be evaluated</dd></>}
-                </dl>
+                </KeyValueList>
               </Field>
               <Split weight="wide-left">
-                <Pane title="Extraction preview" aside={<button className="btn sm" type="button" disabled={pending} onClick={() => void runPreview()}>{pending ? "Previewing…" : "Run preview"}</button>} pad>
+                <Pane title="Extraction preview" aside={<Button variant="outline" size="xs" type="button" disabled={pending} onClick={() => void runPreview()}>{previewMutation.isPending ? "Previewing…" : "Run preview"}</Button>} pad>
                   {shownPreview ? (
-                    <div className="form-rows" role="status">
-                      <dl className="kv">
-                        <dt>Filter</dt><dd>{shownPreview.filter.outcome}</dd>
-                        <dt>Value</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.value.value} (${shownPreview.extraction.value.type})` : "—"}</dd>
-                        <dt>Labels</dt><dd>{shownPreview.extraction?.labels.length ? shownPreview.extraction.labels.map(({ name, value }) => `${name}=${value}`).join(", ") : "none"}</dd>
-                        <dt>Timestamp</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.resolvedUnixSeconds} via ${shownPreview.extraction.timestamp.source}` : "—"}</dd>
-                        <dt>Bucket</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.bucketUnixSeconds} (${shownPreview.extraction.timestamp.granularitySeconds}s)` : "—"}</dd>
-                      </dl>
-                      {shownPreview.failure ? <Notice tone="danger"><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</Notice> : null}
-                    </div>
-                  ) : <Notice tone="warn">Run extraction preview to unlock save.</Notice>}
-                  <Disclosure label="Definition wire contract">
-                    <dl className="kv">
+                    <Alert role="status">
+                      <AlertDescription className="grid gap-2">
+                        <KeyValueList>
+                          <dt>Filter</dt><dd>{shownPreview.filter.outcome}</dd>
+                          <dt>Value</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.value.value} (${shownPreview.extraction.value.type})` : "—"}</dd>
+                          <dt>Labels</dt><dd>{shownPreview.extraction?.labels.length ? shownPreview.extraction.labels.map(({ name, value }) => `${name}=${value}`).join(", ") : "none"}</dd>
+                          <dt>Timestamp</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.resolvedUnixSeconds} via ${shownPreview.extraction.timestamp.source}` : "—"}</dd>
+                          <dt>Bucket</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.bucketUnixSeconds} (${shownPreview.extraction.timestamp.granularitySeconds}s)` : "—"}</dd>
+                        </KeyValueList>
+                        {shownPreview.failure ? <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert> : null}
+                      </AlertDescription>
+                    </Alert>
+                  ) : <Alert variant="warn"><AlertDescription>Run extraction preview to unlock save.</AlertDescription></Alert>}
+                  <CollapsibleSection label="Definition wire contract">
+                    <KeyValueList>
                       <dt>Name</dt><dd>{draft.name}</dd>
                       <dt>Value</dt><dd>{draft.valueExpression}</dd>
                       <dt>Filter</dt><dd>{draft.filterExpression || "none"}</dd>
                       <dt>Descriptors</dt><dd>{draft.descriptors.map(({ descriptorId }) => descriptorId).join(", ") || "none"}</dd>
                       <dt>Bucket</dt><dd>{draft.granularitySeconds}s</dd>
-                    </dl>
-                  </Disclosure>
+                    </KeyValueList>
+                  </CollapsibleSection>
                 </Pane>
                 <Pane title="Grounding payload">
                   <PayloadView json={eventJson} label="Grounding event payload" />
@@ -1074,6 +1098,6 @@ export function MetricWizard({
           ) : null}
         </Wizard>
       </Surface>
-    </main>
+    </View>
   );
 }

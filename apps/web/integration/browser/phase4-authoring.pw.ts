@@ -31,7 +31,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: "New descriptor" }).click();
   await expect(page.getByRole("heading", { name: "New descriptor" })).toBeVisible();
 
-  await page.locator("summary").filter({ hasText: "Advanced: fallback event JSON" }).click();
+  await page.getByRole("button", { name: "Advanced: fallback event JSON" }).click();
   await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
   await page.getByRole("button", { name: "Continue" }).click();
 
@@ -85,7 +85,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   if (phase5) {
     await page.getByRole("link", { name: "Retention & AI" }).click();
     await expect(page.getByRole("heading", { name: "Retention & AI" })).toBeVisible();
-    await page.locator("summary").filter({ hasText: "Unmatched-event rate" }).click();
+    await page.getByRole("button", { name: "Unmatched-event rate" }).click();
     await expect(page.getByText("The true rate counts every accepted unmatched event", { exact: false })).toBeVisible();
     await expect(page.getByText("Retained samples are quota-capped and are never presented as a traffic rate", { exact: false })).toBeVisible();
   }
@@ -106,7 +106,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await valueExpression.fill("payload.amount");
   await valueExpression.press("Escape");
 
-  await page.locator("summary").filter({ hasText: "Advanced: Zen value and filter expressions" }).click();
+  await page.getByRole("button", { name: "Advanced: Zen value and filter expressions" }).click();
   await page.getByLabel("Filter expression").fill("acceptance == true");
   await page.getByRole("button", { name: "Add label" }).click();
   await page.getByLabel("Label 1 output name").fill("region");
@@ -121,7 +121,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Continue" }).click();
 
   await page.getByLabel("Metric name").fill("Browser amount");
-  await page.locator("summary").filter({ hasText: "Advanced: scheduling across descriptors" }).click();
+  await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
   await expect(page.getByLabel("Enabled")).toBeChecked();
   await page.getByRole("button", { name: "Run preview" }).click();
   const preview = page.getByRole("status").filter({ hasText: "49.5 (numeric)" });
@@ -179,7 +179,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   }
   await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.locator("summary").filter({ hasText: "Advanced: Zen value and filter expressions" }).click();
+  await page.getByRole("button", { name: "Advanced: Zen value and filter expressions" }).click();
   await page.getByLabel("Value expression").fill("payload.amount + 0");
   await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();

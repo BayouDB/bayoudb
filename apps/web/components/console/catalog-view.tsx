@@ -1,35 +1,55 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 
 import {
   api,
   catalogBase,
   decodePayload,
   keyValueText,
-  type CatalogEntry,
   type CatalogPage,
   type CatalogPayload,
   type Descriptor,
 } from "./api";
 import { KeyCombinationPicker } from "./key-combination-picker";
 import { PayloadView } from "./payload-view";
+import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
-  Badge,
-  EmptyState,
-  Notice,
-  Pane,
-  Segmented,
-  Spinner,
-  Split,
-  Surface,
-  Toolbar,
-  ViewHeader,
-} from "./primitives";
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 type CatalogScope = "descriptor" | "unmatched";
 type OversizedPayload = { oversized: { keyHash: string; encodedBytes: number } };
+
+function isOversizedPayload(r: CatalogPayload | OversizedPayload): r is OversizedPayload {
+  return "oversized" in r;
+}
+
+/** Distinguishes a retained payload from the "too large to retain" sentinel. */
+function isCatalogPayload(r: CatalogPayload | OversizedPayload): r is CatalogPayload {
+  return !("oversized" in r);
+}
+
+/** The catalog surfaces server failures as one line; the cause carries the words when it has them. */
+function errorText(cause: unknown, fallback: string): string | null {
+  if (!cause) return null;
+  return cause instanceof Error ? cause.message : fallback;
+}
+
+const FIELD_GRID = "grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3";
 
 export function CatalogView({
   descriptors,
@@ -43,232 +63,267 @@ export function CatalogView({
   const initialScope: CatalogScope = canReadDescriptorCatalog ? "descriptor" : "unmatched";
   const [scope, setScope] = useState<CatalogScope>(initialScope);
   const [descriptorId, setDescriptorId] = useState(descriptors[0]?.id ?? "");
-  const [page, setPage] = useState<CatalogPage | null>(null);
-  const [selected, setSelected] = useState<CatalogEntry | null>(null);
-  const [payload, setPayload] = useState<CatalogPayload | null>(null);
-  const [payloadJson, setPayloadJson] = useState("");
-  const [oversized, setOversized] = useState<OversizedPayload["oversized"] | null>(null);
-  const [filters, setFilters] = useState<Record<string, string[]>>({});
-  const [loading, setLoading] = useState(false);
-  const [payloadLoading, setPayloadLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const catalogRequest = useRef(0);
-  const payloadRequest = useRef(0);
 
   const descriptor = descriptors.find(({ id }) => id === descriptorId) ?? null;
   const canReadScope = scope === "descriptor" ? canReadDescriptorCatalog : canReadUnmatchedCatalog;
-  const base = useMemo(() => {
+  const scopeBase = useMemo(() => {
     if (scope === "descriptor") return descriptorId ? catalogBase({ kind: "descriptor", descriptorId }) : null;
     return catalogBase({ kind: "unmatched" });
   }, [descriptorId, scope]);
 
-  const loadPayload = useCallback(async (entry: CatalogEntry, nextBase: string) => {
-    const request = ++payloadRequest.current;
-    setSelected(entry);
-    setPayload(null);
-    setPayloadJson("");
-    setOversized(null);
-    setPayloadLoading(true);
-    setError(null);
-    try {
-      const result = await api<CatalogPayload | OversizedPayload>(`${nextBase}/${entry.keyHash}`);
-      if (request !== payloadRequest.current) return;
-      if ("oversized" in result) {
-        setOversized(result.oversized);
-        return;
-      }
-      setPayload(result);
-      setPayloadJson(decodePayload(result));
-    } catch (cause) {
-      if (request === payloadRequest.current) {
-        setError(cause instanceof Error ? cause.message : "Could not load the retained payload.");
-      }
-    } finally {
-      if (request === payloadRequest.current) setPayloadLoading(false);
-    }
-  }, []);
+  const [catalogState, setCatalogState] = useState<{
+    scopeBase: string | null;
+    selectedKeyHash: string | null;
+    filters: Record<string, string[]>;
+  }>(() => ({ scopeBase, selectedKeyHash: null, filters: {} }));
+  // Selection and value filters only name things in one catalog. As scope
+  // changes we reset to a clean state — set during render rather than via an
+  // effect, see https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
+  if (catalogState.scopeBase !== scopeBase) {
+    setCatalogState({ scopeBase, selectedKeyHash: null, filters: {} });
+  }
+  const { selectedKeyHash, filters } = catalogState;
 
-  const loadCatalog = useCallback(() => {
-    const request = ++catalogRequest.current;
-    payloadRequest.current += 1;
-    void Promise.resolve().then(() => {
-      if (request !== catalogRequest.current) return;
-      setPage(null);
-      setSelected(null);
-      setPayload(null);
-      setPayloadJson("");
-      setOversized(null);
-      setFilters({});
-      setError(null);
-      if (!base || !canReadScope) return;
-      setLoading(true);
-      void api<CatalogPage>(`${base}?limit=200`)
-        .then((result) => {
-          if (request !== catalogRequest.current) return;
-          setPage(result);
-          const first = result.entries[0];
-          if (first) void loadPayload(first, base);
-        })
-        .catch((cause) => {
-          if (request === catalogRequest.current) {
-            setError(cause instanceof Error ? cause.message : "Could not load the event catalog.");
-          }
-        })
-        .finally(() => {
-          if (request === catalogRequest.current) setLoading(false);
-        });
-    });
-  }, [base, canReadScope, loadPayload]);
+  const catalogQuery = useQuery({
+    queryKey: ["control", "catalog", scopeBase, 200],
+    queryFn: () => api<CatalogPage>(`${scopeBase}?limit=200`),
+    enabled: Boolean(scopeBase) && canReadScope,
+  });
+  const page = catalogQuery.data ?? null;
 
-  useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
+  // The first combination is what an operator wants nine times in ten, so it is
+  // selected by derivation — no effect that has to race the fetch it depends on.
+  const chosenEntry = selectedKeyHash
+    ? page?.entries.find((entry) => entry.keyHash === selectedKeyHash)
+    : null;
+  const selected = chosenEntry ?? page?.entries[0] ?? null;
+  const activeKeyHash = selected?.keyHash ?? null;
+
+  const payloadQuery = useQuery({
+    queryKey: ["control", "catalog-payload", scopeBase, activeKeyHash],
+    queryFn: () => api<CatalogPayload | OversizedPayload>(`${scopeBase}/${activeKeyHash}`),
+    enabled: Boolean(scopeBase) && Boolean(activeKeyHash) && canReadScope,
+  });
+  const data = payloadQuery.data ?? null;
+  const oversized = data && isOversizedPayload(data) ? data.oversized : null;
+  const payload = data && isCatalogPayload(data) ? data : null;
+  const payloadJson = useMemo(() => (payload ? decodePayload(payload) : ""), [payload]);
+
+  const catalogError = errorText(catalogQuery.error, "Could not load the event catalog.");
+  const payloadError = errorText(payloadQuery.error, "Could not load the retained payload.");
+  const error = catalogError ?? payloadError;
 
   const scopeCaption = scope === "descriptor"
     ? descriptor ? `${descriptor.name} · matched traffic` : "matched traffic"
     : "unclaimed traffic grouped by shape";
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Event catalog"
         caption={scopeCaption}
         actions={
-          <button
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
+            size="sm"
             aria-label="Refresh event catalog"
-            disabled={loading || !base || !canReadScope}
-            onClick={() => void loadCatalog()}
+            disabled={catalogQuery.isFetching || !scopeBase || !canReadScope}
+            onClick={() => {
+              void catalogQuery.refetch();
+              if (activeKeyHash) void payloadQuery.refetch();
+            }}
           >
             Refresh
-          </button>
+          </Button>
         }
       />
       <Toolbar>
-        <Segmented
-          label="Catalog scope"
-          value={scope}
-          options={[
-            { value: "descriptor", label: "Matched", disabled: !canReadDescriptorCatalog },
-            { value: "unmatched", label: "Unclaimed", disabled: !canReadUnmatchedCatalog },
-          ]}
-          onChange={setScope}
-        />
+        <ToggleGroup
+          aria-label="Catalog scope"
+          value={[scope]}
+          onValueChange={([next]) => { if (next) setScope(next as CatalogScope); }}
+          size="sm"
+          variant="outline"
+          spacing={0}
+        >
+          <ToggleGroupItem value="descriptor" disabled={!canReadDescriptorCatalog}>Matched</ToggleGroupItem>
+          <ToggleGroupItem value="unmatched" disabled={!canReadUnmatchedCatalog}>Unclaimed</ToggleGroupItem>
+        </ToggleGroup>
         {scope === "descriptor" ? (
           <>
-            <label htmlFor="catalog-descriptor">Descriptor</label>
-            <select
+            <Label htmlFor="catalog-descriptor">Descriptor</Label>
+            <NativeSelect
               id="catalog-descriptor"
-              className="select"
+              size="sm"
               value={descriptorId}
               onChange={(event) => setDescriptorId(event.target.value)}
             >
               {descriptors.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
+                <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </>
         ) : null}
-        <span className="spacer" />
-        <span className="faint">Combinations</span>
-        <span className="num">{page?.entries.length ?? 0}</span>
-        {page?.truncated ? <Badge tone="warn">first {page.limit}</Badge> : null}
+        <span className="ml-auto" />
+        <span className="text-muted-foreground">Combinations</span>
+        <span className="font-mono tabular-nums">{page?.entries.length ?? 0}</span>
+        {page?.truncated ? <Badge variant="warn">first {page.limit}</Badge> : null}
       </Toolbar>
       {!canReadDescriptorCatalog && !canReadUnmatchedCatalog ? (
         <Surface center label="Event catalog access">
-          <EmptyState
-            title="Event catalog access is unavailable"
-            detail="This session is missing descriptor_samples:read and unmatched_samples:read."
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Event catalog access is unavailable</EmptyTitle>
+              <EmptyDescription>
+                This session is missing descriptor_samples:read and unmatched_samples:read.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
       ) : scope === "descriptor" && descriptors.length === 0 ? (
         <Surface center label="Event catalog">
-          <EmptyState
-            title="No descriptors yet"
-            detail="Create a descriptor before browsing matched key combinations."
-            action={<Link className="btn primary" href="/descriptors/new">New descriptor</Link>}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>No descriptors yet</EmptyTitle>
+              <EmptyDescription>Create a descriptor before browsing matched key combinations.</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Link className={buttonVariants({ size: "sm" })} href="/descriptors/new">New descriptor</Link>
+            </EmptyContent>
+          </Empty>
         </Surface>
       ) : !canReadScope ? (
         <Surface center label="Event catalog access">
-          <EmptyState
-            title={`${scope === "descriptor" ? "Matched" : "Unclaimed"} catalog access is unavailable`}
-            detail={`This session is missing ${scope === "descriptor" ? "descriptor_samples:read" : "unmatched_samples:read"}.`}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{`${scope === "descriptor" ? "Matched" : "Unclaimed"} catalog access is unavailable`}</EmptyTitle>
+              <EmptyDescription>
+                {`This session is missing ${scope === "descriptor" ? "descriptor_samples:read" : "unmatched_samples:read"}.`}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
-      ) : loading && !page ? (
+      ) : catalogQuery.isLoading && !page ? (
         <Surface center label="Event catalog">
-          <Spinner label="Loading event catalog" />
+          <Spinner aria-label="Loading event catalog" />
         </Surface>
-      ) : error && !page ? (
+      ) : catalogError && !page ? (
         <Surface center label="Event catalog error">
-          <EmptyState title="The event catalog could not be loaded" detail={error} />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>The event catalog could not be loaded</EmptyTitle>
+              <EmptyDescription>{catalogError}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
       ) : page && page.entries.length === 0 ? (
         <Surface center label="Event catalog">
-          <EmptyState
-            title={scope === "descriptor" ? "No retained key combinations" : "No unclaimed traffic retained"}
-            detail={scope === "descriptor"
-              ? "Enable retention for this descriptor and send a matching event."
-              : "Enable unmatched retention in Settings and send an event that no descriptor claims."}
-            action={scope === "descriptor"
-              ? descriptor ? <Link className="btn" href={`/descriptors/${descriptor.id}`}>Review retention</Link> : null
-              : <Link className="btn" href="/settings">Open settings</Link>}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>
+                {scope === "descriptor" ? "No retained key combinations" : "No unclaimed traffic retained"}
+              </EmptyTitle>
+              <EmptyDescription>
+                {scope === "descriptor"
+                  ? "Enable retention for this descriptor and send a matching event."
+                  : "Enable unmatched retention in Settings and send an event that no descriptor claims."}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              {scope === "descriptor"
+                ? descriptor ? (
+                  <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/descriptors/${descriptor.id}`}>
+                    Review retention
+                  </Link>
+                ) : null
+                : (
+                  <Link className={buttonVariants({ variant: "outline", size: "sm" })} href="/settings">
+                    Open settings
+                  </Link>
+                )}
+            </EmptyContent>
+          </Empty>
         </Surface>
       ) : (
         <Surface label="Event catalog">
           <Split weight="wide-left">
-            <Pane title="Key combinations" aside={page?.truncated ? <Badge tone="warn">truncated</Badge> : null} pad>
-              {error ? <Notice tone="danger">{error}</Notice> : null}
+            <Pane title="Key combinations" aside={page?.truncated ? <Badge variant="warn">truncated</Badge> : null} pad>
+              {error ? <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert> : null}
               <KeyCombinationPicker
                 facets={page?.facets ?? []}
                 entries={page?.entries ?? []}
                 selectedKeyHash={selected?.keyHash ?? null}
-                onSelect={(entry) => { if (base) void loadPayload(entry, base); }}
+                onSelect={(entry) => setCatalogState({
+                  ...catalogState,
+                  selectedKeyHash: entry.keyHash,
+                })}
                 selection={filters}
-                onSelection={setFilters}
+                onSelection={(selection) => setCatalogState({ ...catalogState, filters: selection })}
                 caption="Choosing values narrows this page to the matching combinations."
                 truncated={page?.truncated}
               />
             </Pane>
             <Pane
               title="Retained payload"
-              aside={selected ? <code>{selected.keyHash}</code> : null}
+              aside={selected ? <code className="font-mono">{selected.keyHash}</code> : null}
               pad
             >
               {!selected ? (
-                <EmptyState title="Select a key combination" detail="One recent real payload is retained for each combination." />
-              ) : payloadLoading ? (
-                <Spinner label="Loading retained payload" />
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>Select a key combination</EmptyTitle>
+                    <EmptyDescription>One recent real payload is retained for each combination.</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : payloadQuery.isLoading ? (
+                <Spinner aria-label="Loading retained payload" />
               ) : oversized ? (
-                <EmptyState
-                  title="Payload is too large to display"
-                  detail={`${oversized.encodedBytes.toLocaleString()} encoded bytes exceed the response limit.`}
-                />
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>Payload is too large to display</EmptyTitle>
+                    <EmptyDescription>
+                      {`${oversized.encodedBytes.toLocaleString()} encoded bytes exceed the response limit.`}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
               ) : payload ? (
-                <div className="form-rows">
-                  <div className="form-cols">
+                <div className="grid gap-3">
+                  <div className={FIELD_GRID}>
                     {Object.entries(payload.keyValues).map(([path, value]) => (
-                      <div className="field" key={path}>
-                        <span className="label"><code>{path || "(shape)"}</code></span>
-                        <span className="readout"><span className="value">{keyValueText(value)}</span></span>
+                      <div className="grid min-w-0 gap-1" key={path}>
+                        <span className="text-[11.5px] font-medium"><code className="font-mono">{path || "(shape)"}</code></span>
+                        <span className="font-mono text-xs">{keyValueText(value)}</span>
                       </div>
                     ))}
                   </div>
-                  <div className="form-cols">
-                    <div className="field"><span className="label">Sampled</span><time dateTime={payload.sampledAt}>{new Date(payload.sampledAt).toLocaleString()}</time></div>
-                    <div className="field"><span className="label">Expires</span><time dateTime={payload.expiresAt}>{new Date(payload.expiresAt).toLocaleString()}</time></div>
-                    <div className="field"><span className="label">Payload size</span><span className="num">{selected.payloadBytes.toLocaleString()} B</span></div>
+                  <div className={FIELD_GRID}>
+                    <div className="grid min-w-0 gap-1">
+                      <span className="text-[11.5px] font-medium">Sampled</span>
+                      <time className="text-xs" dateTime={payload.sampledAt}>{new Date(payload.sampledAt).toLocaleString()}</time>
+                    </div>
+                    <div className="grid min-w-0 gap-1">
+                      <span className="text-[11.5px] font-medium">Expires</span>
+                      <time className="text-xs" dateTime={payload.expiresAt}>{new Date(payload.expiresAt).toLocaleString()}</time>
+                    </div>
+                    <div className="grid min-w-0 gap-1">
+                      <span className="text-[11.5px] font-medium">Payload size</span>
+                      <span className="font-mono text-xs tabular-nums">{selected.payloadBytes.toLocaleString()} B</span>
+                    </div>
                   </div>
-                  <div className="view-actions">
+                  <div className="flex items-center gap-2">
                     {scope === "unmatched" ? (
-                      <Link className="btn primary" href={`/descriptors/new?source=unmatched&key=${selected.keyHash}`}>
+                      <Link
+                        className={buttonVariants({ size: "sm" })}
+                        href={`/descriptors/new?source=unmatched&key=${selected.keyHash}`}
+                      >
                         Claim this traffic
                       </Link>
                     ) : descriptor ? (
-                      <Link className="btn primary" href={`/metrics/new?descriptor=${descriptor.id}&key=${selected.keyHash}`}>
+                      <Link
+                        className={buttonVariants({ size: "sm" })}
+                        href={`/metrics/new?descriptor=${descriptor.id}&key=${selected.keyHash}`}
+                      >
                         Create metric from event
                       </Link>
                     ) : null}
@@ -276,12 +331,17 @@ export function CatalogView({
                   <PayloadView json={payloadJson} label="Retained event payload" />
                 </div>
               ) : (
-                <EmptyState title="Payload unavailable" detail={error ?? "Select the combination again to retry."} />
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>Payload unavailable</EmptyTitle>
+                    <EmptyDescription>{payloadError ?? "Select the combination again to retry."}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
               )}
             </Pane>
           </Split>
         </Surface>
       )}
-    </main>
+    </View>
   );
 }

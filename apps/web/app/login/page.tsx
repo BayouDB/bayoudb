@@ -1,21 +1,29 @@
 import { redirect } from "next/navigation";
+import { Droplets } from "lucide-react";
 
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { getSession } from "@/lib/auth/session";
 import { LoginForm } from "./login-form";
 
 export default async function LoginPage() {
   if (await getSession()) redirect("/");
   return (
-    <main className="auth">
-      <div className="auth-card">
-        <span className="rail-brand" style={{ height: "auto", padding: 0, border: 0 }}>
-          <span className="glyph" aria-hidden="true">B</span>
-          <strong>BayouDB</strong>
-        </span>
-        <h1>Sign in to BayouDB</h1>
-        <p className="lede">Single-tenant administrator control plane.</p>
-        <LoginForm />
-      </div>
+    <main className="grid h-dvh place-items-center p-4">
+      <Card className="w-full max-w-[22rem] [--card-spacing:--spacing(5)]">
+        <CardHeader className="gap-2">
+          <span className="flex items-center gap-2">
+            <Droplets className="size-4 shrink-0" aria-hidden="true" />
+            <strong className="text-sm">BayouDB</strong>
+          </span>
+          <h1 className="text-[15px] leading-snug font-semibold">Sign in to BayouDB</h1>
+          <CardDescription className="text-xs">
+            Single-tenant administrator control plane.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <LoginForm />
+        </CardContent>
+      </Card>
     </main>
   );
 }

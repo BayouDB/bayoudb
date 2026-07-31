@@ -1,3 +1,6 @@
+import { z } from "zod";
+
+import { refineSampleTtlHours } from "./sampling-model";
 import type {
   DefinitionDescriptor,
   DescriptorSelector,
@@ -145,49 +148,166 @@ export function keyBindingLines(binding: readonly KeyBindingEntry[] | undefined)
     `${path} = ${values.map((scalar) => scalar.type === "null" ? "null" : String(scalar.value)).join(" | ")}`);
 }
 
-export function validateDescriptorDraft(draft: DescriptorDraft): Record<string, string> {
-  const errors: Record<string, string> = {};
-  if (!draft.name.trim()) errors.name = "Enter a descriptor name.";
-  if (!draft.selectors.length) errors.selectors = "Add at least one selector.";
+const taggedScalar = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("string"), value: z.string() }),
+  z.object({ type: z.literal("number"), value: z.string() }),
+  z.object({ type: z.literal("boolean"), value: z.boolean() }),
+  z.object({ type: z.literal("null") }),
+]);
+
+const descriptorDraftShape = z.object({
+  name: z.string(),
+  selectors: z.array(z.object({ path: z.string(), expected: taggedScalar.optional() })),
+});
+
+/**
+ * Exported so the descriptor wizard's combined form — draft plus retention
+ * controls, one `useForm` — reuses exactly these issues rather than
+ * re-deriving them.
+ */
+export function refineDescriptorDraft(
+  draft: z.infer<typeof descriptorDraftShape>,
+  ctx: z.RefinementCtx,
+): void {
+  if (!draft.name.trim()) {
+    ctx.addIssue({ code: "custom", path: ["name"], message: "Enter a descriptor name." });
+  }
+  if (!draft.selectors.length) {
+    ctx.addIssue({ code: "custom", path: ["selectors"], message: "Add at least one selector." });
+  }
   draft.selectors.forEach((selector, index) => {
-    if (!normalizeStaticPath(selector.path)) errors[`selectors.${index}.path`] = "Use a dotted object path without arrays or wildcards.";
+    if (!normalizeStaticPath(selector.path)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["selectors", index, "path"],
+        message: "Use a dotted object path without arrays or wildcards.",
+      });
+    }
     // A key selector has no expected value, so there is no decimal to check.
     if (selector.expected?.type === "number" && !validDecimal(selector.expected.value)) {
-      errors[`selectors.${index}.value`] = "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding.";
+      ctx.addIssue({
+        code: "custom",
+        path: ["selectors", index, "value"],
+        message: "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding.",
+      });
     }
   });
-  return errors;
 }
 
-export function validateDefinitionDraft(draft: DefinitionDraftModel): Record<string, string> {
-  const errors: Record<string, string> = {};
-  if (!draft.name.trim()) errors.name = "Enter a definition name.";
-  if (!draft.valueExpression.trim()) errors.valueExpression = "Enter a value expression.";
-  const granularity = Number(draft.granularitySeconds);
-  if (!/^\d+$/.test(draft.granularitySeconds) || !Number.isSafeInteger(granularity) || granularity < 1) {
-    errors.granularitySeconds = "Use a positive whole number of seconds.";
-  }
-  const names = new Set<string>();
-  draft.labels.forEach((label, index) => {
-    const name = label.name.trim();
-    if (!name) errors[`labels.${index}.name`] = "Enter an output name.";
-    else if (names.has(name)) errors[`labels.${index}.name`] = "Label output names must be unique.";
-    names.add(name);
-    if (!normalizeStaticPath(label.path)) errors[`labels.${index}.path`] = "Use a dotted object path.";
+export const descriptorDraftSchema = descriptorDraftShape.superRefine(refineDescriptorDraft);
+
+/** What `DescriptorWizardView` actually drives: the draft plus its retention controls, one form. */
+export const descriptorFormSchema = descriptorDraftShape
+  .extend({ samplingEnabled: z.boolean(), ttlHours: z.string() })
+  .superRefine((value, ctx) => {
+    refineDescriptorDraft(value, ctx);
+    refineSampleTtlHours(value.ttlHours, ctx, ["ttlHours"]);
   });
-  if (draft.timestampSource.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
-    errors["timestampSource.path"] = "Use a dotted object path.";
-  }
-  if (draft.enabled && draft.descriptors.length === 0) {
-    errors.descriptors = "Enabled definitions require an active descriptor.";
-  }
-  const associated = new Set<string>();
-  draft.descriptors.forEach(({ descriptorId }) => {
-    if (associated.has(descriptorId)) errors.descriptors = "Associate each descriptor at most once.";
-    associated.add(descriptorId);
+
+const timestampSourceShape = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wallClock") }),
+  z.object({
+    kind: z.literal("field"),
+    path: z.string(),
+    encoding: z.enum(["epochSeconds", "epochMillis", "iso8601"]),
+    onFailure: z.enum(["wallClockFallback", "rejectOutput"]),
+  }),
+]);
+
+export const definitionDraftSchema = z
+  .object({
+    name: z.string(),
+    description: z.string(),
+    enabled: z.boolean(),
+    descriptors: z.array(
+      z.object({
+        descriptorId: z.string(),
+        keyBinding: z
+          .array(z.object({ path: z.string(), values: z.array(taggedScalar) }))
+          .optional(),
+      }),
+    ),
+    valueExpression: z.string(),
+    filterExpression: z.string(),
+    valueType: z.enum(["numeric", "string"]),
+    granularitySeconds: z.string(),
+    labels: z.array(z.object({ name: z.string(), path: z.string() })),
+    timestampSource: timestampSourceShape,
+  })
+  .superRefine((draft, ctx) => {
+    if (!draft.name.trim()) {
+      ctx.addIssue({ code: "custom", path: ["name"], message: "Enter a definition name." });
+    }
+    if (!draft.valueExpression.trim()) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["valueExpression"],
+        message: "Enter a value expression.",
+      });
+    }
+    const granularity = Number(draft.granularitySeconds);
+    if (
+      !/^\d+$/.test(draft.granularitySeconds) ||
+      !Number.isSafeInteger(granularity) ||
+      granularity < 1
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["granularitySeconds"],
+        message: "Use a positive whole number of seconds.",
+      });
+    }
+    const names = new Set<string>();
+    draft.labels.forEach((label, index) => {
+      const name = label.name.trim();
+      if (!name) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["labels", index, "name"],
+          message: "Enter an output name.",
+        });
+      } else if (names.has(name)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["labels", index, "name"],
+          message: "Label output names must be unique.",
+        });
+      }
+      names.add(name);
+      if (!normalizeStaticPath(label.path)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["labels", index, "path"],
+          message: "Use a dotted object path.",
+        });
+      }
+    });
+    if (draft.timestampSource.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["timestampSource", "path"],
+        message: "Use a dotted object path.",
+      });
+    }
+    if (draft.enabled && draft.descriptors.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["descriptors"],
+        message: "Enabled definitions require an active descriptor.",
+      });
+    }
+    const associated = new Set<string>();
+    for (const { descriptorId } of draft.descriptors) {
+      if (associated.has(descriptorId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["descriptors"],
+          message: "Associate each descriptor at most once.",
+        });
+      }
+      associated.add(descriptorId);
+    }
   });
-  return errors;
-}
 
 export function granularityPreset(seconds: string): string {
   const value = Number(seconds);

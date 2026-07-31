@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
 
-import { EmptyState, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { QueryConsole } from "@/components/console/query-console";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { getSession } from "@/lib/auth/session";
 
 export default async function QueryPage() {
@@ -9,13 +15,18 @@ export default async function QueryPage() {
   if (!session) redirect("/login");
   if (!session.capabilities.includes("queries:read")) {
     return (
-      <main className="view">
+      <View>
         <ViewHeader title="Query" />
-        <Toolbar><span className="faint">Capability required</span></Toolbar>
+        <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
         <Surface center label="Query unavailable">
-          <EmptyState title="Query unavailable" detail="This session is missing queries:read." />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Query unavailable</EmptyTitle>
+              <EmptyDescription>This session is missing queries:read.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
-      </main>
+      </View>
     );
   }
   return <QueryConsole />;

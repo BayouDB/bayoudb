@@ -33,7 +33,15 @@ export type BrowserTableRow = {
   value: number;
 };
 
-export type BrowserChartLine = { key: string; points: string; markers: Array<{ x: number; y: number }> };
+/**
+ * The chart's wire shape: one row per bucket, one numeric column per series.
+ * Recharts consumes rows, not lines, so nothing here knows about pixels.
+ */
+export type BrowserChartData = {
+  series: string[];
+  points: Array<{ bucket: string } & Record<string, number>>;
+};
+
 export type BrowserDefinitionMetadata = {
   id: string;
   metricId: string;
@@ -145,25 +153,28 @@ export function queryTableRows(response: QueryResponse): BrowserTableRow[] {
   });
 }
 
-export function queryChartLines(rows: BrowserTableRow[], width = 900, height = 220): BrowserChartLine[] {
-  if (!rows.length) return [];
-  const values = rows.map(({ value }) => value);
-  const times = rows.map(({ bucket }) => Date.parse(bucket));
-  const minValue = Math.min(...values);
-  const valueSpan = Math.max(...values) - minValue || 1;
-  const minTime = Math.min(...times);
-  const timeSpan = Math.max(...times) - minTime;
-  const grouped = new Map<string, BrowserTableRow[]>();
-  for (const row of rows) grouped.set(row.chartSeriesKey, [...(grouped.get(row.chartSeriesKey) ?? []), row]);
-  return [...grouped].map(([key, lineRows]) => {
-    const markers = lineRows.map(({ bucket, value }) => ({
-      x: timeSpan === 0 ? width / 2 : ((Date.parse(bucket) - minTime) / timeSpan) * width,
-      y: height - 12 - ((value - minValue) / valueSpan) * (height - 24),
-    }));
-    return {
-      key,
-      markers,
-      points: markers.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "),
-    };
-  });
+/**
+ * Pivots table rows into chart rows, bucket-ascending.
+ *
+ * A series with no value in a bucket is *absent* from that point rather than
+ * zero: Recharts breaks the line across an undefined key, which is the honest
+ * rendering of "this series reported nothing here".
+ */
+export function queryChartData(rows: BrowserTableRow[]): BrowserChartData {
+  const series: string[] = [];
+  const seen = new Set<string>();
+  const buckets = new Map<string, Record<string, number>>();
+  for (const { chartSeriesKey, bucket, value } of rows) {
+    if (!seen.has(chartSeriesKey)) {
+      seen.add(chartSeriesKey);
+      series.push(chartSeriesKey);
+    }
+    const point = buckets.get(bucket) ?? {};
+    point[chartSeriesKey] = value;
+    buckets.set(bucket, point);
+  }
+  const points = [...buckets]
+    .sort(([left], [right]) => Date.parse(left) - Date.parse(right))
+    .map(([bucket, values]) => Object.assign({ bucket }, values));
+  return { series, points };
 }

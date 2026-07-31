@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
 
 import { MetricList } from "@/components/console/metric-list";
-import { EmptyState, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { getSession } from "@/lib/auth/session";
 
 import { metricDefinitions } from "./data";
@@ -16,13 +22,18 @@ export default async function MetricsPage({
   const canRead = session.capabilities.includes("definitions:read");
   if (!canRead) {
     return (
-      <main className="view">
+      <View>
         <ViewHeader title="Metrics" />
-        <Toolbar><span className="faint">Capability required</span></Toolbar>
+        <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
         <Surface center label="Metrics unavailable">
-          <EmptyState title="Metrics unavailable" detail="This session is missing definitions:read." />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Metrics unavailable</EmptyTitle>
+              <EmptyDescription>This session is missing definitions:read.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Surface>
-      </main>
+      </View>
     );
   }
 

@@ -8,8 +8,8 @@ import {
   moveItem,
   selectionFromKeyBinding,
   taggedScalarFromKeyValue,
-  validateDefinitionDraft,
-  validateDescriptorDraft,
+  definitionDraftSchema,
+  descriptorDraftSchema,
   type DefinitionDraftModel,
 } from "./authoring-model";
 
@@ -33,27 +33,27 @@ describe("authoring form model", () => {
   });
 
   test("accepts canonical decimal strings without coercing unsafe integers", () => {
-    expect(validateDescriptorDraft({
+    expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "payload.amount", expected: { type: "number", value: "9007199254740993" } }],
-    })).toEqual({});
+    }).success).toBeTrue();
   });
 
   test("accepts JSON object keys beyond JavaScript identifiers", () => {
-    expect(validateDescriptorDraft({
+    expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "$.payload.event-name", expected: { type: "string", value: "paid" } }],
-    })).toEqual({});
+    }).success).toBeTrue();
   });
 
   test("rejects lossy decimal forms and unsupported paths", () => {
-    expect(validateDescriptorDraft({
+    expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "items[0].amount", expected: { type: "number", value: "1.0" } }],
-    })).toEqual({
-      "selectors.0.path": "Use a dotted object path without arrays or wildcards.",
-      "selectors.0.value": "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding.",
-    });
+    }).error?.issues.map(({ path, message }) => [path.join("."), message])).toEqual([
+      ["selectors.0.path", "Use a dotted object path without arrays or wildcards."],
+      ["selectors.0.value", "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding."],
+    ]);
   });
 
   test("defines and recognizes all granularity presets", () => {
@@ -109,24 +109,28 @@ describe("authoring form model", () => {
   });
 
   test("validates ordered unique labels, custom granularity, timestamp path, and scheduling", () => {
-    const errors = validateDefinitionDraft({
-      ...definition,
-      descriptors: [],
-      granularitySeconds: "2.5",
-      labels: [{ name: "region", path: "region" }, { name: "region", path: "items[*]" }],
-      timestampSource: { kind: "field", path: "events[0].at", encoding: "iso8601", onFailure: "rejectOutput" },
-    });
-    expect(errors.descriptors).toContain("active descriptor");
-    expect(errors.granularitySeconds).toContain("whole number");
-    expect(errors["labels.1.name"]).toContain("unique");
-    expect(errors["labels.1.path"]).toContain("dotted");
-    expect(errors["timestampSource.path"]).toContain("dotted");
+    const issues = new Map(
+      definitionDraftSchema.safeParse({
+        ...definition,
+        descriptors: [],
+        granularitySeconds: "2.5",
+        labels: [{ name: "region", path: "region" }, { name: "region", path: "items[*]" }],
+        timestampSource: { kind: "field", path: "events[0].at", encoding: "iso8601", onFailure: "rejectOutput" },
+      }).error?.issues.map(({ path, message }) => [path.join("."), message] as const) ?? [],
+    );
+    expect(issues.get("descriptors")).toContain("active descriptor");
+    expect(issues.get("granularitySeconds")).toContain("whole number");
+    expect(issues.get("labels.1.name")).toContain("unique");
+    expect(issues.get("labels.1.path")).toContain("dotted");
+    expect(issues.get("timestampSource.path")).toContain("dotted");
   });
 
   test("rejects associating one descriptor twice", () => {
-    expect(validateDefinitionDraft({
+    const issues = definitionDraftSchema.safeParse({
       ...definition,
       descriptors: [{ descriptorId: "descriptor" }, { descriptorId: "descriptor", keyBinding: [{ path: "eventName", values: [{ type: "string", value: "login" }] }] }],
-    }).descriptors).toContain("at most once");
+    }).error?.issues ?? [];
+    expect(issues.map(({ path }) => path.join("."))).toEqual(["descriptors"]);
+    expect(issues[0]?.message).toContain("at most once");
   });
 });

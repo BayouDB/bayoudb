@@ -1,16 +1,14 @@
-import { expect, mock, test } from "bun:test";
-import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, mock, test } from "bun:test";
+import { cleanup, screen } from "@testing-library/react";
 
 import type { Definition } from "@/components/console/api";
 
-// The list is a routed client view; static rendering only needs the router to
-// exist, not to navigate.
 mock.module("next/navigation", () => ({ useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 
-// Dynamic by necessity: `mock.module` is not hoisted, so a static import of
-// the component would resolve the real `next/navigation` before the mock
-// registers and fail on the missing app-router context.
 const { MetricList } = await import("@/components/console/metric-list");
+const { renderWithClient } = await import("@/components/console/test-utils");
+
+afterEach(cleanup);
 
 const definition: Definition = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -42,8 +40,8 @@ const definition: Definition = {
 };
 
 test("the list separates a narrowed index from one that fires on every value", () => {
-  const html = renderToStaticMarkup(<MetricList initialDefinitions={[definition]} canWrite={false} />);
-  expect(html).toContain("eventName = login | logout");
-  expect(html).toContain("By app");
-  expect(html).toContain("every value");
+  renderWithClient(<MetricList initialDefinitions={[definition]} canWrite={false} />);
+  expect(screen.getByText(/eventName = login \| logout/)).toBeTruthy();
+  expect(screen.getByText("By app")).toBeTruthy();
+  expect(screen.getByText(/every value/i)).toBeTruthy();
 });

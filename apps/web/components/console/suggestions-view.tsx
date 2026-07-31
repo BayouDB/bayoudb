@@ -1,20 +1,44 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 import { useRouter } from "next/navigation";
+import { useMemo, useState } from "react";
 
 import { api } from "@/components/console/api";
-import { DataTable, type Column } from "@/components/console/data-table";
-import { Badge, Disclosure, EmptyState, Notice, Pane, Segmented, Spinner, Split, Surface, Toolbar, ViewHeader } from "@/components/console/primitives";
+import { DataTable } from "@/components/console/data-table";
+import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { suggestionCounts, type SuggestionView } from "@/lib/ui/suggestion-model";
+
+const suggestionsQueryKey = ["control", "suggestions"] as const;
+
+type SuggestionsResponse = { suggestions: SuggestionView[] };
+type SuggestionFilter = "all" | SuggestionView["status"];
 
 function ProposalDetails({ suggestion }: { suggestion: SuggestionView }) {
   const proposal = suggestion.proposal;
   if (proposal.kind === "descriptor") {
     return (
-      <dl className="kv">
-        <dt>Selectors</dt>
-        <dd>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+        <dt className="font-mono text-[11px] whitespace-nowrap text-muted-foreground">Selectors</dt>
+        <dd className="overflow-hidden font-mono text-[11px] text-ellipsis whitespace-nowrap">
           {proposal.selectors.map(({ path, expected }) => expected === undefined
             ? `${path} · key`
             : `${path} = ${expected.type === "null" ? "null" : String(expected.value)}`).join(" · ")}
@@ -24,15 +48,21 @@ function ProposalDetails({ suggestion }: { suggestion: SuggestionView }) {
   }
 
   return (
-    <dl className="kv">
-      <dt>Value</dt>
-      <dd><code>{proposal.valuePath}</code> · {proposal.valueType}</dd>
-      <dt>Labels</dt>
-      <dd>{proposal.labels.length ? proposal.labels.map(({ name, path }) => `${name} ← ${path}`).join(" · ") : "None"}</dd>
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+      <dt className="font-mono text-[11px] whitespace-nowrap text-muted-foreground">Value</dt>
+      <dd className="overflow-hidden font-mono text-[11px] text-ellipsis whitespace-nowrap">
+        <code>{proposal.valuePath}</code> · {proposal.valueType}
+      </dd>
+      <dt className="font-mono text-[11px] whitespace-nowrap text-muted-foreground">Labels</dt>
+      <dd className="overflow-hidden font-mono text-[11px] text-ellipsis whitespace-nowrap">
+        {proposal.labels.length ? proposal.labels.map(({ name, path }) => `${name} ← ${path}`).join(" · ") : "None"}
+      </dd>
       {proposal.timestamp ? (
         <>
-          <dt>Timestamp</dt>
-          <dd><code>{proposal.timestamp.path}</code> · {proposal.timestamp.encoding}</dd>
+          <dt className="font-mono text-[11px] whitespace-nowrap text-muted-foreground">Timestamp</dt>
+          <dd className="overflow-hidden font-mono text-[11px] text-ellipsis whitespace-nowrap">
+            <code>{proposal.timestamp.path}</code> · {proposal.timestamp.encoding}
+          </dd>
         </>
       ) : null}
     </dl>
@@ -58,46 +88,55 @@ export function SuggestionCard({
   const statusTone = suggestion.status === "suggested" ? "warn" : suggestion.status === "accepted" ? "ok" : "off";
 
   return (
-    <article className="form-rows">
+    <article className="grid gap-3">
       <div>
         <strong>{proposal.name}</strong>{" "}
-        <Badge tone={statusTone}>{suggestion.status}</Badge>{" "}
-        <Badge tone="info">{suggestion.kind === "descriptor" ? "Descriptor" : "Metric definition"}</Badge>
+        <Badge variant={statusTone}>{suggestion.status}</Badge>{" "}
+        <Badge variant="info">{suggestion.kind === "descriptor" ? "Descriptor" : "Metric definition"}</Badge>
       </div>
 
       <ProposalDetails suggestion={suggestion} />
 
-      <Disclosure label="Grounding evidence">
-        <p>
-          Grounded when created in {suggestion.evidenceSampleIds.length} samples · {suggestion.evidenceAvailable
-            ? "preview evidence is available"
-            : "preview evidence is unavailable (expired or deleted)"} · {suggestion.model} · prompt {suggestion.promptVersion}
-        </p>
-        <p>Provider: <code>{suggestion.provider}</code> · shape <code>{suggestion.evidenceShapeHash}</code></p>
-      </Disclosure>
+      <Collapsible className="rounded-lg border bg-card">
+        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
+          Grounding evidence
+        </CollapsibleTrigger>
+        <CollapsibleContent
+          keepMounted
+          className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground data-[closed]:hidden"
+        >
+          <p>
+            Grounded when created in {suggestion.evidenceSampleIds.length} samples · {suggestion.evidenceAvailable
+              ? "preview evidence is available"
+              : "preview evidence is unavailable (expired or deleted)"} · {suggestion.model} · prompt {suggestion.promptVersion}
+          </p>
+          <p>Provider: <code className="font-mono">{suggestion.provider}</code> · shape <code className="font-mono">{suggestion.evidenceShapeHash}</code></p>
+        </CollapsibleContent>
+      </Collapsible>
 
       {suggestion.status === "suggested" ? (
         <>
-          <div className="form-cols">
-            <button
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+            <Button
               type="button"
-              className="btn primary"
+              size="sm"
               disabled={pending || !canOpen}
               onClick={() => onOpen(suggestion)}
             >
               Open editable draft
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="btn danger"
+              variant="destructive"
+              size="sm"
               disabled={pending || !canWrite}
               onClick={() => onDismiss(suggestion)}
             >
               {pending ? "Dismissing…" : "Dismiss…"}
-            </button>
+            </Button>
           </div>
           {!canWrite || !canOpen ? (
-            <small className="faint">
+            <small className="text-muted-foreground">
               {!canWrite
                 ? "The suggestions:write capability is required to accept or dismiss this proposal."
                 : `The ${suggestion.kind === "descriptor" ? "descriptors:write" : "definitions:write"} capability is required to open this draft.`}
@@ -105,11 +144,13 @@ export function SuggestionCard({
           ) : null}
         </>
       ) : (
-        <Notice tone={suggestion.status === "accepted" ? "ok" : "info"}>
-          {suggestion.status === "accepted"
-            ? "Accepted after a normal authoring save."
-            : "Dismissed permanently for this equivalent proposal."}
-        </Notice>
+        <Alert variant={suggestion.status === "accepted" ? "ok" : "info"}>
+          <AlertDescription>
+            {suggestion.status === "accepted"
+              ? "Accepted after a normal authoring save."
+              : "Dismissed permanently for this equivalent proposal."}
+          </AlertDescription>
+        </Alert>
       )}
     </article>
   );
@@ -127,60 +168,40 @@ export function SuggestionsView({
   canWriteDefinitions: boolean;
 }) {
   const router = useRouter();
-  const [suggestions, setSuggestions] = useState<SuggestionView[]>([]);
-  const [filter, setFilter] = useState<"all" | SuggestionView["status"]>("suggested");
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<SuggestionFilter>("suggested");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(canRead);
   const [message, setMessage] = useState<string | null>(null);
 
-  async function load() {
-    if (!canRead) return;
-    const result = await api<{ suggestions: SuggestionView[] }>("/api/control/suggestions");
-    setSuggestions(result.suggestions);
-    setMessage(null);
-  }
+  const suggestionsQuery = useQuery({
+    queryKey: suggestionsQueryKey,
+    queryFn: () => api<SuggestionsResponse>("/api/control/suggestions"),
+    enabled: canRead,
+    refetchOnMount: "always",
+  });
+  const suggestions = suggestionsQuery.data?.suggestions ?? [];
 
-  useEffect(() => {
-    if (!canRead) return;
-    const controller = new AbortController();
-    void api<{ suggestions: SuggestionView[] }>("/api/control/suggestions", {
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setSuggestions(result.suggestions);
-          setMessage(null);
-        }
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) {
-          setMessage(error instanceof Error ? error.message : "Could not load suggestions.");
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [canRead]);
+  const dismissMutation = useMutation({
+    mutationFn: (suggestion: SuggestionView) => api(`/api/control/suggestions/${suggestion.id}/dismiss`, {
+      method: "POST",
+    }),
+    onSuccess: async () => {
+      setMessage("Suggestion dismissed permanently.");
+      await queryClient.invalidateQueries({ queryKey: suggestionsQueryKey });
+    },
+    onError: (error) => {
+      setMessage(error instanceof Error ? error.message : "Could not dismiss suggestion.");
+    },
+  });
 
   const counts = suggestionCounts(suggestions);
   const shown = filter === "all" ? suggestions : suggestions.filter(({ status }) => status === filter);
   const selected = shown.find(({ id }) => id === selectedId) ?? shown[0] ?? null;
 
-  async function dismiss(suggestion: SuggestionView) {
+  function dismiss(suggestion: SuggestionView) {
     if (!canWrite || !window.confirm(`Dismiss “${suggestion.proposal.name}”? Equivalent recommendations will remain suppressed on future runs.`)) return;
-    setPendingId(suggestion.id);
     setMessage(null);
-    try {
-      await api(`/api/control/suggestions/${suggestion.id}/dismiss`, { method: "POST" });
-      setMessage("Suggestion dismissed permanently.");
-      await load();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not dismiss suggestion.");
-    } finally {
-      setPendingId(null);
-    }
+    dismissMutation.mutate(suggestion);
   }
 
   function open(suggestion: SuggestionView) {
@@ -188,95 +209,155 @@ export function SuggestionsView({
     router.push(`${target}?suggestion=${encodeURIComponent(suggestion.id)}`);
   }
 
-  const columns: Column<SuggestionView>[] = [
-    { header: "Proposal", cell: (suggestion) => suggestion.proposal.name },
-    { header: "Kind", cell: (suggestion) => suggestion.kind === "descriptor" ? "Descriptor" : "Metric" },
+  const columns = useMemo<ColumnDef<SuggestionView, unknown>[]>(() => [
     {
+      id: "proposal",
+      header: "Proposal",
+      accessorFn: (suggestion) => suggestion.proposal.name,
+      cell: ({ row }) => row.original.proposal.name,
+    },
+    {
+      id: "kind",
+      header: "Kind",
+      accessorFn: (suggestion) => suggestion.kind,
+      cell: ({ row }) => row.original.kind === "descriptor" ? "Descriptor" : "Metric",
+    },
+    {
+      id: "evidence",
       header: "Evidence",
-      numeric: true,
-      cell: (suggestion) => (
-        <span className={suggestion.evidenceAvailable ? undefined : "faint"}>
-          {suggestion.evidenceSampleIds.length}
+      accessorFn: (suggestion) => suggestion.evidenceSampleIds.length,
+      meta: { numeric: true },
+      cell: ({ row }) => (
+        <span className={row.original.evidenceAvailable ? undefined : "text-muted-foreground"}>
+          {row.original.evidenceSampleIds.length}
         </span>
       ),
     },
     {
+      id: "status",
       header: "Status",
-      cell: (suggestion) => (
-        <Badge tone={suggestion.status === "suggested" ? "warn" : suggestion.status === "accepted" ? "ok" : "off"}>
-          {suggestion.status}
+      accessorFn: (suggestion) => suggestion.status,
+      cell: ({ row }) => (
+        <Badge variant={row.original.status === "suggested" ? "warn" : row.original.status === "accepted" ? "ok" : "off"}>
+          {row.original.status}
         </Badge>
       ),
     },
+  ], []);
+
+  const queryMessage = suggestionsQuery.error instanceof Error ? suggestionsQuery.error.message : null;
+  const options: Array<{ value: SuggestionFilter; label: string }> = [
+    { value: "suggested", label: `${counts.suggested} pending` },
+    { value: "accepted", label: `${counts.accepted} accepted` },
+    { value: "dismissed", label: `${counts.dismissed} dismissed` },
+    { value: "all", label: `${suggestions.length} all` },
   ];
 
   return (
-    <main className="view">
+    <View>
       <ViewHeader
         title="Suggestions"
         caption="Grounded proposals that open as editable authoring drafts"
       />
       <Toolbar>
-        <Segmented
-          label="Suggestion status filter"
-          value={filter}
-          options={[
-            { value: "suggested", label: `${counts.suggested} pending` },
-            { value: "accepted", label: `${counts.accepted} accepted` },
-            { value: "dismissed", label: `${counts.dismissed} dismissed` },
-            { value: "all", label: `${suggestions.length} all` },
-          ]}
-          onChange={setFilter}
-          disabled={!canRead || loading}
-        />
-        <span className="spacer" />
-        <Badge tone={canWrite ? "ok" : "off"}>suggestions:write</Badge>
+        <ToggleGroup
+          aria-label="Suggestion status filter"
+          value={[filter]}
+          onValueChange={([next]) => next && setFilter(next as SuggestionFilter)}
+          size="sm"
+          variant="outline"
+          spacing={0}
+          disabled={!canRead || suggestionsQuery.isPending}
+        >
+          {options.map((option) => (
+            <ToggleGroupItem key={option.value} value={option.value}>
+              {option.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <span className="ml-auto" />
+        <Badge variant={canWrite ? "ok" : "off"}>suggestions:write</Badge>
       </Toolbar>
       <Surface label="Suggestion proposals">
         {!canRead ? (
-          <EmptyState
-            title="Suggestions unavailable"
-            detail={<>This session is missing the <code>suggestions:read</code> capability.</>}
-          />
-        ) : loading ? (
-          <EmptyState title="Loading suggestions" action={<Spinner label="Loading suggestions" />} />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Suggestions unavailable</EmptyTitle>
+              <EmptyDescription>
+                This session is missing the <code className="font-mono">suggestions:read</code> capability.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : suggestionsQuery.isPending ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Loading suggestions</EmptyTitle>
+            </EmptyHeader>
+            <EmptyContent>
+              <Spinner aria-label="Loading suggestions" />
+            </EmptyContent>
+          </Empty>
         ) : !suggestions.length ? (
-          <EmptyState
-            title="No suggestions"
-            detail="Grounded proposals appear here after recommendation jobs complete."
-            action={message ? <Notice tone="danger">{message}</Notice> : undefined}
-          />
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>No suggestions</EmptyTitle>
+              <EmptyDescription>
+                Grounded proposals appear here after recommendation jobs complete.
+              </EmptyDescription>
+            </EmptyHeader>
+            {queryMessage ? (
+              <EmptyContent>
+                <Alert variant="danger">
+                  <AlertDescription>{queryMessage}</AlertDescription>
+                </Alert>
+              </EmptyContent>
+            ) : null}
+          </Empty>
         ) : (
           <Split weight="wide-left">
-            <Pane title="Proposals" aside={<span className="num">{shown.length}</span>}>
+            <Pane title="Proposals" aside={<span className="font-mono tabular-nums">{shown.length}</span>}>
               <DataTable
                 columns={columns}
                 rows={shown}
-                rowKey={(suggestion) => suggestion.id}
-                selectedKey={selected?.id ?? null}
+                getRowId={(suggestion) => suggestion.id}
+                selectedId={selected?.id ?? null}
                 onSelect={(suggestion) => setSelectedId(suggestion.id)}
-                empty={`No ${filter === "all" ? "" : `${filter} `}suggestions.`}
+                empty={
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>No {filter === "all" ? "" : `${filter} `}suggestions.</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                }
                 label="Suggestions"
               />
             </Pane>
             <Pane title="Proposal" pad>
-              {message ? <Notice>{message}</Notice> : null}
+              {message ? (
+                <Alert>
+                  <AlertDescription>{message}</AlertDescription>
+                </Alert>
+              ) : null}
               {selected ? (
                 <SuggestionCard
                   suggestion={selected}
-                  pending={pendingId === selected.id}
+                  pending={dismissMutation.isPending && dismissMutation.variables?.id === selected.id}
                   canWrite={canWrite}
                   canOpen={canWrite && (selected.kind === "descriptor" ? canWriteDescriptors : canWriteDefinitions)}
                   onOpen={open}
-                  onDismiss={(suggestion) => void dismiss(suggestion)}
+                  onDismiss={dismiss}
                 />
               ) : (
-                <EmptyState title="No matching suggestions" />
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>No matching suggestions</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
               )}
             </Pane>
           </Split>
         )}
       </Surface>
-    </main>
+    </View>
   );
 }

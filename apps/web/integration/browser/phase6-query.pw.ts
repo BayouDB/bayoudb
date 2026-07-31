@@ -78,8 +78,8 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(chart).toBeVisible();
   await expect(query.getByText("4 points", { exact: true })).toBeVisible();
   await expect(query.getByText("4 series", { exact: true })).toBeVisible();
-  await expect(chart.locator("polyline")).toHaveCount(4);
-  await expect(chart.locator("circle")).toHaveCount(4);
+  await expect(chart.locator(".recharts-line")).toHaveCount(4);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(4);
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table).toBeVisible();
   await expect(table.getByRole("row")).toHaveCount(5);
@@ -90,24 +90,24 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await runQuery();
   await expect(query.getByText("4 points", { exact: true })).toBeVisible();
   await expect(query.getByText("2 series", { exact: true })).toBeVisible();
-  await expect(chart.locator("polyline")).toHaveCount(2);
-  await expect(chart.locator("circle")).toHaveCount(4);
+  await expect(chart.locator(".recharts-line")).toHaveCount(2);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(4);
 
   // Shape 3: coarser 5-minute output bucket.
   await query.getByLabel("Output bucket (seconds)").fill("300");
   await runQuery();
   await expect(query.getByText("2 points", { exact: true })).toBeVisible();
   await expect(query.getByText("2 series", { exact: true })).toBeVisible();
-  await expect(chart.locator("polyline")).toHaveCount(2);
-  await expect(chart.locator("circle")).toHaveCount(2);
+  await expect(chart.locator(".recharts-line")).toHaveCount(2);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(2);
 
   // Global projection is also usable, not an implicit special case.
   await query.getByLabel("region").uncheck();
   await runQuery();
   await expect(query.getByText("1 points", { exact: true })).toBeVisible();
   await expect(query.getByText("1 series", { exact: true })).toBeVisible();
-  await expect(chart.locator("polyline")).toHaveCount(1);
-  await expect(chart.locator("circle")).toHaveCount(1);
+  await expect(chart.locator(".recharts-line")).toHaveCount(1);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(1);
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table.getByRole("cell", { name: "All labels" })).toBeVisible();
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
@@ -125,8 +125,8 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(table.getByRole("cell", { name: "70", exact: true })).toBeVisible();
   await expect(table.getByRole("cell", { name: "20", exact: true })).toBeVisible();
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
-  await expect(chart.locator("polyline")).toHaveCount(2);
-  await expect(chart.locator("circle")).toHaveCount(2);
+  await expect(chart.locator(".recharts-line")).toHaveCount(2);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(2);
 
   // Shape 5: several percentiles come back from one query and remain tabular.
   await query.getByLabel("Aggregation").selectOption("percentiles");
@@ -140,8 +140,8 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(table.getByText("p99.9", { exact: true }).first()).toBeVisible();
   await expect(table.getByRole("row")).toHaveCount(7);
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
-  await expect(chart.locator("polyline")).toHaveCount(6);
-  await expect(chart.locator("circle")).toHaveCount(6);
+  await expect(chart.locator(".recharts-line")).toHaveCount(6);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(6);
 
   // Compatible history uses metadata shared by both versions and a common bucket.
   await query.getByRole("button", { name: "Remove filter 1" }).click();
@@ -156,6 +156,6 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(table.getByRole("cell", { name: "v2" }).first()).toBeVisible();
   await expect(table.getByRole("row")).toHaveCount(9);
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
-  await expect(chart.locator("polyline")).toHaveCount(8);
-  await expect(chart.locator("circle")).toHaveCount(8);
+  await expect(chart.locator(".recharts-line")).toHaveCount(8);
+  await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(8);
 });
