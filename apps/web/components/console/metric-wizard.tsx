@@ -509,8 +509,8 @@ export function MetricWizard({
   const catalogError = catalogQuery.error?.message
     ?? payloadQuery.error?.message
     ?? (oversized ? `Catalog payload ${oversized.keyHash} is too large to display (${oversized.encodedBytes} encoded bytes).` : null);
-  const catalogLoading = catalogQuery.isFetching;
-  const payloadLoading = payloadQuery.isFetching;
+  const catalogLoading = catalogQuery.isLoading;
+  const payloadLoading = payloadQuery.isLoading;
   const bindableFacets = useMemo(
     () => draft.descriptors.some(({ descriptorId }) => descriptorId === sampleDescriptorId)
       ? catalog.facets.filter(({ path }) => sampleKeyPaths.includes(path))
