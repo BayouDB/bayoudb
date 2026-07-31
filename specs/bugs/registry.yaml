@@ -13,3 +13,10 @@ bugs:
     approach: Use initial query loading, not background fetching, for blocking dialog state.
     risk_level: low
     commit_message: "fix(console): ignore catalog background refresh while authoring"
+  - bug_id: BUG-2026-07-31T120024
+    date: 2026-07-31
+    severity: medium
+    priority: medium
+    scope: console metric list
+    summary: Button-rendered metric navigation links emit a Base UI native-button warning.
+    file: specs/bugs/BUG-2026-07-31T120024-metric-list-link-button-warning.md
