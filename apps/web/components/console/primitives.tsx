@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
  * These seven exports have no shadcn equivalent because they encode the
  * console's layout invariants rather than an appearance: `View` +
  * `ViewHeader` + `Toolbar` + exactly one `Surface` is what keeps a view inside
- * its viewport (plan.md § Product visual language). A view that reaches for a
+ * its viewport (docs/architecture/control-plane.md § Product visual language). A view that reaches for a
  * bare `<div>` instead is how page-length scroll comes back.
  *
  * Everything with a shadcn counterpart — badges, alerts, fields, empty states,

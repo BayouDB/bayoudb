@@ -34,7 +34,7 @@
 //!
 //! # Telemetry
 //!
-//! [`telemetry`] is the OTel seam plan.md § *Observability* asks for, including
+//! [`telemetry`] is the OTel seam docs/architecture/operations.md § *Observability* asks for, including
 //! candidate-only definition outcomes and index age, emitted as `tracing`
 //! events on a target that is **off in the shipped default filter**. Running the
 //! engine and posting an event requires no collector and no endpoint.

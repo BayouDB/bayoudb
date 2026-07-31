@@ -115,7 +115,7 @@ export function keyValueFromTaggedScalar(scalar: TaggedScalar): string {
  * association's index binding.
  *
  * A path with an empty selection is not a binding on the empty set; it means
- * "every value of this key" (plan.md § Index Bindings), so it is dropped and
+ * "every value of this key" (docs/architecture/events.md § Index Bindings), so it is dropped and
  * stays a wildcard. When nothing at all is selected the association must
  * serialize with no `keyBinding` rather than an empty array, hence `undefined`.
  * Values the catalog rendered in a form no tagged scalar can carry are skipped;
@@ -325,7 +325,7 @@ export function definitionPayload(draft: DefinitionDraftModel) {
  * Deliberately blind to descriptor associations and their index bindings, and
  * to `filter_expression`, for one shared reason: those decide *which events
  * feed* the metric, not the meaning, type, or label shape of what is extracted
- * from them (plan.md § Index Bindings). Narrowing a binding from every
+ * from them (docs/architecture/events.md § Index Bindings). Narrowing a binding from every
  * `eventName` to `login` leaves every already-stored point still meaning what
  * it meant. Coarsening granularity is likewise continuous; refining it is not,
  * because old buckets cannot be split.

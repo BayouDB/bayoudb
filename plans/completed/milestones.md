@@ -1,6 +1,6 @@
 # Completed initiatives
 
-Compact milestone record. Design rationale lives in `plan.md`; detailed
+Compact milestone record. Design rationale lives in `docs/architecture/`; detailed
 progress lives in Git history. This file is an index of what each shipped
 phase delivered — not a changelog.
 
@@ -128,7 +128,7 @@ benchmark gate (deterministic release-mode parse/extract + AOT only) plus a
 separate non-gating live `POST→ack` harness; workload-specific targets
 (1,500 events/s/node, 1M evaluations/s/core, <500 ms queryable p95) with
 reference evidence. Hazards (cardinality, duplicate inflation, unbounded late
-arrival) documented in `README.md` and `plan.md` § *Knowingly shipping without*.
+arrival) documented in `README.md` and `docs/architecture/operations.md` § *Knowingly shipping without*.
 
 ## Tied plan
 

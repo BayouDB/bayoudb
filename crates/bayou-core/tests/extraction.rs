@@ -138,7 +138,7 @@ fn the_root_document_can_itself_be_the_value() {
 
 #[test]
 fn an_absent_path_is_distinguishable_from_a_non_numeric_one() {
-    // Phase 3 counts extraction failures by kind (plan.md, Observability).
+    // Phase 3 counts extraction failures by kind (docs/architecture/operations.md, Observability).
     // Collapsing these into `Option` would throw that away.
     let event = json!({"some": {"field": "not a number"}});
 

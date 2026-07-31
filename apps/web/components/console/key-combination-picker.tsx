@@ -16,14 +16,14 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
  * This is the interaction the whole sampling redesign exists to enable: a
  * descriptor that indexes by `eventName` and `appName` produces one catalog
  * entry per distinct pair, the distinct values are surfaced as selectable
- * chips, and choosing a row loads that combination's real payload (plan.md
+ * chips, and choosing a row loads that combination's real payload (docs/architecture/events.md
  * § Event Sampling). The old flow offered "the newest N payloads for this
  * descriptor", which showed whatever happened to arrive and never one of each.
  *
  * **The value selection is not necessarily only a view filter.** Narrowing the
  * visible rows is what it does *here*; what it means is the caller's to say.
  * The catalog view uses it to browse. The metric wizard saves it as the
- * association's [index binding](plan.md § Index Bindings) — the values that
+ * association's [index binding](docs/architecture/events.md § Index Bindings) — the values that
  * definition is evaluated for — so `caption` exists to let each caller state
  * the consequence in one line rather than leave the operator guessing.
  *

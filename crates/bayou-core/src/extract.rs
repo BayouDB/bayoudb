@@ -160,7 +160,7 @@ impl fmt::Display for JsonKind {
 /// and "the producer sent a string where a number was expected" — the first is
 /// usually a wrong definition, the second is usually a producer bug, and they
 /// call for different responses. Phase 3 counts extraction failures by kind
-/// (plan.md, Observability), and a shape that threw the kind away now would be
+/// (docs/architecture/operations.md, Observability), and a shape that threw the kind away now would be
 /// retrofitted badly later.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NumericExtraction {

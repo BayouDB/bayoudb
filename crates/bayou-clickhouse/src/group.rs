@@ -1,6 +1,6 @@
 //! Write groups: the unit of atomicity and the unit of acknowledgement.
 //!
-//! From plan.md § *Delivery Semantics*: rows are grouped by ClickHouse
+//! From docs/architecture/engine.md § *Delivery Semantics*: rows are grouped by ClickHouse
 //! partition, then chunked below the configured single-block limits. Each
 //! single-partition, single-block chunk is a **write group**, submitted on its
 //! own request and acknowledged on its own.

@@ -1,6 +1,6 @@
 //! The telemetry seam: what Phase 1 can honestly report about itself.
 //!
-//! plan.md § *Observability* commits to OpenTelemetry for emission. This module
+//! docs/architecture/operations.md § *Observability* commits to OpenTelemetry for emission. This module
 //! is the **seam** for that, not the implementation of it, and the distinction
 //! is the whole design.
 //!
@@ -107,9 +107,9 @@ pub fn enabled() -> bool {
 /// `received` is `accepted + rejected.len()`: every element the producer sent,
 /// derived rather than passed so the three counters cannot disagree.
 ///
-/// Rejections are counted **by reason code**, which plan.md § *Partial Failure*
+/// Rejections are counted **by reason code**, which docs/architecture/operations.md § *Partial Failure*
 /// asks for specifically. The response body already reports them per index, but
-/// plan.md notes that producers often do not read it, so the operator needs the
+/// docs/architecture/operations.md notes that producers often do not read it, so the operator needs the
 /// signal independently of whether anyone is listening on the other end.
 pub fn record_batch(accepted: usize, rejected: &[RejectedEvent]) {
     if !enabled() {

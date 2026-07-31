@@ -35,7 +35,7 @@ Next.js API.** The engine pulls definitions and descriptors *from* that API on a
 poll and caches them in memory, so nothing in the hot path touches Postgres. The
 engine is effectively stateless; ClickHouse does the aggregation.
 
-See [`plan.md` § Architecture](./plan.md#architecture) for the reasoning.
+See [the architecture overview](./docs/architecture/overview.md#architecture) for the reasoning.
 
 ## Getting started
 
@@ -183,7 +183,7 @@ is unsupported because ingestion bearer keys would traverse plaintext HTTP.
 
 ## Where the plans live
 
-- [`plan.md`](./plan.md) — design and rationale. The *why* — architecture, contracts, and decisions that are still load-bearing.
+- [`docs/architecture/`](./docs/architecture/) — design and rationale. The *why* — architecture, contracts, and decisions that are still load-bearing.
 - [`plans/active/`](./plans/active/) — open initiatives as resumable checkpoints; [`plans/completed/milestones.md`](./plans/completed/milestones.md) records what each shipped phase delivered.
 - [`docs/testing.md`](./docs/testing.md) — test strategy.
 
@@ -207,7 +207,7 @@ not discovered in production.
   is created and nothing before it. "Decide later" means later than
   *instrumentation*, not later than *ingest*.
 
-See [`plan.md` § Knowingly shipping without](./plan.md#knowingly-shipping-without).
+See [the known-risk record](./docs/architecture/operations.md#knowingly-shipping-without).
 
 ## License
 

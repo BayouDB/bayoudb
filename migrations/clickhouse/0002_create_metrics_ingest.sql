@@ -20,7 +20,7 @@
 -- client contract, and a server upgrade may change it with no diagnostic.
 --
 -- Option 1 was tested against this server (26.3.17.56) and **silently
--- discards `async_insert`**. plan.md § Delivery Semantics requires every write
+-- discards `async_insert`**. docs/architecture/engine.md § Delivery Semantics requires every write
 -- group to go through `async_insert=1, wait_for_async_insert=1` — that is what
 -- buys server-side batching without buffering in the engine and without
 -- acknowledging data ClickHouse has not accepted. ClickHouse implements

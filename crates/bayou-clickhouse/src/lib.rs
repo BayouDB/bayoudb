@@ -11,7 +11,7 @@
 //! `mv_metrics_ingest` applies the `-State` combinators on the server. See
 //! `migrations/clickhouse/0002_create_metrics_ingest.sql` for the measurement
 //! that decided it — briefly, `INSERT ... SELECT` **silently ignores**
-//! `async_insert`, which plan.md § *Delivery Semantics* requires, and
+//! `async_insert`, which docs/architecture/engine.md § *Delivery Semantics* requires, and
 //! client-side serialization of `AggregateFunction` binary states depends on
 //! an undocumented, version-coupled server internal.
 //!

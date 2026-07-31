@@ -5,7 +5,7 @@ Two changes to the `metrics` aggregate vocabulary, deliberately bundled:
 1. **Add** four Query API aggregation kinds — `first`, `last`, `variance`, `stddev` — backed by three new columns, plus one new column on the numeric ingest lane.
 2. **Swap** `str_uniq` from `AggregateFunction(uniq, String)` to `AggregateFunction(uniqCombined(14), String)`, bounding the least bounded column in the table.
 
-Rationale and the rejected alternatives lie in [`plan.md` § Aggregate Vocabulary: Candidates Beyond v1](../../plan.md#aggregate-vocabulary-candidates-beyond-v1); this file is the execution plan only.
+Rationale and the rejected alternatives lie in [the aggregate-vocabulary rationale](../../docs/architecture/storage.md#aggregate-vocabulary-candidates-beyond-v1); this file is the execution plan only.
 
 Every SQL fragment below was applied and read back on ClickHouse **26.3.17.56** against a scratch database built from the real `0001`–`0005` files. Measurements quoted are from that server.
 
@@ -165,7 +165,7 @@ The table-list assertions in `write_path.rs` (~line 897) and `bayou-testkit/test
 
 ## Out of scope
 
-- **Counter semantics** — `rate`, `increase`, `delta`. `last − first` is **reset-blind** and must not be presented as `increase`. `deltaSumTimestamp` is unusable here (silently wrong when partial states interleave) and the 26.3 native time-series family is experimental *and* does not compose with partial-label rollup. Both are analysed in plan.md; neither is unblocked by this plan.
+- **Counter semantics** — `rate`, `increase`, `delta`. `last − first` is **reset-blind** and must not be presented as `increase`. `deltaSumTimestamp` is unusable here (silently wrong when partial states interleave) and the 26.3 native time-series family is experimental *and* does not compose with partial-label rollup. Both are analysed in the architecture documentation; neither is unblocked by this plan.
 - **`topK` for string metrics** — the other high-value candidate, and the one that adds a capability rather than bounding a hazard. It needs its own column and its own API kind shape ("top n", never a ranked tail). Deliberately not bundled: it would widen the API surface in the same pass that changes an estimator, and the two want separate review.
 - **Reclaiming `num_avg`** — exactly redundant with `sumMerge / countMerge`, and `sumCount` fuses sum and count into one 9-byte state. Real, but a separate deliberate change, not a rider.
 

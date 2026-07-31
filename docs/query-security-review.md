@@ -1,6 +1,6 @@
 # Query API v1 security review
 
-Reviewed against `plan.md` § Query API v1 contract and `docs/query-api.md`.
+Reviewed against [the architecture query contract](architecture/storage.md#query-api-v1-contract) and `docs/query-api.md`.
 
 ## Principals and ordering
 

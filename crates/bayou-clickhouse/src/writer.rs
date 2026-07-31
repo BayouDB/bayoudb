@@ -208,7 +208,7 @@ impl WriteOutcome {
 
     /// Nothing at all was stored.
     ///
-    /// This is the condition plan.md ties to a retryable `5xx`: the caller may
+    /// This is the condition docs/architecture/engine.md ties to a retryable `5xx`: the caller may
     /// resend the whole batch without risking a duplicate, because none of it
     /// landed. A batch whose rows were *all* rejected is not this — nothing
     /// was stored, but resending cannot help — so that state is
@@ -239,7 +239,7 @@ impl WriteOutcome {
 
     /// Some of the batch is stored and some is not.
     ///
-    /// This is the condition plan.md ties to `207 Multi-Status`: reporting a
+    /// This is the condition docs/architecture/engine.md ties to `207 Multi-Status`: reporting a
     /// plain `5xx` here would imply nothing was stored and invite a retry that
     /// duplicates the part that was.
     ///

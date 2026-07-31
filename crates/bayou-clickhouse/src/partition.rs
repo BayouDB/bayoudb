@@ -1,6 +1,6 @@
 //! ClickHouse partition identity, and the timestamp range that fits in a row.
 //!
-//! `metrics` is `PARTITION BY toYYYYMM(bucket_ts)`. plan.md § *Delivery
+//! `metrics` is `PARTITION BY toYYYYMM(bucket_ts)`. docs/architecture/engine.md § *Delivery
 //! Semantics* requires rows to be grouped by partition before writing, so this
 //! module reproduces `toYYYYMM` in Rust. It derives the value from the
 //! timestamp rather than assuming anything about how many partitions a batch

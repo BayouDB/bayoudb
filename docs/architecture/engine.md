@@ -1,0 +1,90 @@
+# Engine design
+
+### Engine / Core
+
+Rust. Stateless. Owns the **ingestion and extraction path**.
+
+**HTTP via `axum`** — hyper + tower on the same tokio runtime as the ClickHouse client, so there is one runtime and no bridging. Plain `async fn` handlers keep the hot path legible under a profiler, and the tower layer stack covers API-key auth, timeouts, concurrency limits, and body caps. Chosen for ecosystem fit rather than throughput: per-request cost here is dominated by JSON deserialization, Zen evaluation, and the ClickHouse ack, none of which the framework touches.
+
+**TLS termination is an explicit deployment boundary.** The engine currently serves HTTP rather than terminating TLS itself. It may bind only to loopback by default. A non-loopback bind requires an explicit trusted-TLS-proxy mode, meaning a deployment ingress terminates TLS and reaches the engine over a private network; exposing that listener directly is unsupported because producer bearer keys would cross plaintext HTTP. The startup check and deployment documentation enforce this contract rather than relying on convention.
+
+**Deserialization stays explicit, not hidden in an extractor.** Take the body as `Bytes` and parse it directly rather than using `Json<T>`. Deserialization is the largest per-event cost by a wide margin — ~14.8 µs against ~0.1 µs for Zen evaluation, measured on a 1.5 KB nested event — and an extractor makes it neither benchmarkable in isolation nor separable from the cost it dominates.
+
+**Parse straight into Zen's `Variable`, with `serde_json`.** Zen's evaluation entry point takes an owned `Variable` (`zen_types::variable::Variable`), not a `serde_json::Value` — an `Rc`-based enum whose numbers are `rust_decimal::Decimal`. It implements `Deserialize`, so the request bytes go directly to it with no intermediate DOM. Building a `serde_json::Value` first and converting measured 11.9% slower, which is the one deserialization win actually on the table. (Zen's published README and docs.rs examples still show `evaluate(&json!({ … }))`; that signature does not compile on 0.55.1. Do not copy it.)
+
+**A faster JSON parser is not a performance lever here, and no parser swap is planned.** Deserializing the same event into `Variable`, `sonic-rs` measured **+0.2%** and `simd-json` **−1.4%** against `serde_json` — inside noise, despite `sonic-rs` being ~4× faster than `serde_json` when it parses into its own native value type. Two things cancel it out: roughly half of per-event cost is building the `Variable` tree — an `Rc` allocation per string and per container, a `Decimal` parse per number, `ahash` map inserts — and that half is parser-independent; and driving a foreign `Deserialize` impl through serde's visitor callbacks strips SIMD parsers of the tape representation they get their speed from. `simd-json` also needs an owned `&mut [u8]` that it mutates in place, plus trailing padding it will reallocate to add, so it costs a copy per event to buy nothing. This was measured, not reasoned about; it is closed, not deferred.
+
+The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, a path-aware `DeserializeSeed` initially looked promising. The Phase 2 investigation found it is not sound with the current rule model: Zen expressions may inspect whole objects, dynamic keys, comprehensions, and functions, so the engine cannot derive a complete static path set without constraining the expression language or adding compiler-supported dependency analysis. Pruning fields speculatively would change filter/extraction semantics. Keep full `Variable` construction for correctness; revisit only if Zen exposes authoritative dependencies or BayouDB deliberately restricts rules, and benchmark that design before adoption.
+
+**The request body limit is 16 MiB**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](events.md#partial-failure); a request has to clear both.
+
+- Receives events directly (`POST` today, Kafka later) — traffic does not pass through the frontend API.
+- Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.
+- Resolves descriptors from an incoming event.
+- Looks up candidate metric definitions via that index.
+- Evaluates filters and runs extraction through [Zen](https://github.com/gorules/zen)'s standalone expression language — `zen-expression` in Rust, the TypeScript bindings in the UI. Decision graphs (`zen-engine`) stay off the hot path; see [Metric Definitions](metrics.md#metric-definitions).
+- Writes extracted values and labels to ClickHouse.
+
+#### Delivery Semantics
+
+**At-least-once. Duplicates are accepted.** `AggregatingMergeTree` aggregates rather than replaces, so a duplicated event does inflate `SUM`/`COUNT`/`AVG` (`MIN`/`MAX`/`uniq` are naturally idempotent). We take that tradeoff knowingly rather than carrying dedup state in a stateless engine. No event ID is required of producers.
+
+**The response is tied to ClickHouse acknowledgements.** ClickHouse's `async_insert` does the batching server-side — many outstanding client writes are transparently grouped into parts — so we get large-batch write efficiency without buffering in the engine and without acknowledging data before ClickHouse has accepted it. The cost is slightly higher response time, which is the right trade: the producer learns the truth.
+
+- Group extracted rows by ClickHouse partition, then chunk them below the configured single-block limits. Submit each single-partition, single-block **write group** using `async_insert` with `wait_for_async_insert=1`.
+- A write group is atomic. A request spanning write groups is **not** atomic as a whole; ClickHouse may commit each group independently.
+- The response identifies committed and retryable write groups by group ID and partition, including the originating event indices. A caller should retry only source events involved in failed groups. If one source event produced outputs in both committed and failed groups, retrying it can duplicate the committed outputs; that is explicitly covered by the at-least-once contract. V1 does not promise idempotent retries.
+- Return a retryable `5xx` only when no group committed. If some groups committed and others failed, return `207 Multi-Status` with each write group's status rather than implying that nothing was stored.
+- Non-blocking IO throughout, so waiting on ClickHouse costs a task rather than a thread.
+- **The write path uses ClickHouse's official Rust client** (`clickhouse-rs`) with `with_validation(false)` for positional `RowBinary` and transparent LZ4 compression over HTTP. The `async_insert=1` and `wait_for_async_insert=1` settings are applied per-insert as client-level settings, preserving the per-group acknowledgement contract. The `Inserter` feature is deliberately **not** used — it buffers client-side and acknowledges before ClickHouse accepts, violating the "engine buffers nothing" principle. Rows are serialized via `#[derive(Row, Serialize)]` structs whose field order matches the hand encoder's column contract; the hand encoder in `encode.rs` is retained for byte-size estimation and test-only byte-equivalence proof.
+- Flush thresholds (how long ClickHouse waits to accumulate a batch) are tunable later.
+- **Producers are advised to batch.** Cheaper per event on both sides.
+
+**A write group being atomic does not make write groups independent of each other** — those are different claims, and only the first is true. ClickHouse merges *concurrent* async inserts into a single server-side flush block, and which groups share a block is the server's decision and varies between runs. The distinction worth holding is where a fault occurs: a **per-entry fault**, such as a malformed entry in one group, isolates cleanly to that group; a **flush-time fault**, a failure writing the shared block, fails every group that happened to land in that block. A group can therefore fail for reasons that have nothing to do with its own contents.
+
+None of which changes the contract above. Each group either committed or it did not, and `207 Multi-Status` reports which — accurately and per group, from the acknowledgements actually received. What it does not promise is fault isolation between groups: correlated failure is acceptable and expected, while inaccurate reporting would not be. A caller retries what the response says failed rather than reasoning about which groups ought to have been affected. This is also not tunable from the client — async-insert queue keys normalize away SQL comments and `log_comment`, so nothing the engine sends can force groups into separate blocks. Measured against a live server; there is no setting to go looking for.
+
+**When ClickHouse is unavailable, the failure is reported to the client** so it can retry. No disk buffering, no silent drops. This closes the loop with at-least-once: retries are exactly how events survive an outage, and duplicates from those retries are the accepted cost.
+
+Note this differs deliberately from the frontend-API-down behavior, where the engine serves a stale index and keeps ingesting. Definitions going stale degrades gracefully; metric writes vanishing does not.
+
+**An unparseable request body is rejected as a whole with a 4xx.** Per-event rejection applies only after the body parses successfully; see [Partial Failure](events.md#partial-failure).
+
+#### Ingestion Auth
+
+**API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot. Revocation is idempotent: the first revoke bumps the snapshot once, while repeats report the already-revoked state without another bump. Revoked keys remain visible to humans as safe audit metadata (ID, name, prefix, and timestamps); plaintext and digests are never listed.
+
+**Key and hash format.** An ingestion key is `byu_` followed by 32 cryptographically random bytes encoded as unpadded base64url (256 bits of entropy). The control plane shows the plaintext once, stores only its SHA-256 digest as 64 lowercase hexadecimal characters plus a short non-secret display prefix, and sends only the digest in snapshots. SHA-256 is deliberately a fast digest here, not a password KDF: these are uniformly random machine credentials with enough entropy to make an offline dictionary attack infeasible, while every ingest request must be checked on the hot path. The engine hashes the presented key locally and compares fixed-size digests in constant time. The key format and snapshot field name identify SHA-256 explicitly so a future algorithm can be introduced without silently reinterpreting existing validation material.
+
+This works out well against the alternatives:
+
+- No database lookup on the hot path — the engine validates against a set it already holds in memory, so the "engine never touches Postgres" rule survives.
+- No JWT infrastructure, and no token-refresh flow pushed onto machine producers, who are generally better served by a long-lived credential.
+- Revocation lands within one poll interval (5–10s), which is a reasonable ceiling.
+- Reuses distribution machinery that exists anyway rather than adding a second channel.
+
+JWT remains the fallback if revocation latency ever needs to be zero — its advantage is needing no distribution at all, at the cost of genuinely awkward revocation. Revisit then, not now.
+
+#### Definition Sync
+
+The engine polls the frontend API for definitions and descriptors — it does **not** connect to Postgres, and there is no push channel in v1.
+
+- Poll the engine-only snapshot endpoint (`GET /api/engine/snapshot`) every 5–10s, with jitter so N nodes don't wake together. Send the last global snapshot version as an ETag; return `304` only when that version is unchanged.
+- Snapshot schema v2 carries definitions with descriptor associations, ordered labels and timestamp configuration; descriptors with ordered typed selectors; and **hashed ingestion API keys** — see [Ingestion Auth](engine.md#ingestion-auth). Every component is read in one read-only repeatable-read Postgres transaction and explicitly ordered. A matching ETag remains a singleton version read only.
+- Deployment is engine-first: the engine temporarily accepts schema v1 through the Phase 2 flat evaluator and schema v2 through the descriptor index. The migration to v2 bumps `snapshot_version` once so an existing v1 ETag cannot hide the changed serialized contract. Remove v1 compatibility only after the control plane rollout is complete.
+- Polling disables redirects so the service credential is never forwarded to an unvalidated target, and applies finite connect/request timeouts plus a strict response-size cap. A stalled or oversized control-plane response is a failed refresh: retain last-known-good and retry on the normal jittered schedule.
+- Replacement is monotonic at the atomic store boundary. Concurrent refresh attempts may compile concurrently, but an older version can never overwrite a newer installed snapshot.
+- The version covers **every serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor; changing sampling configuration; and adding or revoking an ingestion key all bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
+- On change, fetch the **full snapshot**, rebuild and AOT-compile the index, and swap it atomically.
+- Definitions are authored by humans in a UI, so seconds of propagation delay is acceptable.
+
+Why snapshot-and-swap rather than applying incremental deltas: **deletes**. A missed create is benign — the metric starts a little late. A missed delete means the engine keeps extracting and writing a metric the user removed, indefinitely and silently. Rebuilding from a snapshot handles deletion by absence, so there is no delete event to miss. At tens-to-thousands of definitions the snapshot is small enough that this costs nothing.
+
+If the API is unavailable, the engine keeps serving its last-known-good index and continues ingesting. Stale definitions are strictly better than dropped events.
+
+**The snapshot endpoint has service authentication from the day it is introduced.** Each deployment provisions a separate high-entropy engine sync credential through its secret manager and configures it on both the Next.js control plane and every engine replica. Engines send it as a bearer credential over TLS; the API authenticates it before reading snapshot data. This credential is not an ingestion API key, is never included in the snapshot, and is not replaced by browser session/UI authentication. Private network placement is additional defense, not the authentication mechanism.
+
+<!-- Open: staleness ceiling — is there a point where the engine should alarm, or refuse, rather than run on an old index? -->
+
+**Deferred: push-based propagation.** If sub-second propagation is ever wanted, add an authenticated `GET /api/engine/snapshot/watch` stream (SSE or gRPC) using the same engine service credential, with the API using Postgres `LISTEN/NOTIFY` internally to sync its own replicas. Engines keep the polling loop as a backstop at a longer interval. Notably, `LISTEN/NOTIFY` is fire-and-forget — notifications reach only currently-connected listeners, so a restart or failover loses them permanently. That makes it a latency optimization layered on polling, never a replacement for it.
+

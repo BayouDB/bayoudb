@@ -4,11 +4,11 @@ Use the fff MCP tools for all file search operations instead of default tools.
 
 ## Docs
 
-- `plan.md` — durable design and rationale. Read the relevant section before changing behavior in that area. Architecture, contracts, and the reasoning behind still-load-bearing decisions live here, not in plans.
+- `docs/architecture/` — durable design and rationale. Read the relevant section before changing behavior in that area. Architecture, contracts, and the reasoning behind still-load-bearing decisions live here, not in plans.
 - `plans/active/` — one focused plan per bounded initiative that is actually open. A plan is a resumable checkpoint, not a chronology.
 - `plans/completed/` — shipped initiatives; `milestones.md` is the one-screen phase record.
 - `docs/` — durable reference docs (`testing.md`, `query-api.md`, `observability.md`, `recommendations.md`, `query-security-review.md`, `benchmarks/`).
-- If a task reveals the design is wrong, update `plan.md` first, then the relevant active plan.
+- If a task reveals the design is wrong, update the relevant `docs/architecture/` document first, then the relevant active plan.
 
 ## Planning and context hygiene
 
@@ -17,8 +17,8 @@ Keep planning docs small, scoped, and current so they are cheap and reliable to 
 - **No repo-wide append-only execution log.** Never create or maintain a single running checklist that accumulates every task, decision, and session note. A document that only grows stops being loadable and stops being trusted.
 - **Plans are scoped to one bounded initiative.** Don't put unrelated work in the same plan. If an initiative is open, it has exactly one file in `plans/active/`; if it is not, it does not.
 - **An active plan is a current-state checkpoint, not a work journal.** It contains goal, scope, current verified state, remaining work, constraints/decisions, relevant files, validation status, and open blockers — not session-by-session logs, debug notes, or abandoned alternatives.
-- **Completed steps are summarized or removed, not logged.** When a step ships, collapse it to one line of current state or delete it. Durable conclusions move to `plan.md` or `docs/`; the play-by-play stays in Git history, issues, and pull requests.
-- **Durable architecture and decisions live outside temporary plans.** Constraints, system behavior, long-term conventions, and non-obvious tradeoffs belong in `plan.md` or the relevant `docs/` page — never only inside an active plan that will be archived or deleted.
+- **Completed steps are summarized or removed, not logged.** When a step ships, collapse it to one line of current state or delete it. Durable conclusions move to `docs/architecture/` or `docs/`; the play-by-play stays in Git history, issues, and pull requests.
+- **Durable architecture and decisions live outside temporary plans.** Constraints, system behavior, long-term conventions, and non-obvious tradeoffs belong in `docs/architecture/` or the relevant `docs/` page — never only inside an active plan that will be archived or deleted.
 - **Load only the plan for the initiative you are working on.** Do not pull unrelated plans into context.
 - **Update only the plan relevant to the current initiative.** Don't touch other plans or rewrite history you weren't part of.
 - **Archive or delete finished plans.** When an initiative ships, move its plan to `plans/completed/` as a compact summary, or delete it if Git history and durable docs already cover it. Never leave a completed plan in `plans/active/`.

@@ -511,7 +511,7 @@ BAYOU_RUN_CLICKHOUSE_BENCH=1 \
 
 ### Phase 6 authenticated endpoint capacity
 
-`just benchmark-query-capacity` runs the workload frozen in `plan.md`: 1,000 full-label series, three compatible versions, 24 hours of 30-second buckets, and 24 retained hourly parts per version (8.64 million rows). It validates exact totals, the 1,000-series boundary, history cardinality, and p50/p99/p999 against the DDSketch 1% relative-error contract before timing. Seven query shapes then run as five waves of four concurrent authenticated clients through `/api/query/v1` under its production 10-second/256-MiB limits. The output records per-shape wall p50/p95/worst and failures plus ClickHouse rows, bytes, and peak memory in `target/benchmark-results/query-capacity-local.json`.
+`just benchmark-query-capacity` runs the workload frozen in `architecture/storage.md`: 1,000 full-label series, three compatible versions, 24 hours of 30-second buckets, and 24 retained hourly parts per version (8.64 million rows). It validates exact totals, the 1,000-series boundary, history cardinality, and p50/p99/p999 against the DDSketch 1% relative-error contract before timing. Seven query shapes then run as five waves of four concurrent authenticated clients through `/api/query/v1` under its production 10-second/256-MiB limits. The output records per-shape wall p50/p95/worst and failures plus ClickHouse rows, bytes, and peak memory in `target/benchmark-results/query-capacity-local.json`.
 
 This long operator run is deliberately absent from normal CI. Any failure, p95/worst at or above 10 seconds, or peak memory above 256 MiB exits non-zero and changes the evidence decision to `base-table-missed-budget-evaluate-rollup`; only that result triggers a hot-rollup candidate experiment.
 

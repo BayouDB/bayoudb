@@ -6,7 +6,7 @@ import { isExactJsonNumber, parseExactJson } from "../recommendations/exact-json
  * This is the model behind the authoring wizard's path type-ahead. It exists
  * because the alternative — a point-and-click JSON tree — is slow for an
  * operator who already knows the field and teaches a new one nothing about the
- * path syntax that ends up in the saved definition (plan.md § Authoring
+ * path syntax that ends up in the saved definition (docs/architecture/control-plane.md § Authoring
  * Experience).
  *
  * Paths are the **dotted, root-relative** form the rest of the system uses:

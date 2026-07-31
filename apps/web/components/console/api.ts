@@ -13,7 +13,7 @@ export type DefinitionSummary = { id: string; name: string; enabled: boolean };
 /**
  * One scheduling association on a definition. `keyBinding` is absent — never
  * null — when the association is unbound, which means every value on that
- * descriptor's index (plan.md § Index Bindings); the column it comes from is
+ * descriptor's index (docs/architecture/events.md § Index Bindings); the column it comes from is
  * SQL NULL.
  */
 export type DefinitionAssociation = { id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] };

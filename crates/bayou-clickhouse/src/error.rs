@@ -1,6 +1,6 @@
 //! Write errors, typed for the decision the engine actually has to make.
 //!
-//! plan.md § *Delivery Semantics* makes the response depend on two questions:
+//! docs/architecture/engine.md § *Delivery Semantics* makes the response depend on two questions:
 //! did anything commit, and is what failed worth retrying. A stringly-typed
 //! error answers neither, so the engine would have to grep a message to build
 //! its `207` — which is the failure mode this shape exists to prevent.
@@ -24,7 +24,7 @@ pub enum WriteError {
     /// `wait_for_async_insert=1` a timeout is a timeout on the
     /// acknowledgement, not proof of rejection. The server may yet commit the
     /// group. Retrying can therefore duplicate — which is exactly the
-    /// at-least-once contract plan.md commits to, and why v1 does not promise
+    /// at-least-once contract docs/architecture/engine.md commits to, and why v1 does not promise
     /// idempotent retries.
     #[error("ClickHouse did not acknowledge the write group within {timeout_ms}ms")]
     Timeout { timeout_ms: u64 },

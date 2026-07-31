@@ -29,7 +29,7 @@ use crate::telemetry;
 
 /// The largest request body accepted: 16 MiB.
 ///
-/// axum defaults to 2 MB. Producers are advised to batch (plan.md § *Event
+/// axum defaults to 2 MB. Producers are advised to batch (architecture documentation § *Event
 /// Model*), and a 10,000-event batch of nested events clears 2 MB easily, so
 /// leaving the default would silently make the advice unfollowable. Raised
 /// deliberately rather than removed — an unbounded body is an unbounded
@@ -214,7 +214,7 @@ async fn health() -> &'static str {
 /// `POST /ingest`.
 ///
 /// The body arrives as [`Bytes`] and is parsed explicitly. **Not `Json<T>`**:
-/// per plan.md § *Engine / Core*, deserialization is the largest per-event cost
+/// per architecture documentation § *Engine / Core*, deserialization is the largest per-event cost
 /// by a wide margin, and an extractor makes it neither benchmarkable in
 /// isolation nor swappable. That is a stated design decision.
 ///
@@ -299,7 +299,7 @@ async fn ingest(
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
-    // (plan.md § Delivery Semantics).
+    // (architecture documentation § Delivery Semantics).
     for group in outcome.failed() {
         let error = group
             .outcome
@@ -519,7 +519,7 @@ fn plan_samples(
                 // path. Logged rather than counted because a metric for an
                 // unreachable path reads as "always zero, probably broken", and
                 // if it ever does fire the descriptor id is the whole diagnosis.
-                // No payload, per plan.md § Retention & Opt-In.
+                // No payload, per architecture documentation § Retention & Opt-In.
                 tracing::warn!(
                     scope_id = %scope_id,
                     key_paths = scope.key_paths.len(),

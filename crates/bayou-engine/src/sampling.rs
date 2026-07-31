@@ -7,7 +7,7 @@
 //! event that descriptor covers for the whole interval — the catalog would fill
 //! with hot traffic and never show the rare shape someone needs an example of.
 //! Keying on `(root, key_hash)` makes the interval a per-identity budget, which
-//! is what plan.md § *Event Sampling* means by "one recent real payload per
+//! is what docs/architecture/events.md § *Event Sampling* means by "one recent real payload per
 //! distinct event identity".
 //!
 //! That reopens the cardinality question the per-descriptor slot had closed by

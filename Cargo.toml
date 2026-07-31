@@ -66,7 +66,7 @@ clickhouse = { version = "0.15", default-features = false, features = [
     "rustls-tls-ring",
 ] }
 # HTTP server for the ingest path. hyper + tower on the same tokio runtime as
-# the ClickHouse client, so there is one runtime and no bridging. See plan.md
+# the ClickHouse client, so there is one runtime and no bridging. See docs/architecture/engine.md
 # § Engine / Core — chosen for ecosystem fit, not throughput, since per-request
 # cost is dominated by JSON deserialization and the ClickHouse acknowledgement.
 axum = "0.8"

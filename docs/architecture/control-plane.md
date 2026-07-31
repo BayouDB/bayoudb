@@ -1,0 +1,54 @@
+# Control plane design
+
+## Components
+
+### Frontend / API (Next.js)
+
+<!-- API shape (REST/gRPC/GraphQL?), auth, tenancy -->
+
+Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the ingestion path.
+
+- UI for browsing the data and authoring metric definitions and descriptors.
+- CRUD for metric definitions and data descriptors (backed by the metadata store).
+- Serves those definitions and descriptors to the Rust core, which fetches them to build its in-memory index.
+- Query surface over the aggregations stored in ClickHouse.
+- Foundation for higher layers (e.g. Grafana plugin).
+
+**Long-lived, not serverless.** The engine polls this API every 5–10s per node, and the deferred push path needs streaming connections — neither fits a serverless model.
+
+**Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
+
+**UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Login attempts are serialized through a deployment-wide Postgres singleton shared by every Next.js replica. Repeated failures trigger a progressive temporary administrator lockout with `429` and `Retry-After`; a successful login after the lockout resets the failure state. Logout expires the cookie and invalid or expired sessions fail closed.
+
+**Product visual language.** The control plane is an operator console for a data system, not a website. Chrome is minimal and permanent: a fixed left rail owns navigation, each view's header owns its title, state, and primary action, and the body is a single scroll-contained work surface. Tabular data lives in real tables, monospace covers anything the machine also reads (identifiers, paths, expressions, values), and hierarchy comes from spacing, borders, and one accent rather than oversized display type. The marketing hero, page-length prose, and single-page stack of panels do not carry over.
+
+The console is built on Tailwind CSS v4 and shadcn/ui over Base UI primitives, with TanStack Table, TanStack Query, React Hook Form + Zod, Recharts, and Lucide icons. Its look is the stock shadcn/ui dark theme (`neutral` base color), whose tokens live in `apps/web/app/globals.css`; the shell is hardcoded dark and has no theme toggle. Monospace is retained via `font-mono` for anything the machine also reads. Component-level appearance is owned by `apps/web/components/ui/*` — the generated shadcn components, which we own and edit — rather than by a global stylesheet.
+
+Three rules follow from that, and each is testable:
+
+- **No view scrolls prose.** Explanation lives in one-line captions, inline field hints, and disclosure popovers. A paragraph the user must read before they can act is a design defect: if the constraint matters, encode it in the control.
+- **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/suggestions`, `/keys`, `/settings`. Only the work surface scrolls, and it scrolls rows, not a document.
+- **A page of text boxes is the last resort.** Authoring is a guided sequence over a real event. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
+
+#### Authoring Experience
+
+A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
+
+Authoring is a **wizard over a real event**, not a form over an empty schema. The step order follows the operator's discovery process: choose the index and its concrete values, inspect what can be extracted from the resulting payload, then name and commit the metric.
+
+1. **Event** — choose the descriptor. Selecting it immediately opens an index-value dialog populated only from that descriptor's key selectors and observed catalog facets; it never starts with a sample list. Choosing one value for each key establishes the association's [index binding](events.md#index-bindings), automatically loads the retained payload for that exact key combination, and returns a compact descriptor/value summary before the operator continues. Match selectors are already fixed by the descriptor and are shown as context, not editable binding controls. An all-match descriptor has no value questions and loads its single retained instance directly. Advanced scheduling may widen a key to several or every observed value, but the normal path is one concrete indexed instance.
+2. **Extraction** — value, filter, breakdown labels, and timestamp are authored as **paths over the loaded payload with type-ahead completion** that shows the payload's value as characters arrive. Paths are typed, not clicked: the completion list is keyboard-driven, so a known path costs three keystrokes and an unknown one costs a glance. A point-and-click JSON tree picker is explicitly rejected — slow for the expert, and it teaches the novice nothing about the path syntax that ends up in the saved definition. The value and filter fields accept any Zen expression, not only plain paths: content that does not resolve as a dotted path is evaluated live against the grounding payload through the server-side evaluator, so `duration_ms - 2` shows its computed value instead of a misleading "not present" claim.
+3. **Review and identity** — only after the operator has understood the payload and extraction do they name the metric, add its optional description, choose or confirm its value type, decide whether to enable it, review the bound values and full extraction preview (value, labels, filter outcome, timestamp resolution, resulting bucket), and commit.
+
+- **Real-time validation.** Zen's parser failures carry character offsets, so the UI surfaces them inline as the user types — the message plus a caret under the offending span — rather than failing at save time. The TypeScript binding exposes no standalone completion/intellisense API; the offsets in its structured parser failures are the character-specific reporting, and the editor renders them directly.
+- **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — value, labels, whether the filter passed, and timestamp resolution plus the resulting bucket. The user commits with confidence instead of guessing and checking against live data.
+
+This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
+
+Sample events for the preview come from [Event Sampling](events.md#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
+
+Descriptor creation starts from an **unclaimed traffic shape** in the catalog, where the operator classifies observed fields as ignored, a **key**, or an exact **match** (see [Data Descriptors](events.md#data-descriptors)). `Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Saved descriptor surfaces show only the ordered key and match selectors. Typing paths and tagged scalars remains available behind the advanced affordance.
+
+
+**Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
+

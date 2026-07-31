@@ -46,14 +46,14 @@
 //!
 //! # Reading the results
 //!
-//! Batched producers are the recommended behaviour (plan.md § *Event Model*),
+//! Batched producers are the recommended behaviour (docs/architecture/README.md § *Event Model*),
 //! so the per-element time at `parse_and_extract/1000` is the number that
 //! matters; criterion prints it as throughput because each benchmark declares
 //! its element count. The `1` case is included to show what the per-request
 //! fixed cost is, not because a single-event request is the target shape.
 //!
 //! The `stage` group splits the same 1,000-event batch into its two halves.
-//! plan.md asserts deserialization dominates per-event cost by a wide margin;
+//! docs/architecture/README.md asserts deserialization dominates per-event cost by a wide margin;
 //! that split is what turns the assertion into a measurement.
 
 use bayou_bench::{
@@ -131,7 +131,7 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
         b.iter(|| parse_and_extract(&schedule, black_box(&realistic_one)));
     });
 
-    // plan.md's steady state: accepted events that match nothing. Full
+    // docs/architecture/README.md's steady state: accepted events that match nothing. Full
     // deserialization, no row. If this is not close to the hit case, the cost
     // is in row construction rather than in parsing.
     let all_miss = missing_value_batch_body(1_000);
@@ -143,7 +143,7 @@ fn parse_and_extract_by_event_shape(c: &mut Criterion) {
     group.finish();
 }
 
-/// The two halves of the span, separately — plan.md's deserialization claim,
+/// The two halves of the span, separately — docs/architecture/README.md's deserialization claim,
 /// measured rather than asserted.
 fn stages_of_one_batch(c: &mut Criterion) {
     let schedule = flat_schedule();

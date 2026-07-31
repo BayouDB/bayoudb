@@ -54,7 +54,7 @@ pub fn realistic_event(index: usize) -> Value {
 
 /// The same event with `value` renamed, so the rule finds nothing.
 ///
-/// plan.md's steady state: most events match most definitions not at all. A
+/// docs/architecture/README.md's steady state: most events match most definitions not at all. A
 /// miss costs a full deserialization and produces no row, so this is the other
 /// half of the per-event picture rather than an edge case.
 #[must_use]

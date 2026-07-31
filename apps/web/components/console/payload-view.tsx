@@ -11,7 +11,7 @@ import { parse, stringify } from "lossless-json";
  * round large numbers and quietly disagree with what the engine extracted.
  *
  * Payloads are unredacted by design — the entire value of a sample is seeing
- * fields nobody has written a rule for yet (plan.md § Retention & Opt-In) — so
+ * fields nobody has written a rule for yet (docs/architecture/events.md § Retention & Opt-In) — so
  * every caller is behind a sample-read capability.
  */
 export function PayloadView({

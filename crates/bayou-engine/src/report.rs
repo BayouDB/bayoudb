@@ -2,13 +2,13 @@
 //!
 //! Two independent things are reported here and they must not be conflated:
 //!
-//! * **Validation** — which elements converted and which did not. Per plan.md
+//! * **Validation** — which elements converted and which did not. Per architecture documentation
 //!   § *Partial Failure* this is an ordinary `200` response carrying
 //!   `{ "accepted": …, "rejected": [{ "index": …, "code": … }] }`. A rejected
 //!   element is a producer bug the producer must fix; nothing about it is
 //!   retryable and nothing about it says the request failed.
 //!
-//! * **Delivery** — which write groups ClickHouse acknowledged. Per plan.md
+//! * **Delivery** — which write groups ClickHouse acknowledged. Per architecture documentation
 //!   § *Delivery Semantics* this is what moves the status code: `207` when some
 //!   groups committed and others did not, a retryable `5xx` when none did.
 //!
@@ -36,7 +36,7 @@ use crate::batch::RejectedEvent;
 /// What a caller is told about retrying, on any response with a retryable
 /// failure in it.
 ///
-/// The duplication caveat is not a disclaimer, it is the contract: plan.md
+/// The duplication caveat is not a disclaimer, it is the contract: architecture documentation
 /// § *Delivery Semantics* commits to at-least-once and states that v1 does not
 /// promise idempotent retries. If one source event produced rows in both a
 /// committed and a failed group, retrying that event re-writes the committed
@@ -237,7 +237,7 @@ impl IngestReport {
 
     /// The HTTP status this report is served with.
     ///
-    /// * [`Delivery::Partial`] — `207`, per plan.md § *Delivery Semantics*.
+    /// * [`Delivery::Partial`] — `207`, per architecture documentation § *Delivery Semantics*.
     ///   Never a plain `5xx`, which would imply the whole request rolled back
     ///   and invite a retry that duplicates the part that did land.
     /// * [`Delivery::NothingCommitted`] — a `5xx`. `503` when resending could
@@ -377,7 +377,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Status selection — plan.md § Delivery Semantics
+    // Status selection — architecture documentation § Delivery Semantics
     // -----------------------------------------------------------------------
 
     #[test]
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn element_rejections_alone_never_move_the_status_off_two_hundred() {
-        // plan.md shows `{accepted, rejected}` as the ordinary response shape.
+        // architecture documentation shows `{accepted, rejected}` as the ordinary response shape.
         // A producer bug in one element is not a failed request.
         let mut r = report(vec![committed("g0", &[0])], vec![]);
         r.accepted = 999;

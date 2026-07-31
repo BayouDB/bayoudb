@@ -1,5 +1,5 @@
 # BayouDB local dev stack: ClickHouse (data plane) + Postgres (control plane).
-# No schema/migrations here — see plan.md § Architecture and Phase 1/2 tasks.
+# No schema/migrations here — see docs/architecture/overview.md § Architecture and Phase 1/2 tasks.
 
 name: bayoudb
 
