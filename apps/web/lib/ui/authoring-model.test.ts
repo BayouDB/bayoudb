@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  GRANULARITY_PRESETS,
-  granularityPreset,
-  isBreakingDefinitionEdit,
-  keyBindingFromSelection,
-  moveItem,
-  selectionFromKeyBinding,
-  taggedScalarFromKeyValue,
   definitionDraftSchema,
   descriptorDraftSchema,
+  isBreakingDefinitionEdit,
+  labelOutputName,
+  keyBindingFromSelection,
+  moveItem,
+  nextLabelOutputName,
+  selectionFromKeyBinding,
+  taggedScalarFromKeyValue,
   type DefinitionDraftModel,
 } from "./authoring-model";
 
@@ -56,10 +56,18 @@ describe("authoring form model", () => {
     ]);
   });
 
-  test("defines and recognizes all granularity presets", () => {
-    expect(GRANULARITY_PRESETS.map(({ seconds }) => seconds)).toEqual([5, 30, 60]);
-    expect(granularityPreset("30")).toBe("Bayou");
-    expect(granularityPreset("17")).toBe("Custom");
+  test("proposes the final path segment as a label output name", () => {
+    expect(labelOutputName("context.appName")).toBe("appName");
+    expect(labelOutputName("$.context.region")).toBe("region");
+    expect(labelOutputName("")).toBe("");
+  });
+
+
+  test("keeps a label display-name override while its path changes", () => {
+    expect(nextLabelOutputName("appName", "context.appName", "context.serviceName")).toBe("serviceName");
+    expect(nextLabelOutputName("application", "context.appName", "context.serviceName")).toBeNull();
+    expect(nextLabelOutputName("f", "f", "")).toBe("");
+    expect(nextLabelOutputName("", "", "appName")).toBe("appName");
   });
 
   test("shows refinement and identity edits as breaking but coarsening as continuous", () => {

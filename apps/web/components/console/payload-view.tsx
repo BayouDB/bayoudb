@@ -47,14 +47,17 @@ export function PayloadView({
     });
   }, [json]);
 
-  if (!lines.length) return <pre className="font-mono text-xs whitespace-pre-wrap">{"// no payload loaded"}</pre>;
+  if (!lines.length) return <pre className="rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap">{"// no payload loaded"}</pre>;
 
   return (
-    <pre className="font-mono text-xs whitespace-pre-wrap" aria-label={label}>
+    <pre className="rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap" aria-label={label}>
       {lines.map((line, index) => (
-        <span key={index} className={highlight && line.path === highlight ? "rounded-sm bg-syntax-highlight" : undefined}>
-          {tokens(line.text)}
-          {"\n"}
+        <span className="grid grid-cols-[2ch_minmax(0,1fr)] gap-3" key={index}>
+          <span aria-hidden="true" data-line-number className="text-muted-foreground select-none">{index + 1}</span>
+          <span className={highlight && line.path === highlight ? "rounded-sm bg-syntax-highlight" : undefined}>
+            {tokens(line.text)}
+            {"\n"}
+          </span>
         </span>
       ))}
     </pre>

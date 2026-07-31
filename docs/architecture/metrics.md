@@ -10,6 +10,8 @@ Example:
 
 > If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
 
+In the control plane, choosing a label path proposes its final path segment as the output name (for example, `context.appName` → `appName`). Operators may override the proposed name; later path edits preserve an override and update only a name that is still the previous automatic proposal.
+
 Rules are expressed and evaluated with [Zen](https://github.com/gorules/zen) — specifically its standalone expression language, the `zen-expression` crate, pinned at `0.55.1`. It is MIT-licensed on every version, as are `zen-engine` and `zen-types`, with no copyleft and no CLA to consume; the crate is actively developed rather than parked.
 
 **Phase 4 TypeScript compatibility is provided by the pinned Node binding.** `@gorules/zen-engine@0.55.0-beta.6` is pinned alongside Rust `zen-expression@0.55.1`; the published binding exposes the standalone synchronous evaluator and structured parser failures, although it still has no standalone compile function. The control plane forces the native parser/compiler by evaluating against an empty object, accepts only the expected `vmError` caused by absent runtime values, and normalizes parser/compiler failures into section and offset diagnostics. This distinction matters: valid arithmetic over a missing value produces a runtime `vmError` and must not be reported as invalid syntax. Shared fixtures run through both the Node binding and `bayou-core`, including decimal `42.5`, filter pass/skip, and string output.
@@ -55,18 +57,7 @@ For (2) we support multiple encodings: epoch seconds, epoch millis, ISO 8601, et
 
 Because the timestamp source and parse-failure policy live on the definition, deduplication never has to choose among descriptor policies. A definition reached through several matching descriptors executes once with its own policy. Timestamp source, field path, or encoding changes mint a new metric version; changing only the failure policy is non-breaking.
 
-Whichever the source, the timestamp is **bucketed according to the metric definition's granularity**. Granularity stays explicitly definable, but the frontend surfaces a short list of presets, named for Louisiana water moving from fast to still:
-
-| Preset | Bucket | Stored value | For |
-| --- | --- | --- | --- |
-| **Spillway** | 5 seconds | `5s` | Live dashboards, incident response |
-| **Bayou** | 30 seconds | `30s` | Default operational monitoring |
-| **Backwater** | 1 minute | `60s` | Trends, capacity, cost-sensitive volume |
-| **Custom** | user-defined | e.g. `15s` | Anything else |
-
-A spillway is water under pressure moving fast; a backwater barely moves at all; the bayou in between is the namesake and the default. The ordering reads correctly even to someone who has never been to Louisiana, which is the main thing a preset name has to do.
-
-Names are display-only — the definition stores the literal duration (`5s`, `30s`, `60s`), so the engine never resolves a label and the presets can be renamed or extended without touching stored data.
+Whichever the source, the timestamp is **bucketed according to the metric definition's granularity**. The frontend accepts any positive whole-number interval in seconds and offers compact shortcuts for 5 seconds, 30 seconds, and 1 minute. The stored definition carries only the literal duration in seconds, so the engine never resolves a display label and the authoring UI can evolve without touching stored data.
 
 The rounding happens in the engine, so the metric that arrives at ClickHouse **already carries its bucketed timestamp**. The target table never has to think about granularity.
 

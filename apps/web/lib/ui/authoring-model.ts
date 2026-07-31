@@ -25,11 +25,6 @@ export type DefinitionDraftModel = {
   timestampSource: TimestampSource;
 };
 
-export const GRANULARITY_PRESETS = [
-  { name: "Spillway", seconds: 5 },
-  { name: "Bayou", seconds: 30 },
-  { name: "Backwater", seconds: 60 },
-] as const;
 
 const DECIMAL_MAX_MANTISSA = BigInt("79228162514264337593543950335");
 const CANONICAL_DECIMAL = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
@@ -46,6 +41,19 @@ function normalizeStaticPath(path: string): string | null {
     normalized.split(".").some((segment) => segment.length === 0)
   ) return null;
   return normalized;
+}
+
+
+/** Proposed output name for a label path while an operator is typing it. */
+export function labelOutputName(path: string): string {
+  return path.trim().replace(/^\$\./, "").split(".").filter(Boolean).at(-1) ?? "";
+}
+
+/** Updates an automatic proposal without overwriting an operator's override. */
+export function nextLabelOutputName(currentName: string, previousPath: string, nextPath: string): string | null {
+  const previousProposal = labelOutputName(previousPath);
+  if (currentName.trim() && currentName.trim() !== previousProposal) return null;
+  return labelOutputName(nextPath);
 }
 
 export function emptyTaggedScalar(type: TaggedScalar["type"]): TaggedScalar {
@@ -309,10 +317,6 @@ export const definitionDraftSchema = z
     }
   });
 
-export function granularityPreset(seconds: string): string {
-  const value = Number(seconds);
-  return GRANULARITY_PRESETS.find((preset) => preset.seconds === value)?.name ?? "Custom";
-}
 
 export function definitionPayload(draft: DefinitionDraftModel) {
   return { ...draft, granularitySeconds: Number(draft.granularitySeconds) };

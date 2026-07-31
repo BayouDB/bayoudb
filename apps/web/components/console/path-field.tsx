@@ -1,5 +1,6 @@
 "use client";
 
+import { Check, LoaderCircle, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
 import {
@@ -10,6 +11,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
+import { Button } from "@/components/ui/button";
 import {
   Field,
   FieldDescription,
@@ -36,6 +38,30 @@ export type ExpressionReadout =
   | { state: "error"; message: string }
   | { state: "invalid"; start: number; end: number; message: string };
 
+export type ExpressionValidationState = "checking" | "valid" | "invalid";
+
+function ExpressionValidationIndicator({ state, subject = "Zen expression" }: { state: ExpressionValidationState | null; subject?: "Path" | "Zen expression" }) {
+  if (!state) return null;
+  const label = state === "checking"
+    ? `${subject} is being checked`
+    : state === "valid"
+      ? `${subject} is valid`
+      : subject === "Path"
+        ? "Path is not present in selected sample"
+        : "Zen expression is invalid";
+  const Icon = state === "checking" ? LoaderCircle : state === "valid" ? Check : X;
+  return (
+    <span
+      aria-label={label}
+      className={state === "checking" ? "text-muted-foreground" : state === "valid" ? "text-status-ok" : "text-status-danger"}
+      role="status"
+      title={label}
+    >
+      <Icon aria-hidden="true" className={state === "checking" ? "size-3.5 animate-spin" : "size-3.5"} />
+    </span>
+  );
+}
+
 /** A parser/compiler diagnostic rendered with a caret under the offending span. */
 function DiagnosticBlock({ source, start, end, message }: { source: string; start: number; end: number; message: string }) {
   const lineStart = source.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
@@ -57,6 +83,7 @@ function DiagnosticBlock({ source, start, end, message }: { source: string; star
 }
 
 /**
+  onRemove,
  * Type-ahead over a real retained payload.
  *
  * Base UI owns combobox focus, virtual focus, keyboard navigation, selection,
@@ -79,6 +106,8 @@ export function PathField({
   invalid = false,
   evaluation = null,
   diagnostics,
+  validationState = null,
+  onRemove,
 }: {
   id?: string;
   label: string;
@@ -97,6 +126,10 @@ export function PathField({
   evaluation?: ExpressionReadout | null;
   /** Character-span diagnostics for the expression, rendered with a caret. */
   diagnostics?: readonly ZenDiagnostic[];
+  /** Current server-side syntax validation; omitted for empty or unavailable expressions. */
+  validationState?: ExpressionValidationState | null;
+  /** Clears and hides this optional expression. */
+  onRemove?: (() => void) | undefined;
 }) {
   const generated = useId();
   const inputId = id ?? generated;
@@ -119,6 +152,9 @@ export function PathField({
   );
   // Locally resolved paths win: their numbers render exactly, without a
   // server round-trip. Anything else defers to the evaluated expression.
+  const pathValidationState = mode === "path" && value.trim() && payload && local
+    ? local.found ? "valid" : "invalid"
+    : null;
   const resolved = local?.found ? null : evaluation;
   const showReadout = Boolean(
     local?.found || (mode === "path" && local) || (resolved && resolved.state !== "invalid"),
@@ -136,10 +172,13 @@ export function PathField({
 
   return (
     <Field data-invalid={invalid || Boolean(error) || undefined} className="min-w-0 gap-1">
-      <FieldLabel htmlFor={inputId} className="text-xs">
-        {label}
-        {optional ? <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span> : null}
-      </FieldLabel>
+      <div className="flex items-center gap-2">
+        <FieldLabel htmlFor={inputId} className="text-xs">
+          {label}
+          {optional ? <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span> : null}
+        </FieldLabel>
+        {onRemove ? <Button variant="ghost" size="xs" type="button" onClick={onRemove}>Remove</Button> : null}
+      </div>
       <Combobox<PayloadPath>
         items={matches}
         filter={null}
@@ -166,6 +205,12 @@ export function PathField({
           spellCheck={false}
           aria-invalid={invalid || Boolean(error) ? true : undefined}
           showTrigger={false}
+          endAdornment={<ExpressionValidationIndicator state={validationState ?? pathValidationState} subject={mode === "path" ? "Path" : "Zen expression"} />}
+          onKeyDown={(event) => {
+            if (event.key !== "Tab" || !open || !suggestible || !matches.length) return;
+            event.preventDefault();
+            commit(matches[0]!.path);
+          }}
         />
         <ComboboxContent>
           <ComboboxEmpty>

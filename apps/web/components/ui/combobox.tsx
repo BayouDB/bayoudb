@@ -55,18 +55,22 @@ function ComboboxInput({
   disabled = false,
   showTrigger = true,
   showClear = false,
+  endAdornment,
   ...props
 }: ComboboxPrimitive.Input.Props & {
   showTrigger?: boolean
   showClear?: boolean
+  /** Non-interactive content shown after the input and before built-in controls. */
+  endAdornment?: React.ReactNode
 }) {
   return (
-    <InputGroup className={cn("w-auto", className)}>
+    <InputGroup className={cn("w-auto has-[[data-slot=input-group-control]:focus-visible]:ring-0", className)}>
       <ComboboxPrimitive.Input
         render={<InputGroupInput disabled={disabled} />}
         {...props}
       />
       <InputGroupAddon align="inline-end">
+        {endAdornment}
         {showTrigger && (
           <InputGroupButton
             size="icon-xs"

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { CatalogEntry, Definition } from "@/components/console/api";
-import { catalogEntryForSelection, fromDefinition, observedValueType, previewDraftOf } from "@/components/console/metric-wizard";
+import { catalogEntryForSelection, expressionValidationState, fromDefinition, observedValueType, previewDraftOf } from "@/components/console/metric-wizard";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 
 const definition: Definition = {
@@ -138,4 +138,16 @@ test("a Zen expression infers from its evaluated readout, not the payload", () =
 
 test("a locally resolved path outranks a stale evaluated readout", () => {
   expect(observedValueType(payload, "payload.platform", { state: "value", kind: "number", text: "42.5" })).toBe("string");
+});
+
+test("a syntactically valid expression is invalid when it is absent from the grounding sample", () => {
+  expect(expressionValidationState({
+    valueExpression: "someData.field2",
+    expression: "someData.field2",
+    diagnostics: [],
+    readout: { state: "missing" },
+    current: true,
+    checking: false,
+    failed: false,
+  })).toBe("invalid");
 });

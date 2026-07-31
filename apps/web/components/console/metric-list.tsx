@@ -16,7 +16,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { granularityPreset, keyBindingLines } from "@/lib/ui/authoring-model";
+import { keyBindingLines } from "@/lib/ui/authoring-model";
 
 import { api, type Definition, type DefinitionActivity } from "./api";
 import { DataTable } from "./data-table";
@@ -164,7 +164,7 @@ export function MetricList({
       header: "Bucket",
       accessorFn: (definition) => definition.granularitySeconds,
       meta: { numeric: true },
-      cell: ({ row }) => <span>{row.original.granularitySeconds}s · {granularityPreset(String(row.original.granularitySeconds))}</span>,
+      cell: ({ row }) => <span>{row.original.granularitySeconds} seconds</span>,
     },
     {
       id: "metric-version",
