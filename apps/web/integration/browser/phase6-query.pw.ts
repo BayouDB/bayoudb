@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
+import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
-let definitionId: string;
 
 const phase6 = process.env.BAYOU_ACCEPTANCE_PHASE === "6";
 test.skip(!phase6, "Phase 6 browser acceptance runs only in BAYOU_ACCEPTANCE_PHASE=6 mode");
@@ -32,7 +32,6 @@ test.beforeAll(async () => {
     valueExpression: "amount + 0",
     revision: definition.value.revision,
   });
-  definitionId = definition.value.definitionId;
   for (const [offset, metricId] of [definition.value.metricId, current.value.metricId].entries()) {
     await fixture.clickhouse(`INSERT INTO metrics_ingest
       (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
@@ -69,7 +68,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   const chart = query.getByRole("img", { name: "Aggregate query chart" });
   const table = query.getByRole("table", { name: "Aggregate query values" });
 
-  await query.getByLabel("Metric definition").selectOption(definitionId);
+  await chooseSelectOption(page, query.getByLabel("Metric definition"), "Query acceptance amount");
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
   await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
 
@@ -86,7 +85,8 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
 
   // Shape 2: partial-label rollup.
-  await query.getByLabel("platform").uncheck();
+  await query.getByRole("checkbox", { name: "platform" }).click();
+  await expect(query.getByRole("checkbox", { name: "platform" })).not.toBeChecked();
   await runQuery();
   await expect(query.getByText("4 points", { exact: true })).toBeVisible();
   await expect(query.getByText("2 series", { exact: true })).toBeVisible();
@@ -102,7 +102,8 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(2);
 
   // Global projection is also usable, not an implicit special case.
-  await query.getByLabel("region").uncheck();
+  await query.getByRole("checkbox", { name: "region" }).click();
+  await expect(query.getByRole("checkbox", { name: "region" })).not.toBeChecked();
   await runQuery();
   await expect(query.getByText("1 points", { exact: true })).toBeVisible();
   await expect(query.getByText("1 series", { exact: true })).toBeVisible();
@@ -113,10 +114,11 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
 
   // Shape 4: missing-aware negative filter. Missing platform and mobile match.
-  await query.getByLabel("region").check();
+  await query.getByRole("checkbox", { name: "region" }).click();
+  await expect(query.getByRole("checkbox", { name: "region" })).toBeChecked();
   await query.getByRole("button", { name: "Add filter" }).click();
-  await query.getByLabel("Filter 1 label").selectOption("platform");
-  await query.getByLabel("Filter 1 operator").selectOption("not_like");
+  await chooseSelectOption(page, query.getByLabel("Filter 1 label"), "platform");
+  await chooseSelectOption(page, query.getByLabel("Filter 1 operator"), "not_like");
   await query.getByLabel("Filter 1 values").fill("p%");
   await runQuery();
   await expect(query.getByText("2 points", { exact: true })).toBeVisible();
@@ -129,7 +131,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(2);
 
   // Shape 5: several percentiles come back from one query and remain tabular.
-  await query.getByLabel("Aggregation").selectOption("percentiles");
+  await chooseSelectOption(page, query.getByLabel("Aggregation"), "percentiles");
   await query.getByRole("textbox", { name: /^Percentiles/ }).fill("0.5, 0.99, 0.999");
   await runQuery();
   await expect(query.getByText("6 points", { exact: true })).toBeVisible();
@@ -146,7 +148,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   // Compatible history uses metadata shared by both versions and a common bucket.
   await query.getByRole("button", { name: "Remove filter 1" }).click();
   await query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" }).click();
-  await query.getByLabel("Aggregation").selectOption("sum");
+  await chooseSelectOption(page, query.getByLabel("Aggregation"), "sum");
   await query.getByLabel("Output bucket (seconds)").fill("300");
   await runQuery();
   await expect(query.getByText("8 points", { exact: true })).toBeVisible();

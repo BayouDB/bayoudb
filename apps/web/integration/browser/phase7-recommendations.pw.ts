@@ -86,7 +86,8 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await expect(unmatchedPane.getByRole("button", { name: "Review and opt in…" })).toBeDisabled();
   expect(await fixture.runFakeRecommendationWorker(proposals)).toEqual({ worked: 0, calls: 0 });
 
-  await settings.getByLabel("Retain future unmatched events").check();
+  await settings.getByRole("checkbox", { name: "Retain future unmatched events" }).click();
+  await expect(settings.getByRole("checkbox", { name: "Retain future unmatched events" })).toBeChecked();
   await settings.getByRole("button", { name: "Save unmatched sampling" }).click();
   await expect(settings.getByRole("status").filter({ hasText: "Unmatched sampling settings saved." })).toBeVisible();
   await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
@@ -178,7 +179,8 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   const loginScope = retentionTable.getByRole("row").filter({ hasText: "Login events" });
   await loginScope.click();
   await expect(loginScope).toHaveAttribute("aria-selected", "true");
-  await descriptorSettings.getByLabel("Retain future matching events").check();
+  await descriptorSettings.getByRole("checkbox", { name: "Retain future matching events" }).click();
+  await expect(descriptorSettings.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
   await descriptorSettings.getByRole("button", { name: "Save sampling" }).click();
   await expect(descriptorSettings.getByRole("status").filter({ hasText: "Sampling settings saved." })).toBeVisible();
   await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
@@ -228,7 +230,7 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await expect(metricAuthoring.getByRole("status").filter({
     hasText: "Suggestion opened as an editable draft. Nothing has been applied.",
   })).toBeVisible();
-  await expect(metricAuthoring.getByLabel("Descriptor / index")).toHaveValue(loginDescriptor.id);
+  await expect(metricAuthoring.getByRole("combobox", { name: "Descriptor / index" })).toContainText("Login events");
   await expect(metricAuthoring.getByLabel("Metric name")).toHaveCount(0);
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 

@@ -5,6 +5,7 @@ import {
   PHASE4_ADMIN,
   PHASE4_EVENT_JSON,
 } from "../full-stack-fixture";
+import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
 const acceptancePhase = process.env.BAYOU_ACCEPTANCE_PHASE;
@@ -43,7 +44,8 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Continue" }).click();
 
   if (phase5) {
-    await page.getByLabel("Retain future matching events").check();
+    await page.getByRole("checkbox", { name: "Retain future matching events" }).click();
+    await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
     await page.getByLabel("Retention (hours)").fill("48");
   }
   await page.getByRole("button", { name: "Continue" }).click();
@@ -95,7 +97,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.locator("header").getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
-  await page.getByLabel("Descriptor / index").selectOption({ label: "Browser acceptance edited" });
+  await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
   await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
   await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
@@ -116,7 +118,7 @@ test("an administrator authors a metric and visibly observes collection", async 
     .getByRole("button", { name: "Event field" })
     .click();
   await page.getByLabel("Timestamp event path").fill("payload.timestamp");
-  await page.getByLabel("Timestamp encoding").selectOption("epochMillis");
+  await chooseSelectOption(page, page.getByLabel("Timestamp encoding"), "Epoch milliseconds");
   await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 

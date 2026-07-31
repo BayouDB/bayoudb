@@ -129,10 +129,10 @@ export function Pane({
 }
 
 const dotTone: Record<Tone, string> = {
-  ok: "bg-emerald-400",
-  warn: "bg-amber-400",
-  info: "bg-sky-400",
-  danger: "bg-destructive",
+  ok: "bg-status-ok",
+  warn: "bg-status-warn",
+  info: "bg-status-info",
+  danger: "bg-status-danger",
   off: "bg-muted-foreground/50",
 };
 

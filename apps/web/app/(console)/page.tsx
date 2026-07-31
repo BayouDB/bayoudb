@@ -104,7 +104,7 @@ export default async function Overview() {
             <Card
               size="sm"
               className={
-                unscheduled.length ? "gap-1.5 ring-amber-500/40" : "gap-1.5"
+                unscheduled.length ? "gap-1.5 ring-status-warn-border" : "gap-1.5"
               }
             >
               <CardHeader>
@@ -113,7 +113,7 @@ export default async function Overview() {
               <CardContent className="grid gap-1">
                 <p
                   className={
-                    unscheduled.length ? `${tileValue} text-amber-400` : tileValue
+                    unscheduled.length ? `${tileValue} text-status-warn` : tileValue
                   }
                 >
                   {scheduled}

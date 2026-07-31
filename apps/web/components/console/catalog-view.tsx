@@ -27,7 +27,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
@@ -153,16 +153,14 @@ export function CatalogView({
         {scope === "descriptor" ? (
           <>
             <Label htmlFor="catalog-descriptor">Descriptor</Label>
-            <NativeSelect
-              id="catalog-descriptor"
-              size="sm"
-              value={descriptorId}
-              onChange={(event) => setDescriptorId(event.target.value)}
-            >
-              {descriptors.map((item) => (
-                <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <Select items={descriptors.map((item) => ({ value: item.id, label: item.name }))} value={descriptorId} onValueChange={(value) => { if (value) setDescriptorId(value); }}>
+              <SelectTrigger id="catalog-descriptor" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {descriptors.map((item) => <SelectItem key={`value:${item.id}`} value={item.id}>{item.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
           </>
         ) : null}
         <span className="ml-auto" />

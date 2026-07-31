@@ -11,6 +11,7 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { ChevronDown, ChevronsUpDown, ChevronUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import { cn } from "@/lib/utils";
 import {
@@ -102,10 +103,12 @@ export function DataTable<T>({
                 style={meta?.width ? { width: meta.width } : undefined}
               >
                 {sortable ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     className={cn(
-                      "hover:text-foreground inline-flex items-center gap-1",
+                      "-mx-2 h-7 px-2 text-[11px] font-medium tracking-wide uppercase",
                       meta?.numeric || meta?.actions ? "flex-row-reverse" : "",
                     )}
                     onClick={header.column.getToggleSortingHandler()}
@@ -118,7 +121,7 @@ export function DataTable<T>({
                     ) : (
                       <ChevronsUpDown className="size-3 opacity-40" aria-hidden="true" />
                     )}
-                  </button>
+                  </Button>
                 ) : (
                   content
                 )}

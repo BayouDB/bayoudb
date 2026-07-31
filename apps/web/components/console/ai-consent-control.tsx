@@ -119,8 +119,8 @@ export function AiConsentControl({
         )}
       </div>
 
-      <Collapsible className="rounded-lg border border-amber-500/30 bg-amber-500/10">
-        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-amber-400 before:font-mono before:text-amber-400/70 before:content-['›'] data-[panel-open]:before:rotate-90">
+      <Collapsible className="rounded-lg border border-status-warn-border bg-status-warn-bg">
+        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-status-warn before:font-mono before:text-status-warn/70 before:content-['›'] data-[panel-open]:before:rotate-90">
           AI processing disclosure
         </CollapsibleTrigger>
         <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">

@@ -176,7 +176,7 @@ export function PathField({
               <ComboboxItem key={match.path} value={match} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 text-xs">
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">
                   {highlightPath(match.path, fragment).map((part, index) =>
-                    part.hit ? <b className="text-amber-400 font-semibold" key={index}>{part.text}</b> : <span key={index}>{part.text}</span>,
+                    part.hit ? <b className="font-semibold text-primary" key={index}>{part.text}</b> : <span key={index}>{part.text}</span>,
                   )}
                 </span>
                 <span className="text-muted-foreground font-mono text-[10px]">{match.kind}</span>
@@ -191,17 +191,17 @@ export function PathField({
           {local?.found ? (
             <>
               <span>{local.kind}</span>
-              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-emerald-400">{local.text}</span>
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-status-ok">{local.text}</span>
             </>
           ) : resolved?.state === "value" ? (
             <>
               <span>{resolved.kind}</span>
-              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-emerald-400">{resolved.text}</span>
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-status-ok">{resolved.text}</span>
             </>
           ) : resolved?.state === "error" ? (
-            <span className="text-amber-400">{resolved.message}</span>
+            <span className="text-status-warn">{resolved.message}</span>
           ) : (
-            <span className="text-amber-400">not present in this sample</span>
+            <span className="text-status-warn">not present in this sample</span>
           )}
         </span>
       ) : null}

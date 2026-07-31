@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
@@ -304,26 +304,22 @@ function IndexValueDialog({
                 ...(facet?.values ?? []),
                 ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
               ];
+              const selectionItems: ReadonlyArray<{ value: string | null; label: string }> = [
+                { value: null, label: "Choose a value" },
+                ...(chosen.length > 1 ? [{ value: "__multiple__", label: `${chosen.length} values selected` }] : []),
+                ...values.map(({ value, entries: count }) => ({ value, label: `${keyValueText(value)} (${count})` })),
+              ];
               return (
                 <Field key={path} className="gap-1">
                   <FieldLabel htmlFor={`index-value-${path}`} className="text-xs">{path}</FieldLabel>
-                  <NativeSelect
-                    id={`index-value-${path}`}
-                    size="sm"
-                    className="w-full font-mono"
-                    aria-label={`Index value for ${path}`}
-                    value={current}
-                    onChange={(event) => onSelection({
-                      ...selection,
-                      [path]: event.target.value ? [event.target.value] : [],
-                    })}
-                  >
-                    <NativeSelectOption value="">Choose a value</NativeSelectOption>
-                    {chosen.length > 1 ? <NativeSelectOption value="__multiple__" disabled>{chosen.length} values selected</NativeSelectOption> : null}
-                    {values.map(({ value, entries: count }) => (
-                      <NativeSelectOption key={value} value={value}>{keyValueText(value)} ({count})</NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  <Select<string> items={selectionItems} value={current || null} onValueChange={(value) => onSelection({ ...selection, [path]: value ? [value] : [] })}>
+                    <SelectTrigger id={`index-value-${path}`} size="sm" className="w-full font-mono" aria-label={`Index value for ${path}`}><SelectValue placeholder="Choose a value" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={null} className="font-mono">Choose a value</SelectItem>
+                      {chosen.length > 1 ? <SelectItem value="__multiple__" disabled className="font-mono">{chosen.length} values selected</SelectItem> : null}
+                      {values.map(({ value, entries: count }) => <SelectItem key={`value:${value}`} value={value} className="font-mono">{keyValueText(value)} ({count})</SelectItem>)}
+                    </SelectContent>
+                  </Select>
                   <FieldDescription className="text-xs">The saved index binding for this descriptor key.</FieldDescription>
                 </Field>
               );
@@ -815,10 +811,13 @@ export function MetricWizard({
             <WizardStepBody lede="Choose the descriptor and indexed values before looking at extraction fields.">
               <Field data-invalid={!sampleDescriptorId || undefined} className="gap-1">
                 <FieldLabel htmlFor="sample-descriptor" className="text-xs">Descriptor / index</FieldLabel>
-                <NativeSelect id="sample-descriptor" size="sm" className="w-full" value={sampleDescriptorId} onChange={(event) => chooseSampleDescriptor(event.target.value)}>
-                  <NativeSelectOption value="">Choose a descriptor</NativeSelectOption>
-                  {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <NativeSelectOption key={descriptor.id} value={descriptor.id}>{descriptor.name}</NativeSelectOption>)}
-                </NativeSelect>
+                <Select items={[{ value: null, label: "Choose a descriptor" }, ...descriptors.filter(({ enabled }) => enabled).map((descriptor) => ({ value: descriptor.id, label: descriptor.name }))]} value={sampleDescriptorId || null} onValueChange={(value) => chooseSampleDescriptor(value ?? "")}>
+                  <SelectTrigger id="sample-descriptor" size="sm" className="w-full"><SelectValue placeholder="Choose a descriptor" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={null}>Choose a descriptor</SelectItem>
+                    {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <SelectItem key={`value:${descriptor.id}`} value={descriptor.id}>{descriptor.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
                 <FieldDescription className="text-xs">Selecting a descriptor opens its key-value dialog and loads the matching retained payload.</FieldDescription>
                 {!sampleDescriptorId && eventBlocked ? <FieldError>{eventBlocked}</FieldError> : null}
               </Field>
@@ -983,18 +982,17 @@ export function MetricWizard({
                     />
                     <Field className="gap-1">
                       <FieldLabel htmlFor="timestamp-encoding" className="text-xs">Timestamp encoding</FieldLabel>
-                      <NativeSelect id="timestamp-encoding" size="sm" value={ts.encoding} onChange={(event) => setValue("timestampSource", { ...ts, encoding: event.target.value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true })}>
-                        <NativeSelectOption value="iso8601">ISO 8601</NativeSelectOption>
-                        <NativeSelectOption value="epochSeconds">Epoch seconds</NativeSelectOption>
-                        <NativeSelectOption value="epochMillis">Epoch milliseconds</NativeSelectOption>
-                      </NativeSelect>
+                      <Select items={[{ value: "iso8601", label: "ISO 8601" }, { value: "epochSeconds", label: "Epoch seconds" }, { value: "epochMillis", label: "Epoch milliseconds" }]} value={ts.encoding} onValueChange={(value) => { if (value) setValue("timestampSource", { ...ts, encoding: value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true }); }}>
+                        <SelectTrigger id="timestamp-encoding" size="sm"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="iso8601">ISO 8601</SelectItem><SelectItem value="epochSeconds">Epoch seconds</SelectItem><SelectItem value="epochMillis">Epoch milliseconds</SelectItem></SelectContent>
+                      </Select>
                     </Field>
                     <Field className="gap-1">
                       <FieldLabel htmlFor="timestamp-failure" className="text-xs">On parse failure</FieldLabel>
-                      <NativeSelect id="timestamp-failure" size="sm" value={ts.onFailure} onChange={(event) => setValue("timestampSource", { ...ts, onFailure: event.target.value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true })}>
-                        <NativeSelectOption value="wallClockFallback">Use arrival time</NativeSelectOption>
-                        <NativeSelectOption value="rejectOutput">Reject output</NativeSelectOption>
-                      </NativeSelect>
+                      <Select items={[{ value: "wallClockFallback", label: "Use arrival time" }, { value: "rejectOutput", label: "Reject output" }]} value={ts.onFailure} onValueChange={(value) => { if (value) setValue("timestampSource", { ...ts, onFailure: value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true }); }}>
+                        <SelectTrigger id="timestamp-failure" size="sm"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="wallClockFallback">Use arrival time</SelectItem><SelectItem value="rejectOutput">Reject output</SelectItem></SelectContent>
+                      </Select>
                     </Field>
                   </div>
                 );
@@ -1013,10 +1011,10 @@ export function MetricWizard({
                 </Field>
                 <Field className="gap-1">
                   <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
-                  <NativeSelect id="metric-value-type" size="sm" value={valueType} onChange={(event) => chooseValueType(event.target.value as "numeric" | "string")}>
-                    <NativeSelectOption value="numeric">Numeric</NativeSelectOption>
-                    <NativeSelectOption value="string">String</NativeSelectOption>
-                  </NativeSelect>
+                  <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
+                    <SelectTrigger id="metric-value-type" size="sm"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="numeric">Numeric</SelectItem><SelectItem value="string">String</SelectItem></SelectContent>
+                  </Select>
                   <FieldDescription className="text-xs">{!valueTypeChosen && observedType
                     ? `Defaulted to the ${observedType} value extraction observed. Change it to override.`
                     : "Confirm the type you observed during extraction."}</FieldDescription>

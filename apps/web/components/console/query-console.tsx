@@ -14,6 +14,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChartContainer,
   ChartTooltip,
@@ -28,7 +29,7 @@ import {
 } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Aggregation, LabelFilter, QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
@@ -355,9 +356,10 @@ export function QueryConsole() {
               <form id="query-builder" className="grid gap-3" onSubmit={(event) => { event.preventDefault(); runQuery(); }}>
                 <Field>
                   <FieldLabel htmlFor="query-definition">Metric definition</FieldLabel>
-                  <NativeSelect className="w-full" id="query-definition" value={state.definitionId} onChange={(event) => selectDefinition(event.target.value)}>
-                    {definitions.map((definition) => <option key={definition.definitionId} value={definition.definitionId}>{definition.name}</option>)}
-                  </NativeSelect>
+                  <Select items={definitions.map((definition) => ({ value: definition.definitionId, label: definition.name }))} value={state.definitionId} onValueChange={(value) => { if (value) selectDefinition(value); }}>
+                    <SelectTrigger className="w-full" id="query-definition"><SelectValue /></SelectTrigger>
+                    <SelectContent>{definitions.map((definition) => <SelectItem key={`value:${definition.definitionId}`} value={definition.definitionId}>{definition.name}</SelectItem>)}</SelectContent>
+                  </Select>
                 </Field>
                 <Field>
                   <FieldLabel>Metric version</FieldLabel>
@@ -378,9 +380,10 @@ export function QueryConsole() {
                 {state.versionMode === "number" ? (
                   <Field>
                     <FieldLabel htmlFor="query-version">Version number</FieldLabel>
-                    <NativeSelect className="w-full" id="query-version" value={state.versionNumber} onChange={(event) => selectVersionNumber(event.target.value)}>
-                      {versions.map((version) => <option key={version.metricId} value={version.version}>v{version.version} · {version.granularitySeconds}s · {version.labels.map(({ name }) => name).join(", ") || "global"}</option>)}
-                    </NativeSelect>
+                    <Select items={versions.map((version) => ({ value: String(version.version), label: `v${version.version} · ${version.granularitySeconds}s · ${version.labels.map(({ name }) => name).join(", ") || "global"}` }))} value={state.versionNumber} onValueChange={(value) => { if (value) selectVersionNumber(value); }}>
+                      <SelectTrigger className="w-full" id="query-version"><SelectValue /></SelectTrigger>
+                      <SelectContent>{versions.map((version) => <SelectItem key={`value:${version.version}`} value={String(version.version)}>v{version.version} · {version.granularitySeconds}s · {version.labels.map(({ name }) => name).join(", ") || "global"}</SelectItem>)}</SelectContent>
+                    </Select>
                   </Field>
                 ) : null}
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
@@ -401,9 +404,10 @@ export function QueryConsole() {
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="query-aggregation">Aggregation</FieldLabel>
-                    <NativeSelect className="w-full" id="query-aggregation" value={state.aggregation} onChange={(event) => patch({ aggregation: event.target.value as Aggregation["kind"] })}>
-                      {(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => <option key={kind} value={kind}>{kind.replace("_", " ")}</option>)}
-                    </NativeSelect>
+                    <Select items={(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => ({ value: kind, label: kind.replace("_", " ") }))} value={state.aggregation} onValueChange={(value) => { if (value) patch({ aggregation: value as Aggregation["kind"] }); }}>
+                      <SelectTrigger className="w-full" id="query-aggregation"><SelectValue /></SelectTrigger>
+                      <SelectContent>{(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => <SelectItem key={`value:${kind}`} value={kind}>{kind.replace("_", " ")}</SelectItem>)}</SelectContent>
+                    </Select>
                   </Field>
                 </div>
                 {state.aggregation === "percentiles" ? (
@@ -418,8 +422,8 @@ export function QueryConsole() {
                   <FieldDescription>Clear every label for a global rollup. Specific versions use their historical declarations.</FieldDescription>
                   <div className="grid gap-2">
                     {queryShape?.labels.length ? queryShape.labels.map(({ name }) => (
-                      <label className="flex items-center gap-2 text-sm" key={name}>
-                        <input className="size-4 accent-primary" type="checkbox" checked={state.groupBy.includes(name)} onChange={(event) => setGroup(name, event.target.checked)} />
+                      <label className="flex items-center gap-2 text-sm" htmlFor={`query-group-${name}`} key={name}>
+                        <Checkbox id={`query-group-${name}`} checked={state.groupBy.includes(name)} onCheckedChange={(checked) => setGroup(name, checked)} />
                         <code className="font-mono text-xs">{name}</code>
                       </label>
                     )) : <span className="text-muted-foreground text-xs">This metric has no declared labels.</span>}
@@ -431,12 +435,14 @@ export function QueryConsole() {
                   <div className="grid gap-2">
                     {state.filters.map((filter, index) => (
                       <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2" key={`${index}:${filter.label}`}>
-                        <NativeSelect className="w-full" aria-label={`Filter ${index + 1} label`} value={filter.label} onChange={(event) => patchFilter(index, { label: event.target.value })}>
-                          {queryShape?.labels.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-                        </NativeSelect>
-                        <NativeSelect className="w-full" aria-label={`Filter ${index + 1} operator`} value={filter.op} onChange={(event) => patchFilter(index, { op: event.target.value as LabelFilter["op"] })}>
-                          {filterOperators.map((operator) => <option key={operator} value={operator}>{operator}</option>)}
-                        </NativeSelect>
+                        <Select items={(queryShape?.labels ?? []).map(({ name }) => ({ value: name, label: name }))} value={filter.label} onValueChange={(value) => { if (value) patchFilter(index, { label: value }); }}>
+                          <SelectTrigger className="w-full" aria-label={`Filter ${index + 1} label`}><SelectValue /></SelectTrigger>
+                          <SelectContent>{queryShape?.labels.map(({ name }) => <SelectItem key={`value:${name}`} value={name}>{name}</SelectItem>)}</SelectContent>
+                        </Select>
+                        <Select items={filterOperators.map((operator) => ({ value: operator, label: operator }))} value={filter.op} onValueChange={(value) => { if (value) patchFilter(index, { op: value as LabelFilter["op"] }); }}>
+                          <SelectTrigger className="w-full" aria-label={`Filter ${index + 1} operator`}><SelectValue /></SelectTrigger>
+                          <SelectContent>{filterOperators.map((operator) => <SelectItem key={`value:${operator}`} value={operator}>{operator}</SelectItem>)}</SelectContent>
+                        </Select>
                         <Input className="font-mono" aria-label={`Filter ${index + 1} values`} value={filter.values} onChange={(event) => patchFilter(index, { values: event.target.value })} placeholder="pc, mobile" />
                         <Button variant="destructive" size="sm" type="button" aria-label={`Remove filter ${index + 1}`} onClick={() => patch({ filters: state.filters.filter((_, position) => position !== index) })}>Remove</Button>
                       </div>

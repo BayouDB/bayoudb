@@ -1,0 +1,42 @@
+# Control-plane visual system
+
+## Product character
+
+BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Orange is scarce emphasis for primary action, focus, and the active navigation marker; it never fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+
+## Stack and sources of truth
+
+Tailwind CSS v4 tokens in `apps/web/app/globals.css` are the sole visual-token source. `<html className="dark">` remains for Base UI, shadcn, and Recharts compatibility; `:root` is the single canonical dark token set. Components compose local wrappers in `apps/web/components/ui/*`, built on shadcn `base-nova`, Base UI, and Lucide. Route code owns composition and domain behavior, not primitive appearance.
+
+## Component-selection rules
+
+Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When shadcn/Base UI lacks a needed primitive, add a local wrapper that follows `apps/web/components.json` (`base-nova`, CSS variables, Lucide); do not style a raw control or introduce another component library. Feature modules MUST NOT render `NativeSelect`, raw user-facing `button`, `checkbox`, `select`, `option`, `textarea`, dialog, or listbox elements. Native elements are allowed only inside a local UI wrapper, a Base UI `render` adapter, or an `Input` type whose browser semantics are required (currently local datetime and numeric entry).
+
+## Color roles
+
+Aubergine surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is scarce orange emphasis; `secondary`, `accent`, and `control` are neutral-violet interaction surfaces. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
+
+## Interaction states
+
+Focusable controls use the shared direct-control states: control surface and input border at rest; hover border and control surface; visible ring and border on focus; muted, non-interactive disabled state; semantic danger border/ring when invalid. Buttons retain a one-pixel press translation. Popup triggers show active control state while open. Status color is never the only state signal.
+
+## Density, radius, and type
+
+Keep existing compact spacing, pane dimensions, typography, and work-surface scroll ownership. Controls are dense: standard triggers are 32px and small triggers 28px. Radius is tokenized: controls use `rounded-md`, cards `rounded-lg`, popovers `rounded-xl`, list indicators `rounded-sm`, and badges remain pills. Do not add oversized display type.
+
+## Accessibility
+
+All controls retain an accessible name through visible labels, `htmlFor`, or `aria-label`; labels remain associated with stable control ids. Focus is keyboard-visible. Selects support Arrow-key navigation, Enter commit, Escape cancel, and return focus to their triggers. Disabled and invalid states remain programmatically exposed. Charts retain their accessible table alternative and legend/table labels.
+
+## Native exceptions
+
+Native markup is implementation detail only inside a local UI wrapper or Base UI adapter. `Input type="datetime-local"` and `Input type="number"` remain because their local-time and stepping semantics are required. The descriptor wizard's `Checkbox render={<button type="button" />}` is a Base UI adapter, not feature-level raw-button styling.
+
+## Review checklist
+
+- Tokens come from `globals.css`; no named palette escapes or literal UI paint colors.
+- Feature controls use local wrappers; no `NativeSelect` or raw user-facing controls.
+- Controls expose labels, keyboard operation, disabled state, and visible focus.
+- Status and chart color retain non-color text/icon/table signals.
+- Rail dimensions, compact density, scroll ownership, and monospace machine data remain intact.
+- No alternate theme, persistence, gradients, or layout redesign was introduced.

@@ -9,11 +9,10 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "bg-card text-card-foreground",
-        danger:
-          "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
-        ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-        warn: "border-amber-500/30 bg-amber-500/10 text-amber-400",
-        info: "border-sky-500/30 bg-sky-500/10 text-sky-400",
+        danger: "border-status-danger-border bg-status-danger-bg text-status-danger",
+        ok: "border-status-ok-border bg-status-ok-bg text-status-ok",
+        warn: "border-status-warn-border bg-status-warn-bg text-status-warn",
+        info: "border-status-info-border bg-status-info-bg text-status-info",
         off: "text-muted-foreground",
       },
     },
@@ -63,7 +62,7 @@ function AlertDescription({
     <div
       data-slot="alert-description"
       className={cn(
-        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        "text-sm text-balance md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
         className
       )}
       {...props}

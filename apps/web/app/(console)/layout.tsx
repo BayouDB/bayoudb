@@ -81,9 +81,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
 
   return (
     <div className="grid h-dvh grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-[52px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r p-2">
+      <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2 text-sidebar-foreground">
         <div className="flex h-9 items-center gap-2 px-2">
-          <Droplets className="size-4 shrink-0" aria-hidden="true" />
+          <Droplets className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <strong className="text-sm max-[900px]:hidden">BayouDB</strong>
           <span className="text-muted-foreground font-mono text-[10px] max-[900px]:hidden">
             v1

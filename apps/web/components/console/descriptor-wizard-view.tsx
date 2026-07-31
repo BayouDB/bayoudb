@@ -32,7 +32,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -155,17 +155,15 @@ function ScalarEditor({
     <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
       <Field>
         <FieldLabel htmlFor={`selector-type-${index}`}>Expected type {index + 1}</FieldLabel>
-        <NativeSelect
-          id={`selector-type-${index}`}
-          size="sm"
-          value={value.type}
-          onChange={(event) => onChange(emptyTaggedScalar(event.target.value as TaggedScalar["type"]))}
-        >
-          <NativeSelectOption value="string">String</NativeSelectOption>
-          <NativeSelectOption value="number">Number</NativeSelectOption>
-          <NativeSelectOption value="boolean">Boolean</NativeSelectOption>
-          <NativeSelectOption value="null">Null</NativeSelectOption>
-        </NativeSelect>
+        <Select items={[{ value: "string", label: "String" }, { value: "number", label: "Number" }, { value: "boolean", label: "Boolean" }, { value: "null", label: "Null" }]} value={value.type} onValueChange={(next) => { if (next) onChange(emptyTaggedScalar(next as TaggedScalar["type"])); }}>
+          <SelectTrigger id={`selector-type-${index}`} size="sm"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="string">String</SelectItem>
+            <SelectItem value="number">Number</SelectItem>
+            <SelectItem value="boolean">Boolean</SelectItem>
+            <SelectItem value="null">Null</SelectItem>
+          </SelectContent>
+        </Select>
       </Field>
       {value.type === "null" ? (
         <Field>
@@ -176,16 +174,13 @@ function ScalarEditor({
       ) : value.type === "boolean" ? (
         <Field data-invalid={Boolean(error)}>
           <FieldLabel htmlFor={`selector-value-${index}`}>Expected value {index + 1}</FieldLabel>
-          <NativeSelect
-            id={`selector-value-${index}`}
-            size="sm"
-            value={String(value.value)}
-            aria-invalid={Boolean(error)}
-            onChange={(event) => onChange({ type: "boolean", value: event.target.value === "true" })}
-          >
-            <NativeSelectOption value="true">true</NativeSelectOption>
-            <NativeSelectOption value="false">false</NativeSelectOption>
-          </NativeSelect>
+          <Select items={[{ value: "true", label: "true" }, { value: "false", label: "false" }]} value={String(value.value)} onValueChange={(next) => { if (next) onChange({ type: "boolean", value: next === "true" }); }}>
+            <SelectTrigger id={`selector-value-${index}`} size="sm" aria-invalid={Boolean(error)}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="true">true</SelectItem>
+              <SelectItem value="false">false</SelectItem>
+            </SelectContent>
+          </Select>
           <FieldError>{error}</FieldError>
         </Field>
       ) : (
