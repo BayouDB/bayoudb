@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 
 import type { Definition } from "@/components/console/api";
 
@@ -44,4 +44,28 @@ test("the list separates a narrowed index from one that fires on every value", (
   expect(screen.getByText(/eventName = login \| logout/)).toBeTruthy();
   expect(screen.getByText("By app")).toBeTruthy();
   expect(screen.getByText(/every value/i)).toBeTruthy();
+});
+
+test("queries each collection activity once instead of polling the whole list", async () => {
+  const originalFetch = globalThis.fetch;
+  const fetchMock = mock(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/activity")) {
+      return Response.json({ metricId: definition.metricId, hasRows: false, rowCount: 0, latestBucket: null });
+    }
+    return Response.json({ definitions: [definition] });
+  });
+  globalThis.fetch = fetchMock as typeof fetch;
+  try {
+    renderWithClient(<MetricList initialDefinitions={[definition]} canWrite={false} />);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/activity"))).toHaveLength(1);
+    });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 1_100);
+    await promise;
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/activity"))).toHaveLength(1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

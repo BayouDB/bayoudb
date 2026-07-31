@@ -19,7 +19,7 @@
     "description": "Query BayouDB aggregate metrics through Query API v1",
     "author": { "name": "BayouDB" },
     "keywords": ["metrics", "bayoudb"],
-    "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
+    "logos": { "small": "img/logo.png", "large": "img/logo.png" },
     "links": [],
     "screenshots": [],
     "version": "0.1.0",

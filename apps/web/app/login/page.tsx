@@ -1,5 +1,5 @@
+import Image from "next/image";
 import { redirect } from "next/navigation";
-import { Droplets } from "lucide-react";
 
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { getSession } from "@/lib/auth/session";
@@ -12,7 +12,14 @@ export default async function LoginPage() {
       <Card className="w-full max-w-[22rem] [--card-spacing:--spacing(5)]">
         <CardHeader className="gap-2">
           <span className="flex items-center gap-2">
-            <Droplets className="size-4 shrink-0" aria-hidden="true" />
+            <Image
+              src="/brand/bayoudb-gator.png"
+              alt=""
+              width={40}
+              height={40}
+              className="size-8 shrink-0 object-contain [image-rendering:pixelated]"
+              priority
+            />
             <strong className="text-sm">BayouDB</strong>
           </span>
           <h1 className="text-[15px] leading-snug font-semibold">Sign in to BayouDB</h1>

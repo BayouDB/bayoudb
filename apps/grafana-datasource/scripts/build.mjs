@@ -40,7 +40,7 @@ try {
   await rm(intermediate, { force: true });
 }
 await Promise.all([
-  cp(path.join(root, "src/logo.svg"), path.join(outdir, "img/logo.svg")),
+  cp(path.join(root, "src/logo.png"), path.join(outdir, "img/logo.png")),
   cp(path.join(root, "README.md"), path.join(outdir, "README.md")),
 ]);
 const output = await readFile(path.join(outdir, "module.js"), "utf8");

@@ -26,8 +26,7 @@ function CollectionActivity({ metricId }: { metricId: string }) {
   const { data: activity } = useQuery({
     queryKey: ["control", "definition-activity", metricId],
     queryFn: ({ signal }) => api<DefinitionActivity>(`/api/control/definitions/${metricId}/activity`, { signal }),
-    refetchInterval: 1_000,
-    refetchIntervalInBackground: false,
+    refetchInterval: false,
   });
 
   const received = activity?.hasRows === true;
