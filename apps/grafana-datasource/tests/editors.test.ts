@@ -142,7 +142,7 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("Group by");
 });
 
-test("functions are added from a picker pinned left of the growing selection", async () => {
+test("functions are added from a pinned picker and selected on the row beneath it", async () => {
   const picker = (tree: unknown) => dropdown(tree, "bayou-add-function");
   const control = (tree: unknown, ariaLabel: string) => elements(tree, "button").find((element) => element.props["aria-label"] === ariaLabel);
   const add = (tree: unknown, kind: string) => choose(picker(tree), kind);
@@ -150,15 +150,30 @@ test("functions are added from a picker pinned left of the growing selection", a
   const single = await render({ query: baseQuery });
   const rendered = text(single.tree);
   expect(rendered).toContain("+ function");
-  // The picker never moves: it sits between the row label and the first chip.
+  // The picker never moves: it owns the row under the label, and the selection
+  // reads after it, on the row beneath.
   expect(rendered.indexOf("Functions")).toBeLessThan(rendered.indexOf("+ function"));
   expect(rendered.indexOf("+ function")).toBeLessThan(rendered.indexOf("sum()"));
-  // The only selected function has no remove affordance and cannot be dropped.
-  expect(control(single.tree, "Remove sum")).toBeUndefined();
+  // Every option glosses what the function computes on its own second line, the
+  // way the metric dropdown reads.
+  expect(picker(single.tree).props.options).toContainEqual({ value: "max", label: "max()", description: "Largest value in the bucket" });
+  expect(picker(single.tree).props.options.every((option) => (option.description?.length ?? 0) > 0)).toBe(true);
+  // A Combobox never measures descriptions — the menu is no wider than this
+  // control — so the control carries a fixed width and the glosses stay inside
+  // it. 35 characters is the longest that measured un-ellipsized in the real
+  // component at width 30 (240px control, 216px of text). A longer gloss must
+  // widen the control here rather than silently truncate in Grafana.
+  expect(picker(single.tree).props.width).toBe(30);
+  expect(Math.max(...picker(single.tree).props.options.map((option) => option.description?.length ?? 0))).toBeLessThanOrEqual(35);
+  // Even a lone function is removable — emptying the selection is a state, not
+  // a refused click.
+  expect(control(single.tree, "Remove sum")).toBeDefined();
   expect(control(single.tree, "Edit sum")).toBeDefined();
   expect(text(picker(single.tree))).not.toContain("sum()");
   add(single.tree, "max");
   expect(single.patches.at(-1)).toEqual({ aggregations: [{ kind: "sum" }, { kind: "max" }] });
+  (control(single.tree, "Remove sum")!.props.onClick as () => void)();
+  expect(single.patches.at(-1)).toEqual({ aggregations: [] });
 
   // Menu order, not click order, keeps legends stable across edits.
   const many = await render({ query: { ...baseQuery, aggregations: [{ kind: "count" }, { kind: "max" }] } });
@@ -190,6 +205,66 @@ test("functions are added from a picker pinned left of the growing selection", a
   });
   expect(picker(all.tree).props.disabled).toBe(true);
   expect(text(picker(all.tree))).toContain("+ function");
+});
+
+test("an emptied function selection charts nothing and says so where the functions are", async () => {
+  const empty = await render({ query: { ...baseQuery, aggregations: [] } });
+  const rendered = text(empty.tree);
+  expect(rendered).toContain("No function selected — this panel charts nothing until one is applied");
+  // No chip survives, and the expression names the hole rather than reading as
+  // a query that would run.
+  expect(elements(empty.tree, "button").filter((element) => String(element.props["aria-label"] ?? "").startsWith("Edit "))).toHaveLength(0);
+  expect(rendered).toContain('«choose a function» "Login latency" v3 every 1m');
+  // The picker still offers every function, so the state is one click deep.
+  expect(dropdown(empty.tree, "bayou-add-function").props.disabled).toBe(false);
+  expect(dropdown(empty.tree, "bayou-add-function").props.options).toHaveLength(10);
+  choose(dropdown(empty.tree, "bayou-add-function"), "avg");
+  expect(empty.patches.at(-1)).toEqual({ aggregations: [{ kind: "avg" }] });
+});
+
+test("switching version keeps the functions the new version supports and resurrects none", async () => {
+  // One definition whose value type changes across versions: a numeric v1 and a
+  // string v2, so switching between them makes each other's functions illegal.
+  const shifting: BayouDefinitionMetadata[] = [{
+    definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb",
+    name: "Checkout outcome",
+    description: "Whether a checkout completed",
+    currentVersion: 2,
+    versions: [
+      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb1", version: 1, valueType: "numeric", granularitySeconds: 60, labels },
+      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb2", version: 2, valueType: "string", granularitySeconds: 60, labels },
+    ],
+  }];
+  const query: BayouQuery = {
+    refId: "A",
+    definitionId: shifting[0]!.definitionId,
+    version: { mode: "number", number: 1 },
+    aggregations: [{ kind: "max", groupBy: ["region"] }, { kind: "approx_distinct" }],
+    filters: [],
+  };
+
+  // The supported function survives with its grouping; the unsupported one is
+  // dropped and nothing takes its place.
+  const toString = await render({ definitions: shifting, query });
+  choose(dropdown(toString.tree, "bayou-version"), "v:2");
+  expect(toString.patches.at(-1)?.aggregations).toEqual([{ kind: "approx_distinct" }]);
+
+  // Dropping every function empties the selection rather than seeding a default.
+  const emptied = await render({
+    definitions: shifting,
+    query: { ...query, aggregations: [{ kind: "max", groupBy: ["region"] }] },
+  });
+  choose(dropdown(emptied.tree, "bayou-version"), "v:2");
+  expect(emptied.patches.at(-1)?.aggregations).toEqual([]);
+
+  // A string metric's one function is glossed and width-bounded like the rest.
+  const stringOnly = await render({
+    definitions: shifting,
+    query: { ...query, version: { mode: "number", number: 2 }, aggregations: [] },
+  });
+  const options = dropdown(stringOnly.tree, "bayou-add-function").props.options;
+  expect(options).toEqual([{ value: "approx_distinct", label: "approx_distinct()", description: "Estimated count of distinct values" }]);
+  expect(options[0]!.description!.length).toBeLessThanOrEqual(35);
 });
 
 test("each function label authors its own percentiles and grouping keys", async () => {

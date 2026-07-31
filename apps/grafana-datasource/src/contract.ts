@@ -15,12 +15,13 @@ export function metadataProxyPath(uid: string): string {
 /**
  * One target charts several functions, and the frozen Query API accepts exactly
  * one aggregation per request, so a target fans out into one request per
- * selected function. An empty selection stays chartable as a plain sum.
+ * selected function. An empty selection is a deliberate state — the editor lets
+ * the last function be removed — and charts nothing rather than a substituted
+ * sum, so a target that selects nothing issues no requests.
  */
 export function targetAggregations(target: BayouQuery): BayouFunction[] {
-  const selected = (target.aggregations ?? []).filter((aggregation) =>
+  return (target.aggregations ?? []).filter((aggregation) =>
     aggregation.kind === "percentiles" ? aggregation.values.length > 0 : SCALAR_KINDS.includes(aggregation.kind));
-  return selected.length ? selected : [{ kind: "sum" }];
 }
 
 /**

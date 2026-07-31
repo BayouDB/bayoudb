@@ -55,9 +55,12 @@ describe("BayouDB Grafana datasource", () => {
     expect(buildApiRequest(target, { kind: "sum" }, from, to, true).excludeInProgress).toBe(true);
   });
 
-  test("a target with no selected function still charts a sum", () => {
-    expect(targetAggregations({ refId: "A" })).toEqual([{ kind: "sum" }]);
-    expect(targetAggregations({ refId: "A", aggregations: [] })).toEqual([{ kind: "sum" }]);
+  test("a target charts exactly the functions it selects, and nothing when it selects none", () => {
+    expect(targetAggregations({ refId: "A" })).toEqual([]);
+    expect(targetAggregations({ refId: "A", aggregations: [] })).toEqual([]);
+    // An unfinished percentile function holds no percentile to chart, so it is
+    // not a selection either.
+    expect(targetAggregations({ refId: "A", aggregations: [{ kind: "percentiles", values: [] }] })).toEqual([]);
     expect(targetAggregations({ refId: "A", aggregations: [{ kind: "max", groupBy: ["region"] }, { kind: "percentiles", values: [0.9] }] }))
       .toEqual([{ kind: "max", groupBy: ["region"] }, { kind: "percentiles", values: [0.9] }]);
   });
@@ -119,6 +122,8 @@ describe("BayouDB Grafana datasource", () => {
       targets: [
         { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "last", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
         { refId: "hidden", definitionId: "definition", hide: true },
+        // A target that selects no function issues no request at all.
+        { refId: "empty", definitionId: "definition", aggregations: [] },
         { refId: "unbuilt" },
       ],
       range: { from: { toDate: () => new Date("2027-01-15T08:00:00Z") }, to: { toDate: () => new Date("2027-01-15T09:00:00Z") } },

@@ -54,19 +54,29 @@ type Option = ComboboxOption<string>;
 type Style = Record<string, string | number | undefined>;
 
 const h = React.createElement;
+// Each option glosses what the function computes on its own dimmed second line,
+// the way the metric dropdown reads. A `Combobox` puts each description on one
+// `text-overflow: ellipsis` line whose width comes from the menu, and the menu
+// is `max(measured longest label, the input's own width)` — descriptions are
+// never measured. Short labels therefore buy no room at all, so the picker
+// carries a fixed width wide enough for the longest gloss below (measured in
+// the real component: ~210px of text inside a 240px control), and every gloss
+// is written to stay under it.
 const NUMERIC_FUNCTIONS: Option[] = [
-  { value: "sum", label: "sum()" },
-  { value: "avg", label: "avg()" },
-  { value: "min", label: "min()" },
-  { value: "max", label: "max()" },
-  { value: "count", label: "count()" },
-  { value: "last", label: "last()" },
-  { value: "first", label: "first()" },
-  { value: "stddev", label: "stddev()" },
-  { value: "variance", label: "variance()" },
-  { value: "percentiles", label: "percentiles()" },
+  { value: "sum", label: "sum()", description: "Adds up the bucket's values" },
+  { value: "avg", label: "avg()", description: "Mean of the bucket's values" },
+  { value: "min", label: "min()", description: "Smallest value in the bucket" },
+  { value: "max", label: "max()", description: "Largest value in the bucket" },
+  { value: "count", label: "count()", description: "How many values in the bucket" },
+  { value: "last", label: "last()", description: "Newest value in the bucket" },
+  { value: "first", label: "first()", description: "Oldest value in the bucket" },
+  { value: "stddev", label: "stddev()", description: "Spread around the bucket's mean" },
+  { value: "variance", label: "variance()", description: "Squared spread around the mean" },
+  { value: "percentiles", label: "percentiles()", description: "Value each chosen share falls below" },
 ];
-const STRING_FUNCTIONS: Option[] = [{ value: "approx_distinct", label: "approx_distinct()" }];
+const STRING_FUNCTIONS: Option[] = [
+  { value: "approx_distinct", label: "approx_distinct()", description: "Estimated count of distinct values" },
+];
 const PERCENTILES = [0.5, 0.75, 0.9, 0.95, 0.99, 0.999] as const;
 // The editor authors values by picking discovered ones, so it never offers
 // `not_like`: a discovered literal containing `%` or `_` would silently widen
@@ -102,7 +112,9 @@ const STYLES: Record<string, Style> = {
   tags: { display: "flex", flexWrap: "wrap", gap: 4 },
   tagOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, padding: "0 6px" },
   tagOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, opacity: 0.75, padding: "0 6px" },
-  filterRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
+  // A continuation of the row above it, indented past the row label so its
+  // contents line up under that row's first control: function chips, filter rows.
+  subRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
   picker: { alignItems: "center", display: "inline-flex" },
   srOnly: { border: 0, clip: "rect(0 0 0 0)", height: 1, margin: -1, overflow: "hidden", padding: 0, position: "absolute", whiteSpace: "nowrap", width: 1 },
   remove: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", height: 26, lineHeight: "24px", opacity: 0.7, padding: 0, width: 26 },
@@ -230,13 +242,14 @@ function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: st
 /**
  * One function as an editable expression: the label opens a popover that
  * authors that function's own arguments, so grouping is chosen per function
- * instead of once for the whole target.
+ * instead of once for the whole target. Every chip removes, including the last
+ * one — an empty selection charts nothing, which is a state the editor names
+ * rather than a click it refuses.
  */
-function SmartFunction({ charted, labels, open, removable, onToggle, onChange, onRemove }: {
+function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: {
   charted: BayouFunction;
   labels: string[];
   open: boolean;
-  removable: boolean;
   onToggle(): void;
   onChange(next: BayouFunction): void;
   onRemove(): void;
@@ -261,13 +274,13 @@ function SmartFunction({ charted, labels, open, removable, onToggle, onChange, o
       title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
       onClick: onToggle,
     }, functionLabel(charted)),
-    removable ? h("button", {
+    h("button", {
       type: "button",
       style: STYLES.smartRemove,
       "aria-label": `Remove ${charted.kind}`,
       title: `Remove ${charted.kind}`,
       onClick: onRemove,
-    }, "×") : null,
+    }, "×"),
     open ? h("span", { style: STYLES.backdrop, "aria-hidden": true, onClick: onToggle }) : null,
     open ? h("div", { style: STYLES.popover, role: "group", "aria-label": `${charted.kind} arguments` },
       charted.kind === "percentiles" ? h("div", { style: STYLES.section },
@@ -430,7 +443,7 @@ export function QueryEditorForm({
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
   const complete = filters.filter((filter) => filter.values.length > 0);
   const expression = [
-    aggregations.map(functionLabel).join(", "),
+    aggregations.length ? aggregations.map(functionLabel).join(", ") : "«choose a function»",
     definition ? `"${definition.name}"` : "«choose a metric»",
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
     complete.length
@@ -470,10 +483,10 @@ export function QueryEditorForm({
     const kept = aggregations.filter((item) => supported.some(({ value: kind }) => kind === item.kind));
     onPatch({
       version: nextVersion,
-      // A function's grouping only survives while the new version still
-      // declares those labels.
-      aggregations: (kept.length ? kept : defaultAggregations(nextMetadata.valueType))
-        .map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label)) } : charted),
+      // A dropped function is not resurrected: the selection is whatever the
+      // new version still supports, empty included. A function's grouping only
+      // survives while the new version still declares those labels.
+      aggregations: kept.map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label)) } : charted),
       bucketSeconds: nextVersion.mode === "all" && differentGranularities ? compatibleGranularity(nextVersions) : undefined,
       filters: filters.filter((filter) => nextLabels.has(filter.label)),
     });
@@ -542,8 +555,9 @@ export function QueryEditorForm({
     ),
     h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Functions"),
-      // The picker stays pinned beside the row label and the selection grows
-      // rightward, so adding a function never moves the control that adds them.
+      // The picker owns this row alone and the selection flows left to right on
+      // the row beneath it, so neither the control that adds a function nor an
+      // already-placed chip moves as the selection grows.
       // A Combobox flushes its pick into its own input when the menu closes, so
       // a control that holds no value is remounted on every add — otherwise it
       // keeps reading as the function it just added and filters its menu with
@@ -557,17 +571,26 @@ export function QueryEditorForm({
         placeholder: "+ function",
         disabled: !metadata || !metadataCompatible || availableFunctions.length === 0,
         title: availableFunctions.length ? "Chart another function in this panel" : "Every function is already charted",
-        width: "auto",
-        minWidth: 14,
-        maxWidth: 22,
+        // Fixed, not `auto`: the menu can be no narrower than this control, and
+        // that is the only lever on it — option descriptions are never measured,
+        // and these labels are too short to widen the menu themselves. 30 spacing
+        // units (240px) is what the longest gloss needs to read whole.
+        width: 30,
         onChange: (option) => addFunction(option.value),
       }),
+      // Removing the last function is allowed, so the panel can legitimately
+      // hold nothing to chart. Say so where the functions are, not by blanking
+      // the panel without explanation.
+      aggregations.length === 0
+        ? h("span", { style: STYLES.muted }, "No function selected — this panel charts nothing until one is applied")
+        : null,
+    ),
+    aggregations.length ? h("div", { style: STYLES.subRow },
       ...aggregations.map((charted) => h(SmartFunction, {
         key: charted.kind,
         charted,
         labels: labels.map(({ name }) => name),
         open: editing === charted.kind,
-        removable: aggregations.length > 1,
         onToggle: () => onEditing(editing === charted.kind ? null : charted.kind),
         onChange: (next: BayouFunction) => onPatch({
           aggregations: aggregations.map((item) => item.kind === charted.kind ? next : item),
@@ -577,7 +600,7 @@ export function QueryEditorForm({
           onPatch({ aggregations: aggregations.filter((item) => item.kind !== charted.kind) });
         },
       })),
-    ),
+    ) : null,
     h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Filters"),
       h("button", {
@@ -598,7 +621,7 @@ export function QueryEditorForm({
       const discovered = labelValues.get(filter.label) ?? [];
       const available = discovered.filter((value) => !filter.values.includes(value));
       const valuesLoading = loadingLabels.has(filter.label);
-      return h("div", { key: `${index}:${filter.label}`, style: STYLES.filterRow },
+      return h("div", { key: `${index}:${filter.label}`, style: STYLES.subRow },
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
           label: "Filter label",
