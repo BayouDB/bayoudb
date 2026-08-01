@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import type { DefinitionDraft } from "../db/definition-commands";
-import { previewDefinition } from "./preview";
+// Preview only ever receives a draft whose inheritance the control plane has
+// already resolved, so these fixtures construct that resolved shape directly.
+import { previewDefinition, type ResolvedDefinitionDraft } from "./preview";
 
-const draft: DefinitionDraft = {
+const draft: ResolvedDefinitionDraft = {
   name: "checkout", enabled: false, descriptors: [], valueExpression: "payload.amount",
   filterExpression: "payload.accepted == true", valueType: "numeric", granularitySeconds: 30,
   labels: [{ name: "region", path: "payload.region" }],
@@ -40,7 +41,7 @@ describe("pasted-event extraction preview", () => {
   });
 
   test("matches ingestion's strict RFC3339 timestamp parsing", () => {
-    const isoDraft: DefinitionDraft = {
+    const isoDraft: ResolvedDefinitionDraft = {
       ...draft,
       filterExpression: "",
       timestampSource: { kind: "field", path: "timestamp", encoding: "iso8601", onFailure: "rejectOutput" },

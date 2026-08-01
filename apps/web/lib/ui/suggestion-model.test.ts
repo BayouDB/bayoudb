@@ -20,7 +20,7 @@ describe("suggestion authoring model", () => {
   test("opens descriptor recommendations as mutable drafts without changing lifecycle", () => {
     const source = suggestion();
     const result = descriptorDraftFromSuggestion(source);
-    expect(result).toEqual({ suggestionId: source.id, draft: { name: "Login", selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }] } });
+    expect(result).toEqual({ suggestionId: source.id, draft: { name: "Login", selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }], timestampSource: { kind: "wallClock" } } });
     result!.draft.selectors[0]!.path = "kind";
     expect(source.proposal.kind === "descriptor" && source.proposal.selectors[0]!.path).toBe("eventName");
     expect(source.status).toBe("suggested");
@@ -41,6 +41,16 @@ describe("suggestion authoring model", () => {
     });
     // Descriptor-wide evidence cannot justify narrowing to one key value.
     expect(draft?.descriptors).toEqual([{ descriptorId: source.descriptorId! }]);
+  });
+
+  test("opens a definition suggestion without a proposed timestamp as inheriting", () => {
+    const source = suggestion({
+      kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
+      proposal: { kind: "definition", name: "Latency", valuePath: "duration_ms", valueType: "numeric", labels: [] },
+    });
+    // No proposal means no assertion about timestamps, so the metric takes its
+    // descriptor's default rather than silently pinning arrival time.
+    expect(definitionDraftFromSuggestion(source)?.draft.timestampSource).toBeNull();
   });
 
   test("does not reopen terminal suggestions and counts every lifecycle state", () => {

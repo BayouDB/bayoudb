@@ -21,6 +21,7 @@ hand (or by whatever runner we eventually choose) in filename order.
 0015_swap_str_uniq_to_uniq_combined.sql
 0016_recreate_mv_metrics_ingest.sql
 0017_recreate_mv_metrics_ingest_strings.sql
+0018_mark_descriptor_timestamp_default_cutover.sql
 ```
 
 ## Conventions
@@ -75,6 +76,22 @@ hand (or by whatever runner we eventually choose) in filename order.
   file rather than in a skip list, so `just migrate`, `bayou-testkit`, and the
   loops below all obey one rule. Adding it is the only permitted edit to an
   applied file: it changes no statement.
+- **0018 is a marker whose truncates live in the runner, applied exactly once.**
+  The Postgres cutover `0011_descriptor_timestamp_defaults.sql` discards every
+  descriptor, metric definition, and version row, so every `metric_id` in
+  `metrics` and every `sample_scope_id` in `event_key_samples` afterwards names
+  an identity that no longer exists — aggregates and retained samples that can
+  never be joined back to anything. `just migrate` therefore checks
+  `system.tables` for `descriptor_timestamp_default_cutover` immediately before
+  applying 0018 and, only when it is absent, issues `TRUNCATE TABLE IF EXISTS
+  metrics` and `TRUNCATE TABLE IF EXISTS event_key_samples` as two separate
+  requests. The marker table's existence is the "already reset" record, so a
+  second `just migrate` deletes nothing and post-cutover data is safe. The
+  truncates cannot live inside the file: one statement per file is a hard rule,
+  and a replayed truncate would delete new data on every run. The
+  `ENGINE = Null` ingest tables retain no rows and are deliberately untouched.
+  Fresh integration databases are already empty and just create the marker; a
+  full local purge remains `just reset`.
 
 ### Phase 2 metric identity cutover
 

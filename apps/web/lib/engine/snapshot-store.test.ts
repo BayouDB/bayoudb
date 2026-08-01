@@ -57,6 +57,13 @@ describe("PostgresSnapshotStore", () => {
       ],
       samplingEnabled: true,
       samplingTtlHours: 168,
+      // The descriptor's default is read to resolve inheriting definitions; this
+      // one's metric carries an explicit override, so the default is irrelevant
+      // to the serialized result and stays arrival time.
+      timestampSource: "wall_clock" as const,
+      timestampPath: null,
+      timestampEncoding: null,
+      timestampFailurePolicy: null,
     };
     const definitionRow = {
       definitionId: "11111111-1111-1111-1111-111111111111",

@@ -14,6 +14,7 @@ test.beforeAll(async () => {
   const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
     name: "Query acceptance events",
     selectors: [{ path: "queryAcceptance", expected: { type: "boolean", value: true } }],
+    timestampSource: { kind: "wallClock" },
   });
   const draft = {
     name: "Query acceptance amount",

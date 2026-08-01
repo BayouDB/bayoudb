@@ -25,6 +25,8 @@ const DEFINITION_NAME = "Demo login duration";
 const DATASOURCE_UID = "bayoudb-demo";
 const GRANULARITY_SECONDS = 30;
 const BACKFILL_MINUTES = 60;
+const DEMO_TIMESTAMP_SOURCE = { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "wallClockFallback" };
+
 
 const SERIES = [
   { region: "us", platform: "pc", base: 40 },
@@ -148,6 +150,7 @@ async function ensureDescriptor(cookie) {
     const created = await control(cookie, "POST", "/api/control/descriptors", {
       name: DESCRIPTOR_NAME,
       selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }],
+      timestampSource: DEMO_TIMESTAMP_SOURCE,
     });
     descriptor = {
       id: created.value.descriptorId,
@@ -194,7 +197,7 @@ async function ensureDefinition(cookie, descriptorId) {
     ],
     // Field timestamps let the demo backfill an hour of history in one POST;
     // wall-clock events would all land in the current bucket.
-    timestampSource: { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "wallClockFallback" },
+    timestampSource: DEMO_TIMESTAMP_SOURCE,
   };
   const { definitions } = await control(cookie, "GET", "/api/control/definitions");
   const existing = definitions.find((item) => item.name === DEFINITION_NAME);

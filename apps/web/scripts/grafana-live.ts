@@ -32,6 +32,7 @@ async function main(): Promise<void> {
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Grafana runtime fixture",
       selectors: [{ path: "grafana", expected: { type: "boolean", value: true } }],
+      timestampSource: { kind: "wallClock" },
     });
     const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       name: "Grafana runtime numeric",

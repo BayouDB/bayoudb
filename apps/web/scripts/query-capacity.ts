@@ -31,6 +31,7 @@ async function main(): Promise<void> {
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Query capacity fixture",
       selectors: [{ path: "capacity", expected: { type: "boolean", value: true } }],
+      timestampSource: { kind: "wallClock" },
     });
     const draft = (expression: string) => ({
       name: "Query capacity numeric",

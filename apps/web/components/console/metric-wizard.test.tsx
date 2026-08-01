@@ -61,6 +61,21 @@ test("the draft owns its binding, so editing it cannot mutate the saved definiti
   expect(definition.descriptors[0]!.keyBinding![0]!.values).toHaveLength(2);
 });
 
+test("reopening preserves inheritance rather than materializing a descriptor value", () => {
+  // A null saved override must stay null. Copying the descriptor's current
+  // policy into the draft would turn an untouched reopen-and-save into an
+  // override that stops tracking the descriptor.
+  expect(fromDefinition({ ...definition, timestampSource: null }).timestampSource).toBeNull();
+  expect(fromDefinition(definition).timestampSource).toEqual({ kind: "wallClock" });
+  expect(fromDefinition({
+    ...definition,
+    timestampSource: "field",
+    timestampPath: "payload.at",
+    timestampEncoding: "epoch_millis",
+    timestampFailurePolicy: "reject_output",
+  }).timestampSource).toEqual({ kind: "field", path: "payload.at", encoding: "epochMillis", onFailure: "rejectOutput" });
+});
+
 test("a binding change keeps a good preview; any extraction change discards it", () => {
   const draft = fromDefinition(definition);
   const key = (model: typeof draft) => previewSourceKey(previewDraftOf(model), "stored", "{}", "1");

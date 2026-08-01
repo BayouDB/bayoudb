@@ -49,6 +49,9 @@ export function descriptorDraftFromSuggestion(suggestion: SuggestionView): Descr
     draft: {
       name: suggestion.proposal.name,
       selectors: structuredClone(suggestion.proposal.selectors),
+      // Matches the descriptor form's own default. Descriptor evidence is about
+      // event identity, not timestamps, so a suggestion never proposes one.
+      timestampSource: { kind: "wallClock" },
     },
   };
 }
@@ -74,12 +77,16 @@ export function definitionDraftFromSuggestion(suggestion: SuggestionView): Defin
       valueType: suggestion.proposal.valueType,
       granularitySeconds: "30",
       labels: structuredClone(suggestion.proposal.labels),
+      // A proposed timestamp opens as an explicit override, because the
+      // suggestion is asserting this field specifically. Without one the draft
+      // opens inheriting, so the descriptor's default applies rather than
+      // arrival time being silently pinned onto the metric.
       timestampSource: timestamp ? {
         kind: "field",
         path: timestamp.path,
         encoding: timestamp.encoding,
         onFailure: "wallClockFallback",
-      } : { kind: "wallClock" },
+      } : null,
     },
   };
 }

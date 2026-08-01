@@ -62,6 +62,9 @@ async function acceptDescriptorSuggestion(
   await expect(authoring.getByLabel("Descriptor name")).toHaveValue(name);
   await expect(selectorPath).toHaveValue(path);
   await expect(authoring.getByLabel(`Expected ${expectedType} for selector 1`)).toHaveValue(expectedValue);
+  // Identity -> Timestamp -> Retention -> Review. A descriptor suggestion never
+  // proposes a timestamp, so the new step is left on its arrival-time default.
+  await authoring.getByRole("button", { name: "Continue" }).click();
   await authoring.getByRole("button", { name: "Continue" }).click();
   await authoring.getByRole("button", { name: "Continue" }).click();
   await expect(authoring.getByText("This editable suggestion is accepted only if Create descriptor succeeds.")).toBeVisible();
@@ -235,9 +238,14 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 
   await expect(metricAuthoring.getByLabel("Value path")).toHaveValue("duration");
-  await metricAuthoring.getByText("Advanced: Zen value and filter expressions", { exact: true }).click();
-  await expect(metricAuthoring.getByLabel("Value expression")).toHaveValue("duration");
-  await expect(metricAuthoring.getByLabel("Filter expression")).toHaveValue("");
+  // The suggestion proposes no filter, so the filter control is still collapsed
+  // behind its add affordance, and it proposes no timestamp, so the metric opens
+  // on the descriptor's default rather than an override.
+  await expect(metricAuthoring.getByRole("button", { name: "Add filter" })).toBeVisible();
+  await expect(
+    metricAuthoring.getByRole("group", { name: "Timestamp source" })
+      .getByRole("button", { name: "Descriptor default" }),
+  ).toHaveAttribute("aria-pressed", "true");
   await metricAuthoring.getByRole("button", { name: "Continue" }).click();
 
   await expect(metricAuthoring.getByLabel("Metric name")).toHaveValue("Login duration");

@@ -5,6 +5,7 @@ import type { DescriptorSelector } from "@/lib/db/metadata-types";
 import { validationError } from "@/lib/errors/application-error";
 import { controlHandler } from "@/lib/errors/http";
 import { parseJsonObject, requiredRevision, requiredString } from "@/lib/validation/request";
+import { parseTimestampSource } from "@/lib/validation/timestamp-source";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -14,7 +15,7 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
     const body = await parseJsonObject(request);
     const { id } = await context.params;
     const revision = requiredRevision(body.revision);
-    if (typeof body.enabled === "boolean" && body.name === undefined && body.selectors === undefined) {
+    if (typeof body.enabled === "boolean" && body.name === undefined && body.selectors === undefined && body.timestampSource === undefined) {
       return setDescriptorEnabledUsing(getDb(), id, body.enabled, revision);
     }
     if (body.enabled !== undefined) {
@@ -24,6 +25,7 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
     return editDescriptorUsing(getDb(), id, {
       name: requiredString(body.name, "name"),
       selectors: body.selectors as DescriptorSelector[],
+      timestampSource: parseTimestampSource(body.timestampSource, { nullable: false }),
     }, revision);
   });
 }

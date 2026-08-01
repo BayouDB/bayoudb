@@ -1,0 +1,19 @@
+-- 0018_mark_descriptor_timestamp_default_cutover.sql
+--
+-- A marker, not a schema change. The Postgres cutover
+-- (0011_descriptor_timestamp_defaults.sql) discards every descriptor, metric
+-- definition, and version row, so every `metric_id` already written to
+-- `metrics` and every `sample_scope_id` in `event_key_samples` now refers to an
+-- identity that no longer exists. Those rows must be deleted once.
+--
+-- The truncates cannot live in this file: exactly one statement per file is a
+-- hard rule here (the HTTP interface rejects a multi-statement body), and more
+-- importantly a truncate inside a replayed migration would delete post-cutover
+-- data on every `just migrate`. `just migrate` therefore checks
+-- `system.tables` for this table immediately before applying this file, and
+-- truncates only when it is absent. The existence of this table is the
+-- "already reset" record, so repeated runs are non-destructive.
+--
+-- Fresh integration databases are empty: they simply create the marker.
+-- A full local purge is still `just reset`.
+CREATE TABLE IF NOT EXISTS descriptor_timestamp_default_cutover ENGINE = MergeTree ORDER BY tuple() AS SELECT 1 AS applied;

@@ -9,8 +9,18 @@ import type {
   TaggedScalar,
   TimestampSource,
 } from "../db/metadata-types";
+import {
+  effectiveTimestampSource,
+  timestampIdentitiesEqual,
+  timestampSourceFromColumns,
+} from "../db/timestamps";
 
-export type DescriptorDraft = { name: string; selectors: DescriptorSelector[] };
+export type DescriptorDraft = {
+  name: string;
+  selectors: DescriptorSelector[];
+  /** The default inheriting metrics on this descriptor evaluate with. */
+  timestampSource: TimestampSource;
+};
 export type DefinitionDraftModel = {
   name: string;
   description: string;
@@ -22,7 +32,8 @@ export type DefinitionDraftModel = {
   valueType: "numeric" | "string";
   granularitySeconds: string;
   labels: LabelDeclaration[];
-  timestampSource: TimestampSource;
+  /** `null` inherits the selected descriptors' common default. */
+  timestampSource: TimestampSource | null;
 };
 
 
@@ -163,9 +174,20 @@ const taggedScalar = z.discriminatedUnion("type", [
   z.object({ type: z.literal("null") }),
 ]);
 
+const timestampSourceShape = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wallClock") }),
+  z.object({
+    kind: z.literal("field"),
+    path: z.string(),
+    encoding: z.enum(["epochSeconds", "epochMillis", "iso8601"]),
+    onFailure: z.enum(["wallClockFallback", "rejectOutput"]),
+  }),
+]);
+
 const descriptorDraftShape = z.object({
   name: z.string(),
   selectors: z.array(z.object({ path: z.string(), expected: taggedScalar.optional() })),
+  timestampSource: timestampSourceShape,
 });
 
 /**
@@ -200,6 +222,13 @@ export function refineDescriptorDraft(
       });
     }
   });
+  if (draft.timestampSource.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["timestampSource", "path"],
+      message: "Use a dotted object path.",
+    });
+  }
 }
 
 export const descriptorDraftSchema = descriptorDraftShape.superRefine(refineDescriptorDraft);
@@ -211,16 +240,6 @@ export const descriptorFormSchema = descriptorDraftShape
     refineDescriptorDraft(value, ctx);
     refineSampleTtlHours(value.ttlHours, ctx, ["ttlHours"]);
   });
-
-const timestampSourceShape = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("wallClock") }),
-  z.object({
-    kind: z.literal("field"),
-    path: z.string(),
-    encoding: z.enum(["epochSeconds", "epochMillis", "iso8601"]),
-    onFailure: z.enum(["wallClockFallback", "rejectOutput"]),
-  }),
-]);
 
 export const definitionDraftSchema = z
   .object({
@@ -240,7 +259,9 @@ export const definitionDraftSchema = z
     valueType: z.enum(["numeric", "string"]),
     granularitySeconds: z.string(),
     labels: z.array(z.object({ name: z.string(), path: z.string() })),
-    timestampSource: timestampSourceShape,
+    // Nullable: the wizard's "Descriptor default" choice is the absence of an
+    // override, not a materialized copy of whatever the descriptor says today.
+    timestampSource: timestampSourceShape.nullable(),
   })
   .superRefine((draft, ctx) => {
     if (!draft.name.trim()) {
@@ -290,7 +311,7 @@ export const definitionDraftSchema = z
         });
       }
     });
-    if (draft.timestampSource.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
+    if (draft.timestampSource?.kind === "field" && !normalizeStaticPath(draft.timestampSource.path)) {
       ctx.addIssue({
         code: "custom",
         path: ["timestampSource", "path"],
@@ -322,6 +343,14 @@ export function definitionPayload(draft: DefinitionDraftModel) {
   return { ...draft, granularitySeconds: Number(draft.granularitySeconds) };
 }
 
+/** The database-shaped timestamp columns as they arrive on a saved row. */
+type TimestampFields = {
+  timestampSource: "wall_clock" | "field" | null;
+  timestampPath: string | null;
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
+};
+
 /**
  * Whether an edit changes metric *identity* and therefore has to mint a new
  * version rather than continue the existing series.
@@ -333,28 +362,58 @@ export function definitionPayload(draft: DefinitionDraftModel) {
  * `eventName` to `login` leaves every already-stored point still meaning what
  * it meant. Coarsening granularity is likewise continuous; refining it is not,
  * because old buckets cannot be split.
+ *
+ * Associations *are* consulted for one narrow purpose: an inheriting metric
+ * takes its timestamp from them, so re-pointing it at descriptors whose common
+ * default reads a different field does change what its points mean. This
+ * mirrors the server rule exactly so the confirmation the operator sees matches
+ * what the save then does.
  */
-export function isBreakingDefinitionEdit(current: {
-  valueExpression: string;
-  valueType: "numeric" | "string";
-  labels: LabelDeclaration[];
-  granularitySeconds: number;
-  timestampSource: "wall_clock" | "field";
-  timestampPath: string | null;
-  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
-}, draft: DefinitionDraftModel): boolean {
-  const source = draft.timestampSource.kind === "wallClock" ? {
-    kind: "wall_clock", path: null, encoding: null,
-  } : {
-    kind: "field",
-    path: normalizeStaticPath(draft.timestampSource.path),
-    encoding: ({ epochSeconds: "epoch_seconds", epochMillis: "epoch_millis", iso8601: "iso8601" } as const)[draft.timestampSource.encoding],
-  };
+export function isBreakingDefinitionEdit(
+  current: {
+    valueExpression: string;
+    valueType: "numeric" | "string";
+    labels: LabelDeclaration[];
+    granularitySeconds: number;
+    descriptors: readonly { id: string }[];
+  } & TimestampFields,
+  draft: DefinitionDraftModel,
+  descriptors: readonly ({ id: string } & TimestampFields)[],
+): boolean {
+  const defaultsById = new Map(descriptors.map((descriptor) => [
+    descriptor.id,
+    timestampSourceFromColumns(descriptor, `descriptor ${descriptor.id}`),
+  ]));
+  const defaultsFor = (ids: readonly string[]): TimestampSource[] => ids
+    .map((id) => defaultsById.get(id) ?? null)
+    .filter((policy): policy is TimestampSource => policy !== null);
+
+  const currentOverride = timestampSourceFromColumns(current, "saved definition");
+  const draftOverride = draft.timestampSource === null ? null
+    : draft.timestampSource.kind === "wallClock" ? draft.timestampSource
+    : { ...draft.timestampSource, path: normalizeStaticPath(draft.timestampSource.path) ?? draft.timestampSource.path };
+
+  let timestampBreaking: boolean;
+  try {
+    const currentEffective = effectiveTimestampSource(
+      currentOverride,
+      defaultsFor(current.descriptors.map(({ id }) => id)),
+    );
+    const draftEffective = effectiveTimestampSource(
+      draftOverride,
+      defaultsFor(draft.descriptors.map(({ descriptorId }) => descriptorId)),
+    );
+    timestampBreaking = (currentOverride === null) !== (draftOverride === null)
+      || !timestampIdentitiesEqual(currentEffective, draftEffective);
+  } catch {
+    // Conflicting inherited defaults have no effective policy to compare. The
+    // wizard already blocks saving in that state; warning is the safe answer.
+    timestampBreaking = true;
+  }
+
   return current.valueExpression.trim() !== draft.valueExpression.trim()
     || current.valueType !== draft.valueType
     || JSON.stringify(current.labels) !== JSON.stringify(draft.labels.map((label) => ({ ...label, path: normalizeStaticPath(label.path) })))
-    || current.timestampSource !== source.kind
-    || current.timestampPath !== source.path
-    || current.timestampEncoding !== source.encoding
+    || timestampBreaking
     || Number(draft.granularitySeconds) < current.granularitySeconds;
 }

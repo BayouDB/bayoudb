@@ -1,6 +1,8 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { getDb, type Database, type DatabaseTransaction } from "../db/client";
+import type { TimestampSource } from "../db/metadata-types";
+import { effectiveTimestampSource, timestampSourceFromColumns } from "../db/timestamps";
 import {
   descriptors,
   ingestionApiKeys,
@@ -17,7 +19,6 @@ import {
   type DescriptorSnapshot,
   type SnapshotReadResult,
   type SnapshotVersion,
-  type TimestampSourceSnapshot,
 } from "./snapshot";
 
 export interface SnapshotStore {
@@ -65,6 +66,10 @@ async function readInTransaction(
       selectors: descriptors.selectors,
       samplingEnabled: descriptors.samplingEnabled,
       samplingTtlHours: descriptors.samplingTtlHours,
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
     })
     .from(descriptors)
     .where(and(eq(descriptors.enabled, true), isNull(descriptors.deletedAt)))
@@ -74,6 +79,17 @@ async function readInTransaction(
     selectors: row.selectors,
     sampling: { enabled: row.samplingEnabled, ttlHours: row.samplingTtlHours },
   }));
+  // The descriptor's default never reaches the wire. It exists only to resolve
+  // an inheriting definition into the single required per-definition policy the
+  // engine already expects, so schema v2, `WireDefinition`, and
+  // `TimestampSource::resolve` stay byte-for-byte unchanged and no runtime
+  // precedence or per-descriptor evaluation is introduced.
+  const defaultsByDescriptor = new Map<string, TimestampSource>();
+  for (const row of descriptorRows) {
+    const policy = timestampSourceFromColumns(row, `descriptor ${row.descriptorId}`);
+    if (policy === null) throw new Error(`descriptor ${row.descriptorId} has no timestamp default`);
+    defaultsByDescriptor.set(row.descriptorId, policy);
+  }
 
   const definitionRows = await tx
     .select({
@@ -148,18 +164,37 @@ async function readInTransaction(
     else associationsByDefinition.set(definitionId, [association]);
   }
 
-  const definitions: DefinitionSnapshot[] = definitionRows.map((row) => ({
-    definitionId: row.definitionId,
-    metricId: row.metricId,
-    version: row.version,
-    valueExpression: row.valueExpression,
-    filterExpression: row.filterExpression,
-    valueType: row.valueType,
-    granularitySeconds: row.granularitySeconds,
-    descriptors: associationsByDefinition.get(row.definitionId) ?? [],
-    labels: row.labels,
-    timestampSource: timestampSource(row),
-  }));
+  const definitions: DefinitionSnapshot[] = definitionRows.map((row) => {
+    const associations = associationsByDefinition.get(row.definitionId) ?? [];
+    const override = timestampSourceFromColumns(row, `definition ${row.definitionId}`);
+    const defaults = associations
+      .map(({ descriptorId }) => defaultsByDescriptor.get(descriptorId))
+      .filter((policy): policy is TimestampSource => policy !== undefined);
+    // Load loudly. A scheduled definition that cannot resolve one policy would
+    // otherwise be served to the engine with an invented timestamp source, and
+    // the resulting points would look correct while meaning something else.
+    let resolved: TimestampSource | null;
+    try {
+      resolved = effectiveTimestampSource(override, defaults);
+    } catch {
+      throw new Error(`definition ${row.definitionId} inherits conflicting descriptor timestamp defaults`);
+    }
+    if (resolved === null) {
+      throw new Error(`definition ${row.definitionId} inherits a timestamp default but has no active descriptor`);
+    }
+    return {
+      definitionId: row.definitionId,
+      metricId: row.metricId,
+      version: row.version,
+      valueExpression: row.valueExpression,
+      filterExpression: row.filterExpression,
+      valueType: row.valueType,
+      granularitySeconds: row.granularitySeconds,
+      descriptors: associations,
+      labels: row.labels,
+      timestampSource: resolved,
+    };
+  });
 
   const [unmatchedSampling] = await tx
     .select({
@@ -190,31 +225,3 @@ async function readInTransaction(
   };
 }
 
-type TimestampColumns = {
-  timestampSource: "wall_clock" | "field";
-  timestampPath: string | null;
-  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
-  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
-};
-
-function timestampSource(row: TimestampColumns): TimestampSourceSnapshot {
-  if (row.timestampSource === "wall_clock") return { kind: "wallClock" };
-  if (!row.timestampPath || !row.timestampEncoding || !row.timestampFailurePolicy) {
-    throw new Error("invalid field timestamp configuration in snapshot");
-  }
-  const encoding = {
-    epoch_seconds: "epochSeconds",
-    epoch_millis: "epochMillis",
-    iso8601: "iso8601",
-  } as const;
-  const onFailure = {
-    wall_clock_fallback: "wallClockFallback",
-    reject_output: "rejectOutput",
-  } as const;
-  return {
-    kind: "field",
-    path: row.timestampPath,
-    encoding: encoding[row.timestampEncoding],
-    onFailure: onFailure[row.timestampFailurePolicy],
-  };
-}

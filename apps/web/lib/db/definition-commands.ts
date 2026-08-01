@@ -24,6 +24,13 @@ import {
 } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
 import { withSnapshotMutationUsing, type SnapshotMutationResult } from "./snapshot-transaction";
+import {
+  effectiveTimestampSource,
+  timestampColumns,
+  timestampIdentitiesEqual,
+  timestampPoliciesEqual,
+  timestampSourceFromColumns,
+} from "./timestamps";
 
 export type DefinitionDraft = {
   name: string;
@@ -35,7 +42,12 @@ export type DefinitionDraft = {
   valueType: "numeric" | "string";
   granularitySeconds: number;
   labels: LabelDeclaration[];
-  timestampSource: TimestampSource;
+  /**
+   * `null` inherits the default of every descriptor this definition is
+   * scheduled through, which is only legal when those defaults agree exactly.
+   * A non-null value is a complete override and permits any combination.
+   */
+  timestampSource: TimestampSource | null;
 };
 
 export type DefinitionSaveResult = {
@@ -154,11 +166,15 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
     return { name: labelName, path: normalizeStaticPath(label.path, `labels.${index}.path`) };
   }) : [];
   if (!Array.isArray(input.labels)) fields.labels = ["must be an array"];
-  let timestampSource = input.timestampSource;
-  if (!timestampSource || (timestampSource.kind !== "wallClock" && timestampSource.kind !== "field")) {
-    fields.timestampSource = ["must be wallClock or field"];
-  } else if (timestampSource.kind === "field") {
-    timestampSource = { ...timestampSource, path: normalizeStaticPath(timestampSource.path, "timestampSource.path") };
+  // `null` is a first-class value here, not a missing field: it is the sole
+  // encoding of "inherit". Only a present, non-null value is shape-checked.
+  let timestampSource = input.timestampSource ?? null;
+  if (timestampSource !== null) {
+    if (timestampSource.kind !== "wallClock" && timestampSource.kind !== "field") {
+      fields.timestampSource = ["must be wallClock, field, or null"];
+    } else if (timestampSource.kind === "field") {
+      timestampSource = { ...timestampSource, path: normalizeStaticPath(timestampSource.path, "timestampSource.path") };
+    }
   }
   if (Object.keys(fields).length) throw validationError(fields);
   return {
@@ -172,20 +188,6 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   };
 }
 
-function timestampColumns(source: TimestampSource) {
-  if (source.kind === "wallClock") return {
-    timestampSource: "wall_clock" as const,
-    timestampPath: null,
-    timestampEncoding: null,
-    timestampFailurePolicy: null,
-  };
-  return {
-    timestampSource: "field" as const,
-    timestampPath: source.path,
-    timestampEncoding: ({ epochSeconds: "epoch_seconds", epochMillis: "epoch_millis", iso8601: "iso8601" } as const)[source.encoding],
-    timestampFailurePolicy: ({ wallClockFallback: "wall_clock_fallback", rejectOutput: "reject_output" } as const)[source.onFailure],
-  };
-}
 
 /**
  * Reject any bound path that is not a **key** selector of its descriptor.
@@ -219,14 +221,34 @@ function assertBindingsMatchSelectors(
   if (Object.keys(fields).length) throw validationError(fields);
 }
 
-async function assertScheduling(tx: Parameters<Parameters<Database["transaction"]>[0]>[0], draft: DefinitionDraft) {
+/**
+ * The descriptor rows one draft is scheduled through, with their defaults.
+ * Returned rather than discarded so the caller can reuse exactly the rows the
+ * scheduling rules were checked against for the breaking-change decision — a
+ * second query could see a different descriptor edit.
+ */
+type SelectedDescriptor = { id: string; enabled: boolean; timestampDefault: TimestampSource };
+
+async function assertScheduling(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  draft: DefinitionDraft,
+): Promise<SelectedDescriptor[]> {
   const descriptorIds = draft.descriptors.map(({ descriptorId }) => descriptorId);
-  // One round trip covers both rules below. `selectors` rides along because
-  // binding validation needs it and a second query would only widen the window
-  // in which a descriptor edit could interleave.
+  // One round trip covers every rule below. `selectors` and the timestamp
+  // default ride along because binding validation and inheritance resolution
+  // both need them, and a second query would only widen the window in which a
+  // descriptor edit could interleave.
   const rows = descriptorIds.length
     ? await tx
-      .select({ id: descriptors.id, selectors: descriptors.selectors, enabled: descriptors.enabled })
+      .select({
+        id: descriptors.id,
+        selectors: descriptors.selectors,
+        enabled: descriptors.enabled,
+        timestampSource: descriptors.timestampSource,
+        timestampPath: descriptors.timestampPath,
+        timestampEncoding: descriptors.timestampEncoding,
+        timestampFailurePolicy: descriptors.timestampFailurePolicy,
+      })
       .from(descriptors)
       .where(and(
         inArray(descriptors.id, descriptorIds),
@@ -239,35 +261,95 @@ async function assertScheduling(tx: Parameters<Parameters<Database["transaction"
   // flips it on, far from the authoring that produced it.
   assertBindingsMatchSelectors(draft.descriptors, new Map(rows.map((row) => [row.id, row.selectors])));
 
-  if (!draft.enabled) return;
+  const selected = rows.map((row): SelectedDescriptor => {
+    const timestampDefault = timestampSourceFromColumns(row, `descriptor ${row.id}`);
+    if (timestampDefault === null) throw new Error(`descriptor ${row.id} has no timestamp default`);
+    return { id: row.id, enabled: row.enabled, timestampDefault };
+  });
+
+  // Checked for disabled drafts too, exactly as binding validation is: an
+  // unresolvable inheritance is a property of the draft, not of when it runs, and
+  // discovering it only at enable time is discovering it far from the authoring.
+  assertResolvableTimestamp(draft.timestampSource, selected);
+
+  if (!draft.enabled) return selected;
   if (descriptorIds.length === 0) {
     throw lifecycleConflict("Enabled definitions require at least one active descriptor");
   }
-  const active = rows.filter((row) => row.enabled);
+  const active = selected.filter((row) => row.enabled);
   if (active.length === 0) {
     throw lifecycleConflict("Enabled definitions require at least one active descriptor");
   }
   if (active.length !== new Set(descriptorIds).size) {
     throw lifecycleConflict("One or more selected descriptors are missing or disabled");
   }
+  return selected;
 }
 
+/**
+ * A definition is evaluated once per event, so an inheriting metric reached
+ * through several descriptors has one timestamp policy or none at all.
+ *
+ * The full policy must match, failure policy included: two descriptors that
+ * agree on the field but disagree on whether an unparseable timestamp falls
+ * back or rejects would give one metric two different outcomes for the same
+ * event. Adding descriptor precedence would silently choose; the operator sets
+ * an explicit override instead, which permits any combination.
+ */
+function assertResolvableTimestamp(
+  override: TimestampSource | null,
+  selected: readonly SelectedDescriptor[],
+) {
+  if (override !== null) return;
+  const [first, ...rest] = selected;
+  if (first === undefined) return;
+  if (rest.some((row) => !timestampPoliciesEqual(first.timestampDefault, row.timestampDefault))) {
+    throw validationError({
+      timestampSource: ["Select an override because the chosen descriptors have different timestamp defaults."],
+    });
+  }
+}
+
+/**
+ * Whether an edit changes what a stored point *means* and therefore has to mint
+ * a new metric identity.
+ *
+ * The timestamp half has three cases and they are all identity changes for the
+ * same reason — the effective source/path/encoding differs from what produced
+ * the existing points:
+ *
+ *  - setting or removing an override, because the metric switches between its
+ *    own policy and its descriptors';
+ *  - changing an override's source, path, or encoding;
+ *  - re-associating an *inheriting* definition to descriptors whose common
+ *    default has a different source/path/encoding.
+ *
+ * A failure-policy-only change is excluded throughout: it decides what happens
+ * to an event whose timestamp cannot be read, not what an already-stored point
+ * means.
+ */
 function identityChanged(current: {
   valueExpression: string;
   valueType: "numeric" | "string";
   labels: LabelDeclaration[];
   granularitySeconds: number;
-  timestampSource: string;
+  timestampSource: "wall_clock" | "field" | null;
   timestampPath: string | null;
-  timestampEncoding: string | null;
-}, draft: DefinitionDraft): boolean {
-  const timestamp = timestampColumns(draft.timestampSource);
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
+}, currentDescriptorDefaults: readonly TimestampSource[], draft: DefinitionDraft, draftDescriptorDefaults: readonly TimestampSource[]): boolean {
+  const currentOverride = timestampSourceFromColumns(current, "current metric version");
+  // Both sides resolve through the same helper the snapshot uses, so the
+  // breaking decision is made on exactly the policy the engine would receive.
+  // Conflicts are impossible here: `assertScheduling` already rejected them.
+  const currentEffective = effectiveTimestampSource(currentOverride, currentDescriptorDefaults);
+  const draftEffective = effectiveTimestampSource(draft.timestampSource, draftDescriptorDefaults);
+  const overrideGainedOrLost = (currentOverride === null) !== (draft.timestampSource === null);
   return current.valueExpression !== draft.valueExpression
     || current.valueType !== draft.valueType
     || JSON.stringify(current.labels) !== JSON.stringify(draft.labels)
-    || current.timestampSource !== timestamp.timestampSource
-    || current.timestampPath !== timestamp.timestampPath
-    || current.timestampEncoding !== timestamp.timestampEncoding
+    || overrideGainedOrLost
+    || !timestampIdentitiesEqual(currentEffective, draftEffective)
     || draft.granularitySeconds < current.granularitySeconds;
 }
 
@@ -285,6 +367,37 @@ async function replaceAssociations(
       associations.map(({ descriptorId, keyBinding }) => ({ definitionId, descriptorId, keyBinding: keyBinding ?? null })),
     );
   }
+}
+
+/**
+ * The timestamp defaults of the descriptors a definition is associated with
+ * *right now*. Deleted descriptors are excluded, matching what the snapshot
+ * would have resolved through, so a stale association cannot make an edit look
+ * breaking.
+ */
+async function currentAssociationDefaults(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  definitionId: string,
+): Promise<TimestampSource[]> {
+  const rows = await tx
+    .select({
+      id: descriptors.id,
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
+    })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(descriptors, and(
+      eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+      isNull(descriptors.deletedAt),
+    ))
+    .where(eq(metricDefinitionDescriptors.definitionId, definitionId));
+  return rows.map((row) => {
+    const source = timestampSourceFromColumns(row, `descriptor ${row.id}`);
+    if (source === null) throw new Error(`descriptor ${row.id} has no timestamp default`);
+    return source;
+  });
 }
 
 export async function createDefinitionAggregateUsing(
@@ -333,7 +446,7 @@ export async function editDefinitionAggregateUsing(
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
   return withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
-    await assertScheduling(tx, draft);
+    const proposed = await assertScheduling(tx, draft);
     const [current] = await tx.select({
       id: metricDefinitionVersions.id,
       version: metricDefinitionVersions.version,
@@ -344,6 +457,7 @@ export async function editDefinitionAggregateUsing(
       timestampSource: metricDefinitionVersions.timestampSource,
       timestampPath: metricDefinitionVersions.timestampPath,
       timestampEncoding: metricDefinitionVersions.timestampEncoding,
+      timestampFailurePolicy: metricDefinitionVersions.timestampFailurePolicy,
     }).from(metricDefinitionVersions).innerJoin(
       metricDefinitions,
       and(
@@ -361,7 +475,17 @@ export async function editDefinitionAggregateUsing(
       if (!exists) throw notFound("Metric definition");
       throw conflict("Metric definition was changed by another request");
     }
-    const breaking = identityChanged(current, draft);
+    // Read the *current* associations before `replaceAssociations` overwrites
+    // them: for an inheriting definition, re-pointing it at descriptors whose
+    // common default reads a different field changes what its stored points
+    // mean, and after the replace that comparison is no longer available.
+    const currentDescriptorDefaults = await currentAssociationDefaults(tx, definitionId);
+    const breaking = identityChanged(
+      current,
+      currentDescriptorDefaults,
+      draft,
+      proposed.map(({ timestampDefault }) => timestampDefault),
+    );
     const [definition] = await tx.update(metricDefinitions).set({
       name: draft.name,
       description: draft.description ?? null,

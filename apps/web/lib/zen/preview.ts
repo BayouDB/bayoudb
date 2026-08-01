@@ -2,6 +2,19 @@ import "server-only";
 
 import type { DefinitionDraft } from "../db/definition-commands";
 import { evaluateZenExpression, validateZenExpressions, type ZenDiagnostic } from "./adapter";
+import type { TimestampSource } from "../db/metadata-types";
+
+/**
+ * A draft whose timestamp inheritance has already been resolved to the one
+ * policy the engine would evaluate with.
+ *
+ * Preview deliberately refuses the nullable authoring shape. Resolving
+ * inheritance needs the selected descriptors' defaults, which only the control
+ * plane can read; letting preview accept `null` would force it to invent a
+ * fallback here and show a timestamp the deployed metric would never produce.
+ */
+export type ResolvedDefinitionDraft =
+  Omit<DefinitionDraft, "timestampSource"> & { timestampSource: TimestampSource };
 
 const DECIMAL_MAX = BigInt("79228162514264337593543950335");
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -118,7 +131,7 @@ function parseRfc3339UnixSeconds(input: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
-function resolveTimestamp(draft: DefinitionDraft, event: Record<string, unknown>, now: number): { value: number; source: "wallClock" | "field" | "wallClockFallback" } | null {
+function resolveTimestamp(draft: ResolvedDefinitionDraft, event: Record<string, unknown>, now: number): { value: number; source: "wallClock" | "field" | "wallClockFallback" } | null {
   if (draft.timestampSource.kind === "wallClock") return { value: now, source: "wallClock" };
   const raw = readPath(event, draft.timestampSource.path);
   let value: number | null = null;
@@ -131,7 +144,7 @@ function resolveTimestamp(draft: DefinitionDraft, event: Record<string, unknown>
   return draft.timestampSource.onFailure === "wallClockFallback" ? { value: now, source: "wallClockFallback" } : null;
 }
 
-export function previewDefinition(draft: DefinitionDraft, eventJson: string, now = Math.floor(Date.now() / 1000)): PreviewResult {
+export function previewDefinition(draft: ResolvedDefinitionDraft, eventJson: string, now = Math.floor(Date.now() / 1000)): PreviewResult {
   const diagnostics = validateZenExpressions(draft.valueExpression, draft.filterExpression);
   if (diagnostics.length) return { diagnostics, filter: { outcome: "error" }, failure: { code: "expression_invalid", section: diagnostics[0]!.section, message: diagnostics[0]!.message } };
   const event = parseEvent(eventJson);

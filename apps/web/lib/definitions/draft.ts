@@ -1,6 +1,7 @@
 import type { DefinitionDraft } from "../db/definition-commands";
 import type { DefinitionDescriptor, KeyBindingEntry } from "../db/metadata-types";
 import { validationError } from "../errors/application-error";
+import { parseTimestampSource } from "../validation/timestamp-source";
 
 function string(value: unknown, field: string, optional = false): string {
   if (typeof value !== "string" || (!optional && !value.trim())) throw validationError({ [field]: [optional ? "must be a string" : "must be a non-empty string"] });
@@ -47,16 +48,10 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
     const label = item as Record<string, unknown>;
     return { name: string(label.name, `labels.${index}.name`), path: string(label.path, `labels.${index}.path`) };
   });
-  const timestamp = body.timestampSource;
-  if (!timestamp || typeof timestamp !== "object" || Array.isArray(timestamp)) throw validationError({ timestampSource: ["must be an object"] });
-  const source = timestamp as Record<string, unknown>;
-  let timestampSource: DefinitionDraft["timestampSource"];
-  if (source.kind === "wallClock") timestampSource = { kind: "wallClock" };
-  else if (source.kind === "field") {
-    if (source.encoding !== "epochSeconds" && source.encoding !== "epochMillis" && source.encoding !== "iso8601") throw validationError({ "timestampSource.encoding": ["is invalid"] });
-    if (source.onFailure !== "wallClockFallback" && source.onFailure !== "rejectOutput") throw validationError({ "timestampSource.onFailure": ["is invalid"] });
-    timestampSource = { kind: "field", path: string(source.path, "timestampSource.path"), encoding: source.encoding, onFailure: source.onFailure };
-  } else throw validationError({ "timestampSource.kind": ["must be wallClock or field"] });
+  // Null (or an absent property) is the sole representation of "inherit the
+  // descriptor default"; a present object is a complete override. The shared
+  // parser keeps these field-error keys identical to the descriptor routes'.
+  const timestampSource = parseTimestampSource(body.timestampSource, { nullable: true });
   return {
     name: string(body.name, "name"),
     description: body.description == null ? null : string(body.description, "description", true),

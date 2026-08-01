@@ -97,7 +97,7 @@ Selectors and associations are authored through the Postgres control plane. Desc
 
 A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](events.md#event-sampling)). Those fields arrive in Phase 5 and are not part of the Phase 3 schema.
 
-Timestamp behavior is deliberately **not descriptor context**. A metric definition owns exactly one timestamp source and parse-failure policy, so the same definition behaves identically no matter which matching descriptor schedules it. Descriptors remain reusable indexing identities rather than hidden execution-policy containers.
+A descriptor also owns the **default timestamp policy** for the metrics it schedules (see [Granularity & Timestamps](metrics.md#granularity--timestamps)). This is a default, not hidden execution context: the control plane resolves it into the single policy a definition evaluates with *before* serializing the snapshot, and a metric that sets its own complete policy overrides it entirely. An inheriting metric reached through several descriptors requires their defaults to be identical, so the same definition still behaves identically no matter which matching descriptor schedules it, and candidate deduplication by definition ID stays correct.
 
 ## Event Sampling
 

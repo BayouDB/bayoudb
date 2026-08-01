@@ -9,7 +9,18 @@ import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "@/li
  * them. The mirrors below are the wire shapes, nothing more.
  */
 
-export type DefinitionSummary = { id: string; name: string; enabled: boolean };
+export type DefinitionSummary = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /**
+   * Whether this metric takes its timestamp policy from its descriptors. Only
+   * these are re-versioned when a descriptor default's source, path, or
+   * encoding changes, so descriptor review can name them exactly instead of
+   * warning about metrics that carry an explicit override.
+   */
+  inheritsTimestamp: boolean;
+};
 /**
  * One scheduling association on a definition. `keyBinding` is absent — never
  * null — when the association is unbound, which means every value on that
@@ -26,6 +37,11 @@ export type Descriptor = {
   samplingEnabled: boolean;
   samplingTtlHours: number;
   revision: number;
+  /** The default every inheriting metric on this descriptor evaluates with. Never null. */
+  timestampSource: "wall_clock" | "field";
+  timestampPath: string | null;
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
   definitions: DefinitionSummary[];
 };
 
@@ -42,7 +58,8 @@ export type Definition = {
   valueType: "numeric" | "string";
   granularitySeconds: number;
   labels: LabelDeclaration[];
-  timestampSource: "wall_clock" | "field";
+  /** `null` inherits the descriptor default; a value is a complete override. */
+  timestampSource: "wall_clock" | "field" | null;
   timestampPath: string | null;
   timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
   timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;

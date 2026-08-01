@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -28,13 +28,10 @@ import {
   addIngestionApiKeyUsing,
   revokeIngestionApiKeyUsing,
 } from "../lib/db/ingestion-api-keys";
-import {
-  createMetricDefinitionUsing,
-  editMetricDefinitionBreakingUsing,
-  editMetricDefinitionNonBreakingUsing,
-} from "../lib/db/metric-definitions";
 import { applyLoginAttemptUsing, LOGIN_FAILURES_BEFORE_LOCKOUT } from "../lib/auth/login-throttle";
 import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../lib/db/sampling";
+import { readSnapshotUsing } from "../lib/engine/snapshot-store";
+import { ApplicationError } from "../lib/errors/application-error";
 import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
   adminLoginThrottle,
@@ -185,40 +182,54 @@ describe("live Postgres metadata boundary", () => {
 
   test("schema-contract migrations invalidate prior snapshots before metadata changes", async () => {
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(3));
+    // 0011 truncates every application table and reseeds `snapshot_state` at 0,
+    // then bumps once so an engine holding a pre-cutover ETag cannot be handed
+    // a 304 against rows that no longer exist.
+    expect(state?.snapshotVersion).toBe(BigInt(1));
   });
 
   test("breaking edits mint an identity and direct identity reuse is rejected", async () => {
-    const created = await createMetricDefinitionUsing(database, {
+    const validator = () => {};
+    // Authored disabled and unassociated: an enabled definition requires an
+    // active descriptor, and the descriptor this one ends up on is created by
+    // the next test.
+    const created = await createDefinitionAggregateUsing(database, {
       name: "checkout amount",
+      enabled: false,
+      descriptors: [],
       valueExpression: "payload.amount",
+      filterExpression: null,
       valueType: "numeric",
       granularitySeconds: 30,
       labels: [],
-      timestampSource: { kind: "wallClock" },
-    });
-    expect(created.snapshotVersion).toBe("4");
+      timestampSource: null,
+    }, validator);
+    expect(created.snapshotVersion).toBe("2");
 
-    const nonBreaking = await editMetricDefinitionNonBreakingUsing(
-      database,
-      created.value.definitionId,
-      {
-        name: "checkout amount",
-        enabled: true,
-        filterExpression: "payload.success == true",
-        granularitySeconds: 60,
-      },
-    );
-    expect(nonBreaking.value.metricId).toBe(created.value.metricId);
-    expect(nonBreaking.snapshotVersion).toBe("5");
-
-    const breaking = await editMetricDefinitionBreakingUsing(database, created.value.definitionId, {
+    const nonBreaking = await editDefinitionAggregateUsing(database, created.value.definitionId, created.value.revision, {
       name: "checkout amount",
-      enabled: true,
-      filterExpression: null,
-      granularitySeconds: 60,
-      valueExpression: "payload.total",
+      enabled: false,
+      descriptors: [],
+      valueExpression: "payload.amount",
+      filterExpression: "payload.success == true",
       valueType: "numeric",
+      granularitySeconds: 60,
+      labels: [],
+      timestampSource: null,
+    }, validator);
+    expect(nonBreaking.value.metricId).toBe(created.value.metricId);
+    expect(nonBreaking.snapshotVersion).toBe("3");
+
+    // Value, labels, and gaining an explicit timestamp override are each an
+    // identity change; together they must still mint exactly one new version.
+    const breaking = await editDefinitionAggregateUsing(database, created.value.definitionId, nonBreaking.value.revision, {
+      name: "checkout amount",
+      enabled: false,
+      descriptors: [],
+      valueExpression: "payload.total",
+      filterExpression: null,
+      valueType: "numeric",
+      granularitySeconds: 60,
       labels: [{ name: "region", path: "payload.region" }],
       timestampSource: {
         kind: "field",
@@ -226,24 +237,31 @@ describe("live Postgres metadata boundary", () => {
         encoding: "epochMillis",
         onFailure: "wallClockFallback",
       },
-    });
+    }, validator);
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("6");
+    expect(breaking.snapshotVersion).toBe("4");
 
-    const policyOnly = await editMetricDefinitionNonBreakingUsing(
-      database,
-      created.value.definitionId,
-      {
-        name: "checkout amount",
-        enabled: true,
-        filterExpression: null,
-        granularitySeconds: 60,
-        timestampFailurePolicy: "rejectOutput",
+    // Failure policy decides what happens to an unreadable timestamp, not what
+    // a stored point means, so the series continues under the same identity.
+    const policyOnly = await editDefinitionAggregateUsing(database, created.value.definitionId, breaking.value.revision, {
+      name: "checkout amount",
+      enabled: false,
+      descriptors: [],
+      valueExpression: "payload.total",
+      filterExpression: null,
+      valueType: "numeric",
+      granularitySeconds: 60,
+      labels: [{ name: "region", path: "payload.region" }],
+      timestampSource: {
+        kind: "field",
+        path: "payload.timestamp",
+        encoding: "epochMillis",
+        onFailure: "rejectOutput",
       },
-    );
+    }, validator);
     expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
-    expect(policyOnly.snapshotVersion).toBe("7");
+    expect(policyOnly.snapshotVersion).toBe("5");
 
     let directUpdateError: unknown;
     try {
@@ -255,13 +273,13 @@ describe("live Postgres metadata boundary", () => {
       directUpdateError = error;
     }
     expect(directUpdateError).toBeDefined();
-    const databaseCause = (directUpdateError as { cause?: unknown }).cause;
+    const databaseCause = directUpdateError instanceof Error ? directUpdateError.cause : undefined;
     expect(String(databaseCause)).toContain(
       "breaking metric fields require a new metric_definition_versions row",
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(7));
+    expect(state?.snapshotVersion).toBe(BigInt(5));
   });
 
   test("descriptor changes and associations bump once and serialize deterministically", async () => {
@@ -271,17 +289,24 @@ describe("live Postgres metadata boundary", () => {
         { path: "eventName", expected: { type: "string", value: "checkout" } },
         { path: "production", expected: { type: "boolean", value: true } },
       ],
+      timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("8");
+    expect(created.snapshotVersion).toBe("6");
 
-    const [definition] = await database.select({ id: metricDefinitions.id }).from(metricDefinitions);
+    const [definition] = await database
+      .select({ id: metricDefinitions.id, revision: metricDefinitions.revision })
+      .from(metricDefinitions);
     if (!definition) throw new Error("test definition is missing");
     const assigned = await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       created.value.descriptorId,
     );
-    expect(assigned.snapshotVersion).toBe("9");
+    expect(assigned.snapshotVersion).toBe("7");
+    // The definition was authored disabled because an enabled one requires an
+    // active descriptor; enabling it here is what makes the disable attempt
+    // below a real scheduling conflict.
+    expect((await setDefinitionEnabledUsing(database, definition.id, true, definition.revision)).snapshotVersion).toBe("8");
 
     expect((await editDescriptorUsing(database, created.value.descriptorId, {
       name: "checkout event",
@@ -289,29 +314,31 @@ describe("live Postgres metadata boundary", () => {
         { path: "eventName", expected: { type: "string", value: "checkout" } },
         { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
       ],
-    })).snapshotVersion).toBe("10");
+      timestampSource: { kind: "wallClock" },
+    })).snapshotVersion).toBe("9");
     await expect(setDescriptorEnabledUsing(database, created.value.descriptorId, false))
       .rejects.toThrow("unschedule enabled definitions");
 
     const second = await createDescriptorUsing(database, {
       name: "nullable source",
       selectors: [{ path: "source", expected: { type: "null" } }],
+      timestampSource: { kind: "wallClock" },
     });
-    expect(second.snapshotVersion).toBe("11");
+    expect(second.snapshotVersion).toBe("10");
     expect((await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       second.value.descriptorId,
-    )).snapshotVersion).toBe("12");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("13");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("14");
+    )).snapshotVersion).toBe("11");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("12");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("13");
 
     await expect(
       assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
     ).rejects.toThrow();
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(14));
+    expect(state?.snapshotVersion).toBe(BigInt(13));
 
     await expect(
       createDescriptorUsing(database, {
@@ -320,10 +347,11 @@ describe("live Postgres metadata boundary", () => {
           path: "payload.orderId",
           expected: { type: "number", value: Number("9007199254740993") } as never,
         }],
+        timestampSource: { kind: "wallClock" },
       }),
     ).rejects.toThrow("does not match its scalar tag");
     const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
-    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(14));
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(13));
 
     let restrictedDeleteError: unknown;
     try {
@@ -340,15 +368,15 @@ describe("live Postgres metadata boundary", () => {
       new Request("http://localhost/api/engine/snapshot", {
         headers: {
           authorization: "Bearer live-test-sync-token",
-          "if-none-match": '"bayou-snapshot-13"',
+          "if-none-match": '"bayou-snapshot-12"',
         },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe('"bayou-snapshot-14"');
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-13"');
     const body = await response.json();
     expect(body.schemaVersion).toBe(2);
-    expect(body.snapshotVersion).toBe("14");
+    expect(body.snapshotVersion).toBe("13");
     expect(body.descriptors).toHaveLength(2);
     const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
     expect(descriptorIds).toEqual(descriptorIds.toSorted());
@@ -376,6 +404,7 @@ describe("live Postgres metadata boundary", () => {
     const descriptor = await createDescriptorUsing(database, {
       name: "sampling metadata guarantees",
       selectors: [{ path: "kind", expected: { type: "string", value: "sampling-metadata" } }],
+      timestampSource: { kind: "wallClock" },
     });
     const beforeInvalid = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     for (const ttlHours of [0, 721, 1.5]) {
@@ -458,6 +487,9 @@ describe("live Postgres metadata boundary", () => {
           { path: "acceptance", expected: { type: "boolean", value: true } },
           { path: "payload.region" },
         ],
+        // The descriptor owns the policy; the metric below inherits it, so this
+        // is what the engine must actually evaluate with.
+        timestampSource: { kind: "field", path: "payload.timestamp", encoding: "epochMillis", onFailure: "rejectOutput" },
       });
       const definitionDraft = {
         name: "route-authored amount",
@@ -477,7 +509,7 @@ describe("live Postgres metadata boundary", () => {
           { name: "region", path: "payload.region" },
           { name: "platform", path: "payload.platform" },
         ],
-        timestampSource: { kind: "field" as const, path: "payload.timestamp", encoding: "epochMillis" as const, onFailure: "rejectOutput" as const },
+        timestampSource: null,
       };
       const definition = await fixture.mutate<{
         snapshotVersion: string;
@@ -1063,10 +1095,190 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
   });
 
+  test("descriptor timestamp defaults inherit, override, cascade, and refuse ambiguity", async () => {
+    const validator = () => {};
+    const epochMillis = {
+      kind: "field" as const,
+      path: "payload.timestamp",
+      encoding: "epochMillis" as const,
+      onFailure: "wallClockFallback" as const,
+    };
+    const primary = await createDescriptorUsing(database, {
+      name: "timestamp default primary",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
+      timestampSource: epochMillis,
+    });
+
+    // A null override is stored as null and resolves through the descriptor, so
+    // the snapshot must show the descriptor's field policy, not wall clock.
+    const inheriting = await createDefinitionAggregateUsing(database, {
+      name: "inherits descriptor timestamp",
+      enabled: true,
+      descriptors: [{ descriptorId: primary.value.descriptorId }],
+      valueExpression: "payload.amount",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: null,
+    }, validator);
+    const [storedInheriting] = await database
+      .select({ timestampSource: metricDefinitionVersions.timestampSource })
+      .from(metricDefinitionVersions)
+      .where(eq(metricDefinitionVersions.id, inheriting.value.metricId));
+    expect(storedInheriting?.timestampSource).toBeNull();
+
+    const overriding = await createDefinitionAggregateUsing(database, {
+      name: "overrides descriptor timestamp",
+      enabled: true,
+      descriptors: [{ descriptorId: primary.value.descriptorId }],
+      valueExpression: "payload.amount",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { ...epochMillis, path: "payload.other" },
+    }, validator);
+
+    const snapshot = await readSnapshotUsing(database);
+    if (snapshot.kind !== "snapshot") throw new Error("expected a full snapshot");
+    const byMetric = new Map(snapshot.snapshot.definitions.map((row) => [row.metricId, row.timestampSource]));
+    expect(byMetric.get(inheriting.value.metricId)).toEqual(epochMillis);
+    expect(byMetric.get(overriding.value.metricId)).toEqual({ ...epochMillis, path: "payload.other" });
+
+    // A second descriptor with a *different* default cannot be added to the
+    // inheriting metric: one metric is evaluated once and there is no
+    // precedence rule, so the operator must set an override first.
+    const divergent = await createDescriptorUsing(database, {
+      name: "timestamp default divergent",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-divergent" } }],
+      timestampSource: { kind: "wallClock" },
+    });
+    const ambiguousDraft = {
+      name: "inherits descriptor timestamp",
+      enabled: true,
+      descriptors: [
+        { descriptorId: primary.value.descriptorId },
+        { descriptorId: divergent.value.descriptorId },
+      ],
+      valueExpression: "payload.amount",
+      valueType: "numeric" as const,
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: null,
+    };
+    const ambiguity = await editDefinitionAggregateUsing(
+      database,
+      inheriting.value.definitionId,
+      inheriting.value.revision,
+      ambiguousDraft,
+      validator,
+    ).catch((error: unknown) => error);
+    expect(ambiguity).toBeInstanceOf(ApplicationError);
+    expect((ambiguity as ApplicationError).fieldErrors?.timestampSource).toEqual([
+      "Select an override because the chosen descriptors have different timestamp defaults.",
+    ]);
+
+    // The assign route reaches the same invariant from the other direction and
+    // must refuse rather than let the snapshot build fail later.
+    const beforeAssign = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const assignRefusal = await assignDefinitionDescriptorUsing(
+      database,
+      inheriting.value.definitionId,
+      divergent.value.descriptorId,
+    ).catch((error: unknown) => error);
+    expect(assignRefusal).toBeInstanceOf(ApplicationError);
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(beforeAssign);
+    // An explicit override permits any combination, so the same assign succeeds.
+    await assignDefinitionDescriptorUsing(database, overriding.value.definitionId, divergent.value.descriptorId);
+
+    // Two *agreeing* descriptors are a legal home for an inheriting metric, and
+    // pulling one of them apart is what the descriptor-side guard refuses —
+    // without bumping the snapshot.
+    const agreeing = await createDescriptorUsing(database, {
+      name: "timestamp default agreeing",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-agreeing" } }],
+      timestampSource: epochMillis,
+    });
+    await assignDefinitionDescriptorUsing(database, inheriting.value.definitionId, agreeing.value.descriptorId);
+    const beforeRefusal = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const refusal = await editDescriptorUsing(database, agreeing.value.descriptorId, {
+      name: "timestamp default agreeing",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-agreeing" } }],
+      timestampSource: { ...epochMillis, path: "payload.elsewhere" },
+    }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(ApplicationError);
+    expect((refusal as ApplicationError).fieldErrors?.timestampSource).toEqual([
+      "Add a metric timestamp override before giving its descriptors different defaults.",
+    ]);
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(beforeRefusal);
+
+    // Unpick the second descriptor so the cascade below has one clear owner.
+    await unassignDefinitionDescriptorUsing(database, inheriting.value.definitionId, agreeing.value.descriptorId);
+
+    // Source/path/encoding changes re-version every inheriting metric attached
+    // to the descriptor; the explicit override keeps its identity.
+    const [inheritingBefore] = await database
+      .select({ id: metricDefinitionVersions.id })
+      .from(metricDefinitionVersions)
+      .where(and(
+        eq(metricDefinitionVersions.definitionId, inheriting.value.definitionId),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ));
+    const [overridingBefore] = await database
+      .select({ id: metricDefinitionVersions.id })
+      .from(metricDefinitionVersions)
+      .where(and(
+        eq(metricDefinitionVersions.definitionId, overriding.value.definitionId),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ));
+    const beforeCascade = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const cascaded = await editDescriptorUsing(database, primary.value.descriptorId, {
+      name: "timestamp default primary",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
+      timestampSource: { ...epochMillis, encoding: "epochSeconds" },
+    });
+    // One transaction, one snapshot advance, however many metrics cascaded.
+    expect(BigInt(cascaded.snapshotVersion)).toBe(beforeCascade + BigInt(1));
+
+    const [inheritingAfter] = await database
+      .select({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version })
+      .from(metricDefinitionVersions)
+      .where(and(
+        eq(metricDefinitionVersions.definitionId, inheriting.value.definitionId),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ));
+    const [overridingAfter] = await database
+      .select({ id: metricDefinitionVersions.id })
+      .from(metricDefinitionVersions)
+      .where(and(
+        eq(metricDefinitionVersions.definitionId, overriding.value.definitionId),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ));
+    expect(inheritingAfter?.id).not.toBe(inheritingBefore?.id);
+    expect(inheritingAfter?.version).toBe(2);
+    expect(overridingAfter?.id).toBe(overridingBefore?.id);
+
+    // A failure-policy-only default change mints nothing.
+    const policyOnly = await editDescriptorUsing(database, primary.value.descriptorId, {
+      name: "timestamp default primary",
+      selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
+      timestampSource: { ...epochMillis, encoding: "epochSeconds", onFailure: "rejectOutput" },
+    });
+    expect(policyOnly.value.descriptorId).toBe(primary.value.descriptorId);
+    const [inheritingUnchanged] = await database
+      .select({ id: metricDefinitionVersions.id })
+      .from(metricDefinitionVersions)
+      .where(and(
+        eq(metricDefinitionVersions.definitionId, inheriting.value.definitionId),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ));
+    expect(inheritingUnchanged?.id).toBe(inheritingAfter?.id);
+  });
+
   test("scheduling mutations preserve an active descriptor under direct and concurrent changes", async () => {
     const onlyDescriptor = await createDescriptorUsing(database, {
       name: "scheduling invariant direct",
       selectors: [{ path: "kind", expected: { type: "string", value: "direct" } }],
+      timestampSource: { kind: "wallClock" },
     });
     const directDefinition = await createDefinitionAggregateUsing(database, {
       name: "direct invariant",
@@ -1090,6 +1302,7 @@ describe("live Postgres metadata boundary", () => {
     const raceDescriptor = await createDescriptorUsing(database, {
       name: "scheduling invariant race",
       selectors: [{ path: "kind", expected: { type: "string", value: "race" } }],
+      timestampSource: { kind: "wallClock" },
     });
     const raceDefinition = await createDefinitionAggregateUsing(database, {
       name: "race invariant",

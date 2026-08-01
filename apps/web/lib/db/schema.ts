@@ -117,6 +117,18 @@ export const descriptors = pgTable(
       .notNull()
       .defaultNow(),
     revision: integer("revision").notNull().default(1),
+    // The descriptor owns the *default* timestamp policy for every metric
+    // scheduled through it. Required and non-null: a descriptor that declined
+    // to say would leave every inheriting metric unresolvable at snapshot
+    // build, which is exactly the ambiguity this ownership removes.
+    timestampSource: metricTimestampSource("timestamp_source")
+      .notNull()
+      .default("wall_clock"),
+    timestampPath: text("timestamp_path"),
+    timestampEncoding: metricTimestampEncoding("timestamp_encoding"),
+    timestampFailurePolicy: metricTimestampFailurePolicy(
+      "timestamp_failure_policy",
+    ),
   },
   (table) => [
     check("descriptors_revision_positive_check", sql`${table.revision} > 0`),
@@ -129,6 +141,20 @@ export const descriptors = pgTable(
     check(
       "descriptors_numeric_selectors_canonical_check",
       sql`descriptor_numeric_selectors_are_canonical(${table.selectors})`,
+    ),
+    check(
+      "descriptors_timestamp_configuration_check",
+      sql`(
+        ${table.timestampSource} = 'wall_clock'
+        AND ${table.timestampPath} IS NULL
+        AND ${table.timestampEncoding} IS NULL
+        AND ${table.timestampFailurePolicy} IS NULL
+      ) OR (
+        ${table.timestampSource} = 'field'
+        AND length(btrim(${table.timestampPath})) > 0
+        AND ${table.timestampEncoding} IS NOT NULL
+        AND ${table.timestampFailurePolicy} IS NOT NULL
+      )`,
     ),
   ],
 );
@@ -215,9 +241,11 @@ export const metricDefinitionVersions = pgTable(
       .$type<LabelDeclaration[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
-    timestampSource: metricTimestampSource("timestamp_source")
-      .notNull()
-      .default("wall_clock"),
+    // Nullable as one unit: all four null means "inherit the default of every
+    // descriptor this definition is scheduled through". A non-null source is a
+    // complete override. There is no separate inherit flag, so a reader has
+    // exactly one place to look and cannot see a contradiction.
+    timestampSource: metricTimestampSource("timestamp_source"),
     timestampPath: text("timestamp_path"),
     timestampEncoding: metricTimestampEncoding("timestamp_encoding"),
     timestampFailurePolicy: metricTimestampFailurePolicy(
@@ -249,6 +277,11 @@ export const metricDefinitionVersions = pgTable(
     check(
       "metric_definition_versions_timestamp_configuration_check",
       sql`(
+        ${table.timestampSource} IS NULL
+        AND ${table.timestampPath} IS NULL
+        AND ${table.timestampEncoding} IS NULL
+        AND ${table.timestampFailurePolicy} IS NULL
+      ) OR (
         ${table.timestampSource} = 'wall_clock'
         AND ${table.timestampPath} IS NULL
         AND ${table.timestampEncoding} IS NULL

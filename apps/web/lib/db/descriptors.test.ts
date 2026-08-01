@@ -9,7 +9,7 @@ import {
   setDescriptorEnabledUsing,
   unassignDefinitionDescriptorUsing,
 } from "./descriptors";
-import { descriptors } from "./schema";
+import { descriptors, metricDefinitions } from "./schema";
 
 const descriptorId = "11111111-1111-1111-1111-111111111111";
 const definitionId = "22222222-2222-2222-2222-222222222222";
@@ -17,6 +17,7 @@ const selector = {
   path: "eventName",
   expected: { type: "string" as const, value: "checkout" },
 };
+const wallClock = { kind: "wallClock" as const };
 
 function fakeDatabase(trace: string[], descriptorExists = true): Database {
   const returningRows = (table: unknown) => {
@@ -68,11 +69,38 @@ function fakeDatabase(trace: string[], descriptorExists = true): Database {
     },
     delete: (table: unknown) => mutationBuilder(table, "association-delete"),
     execute: async () => { trace.push("scheduling-lock"); },
-    select: () => ({
-      from: () => ({
-        where: async () => [{ enabled: false }],
-      }),
-    }),
+    // One chainable, awaitable builder: the descriptor edit now reads its own
+    // row, checks sibling descriptors for inherited ambiguity, and looks for
+    // inheriting versions to cascade, so the fake answers by source table
+    // rather than by a fixed call shape.
+    select: () => {
+      let table: unknown;
+      const chain: Record<string, unknown> = {};
+      const rows = () => {
+        if (table === descriptors) {
+          return descriptorExists
+            ? [{
+              id: descriptorId,
+              revision: 1,
+              timestampSource: "wall_clock",
+              timestampPath: null,
+              timestampEncoding: null,
+              timestampFailurePolicy: null,
+            }]
+            : [];
+        }
+        if (table === metricDefinitions) return [{ enabled: false }];
+        return [];
+      };
+      for (const method of ["from", "innerJoin", "leftJoin", "where", "for", "limit", "orderBy"]) {
+        chain[method] = (first: unknown) => {
+          if (method === "from") table = first;
+          return chain;
+        };
+      }
+      chain.then = (resolve: (value: unknown) => unknown) => resolve(rows());
+      return chain;
+    },
   } as unknown as DatabaseTransaction;
   return {
     transaction: async (callback: (tx: DatabaseTransaction) => Promise<unknown>) => {
@@ -88,11 +116,12 @@ describe("descriptor snapshot mutations", () => {
   test("create, edit, enable, assign, and unassign each bump exactly once", async () => {
     const operations = [
       (database: Database) =>
-        createDescriptorUsing(database, { name: " checkout ", selectors: [selector] }),
+        createDescriptorUsing(database, { name: " checkout ", selectors: [selector], timestampSource: wallClock }),
       (database: Database) =>
         editDescriptorUsing(database, descriptorId, {
           name: "checkout edited",
           selectors: [selector],
+          timestampSource: wallClock,
         }),
       (database: Database) => setDescriptorEnabledUsing(database, descriptorId, true),
       (database: Database) =>
@@ -118,9 +147,12 @@ describe("descriptor snapshot mutations", () => {
       editDescriptorUsing(fakeDatabase(trace, false), descriptorId, {
         name: "missing",
         selectors: [selector],
+        timestampSource: wallClock,
       }),
     ).rejects.toThrow("descriptor not found");
-    expect(trace).toEqual(["begin", "descriptor-update"]);
+    // The edit now locks scheduling and reads its own row first, so a missing
+    // descriptor is refused before any write is attempted.
+    expect(trace).toEqual(["begin", "scheduling-lock"]);
   });
 
   test("accepts every canonical decimal boundary without losing digits", async () => {
@@ -136,6 +168,7 @@ describe("descriptor snapshot mutations", () => {
       const result = await createDescriptorUsing(fakeDatabase(trace), {
         name: "numeric",
         selectors: [{ path: "amount", expected: { type: "number", value } }],
+        timestampSource: wallClock,
       });
       expect(result.snapshotVersion).toBe("9");
       expect(trace.filter((item) => item === "version-bump")).toHaveLength(1);
@@ -163,6 +196,7 @@ describe("descriptor snapshot mutations", () => {
         createDescriptorUsing(fakeDatabase(trace), {
           name: "bad scalar",
           selectors: [lossySelector],
+          timestampSource: wallClock,
         }),
       ).rejects.toThrow("does not match its scalar tag");
       expect(trace).toEqual([]);
@@ -172,7 +206,7 @@ describe("descriptor snapshot mutations", () => {
   test("rejects an empty selector list before opening a transaction", async () => {
     const trace: string[] = [];
     await expect(
-      createDescriptorUsing(fakeDatabase(trace), { name: "empty", selectors: [] }),
+      createDescriptorUsing(fakeDatabase(trace), { name: "empty", selectors: [], timestampSource: wallClock }),
     ).rejects.toThrow("at least one selector");
     expect(trace).toEqual([]);
   });

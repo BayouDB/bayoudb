@@ -37,6 +37,10 @@ export async function metricDescriptors(): Promise<Descriptor[]> {
     samplingEnabled: row.samplingEnabled,
     samplingTtlHours: row.samplingTtlHours,
     revision: row.revision,
+    timestampSource: row.timestampSource,
+    timestampPath: row.timestampPath,
+    timestampEncoding: row.timestampEncoding,
+    timestampFailurePolicy: row.timestampFailurePolicy,
     definitions: row.definitions,
   }));
 }

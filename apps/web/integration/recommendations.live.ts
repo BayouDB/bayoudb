@@ -123,6 +123,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 						expected: { type: "string", value: "unrelated" },
 					},
 				],
+				timestampSource: { kind: "wallClock" },
 			}),
 		);
 		expect(spoofResponse.status).toBe(409);
@@ -147,6 +148,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 				selectors: [
 					{ path: "kind", expected: { type: "string", value: "login" } },
 				],
+				timestampSource: { kind: "wallClock" },
 			}),
 		);
 		expect(terminalResponse.status).toBe(409);
@@ -165,10 +167,12 @@ describe("live suggestion authoring and lifecycle guards", () => {
 		const descriptorA = await createDescriptorUsing(database, {
 			name: "Target A",
 			selectors: [{ path: "kind", expected: { type: "string", value: "a" } }],
+			timestampSource: { kind: "wallClock" },
 		});
 		const descriptorB = await createDescriptorUsing(database, {
 			name: "Target B",
 			selectors: [{ path: "kind", expected: { type: "string", value: "b" } }],
+			timestampSource: { kind: "wallClock" },
 		});
 		const { acceptSuggestionForAuthoringUsing } = await import(
 			"../lib/recommendations/persistence"
@@ -321,10 +325,12 @@ describe("live suggestion authoring and lifecycle guards", () => {
 		const first = await createDescriptorUsing(database, {
 			name: "Concurrent A",
 			selectors: [{ path: "kind", expected: { type: "string", value: "a" } }],
+			timestampSource: { kind: "wallClock" },
 		});
 		const second = await createDescriptorUsing(database, {
 			name: "Concurrent B",
 			selectors: [{ path: "kind", expected: { type: "string", value: "b" } }],
+			timestampSource: { kind: "wallClock" },
 		});
 		await sql`UPDATE descriptors SET sampling_enabled = true WHERE id IN (${first.value.descriptorId}::uuid, ${second.value.descriptorId}::uuid)`;
 		await setAiConsentUsing(database, {

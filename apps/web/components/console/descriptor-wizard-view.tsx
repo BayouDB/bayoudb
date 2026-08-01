@@ -68,7 +68,7 @@ import { PayloadView } from "./payload-view";
 import { Toolbar, View, ViewHeader } from "./primitives";
 import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
 
-type StepId = "source" | "identity" | "retention" | "review";
+type StepId = "source" | "identity" | "timestamp" | "retention" | "review";
 type SelectorMode = "ignore" | "key" | "match";
 type DescriptorForm = z.infer<typeof descriptorFormSchema>;
 type MutationResponse = {
@@ -138,6 +138,31 @@ function tableEmpty(title: string) {
       </EmptyHeader>
     </Empty>
   );
+}
+
+/**
+ * The form's domain policy as the database-shaped fields the cached
+ * `Descriptor` carries, so the local row after a save matches what a refetch
+ * would return instead of briefly disagreeing with the server.
+ */
+function descriptorTimestampFields(source: DescriptorForm["timestampSource"]): Pick<
+  Descriptor,
+  "timestampSource" | "timestampPath" | "timestampEncoding" | "timestampFailurePolicy"
+> {
+  if (source.kind === "wallClock") {
+    return {
+      timestampSource: "wall_clock",
+      timestampPath: null,
+      timestampEncoding: null,
+      timestampFailurePolicy: null,
+    };
+  }
+  return {
+    timestampSource: "field",
+    timestampPath: source.path,
+    timestampEncoding: ({ epochSeconds: "epoch_seconds", epochMillis: "epoch_millis", iso8601: "iso8601" } as const)[source.encoding],
+    timestampFailurePolicy: source.onFailure === "rejectOutput" ? "reject_output" : "wall_clock_fallback",
+  };
 }
 
 function ScalarEditor({
@@ -246,6 +271,16 @@ export function DescriptorWizardView({
     defaultValues: {
       name: initialDescriptor?.name ?? "",
       selectors: initialDescriptor ? structuredClone(initialDescriptor.selectors) : [],
+      // New descriptors preselect arrival time; an edit rehydrates whatever was
+      // saved. Either way the request carries a complete, explicit policy.
+      timestampSource: initialDescriptor?.timestampSource === "field"
+        ? {
+          kind: "field",
+          path: initialDescriptor.timestampPath ?? "",
+          encoding: ({ epoch_seconds: "epochSeconds", epoch_millis: "epochMillis", iso8601: "iso8601" } as const)[initialDescriptor.timestampEncoding ?? "iso8601"],
+          onFailure: initialDescriptor.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback",
+        }
+        : { kind: "wallClock" },
       samplingEnabled: initialDescriptor?.samplingEnabled ?? false,
       ttlHours: String(initialDescriptor?.samplingTtlHours ?? DEFAULT_DESCRIPTOR_TTL_HOURS),
     },
@@ -255,6 +290,7 @@ export function DescriptorWizardView({
   const selectors = useWatch({ control: form.control, name: "selectors" });
   const samplingEnabled = useWatch({ control: form.control, name: "samplingEnabled" });
   const ttlHours = useWatch({ control: form.control, name: "ttlHours" });
+  const timestampSource = useWatch({ control: form.control, name: "timestampSource" });
 
   useEffect(() => {
     void form.trigger();
@@ -311,6 +347,7 @@ export function DescriptorWizardView({
         ...form.getValues(),
         name: suggestionDraft.draft.name,
         selectors: suggestionDraft.draft.selectors,
+        timestampSource: suggestionDraft.draft.timestampSource,
       });
       void form.trigger();
       setSuggestionId(suggestionDraft.suggestionId);
@@ -387,15 +424,32 @@ export function DescriptorWizardView({
       ? "Provide valid event JSON before continuing."
       : null;
   const identityBlocked = nameError ?? selectorsError ?? nestedSelectorError ?? null;
+  const timestampPathError = (form.formState.errors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
+  const timestampBlocked = timestampPathError ?? null;
   const retentionBlocked = ttlError ?? null;
   const steps: WizardStep[] = [
     ...(!editing ? [{ id: "source", label: "Source", blocked: sourceBlocked } satisfies WizardStep] : []),
     { id: "identity", label: "Identity", blocked: identityBlocked },
+    { id: "timestamp", label: "Timestamp", blocked: timestampBlocked },
     { id: "retention", label: "Retention", blocked: retentionBlocked },
     { id: "review", label: "Review", blocked: null },
   ];
   const stepIndex = steps.findIndex(({ id }) => id === current);
   const currentStep = steps[stepIndex] ?? steps[0]!;
+
+  // Only source/path/encoding re-version inheriting metrics; a failure-policy
+  // change continues every existing series, so warning about it would train
+  // operators to dismiss the warning that matters.
+  const proposedTimestampFields = descriptorTimestampFields(timestampSource);
+  const timestampIdentityChanged = Boolean(descriptor) && (
+    descriptor?.timestampSource !== proposedTimestampFields.timestampSource
+    || descriptor?.timestampPath !== proposedTimestampFields.timestampPath
+    || descriptor?.timestampEncoding !== proposedTimestampFields.timestampEncoding
+  );
+  const inheritingDefinitions = descriptor?.definitions.filter(({ inheritsTimestamp }) => inheritsTimestamp) ?? [];
+  const inheritedVersionWarning = timestampIdentityChanged && inheritingDefinitions.length
+    ? `Changing this default starts a new metric version for ${inheritingDefinitions.length} inheriting metric${inheritingDefinitions.length === 1 ? "" : "s"}: ${inheritingDefinitions.map(({ name }) => name).join(", ")}. Metrics with their own override are unaffected.`
+    : null;
 
   const toggleMutation = useMutation({
     mutationFn: async (value: Descriptor) => {
@@ -440,12 +494,14 @@ export function DescriptorWizardView({
             body: JSON.stringify({
               name: values.name,
               selectors: values.selectors,
+              timestampSource: values.timestampSource,
               revision: descriptor.revision,
             }),
           });
           savedRevision = result.value.revision;
           setDescriptor({
             ...descriptor,
+            ...descriptorTimestampFields(values.timestampSource),
             name: values.name,
             selectors: values.selectors,
             revision: savedRevision,
@@ -456,6 +512,7 @@ export function DescriptorWizardView({
             body: JSON.stringify({
               name: values.name,
               selectors: values.selectors,
+              timestampSource: values.timestampSource,
               ...(suggestionId ? { suggestionId } : {}),
             }),
           });
@@ -988,6 +1045,87 @@ export function DescriptorWizardView({
               </CollapsibleContent>
             </Collapsible>
           </WizardStepBody>
+        ) : current === "timestamp" ? (
+          <WizardStepBody lede="Every metric on this descriptor uses this timestamp unless it sets its own override.">
+            <Field>
+              <FieldLabel>Timestamp source</FieldLabel>
+              <ToggleGroup
+                aria-label="Timestamp source"
+                value={[timestampSource.kind]}
+                onValueChange={([next]) => {
+                  if (!next) return;
+                  form.setValue(
+                    "timestampSource",
+                    next === "wallClock"
+                      ? { kind: "wallClock" }
+                      : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
+                    { shouldDirty: true, shouldValidate: true },
+                  );
+                }}
+                size="sm"
+                variant="outline"
+              >
+                <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
+                <ToggleGroupItem value="field">Event field</ToggleGroupItem>
+              </ToggleGroup>
+              <FieldDescription>
+                Arrival time buckets by when the engine received the event. An event field reads the time the event itself carries.
+              </FieldDescription>
+            </Field>
+            {timestampSource.kind === "field" ? (
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+                <PathField
+                  id="descriptor-timestamp-path"
+                  label="Timestamp event path"
+                  value={timestampSource.path}
+                  onChange={(value) => form.setValue("timestampSource", { ...timestampSource, path: value }, { shouldDirty: true, shouldValidate: true })}
+                  paths={scalarPaths}
+                  payload={sourcePayload}
+                  placeholder="timestamp"
+                  error={timestampPathError ?? null}
+                  invalid={Boolean(timestampPathError)}
+                />
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="descriptor-timestamp-encoding" className="text-xs">Timestamp encoding</FieldLabel>
+                  <Select
+                    items={[{ value: "iso8601", label: "ISO 8601" }, { value: "epochSeconds", label: "Epoch seconds" }, { value: "epochMillis", label: "Epoch milliseconds" }]}
+                    value={timestampSource.encoding}
+                    onValueChange={(value) => {
+                      if (value) form.setValue("timestampSource", { ...timestampSource, encoding: value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true });
+                    }}
+                  >
+                    <SelectTrigger id="descriptor-timestamp-encoding" size="sm"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="iso8601">ISO 8601</SelectItem>
+                      <SelectItem value="epochSeconds">Epoch seconds</SelectItem>
+                      <SelectItem value="epochMillis">Epoch milliseconds</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="descriptor-timestamp-failure" className="text-xs">On parse failure</FieldLabel>
+                  <Select
+                    items={[{ value: "wallClockFallback", label: "Use arrival time" }, { value: "rejectOutput", label: "Reject output" }]}
+                    value={timestampSource.onFailure}
+                    onValueChange={(value) => {
+                      if (value) form.setValue("timestampSource", { ...timestampSource, onFailure: value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true });
+                    }}
+                  >
+                    <SelectTrigger id="descriptor-timestamp-failure" size="sm"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="wallClockFallback">Use arrival time</SelectItem>
+                      <SelectItem value="rejectOutput">Reject output</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+            ) : null}
+            {inheritedVersionWarning ? (
+              <Alert variant="warn">
+                <AlertDescription>{inheritedVersionWarning}</AlertDescription>
+              </Alert>
+            ) : null}
+          </WizardStepBody>
         ) : current === "retention" ? (
           <WizardStepBody lede="Retention is opt-in per descriptor and applies only to future matching events.">
             <Field orientation="horizontal" data-disabled={!canWriteSampling || undefined}>
@@ -1051,11 +1189,22 @@ export function DescriptorWizardView({
                 <AlertDescription>This editable suggestion is accepted only if Create descriptor succeeds.</AlertDescription>
               </Alert>
             ) : null}
+            {inheritedVersionWarning ? (
+              <Alert variant="warn">
+                <AlertDescription>{inheritedVersionWarning}</AlertDescription>
+              </Alert>
+            ) : null}
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground font-medium">Name</dt>
               <dd><strong>{name}</strong></dd>
               <dt className="text-muted-foreground font-medium">Retention</dt>
               <dd>{samplingEnabled ? `${ttlHours} hours` : "Off"}</dd>
+              <dt className="text-muted-foreground font-medium">Timestamp</dt>
+              <dd>
+                {timestampSource.kind === "wallClock"
+                  ? "Arrival time"
+                  : `${timestampSource.path} (${timestampSource.encoding}, ${timestampSource.onFailure === "rejectOutput" ? "reject output" : "fall back to arrival time"})`}
+              </dd>
               <dt className="text-muted-foreground font-medium">Source</dt>
               <dd>{sourceKind === "catalog" ? "Retained real event" : sourceKind === "suggestion" ? "Editable suggestion" : sourceKind === "fallback" ? "Fallback JSON" : "No sample"}</dd>
             </dl>

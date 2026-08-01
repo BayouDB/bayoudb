@@ -94,7 +94,14 @@ uniquely named Postgres and ClickHouse databases, apply the shipped
 migrations, and fail loudly when the shared stack is unavailable. The Phase 3
 Track A coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the
-schema-v2 migration bump, and the authenticated snapshot route. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
+schema-v2 migration bump, and the authenticated snapshot route. It also covers
+descriptor-owned timestamp defaults end to end: a metric with a null override
+inherits its descriptor's policy, an explicit override wins over it, inheriting
+from descriptors whose defaults differ is rejected, a descriptor
+source/path/encoding edit mints new metric IDs for its inheriting metrics in one
+snapshot bump while a failure-policy-only edit keeps them, and one ingested
+event proves the inherited and overridden metrics land in the buckets their
+respective policies dictate. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
 snapshot schema v2 and proves descriptor scheduling through the full control-
 and data-plane path. The Phase 4 route acceptance logs in through the public auth route, authors a
 descriptor, enabled definition, and ingestion key through authenticated

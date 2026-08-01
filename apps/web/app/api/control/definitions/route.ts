@@ -31,7 +31,10 @@ export async function POST(request: Request): Promise<Response> {
         valuePath: saved.valueExpression,
         valueType: saved.valueType,
         labels: saved.labels,
-        ...(saved.timestampSource.kind === "field" ? { timestamp: {
+        // Only an explicit *field* override describes a timestamp the
+        // suggestion can be said to have proposed. An inherited policy belongs
+        // to the descriptor, and arrival time is the absence of a proposal.
+        ...(saved.timestampSource?.kind === "field" ? { timestamp: {
           path: saved.timestampSource.path,
           encoding: saved.timestampSource.encoding,
         } } : {}),

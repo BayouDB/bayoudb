@@ -42,6 +42,10 @@ test("an administrator authors a metric and visibly observes collection", async 
     .getByRole("button", { name: "Match" })
     .click();
   await page.getByRole("button", { name: "Continue" }).click();
+  // Creation leaves the new Timestamp step on its arrival-time default; the
+  // edit pass below is what switches this descriptor to the event field.
+  await page.getByRole("button", { name: "Continue" }).click();
+
 
   if (phase5) {
     await page.getByRole("checkbox", { name: "Retain future matching events" }).click();
@@ -62,6 +66,18 @@ test("an administrator authors a metric and visibly observes collection", async 
     .getByRole("button", { name: "Identity" })
     .click();
   await page.getByLabel("Descriptor name").fill("Browser acceptance edited");
+  // The timestamp policy is authored once here, on the descriptor. The metric
+  // below deliberately leaves it alone and inherits it.
+  await page
+    .getByRole("navigation", { name: "Wizard steps" })
+    .getByRole("button", { name: "Timestamp" })
+    .click();
+  await page
+    .getByRole("group", { name: "Timestamp source" })
+    .getByRole("button", { name: "Event field" })
+    .click();
+  await page.getByLabel("Timestamp event path").fill("payload.timestamp");
+  await chooseSelectOption(page, page.getByLabel("Timestamp encoding"), "Epoch milliseconds");
   if (phase5) {
     await page
       .getByRole("navigation", { name: "Wizard steps" })
@@ -108,18 +124,19 @@ test("an administrator authors a metric and visibly observes collection", async 
   await valueExpression.fill("payload.amount");
   await valueExpression.press("Escape");
 
-  await page.getByRole("button", { name: "Advanced: Zen value and filter expressions" }).click();
+  await page.getByRole("button", { name: "Add filter" }).click();
   await page.getByLabel("Filter expression").fill("acceptance == true");
   await page.getByRole("button", { name: "Add label" }).click();
-  await page.getByLabel("Label 1 output name").fill("region");
+  // The display name is derived from the path as it is typed.
   await page.getByLabel("Label 1 event path").fill("payload.region");
-  await page
-    .getByRole("group", { name: "Timestamp source" })
-    .getByRole("button", { name: "Event field" })
-    .click();
-  await page.getByLabel("Timestamp event path").fill("payload.timestamp");
-  await chooseSelectOption(page, page.getByLabel("Timestamp encoding"), "Epoch milliseconds");
-  await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Label 1 display name")).toHaveValue("region");
+  // Left on the inherited default: the descriptor's field policy is what the
+  // preview below must resolve and report.
+  await expect(
+    page.getByRole("group", { name: "Timestamp source" })
+      .getByRole("button", { name: "Descriptor default" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
   await page.getByLabel("Metric name").fill("Browser amount");
@@ -212,9 +229,9 @@ test("an administrator authors a metric and visibly observes collection", async 
   }
   await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("button", { name: "Advanced: Zen value and filter expressions" }).click();
-  await page.getByLabel("Value expression").fill("payload.amount + 0");
-  await expect(page.getByText("Zen valid", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Value path", exact: true }).fill("payload.amount + 0");
+  await page.getByRole("combobox", { name: "Value path", exact: true }).press("Escape");
+  await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("New metric version required.", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Run preview" }).click();

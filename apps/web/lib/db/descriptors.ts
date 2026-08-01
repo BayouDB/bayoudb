@@ -3,12 +3,18 @@ import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { ApplicationError, conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
-import { isKeySelector, type DescriptorSelector, type TaggedScalar } from "./metadata-types";
+import {
+  isKeySelector,
+  type DescriptorSelector,
+  type TaggedScalar,
+  type TimestampSource,
+} from "./metadata-types";
 import {
   aiRecommendationSettings,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitions,
+  metricDefinitionVersions,
   recommendationJobs,
 } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
@@ -16,6 +22,12 @@ import {
   type SnapshotMutationResult,
   withSnapshotMutationUsing,
 } from "./snapshot-transaction";
+import {
+  timestampColumns,
+  timestampIdentitiesEqual,
+  timestampPoliciesEqual,
+  timestampSourceFromColumns,
+} from "./timestamps";
 
 export type DescriptorMutation = {
   descriptorId: string;
@@ -30,6 +42,13 @@ export type DescriptorAssociationMutation = {
 export type CreateDescriptor = {
   name: string;
   selectors: DescriptorSelector[];
+  /**
+   * The default timestamp policy every metric scheduled through this
+   * descriptor inherits unless it carries its own override. Required, because
+   * an inheriting metric must resolve to exactly one policy and there is no
+   * deployment-wide fallback to fall back to.
+   */
+  timestampSource: TimestampSource;
 };
 
 export type EditDescriptor = CreateDescriptor;
@@ -104,7 +123,33 @@ function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
     return { path, expected };
   });
 
-  return { name, selectors };
+  return { name, selectors, timestampSource: validateTimestampSource(input.timestampSource) };
+}
+
+/**
+ * Normalize a descriptor's default timestamp policy, reusing the same field
+ * error keys the transport parser uses so a message lands on the same control
+ * whichever layer rejected it.
+ */
+function validateTimestampSource(source: TimestampSource | undefined | null): TimestampSource {
+  if (!source || (source.kind !== "wallClock" && source.kind !== "field")) {
+    throw new ApplicationError("validation", "descriptor timestamp source must be wallClock or field", {
+      timestampSource: ["must be wallClock or field"],
+    });
+  }
+  if (source.kind === "wallClock") return { kind: "wallClock" };
+  return { ...source, path: normalizeStaticPath(source.path, "timestampSource.path") };
+}
+
+/**
+ * The four persisted columns for a descriptor's default. Narrower than the
+ * shared helper's return type on purpose: a descriptor's source column is NOT
+ * NULL, so this is where the "never inherits" guarantee is stated in types
+ * rather than asserted at each insert.
+ */
+function descriptorTimestampColumns(source: TimestampSource) {
+  const columns = timestampColumns(source);
+  return { ...columns, timestampSource: columns.timestampSource as "wall_clock" | "field" };
 }
 
 export function createDescriptor(
@@ -122,7 +167,11 @@ export async function createDescriptorUsing(
   return withSnapshotMutationUsing(database, async (tx) => {
     const [row] = await tx
       .insert(descriptors)
-      .values(validated)
+      .values({
+        name: validated.name,
+        selectors: validated.selectors,
+        ...descriptorTimestampColumns(validated.timestampSource),
+      })
       .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
     if (!row) throw new Error("failed to create descriptor");
     await tx.insert(aiRecommendationSettings).values({
@@ -157,26 +206,170 @@ export async function editDescriptorUsing(
 ): Promise<SnapshotMutationResult<DescriptorMutation>> {
   const validated = validateDescriptor(input);
   return withSnapshotMutationUsing(database, async (tx) => {
+    // The whole edit — validation, ambiguity check, descriptor update, and every
+    // cascaded metric version — is one transaction under the scheduling lock, so
+    // it advances the global snapshot exactly once and no concurrent definition
+    // edit can slip an inheriting metric in between the check and the cascade.
+    await lockSchedulingInvariant(tx);
+    const [existing] = await tx
+      .select({
+        id: descriptors.id,
+        revision: descriptors.revision,
+        timestampSource: descriptors.timestampSource,
+        timestampPath: descriptors.timestampPath,
+        timestampEncoding: descriptors.timestampEncoding,
+        timestampFailurePolicy: descriptors.timestampFailurePolicy,
+      })
+      .from(descriptors)
+      .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)))
+      .for("update");
+    if (!existing) throw notFound("descriptor");
+    if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+      throw conflict("Descriptor was changed by another request");
+    }
+    const currentDefault = timestampSourceFromColumns(existing, `descriptor ${descriptorId}`);
+    if (currentDefault === null) throw new Error(`descriptor ${descriptorId} has no timestamp default`);
+
+    await assertNoInheritedAmbiguity(tx, descriptorId, validated.timestampSource);
+
     const [row] = await tx
       .update(descriptors)
-      .set({ ...validated, revision: sql`${descriptors.revision} + 1`, updatedAt: new Date() })
+      .set({
+        name: validated.name,
+        selectors: validated.selectors,
+        ...descriptorTimestampColumns(validated.timestampSource),
+        revision: sql`${descriptors.revision} + 1`,
+        updatedAt: new Date(),
+      })
       .where(and(
         eq(descriptors.id, descriptorId),
         isNull(descriptors.deletedAt),
         ...(expectedRevision === undefined ? [] : [eq(descriptors.revision, expectedRevision)]),
       ))
       .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
-    if (!row) {
-      if (expectedRevision === undefined) throw notFound("descriptor");
-      const [existing] = await tx
-        .select({ id: descriptors.id })
-        .from(descriptors)
-        .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)));
-      if (!existing) throw notFound("descriptor");
-      throw conflict("Descriptor was changed by another request");
+    if (!row) throw conflict("Descriptor was changed by another request");
+
+    // Source/path/encoding decide what a stored point *means*, so an inheriting
+    // metric's series identity changed and must continue under a new metric ID.
+    // A failure-policy-only change decides what happens to events whose
+    // timestamp cannot be read; already-stored points keep their meaning, so it
+    // matches the existing non-breaking rule and mints nothing.
+    if (!timestampIdentitiesEqual(currentDefault, validated.timestampSource)) {
+      await cascadeInheritedVersions(tx, descriptorId);
     }
     return row;
   });
+}
+
+/**
+ * Reject a default that would leave one inheriting metric attached to two
+ * descriptors that disagree.
+ *
+ * A metric is evaluated once per event, so two conflicting inherited defaults
+ * have no correct answer and inventing descriptor precedence would silently
+ * pick one. The user is told to set an explicit override first; metrics that
+ * already carry one are unaffected and permit any descriptor combination.
+ */
+async function assertNoInheritedAmbiguity(
+  tx: DatabaseTransaction,
+  descriptorId: string,
+  proposed: TimestampSource,
+) {
+  const siblings = await tx
+    .select({
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
+    })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(metricDefinitionVersions, and(
+      eq(metricDefinitionVersions.definitionId, metricDefinitionDescriptors.definitionId),
+      eq(metricDefinitionVersions.isCurrent, true),
+      isNull(metricDefinitionVersions.timestampSource),
+    ))
+    .innerJoin(metricDefinitions, and(
+      eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
+      isNull(metricDefinitions.deletedAt),
+    ))
+    .innerJoin(descriptors, and(
+      eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+      isNull(descriptors.deletedAt),
+      ne(descriptors.id, descriptorId),
+    ))
+    .where(inArray(
+      metricDefinitionDescriptors.definitionId,
+      tx.select({ id: metricDefinitionDescriptors.definitionId })
+        .from(metricDefinitionDescriptors)
+        .where(eq(metricDefinitionDescriptors.descriptorId, descriptorId)),
+    ));
+
+  for (const sibling of siblings) {
+    const other = timestampSourceFromColumns(sibling, "associated descriptor");
+    if (!timestampPoliciesEqual(other, proposed)) {
+      throw new ApplicationError(
+        "validation",
+        "descriptor default would make an inheriting metric ambiguous",
+        { timestampSource: ["Add a metric timestamp override before giving its descriptors different defaults."] },
+      );
+    }
+  }
+}
+
+/**
+ * Mint a new current version for every attached definition that inherits from
+ * this descriptor.
+ *
+ * Disabled but non-deleted definitions are included deliberately: skipping them
+ * would let a later re-enable resume an identity whose timestamp meaning had
+ * silently changed underneath it. The new row copies the extraction, filter,
+ * type, granularity, and labels verbatim and keeps the timestamp override null,
+ * so it inherits the descriptor's *new* default.
+ */
+async function cascadeInheritedVersions(tx: DatabaseTransaction, descriptorId: string) {
+  const affected = await tx
+    .select({
+      id: metricDefinitionVersions.id,
+      definitionId: metricDefinitionVersions.definitionId,
+      version: metricDefinitionVersions.version,
+      valueExpression: metricDefinitionVersions.valueExpression,
+      filterExpression: metricDefinitionVersions.filterExpression,
+      valueType: metricDefinitionVersions.valueType,
+      granularitySeconds: metricDefinitionVersions.granularitySeconds,
+      labels: metricDefinitionVersions.labels,
+    })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(metricDefinitions, and(
+      eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
+      isNull(metricDefinitions.deletedAt),
+    ))
+    .innerJoin(metricDefinitionVersions, and(
+      eq(metricDefinitionVersions.definitionId, metricDefinitionDescriptors.definitionId),
+      eq(metricDefinitionVersions.isCurrent, true),
+      isNull(metricDefinitionVersions.timestampSource),
+    ))
+    .where(eq(metricDefinitionDescriptors.descriptorId, descriptorId))
+    .for("update", { of: metricDefinitionVersions });
+
+  const now = new Date();
+  for (const current of affected) {
+    await tx.update(metricDefinitionVersions)
+      .set({ isCurrent: false, updatedAt: now })
+      .where(eq(metricDefinitionVersions.id, current.id));
+    await tx.insert(metricDefinitionVersions).values({
+      definitionId: current.definitionId,
+      version: current.version + 1,
+      valueExpression: current.valueExpression,
+      filterExpression: current.filterExpression,
+      valueType: current.valueType,
+      granularitySeconds: current.granularitySeconds,
+      labels: current.labels,
+      ...timestampColumns(null),
+    });
+    await tx.update(metricDefinitions)
+      .set({ revision: sql`${metricDefinitions.revision} + 1`, updatedAt: now })
+      .where(eq(metricDefinitions.id, current.definitionId));
+  }
 }
 
 export function setDescriptorEnabled(
@@ -251,6 +444,13 @@ export async function assignDefinitionDescriptorUsing(
   descriptorId: string,
 ): Promise<SnapshotMutationResult<DescriptorAssociationMutation>> {
   return withSnapshotMutationUsing(database, async (tx) => {
+    // Same invariant as a descriptor edit, reached from the other direction: if
+    // this definition inherits, the descriptor being attached must agree with
+    // the ones already attached. Without this the association would be accepted
+    // and the *snapshot build* would then fail, taking down engine sync for
+    // every definition rather than rejecting the one bad request.
+    await lockSchedulingInvariant(tx);
+    await assertAssignmentKeepsTimestampResolvable(tx, definitionId, descriptorId);
     const [row] = await tx
       .insert(metricDefinitionDescriptors)
       .values({ definitionId, descriptorId })
@@ -261,6 +461,60 @@ export async function assignDefinitionDescriptorUsing(
     if (!row) throw new Error("failed to assign definition to descriptor");
     return row;
   });
+}
+
+async function assertAssignmentKeepsTimestampResolvable(
+  tx: DatabaseTransaction,
+  definitionId: string,
+  descriptorId: string,
+) {
+  const [inheriting] = await tx
+    .select({ id: metricDefinitionVersions.id })
+    .from(metricDefinitionVersions)
+    .where(and(
+      eq(metricDefinitionVersions.definitionId, definitionId),
+      eq(metricDefinitionVersions.isCurrent, true),
+      isNull(metricDefinitionVersions.timestampSource),
+    ));
+  // An explicit override wins outright, so any descriptor combination is fine.
+  if (!inheriting) return;
+
+  const [target] = await tx
+    .select({
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
+    })
+    .from(descriptors)
+    .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)));
+  if (!target) throw notFound("descriptor");
+  const proposed = timestampSourceFromColumns(target, `descriptor ${descriptorId}`);
+
+  const attached = await tx
+    .select({
+      id: descriptors.id,
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
+    })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(descriptors, and(
+      eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+      isNull(descriptors.deletedAt),
+    ))
+    .where(eq(metricDefinitionDescriptors.definitionId, definitionId));
+
+  for (const row of attached) {
+    if (!timestampPoliciesEqual(timestampSourceFromColumns(row, `descriptor ${row.id}`), proposed)) {
+      throw new ApplicationError(
+        "validation",
+        "association would make an inheriting metric ambiguous",
+        { timestampSource: ["Add a metric timestamp override before scheduling it through descriptors with different defaults."] },
+      );
+    }
+  }
 }
 
 export function unassignDefinitionDescriptor(

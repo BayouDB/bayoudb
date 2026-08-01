@@ -329,6 +329,27 @@ migrate:
                     "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS metrics" >/dev/null
             fi
         fi
+        # The descriptor-timestamp cutover deletes every descriptor, definition,
+        # and version row in Postgres, so every metric_id in `metrics` and every
+        # sample_scope_id in `event_key_samples` now names an identity that does
+        # not exist. Those rows must go exactly once. The marker table 0018
+        # creates is the "already reset" record: absent means pre-cutover, so
+        # truncate; present means a later `just migrate` must leave new data
+        # alone. Two separate statements because the HTTP interface takes one
+        # query per request. The `ENGINE = Null` ingest tables retain no rows and
+        # are deliberately untouched. See migrations/clickhouse/README.md.
+        if [ "$(basename "$f")" = "0018_mark_descriptor_timestamp_default_cutover.sql" ]; then
+            marked=$(curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
+                "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary \
+                "SELECT count() FROM system.tables WHERE database = '$ch_db' AND name = 'descriptor_timestamp_default_cutover'")
+            if [ "$marked" = "0" ]; then
+                echo "truncating metrics and event_key_samples for the descriptor-timestamp cutover (see migrations/clickhouse/README.md)"
+                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
+                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS metrics" >/dev/null
+                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
+                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS event_key_samples" >/dev/null
+            fi
+        fi
         curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
             "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "@$f" >/dev/null
     done

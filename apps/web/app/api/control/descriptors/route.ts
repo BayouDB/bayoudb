@@ -6,6 +6,7 @@ import type { DescriptorSelector } from "@/lib/db/metadata-types";
 import { validationError } from "@/lib/errors/application-error";
 import { controlHandler } from "@/lib/errors/http";
 import { acceptSuggestionForAuthoringUsing } from "@/lib/recommendations/persistence";
+import { parseTimestampSource } from "@/lib/validation/timestamp-source";
 import { optionalUuid, parseJsonObject, requiredString } from "@/lib/validation/request";
 
 export async function GET(request: Request): Promise<Response> {
@@ -26,6 +27,11 @@ export async function POST(request: Request): Promise<Response> {
     const result = await createDescriptorUsing(database, {
       name: requiredString(body.name, "name"),
       selectors: body.selectors as DescriptorSelector[],
+      // Required even though the wizard preselects arrival time: a descriptor
+      // that omitted its default would leave every inheriting metric
+      // unresolvable, so the omission is a validation error rather than a
+      // silently applied fallback.
+      timestampSource: parseTimestampSource(body.timestampSource, { nullable: false }),
     }, suggestionId ? async (tx, validated) => {
       await acceptSuggestionForAuthoringUsing(tx, suggestionId, {
         kind: "descriptor",

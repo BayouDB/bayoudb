@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
 import type { KeyBindingEntry } from "./metadata-types";
@@ -24,9 +24,18 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       revision: descriptors.revision,
       createdAt: descriptors.createdAt,
       updatedAt: descriptors.updatedAt,
+      timestampSource: descriptors.timestampSource,
+      timestampPath: descriptors.timestampPath,
+      timestampEncoding: descriptors.timestampEncoding,
+      timestampFailurePolicy: descriptors.timestampFailurePolicy,
       definitionId: metricDefinitions.id,
       definitionName: metricDefinitions.name,
       definitionEnabled: metricDefinitions.enabled,
+      // A null override on the current version is the sole marker of
+      // inheritance, so descriptor review can name exactly which attached
+      // metrics a default change will re-version instead of warning about
+      // metrics that carry their own explicit policy.
+      definitionInheritsTimestamp: sql<boolean>`${metricDefinitionVersions.timestampSource} IS NULL`,
     })
     .from(descriptors)
     .leftJoin(metricDefinitionDescriptors, eq(metricDefinitionDescriptors.descriptorId, descriptors.id))
@@ -34,14 +43,33 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
       isNull(metricDefinitions.deletedAt),
     ))
+    .leftJoin(metricDefinitionVersions, and(
+      eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
+      eq(metricDefinitionVersions.isCurrent, true),
+    ))
     .where(isNull(descriptors.deletedAt))
     .orderBy(asc(descriptors.name), asc(descriptors.id), asc(metricDefinitions.name));
 
-  const result = new Map<string, Omit<(typeof rows)[number], "definitionId" | "definitionName" | "definitionEnabled"> & { definitions: Array<{ id: string; name: string; enabled: boolean }> }>();
-  for (const { definitionId, definitionName, definitionEnabled, ...descriptor } of rows) {
+  const result = new Map<
+    string,
+    Omit<(typeof rows)[number], "definitionId" | "definitionName" | "definitionEnabled" | "definitionInheritsTimestamp">
+      & { definitions: Array<{ id: string; name: string; enabled: boolean; inheritsTimestamp: boolean }> }
+  >();
+  for (const {
+    definitionId,
+    definitionName,
+    definitionEnabled,
+    definitionInheritsTimestamp,
+    ...descriptor
+  } of rows) {
     const item = result.get(descriptor.id) ?? { ...descriptor, definitions: [] };
     if (definitionId && definitionName && definitionEnabled !== null) {
-      item.definitions.push({ id: definitionId, name: definitionName, enabled: definitionEnabled });
+      item.definitions.push({
+        id: definitionId,
+        name: definitionName,
+        enabled: definitionEnabled,
+        inheritsTimestamp: definitionInheritsTimestamp ?? false,
+      });
     }
     result.set(descriptor.id, item);
   }

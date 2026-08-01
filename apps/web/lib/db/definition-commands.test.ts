@@ -39,7 +39,20 @@ type Recorded = { associations?: Array<Record<string, unknown>> };
  * association insert, with the descriptor rows `assertScheduling` reads supplied
  * up front.
  */
-function fakeDatabase(descriptorRows: Array<{ id: string; selectors: DescriptorSelector[]; enabled: boolean }>, recorded: Recorded): Database {
+function fakeDatabase(
+  descriptorRows: Array<{ id: string; selectors: DescriptorSelector[]; enabled: boolean }>,
+  recorded: Recorded,
+): Database {
+  // Descriptors now carry a required default. These cases are about binding and
+  // scheduling, so every fixture descriptor defaults to arrival time and the
+  // drafts inherit or override without ambiguity.
+  const withDefaults = descriptorRows.map((row) => ({
+    ...row,
+    timestampSource: "wall_clock" as const,
+    timestampPath: null,
+    timestampEncoding: null,
+    timestampFailurePolicy: null,
+  }));
   const rows = (value: unknown[]) => {
     const builder = {
       from: () => builder,
@@ -51,7 +64,7 @@ function fakeDatabase(descriptorRows: Array<{ id: string; selectors: DescriptorS
   let inserts = 0;
   const tx = {
     execute: async () => undefined,
-    select: () => rows(descriptorRows),
+    select: () => rows(withDefaults),
     insert: () => {
       inserts += 1;
       const table = inserts;

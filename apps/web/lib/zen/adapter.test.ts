@@ -2,9 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { DefinitionDraft } from "../db/definition-commands";
 import { assertValidZenExpressions, parseVendorFailureMessage, validateZenExpressions } from "./adapter";
-import { previewDefinition } from "./preview";
+import { previewDefinition, type ResolvedDefinitionDraft } from "./preview";
 
 describe("Zen 0.55 expression adapter", () => {
   test("parses Linux native errors with appended stack backtraces", () => {
@@ -33,7 +32,7 @@ describe("Zen 0.55 expression adapter", () => {
       valueExpression: string; filterExpression: string | null; valueType: "numeric" | "string"; event: Record<string, unknown>; outcome: string; value?: string;
     }>;
     for (const fixture of fixtures) {
-      const draft: DefinitionDraft = { name: "fixture", enabled: false, descriptors: [], valueExpression: fixture.valueExpression, filterExpression: fixture.filterExpression, valueType: fixture.valueType, granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" } };
+      const draft: ResolvedDefinitionDraft = { name: "fixture", enabled: false, descriptors: [], valueExpression: fixture.valueExpression, filterExpression: fixture.filterExpression, valueType: fixture.valueType, granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" } };
       const result = previewDefinition(draft, JSON.stringify(fixture.event), 60);
       if (fixture.outcome === "filtered") expect(result.filter.outcome).toBe("skipped");
       else expect(result.extraction?.value).toEqual({ type: fixture.valueType, value: fixture.value! });

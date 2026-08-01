@@ -49,13 +49,19 @@ Two properties make the Rust engine a good fit, both verified against the crate 
 Every incoming event needs a timestamp associated with it. Two sources:
 
 1. **Wall clock** — when we received the event.
-2. **A field selected by the metric definition** — optional, e.g. the event carries `.timestamp`.
+2. **A field** — e.g. the event carries `.timestamp`.
+
+**The descriptor owns the default; a metric may override it.** Every descriptor carries a required, complete timestamp policy, and a metric that states nothing inherits it. Timestamps are a property of *how a producer emits events*, which is exactly what a descriptor already identifies, so the common case is configured once per event shape instead of retyped on every metric. A metric that genuinely differs sets its own complete policy, which then wins outright.
 
 For (2) we support multiple encodings: epoch seconds, epoch millis, ISO 8601, etc.
 
 **Parse failure is a user-chosen strategy.** A metric definition that extracts its timestamp from a field also declares its encoding explicitly — epoch seconds, epoch milliseconds, or RFC 3339-compatible ISO 8601 with a required timezone — and what to do when that field is missing, malformed, the wrong scalar type, pre-epoch, or outside ClickHouse's `0..=u32::MAX` second range: fall back to wall clock, or reject that definition's output for the event. Encoding is never inferred from numeric magnitude. There is no universally right failure policy: wall clock keeps data flowing but silently misattributes late or replayed events, while rejecting surfaces the producer bug at the cost of dropping data. The user owns that call per definition.
 
-Because the timestamp source and parse-failure policy live on the definition, deduplication never has to choose among descriptor policies. A definition reached through several matching descriptors executes once with its own policy. Timestamp source, field path, or encoding changes mint a new metric version; changing only the failure policy is non-breaking.
+**The control plane resolves exactly one policy before the engine ever sees it.** An override is used as-is; otherwise the descriptors a definition is scheduled through supply the default. Because a definition is evaluated once per event, an *inheriting* metric may be reached through several descriptors only when their policies are identical in every respect, failure policy included. Differing defaults are rejected at authoring time with a message telling the operator to set an explicit override, and a descriptor edit that would create that ambiguity is refused. There is deliberately no descriptor precedence rule: any tie-break would silently pick one meaning for data the operator never chose.
+
+The snapshot therefore still carries one required timestamp source per definition, and the engine's deduplication by definition ID remains safe and unchanged.
+
+Timestamp source, field path, or encoding changes mint a new metric version; changing only the failure policy is non-breaking. This applies to inherited policy too: editing a descriptor's source, path, or encoding mints a new version for every inheriting metric attached to it — including disabled ones, so a later re-enable cannot resume an identity whose meaning changed underneath it — while a failure-policy-only descriptor edit mints nothing.
 
 Whichever the source, the timestamp is **bucketed according to the metric definition's granularity**. The frontend accepts any positive whole-number interval in seconds and offers compact shortcuts for 5 seconds, 30 seconds, and 1 minute. The stored definition carries only the literal duration in seconds, so the engine never resolves a display label and the authoring UI can evolve without touching stored data.
 
@@ -76,7 +82,7 @@ This avoids scheduling definitions that have no business touching the event, sav
 
 **Fan-out across descriptors is by design.** When an event resolves to several descriptors, each independently contributes its definitions — that is intended, not a bug to be suppressed with precedence rules.
 
-**The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but all execution policy — including timestamp source and parse-failure handling — lives on the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
+**The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but by the time the engine sees it all execution policy — including timestamp source and parse-failure handling — is resolved onto the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
 
 **Acceptance proof separates selectivity from deduplication, and proves both at one descriptor.** With 1,000 definitions on a *single* key-selector descriptor spread evenly over ten bound `eventName` values, the selectivity fixture proves at the engine scheduling layer that only the 100 definitions bound to the event's value produce statistics and rows. This is the fixture that matters, because it is the shape the product is designed around; a fixture using ten match-selector descriptors proves the index map works but says nothing about whether bindings narrow, and passed for both before bindings existed. A separate overlap fixture resolves two descriptors and proves a definition associated with both still executes once, and a third proves an unbound association still receives every value on its index.
 

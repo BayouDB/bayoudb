@@ -38,6 +38,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
+import { timestampPoliciesEqual, timestampSourceFromColumns } from "@/lib/db/timestamps";
 import {
   definitionDraftSchema,
   definitionPayload,
@@ -108,7 +109,9 @@ const blankDraft = (): DefinitionDraftModel => ({
   valueType: "numeric",
   granularitySeconds: "30",
   labels: [],
-  timestampSource: { kind: "wallClock" },
+  // New metrics inherit. Materializing the descriptor's current policy here
+  // would silently pin it, so a later descriptor change would stop applying.
+  timestampSource: null,
 });
 
 /** A saved definition reopened as an editable draft, bindings and all. */
@@ -132,9 +135,13 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
     valueType: definition.valueType,
     granularitySeconds: String(definition.granularitySeconds),
     labels: structuredClone(definition.labels),
+    // Reopening preserves inheritance rather than freezing today's descriptor
+    // value into the draft, which would turn a no-op edit into an override.
     timestampSource: definition.timestampSource === "field"
       ? { kind: "field", path: definition.timestampPath ?? "", encoding, onFailure }
-      : { kind: "wallClock" },
+      : definition.timestampSource === "wall_clock"
+        ? { kind: "wallClock" }
+        : null,
   };
 }
 
@@ -656,6 +663,32 @@ export function MetricWizard({
     setValue("valueType", valueType, { shouldDirty: valueTypeChosen, shouldValidate: true });
   }
 
+  // What "Descriptor default" actually resolves to for the current selection.
+  // Shown rather than silently applied, and a conflict blocks preview and save
+  // because one metric is evaluated once and there is no precedence to pick a
+  // winner — the operator sets an explicit override instead.
+  const inheritedTimestamp = useMemo(() => {
+    const selected = draft.descriptors
+      .map(({ descriptorId }) => descriptors.find(({ id }) => id === descriptorId))
+      .filter((descriptor): descriptor is Descriptor => descriptor !== undefined);
+    if (!selected.length) {
+      return { summary: "Select a descriptor to see the inherited timestamp.", conflict: null as string | null };
+    }
+    const policies = selected.map((descriptor) => timestampSourceFromColumns(descriptor, `descriptor ${descriptor.id}`));
+    const [first] = policies;
+    if (first && policies.some((policy) => !timestampPoliciesEqual(first, policy))) {
+      return {
+        summary: "",
+        conflict: "Select an override because the chosen descriptors have different timestamp defaults.",
+      };
+    }
+    const text = !first
+      ? "Arrival time"
+      : first.kind === "wallClock"
+        ? "Arrival time"
+        : `${first.path} (${first.encoding}, ${first.onFailure === "rejectOutput" ? "reject output" : "fall back to arrival time"})`;
+    return { summary: `Inherited from the selected descriptor: ${text}.`, conflict: null as string | null };
+  }, [descriptors, draft.descriptors]);
   const structuralErrors = useMemo(() => issueMap(draft), [draft]);
   const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
   const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
@@ -764,7 +797,7 @@ export function MetricWizard({
       setMessage("Run a successful extraction preview against the selected event before saving.");
       return;
     }
-    const breaking = definition ? isBreakingDefinitionEdit(definition, draft) : false;
+    const breaking = definition ? isBreakingDefinitionEdit(definition, draft, descriptors) : false;
     if (breaking && !window.confirm("This edit changes metric identity. Save it as a new metric version and preserve the old history?")) return;
 
     setMessage(null);
@@ -798,13 +831,14 @@ export function MetricWizard({
         : parsedPayload.error;
   const extractionStructuralError = Object.entries(structuralErrors)
     .find(([name]) => name !== "name")?.[1] ?? null;
-  const extractionBlocked = extractionStructuralError
+  const extractionBlocked = inheritedTimestamp.conflict
+    ?? (extractionStructuralError
     ? "Resolve the highlighted extraction fields."
     : zenState === "checking"
       ? "Zen expressions are still being checked."
       : zenState !== "valid" || diagnostics.length
         ? "Resolve the Zen expression errors."
-        : null;
+        : null);
   const reviewBlocked = structuralErrors.name
     ?? structuralErrors.descriptors
     ?? (!shownPreview
@@ -834,7 +868,7 @@ export function MetricWizard({
         caption={definition ? `current v${definition.version} · ${definition.metricId}` : "Author over a retained real event"}
       />
       <Toolbar>
-        {definition && isBreakingDefinitionEdit(definition, draft) ? <Badge variant="warn">New version required</Badge> : null}
+        {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Badge variant="warn">New version required</Badge> : null}
         {suggestionId ? <Badge variant="info">Suggestion draft</Badge> : null}
         <span className="ml-auto" />
         {visibleMessage ? <span role="status">{visibleMessage}</span> : <span className="text-muted-foreground">Preview and commit use the same server-side Zen evaluator.</span>}
@@ -1009,21 +1043,39 @@ export function MetricWizard({
               </Field>
               <ToggleGroup
                 aria-label="Timestamp source"
-                value={[draft.timestampSource.kind]}
+                value={[draft.timestampSource?.kind ?? "inherit"]}
                 onValueChange={([next]) => {
                   if (!next) return;
-                  setValue("timestampSource", next === "wallClock" ? { kind: "wallClock" } : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" }, { shouldDirty: true, shouldValidate: true });
+                  setValue(
+                    "timestampSource",
+                    next === "inherit"
+                      ? null
+                      : next === "wallClock"
+                        ? { kind: "wallClock" }
+                        : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
+                    { shouldDirty: true, shouldValidate: true },
+                  );
                 }}
                 size="sm"
                 variant="outline"
                 spacing={0}
               >
+                <ToggleGroupItem value="inherit">Descriptor default</ToggleGroupItem>
                 <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
                 <ToggleGroupItem value="field">Event field</ToggleGroupItem>
               </ToggleGroup>
+              {draft.timestampSource === null ? (
+                inheritedTimestamp.conflict ? (
+                  <Alert variant="danger">
+                    <AlertDescription>{inheritedTimestamp.conflict}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <FieldDescription>{inheritedTimestamp.summary}</FieldDescription>
+                )
+              ) : null}
               {(() => {
                 const ts = draft.timestampSource;
-                if (ts.kind !== "field") return null;
+                if (!ts || ts.kind !== "field") return null;
                 return (
                   <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
                     <PathField
@@ -1065,7 +1117,7 @@ export function MetricWizard({
 
           {current === "review" ? (
             <WizardStepBody full lede="Now that the extraction is understood, name the metric, confirm its type, preview, and save.">
-              {definition && isBreakingDefinitionEdit(definition, draft) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
+              {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
               <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
                 <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
                   <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>

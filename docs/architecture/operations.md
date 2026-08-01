@@ -59,7 +59,7 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 1. Event arrives directly at the Rust core (`POST` today, Kafka later) — bypassing the frontend API.
 2. Engine resolves descriptors from the payload once; that result supplies both definition candidates and sampling scopes.
 3. Index lookup yields candidate metric definitions; the same definition may be reached through several descriptors.
-4. Candidate definitions are deduped by ID. Timestamp and parse-failure policy live on the definition, so no behavior-bearing descriptor context is discarded.
+4. Candidate definitions are deduped by ID. Each definition arrives carrying one already-resolved timestamp and parse-failure policy — the control plane applied its override or its descriptors' common default before serializing — so no behavior-bearing descriptor context is discarded.
 5. Filters evaluated (Zen); non-matching records skipped.
 6. Value + labels extracted (Zen); timestamp resolved and rounded to the definition's granularity.
 7. Metric rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.

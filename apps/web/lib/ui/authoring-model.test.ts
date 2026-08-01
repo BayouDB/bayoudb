@@ -26,6 +26,22 @@ const definition: DefinitionDraftModel = {
   timestampSource: { kind: "wallClock" },
 };
 
+/** One wall-clock descriptor, the shape `isBreakingDefinitionEdit` reads. */
+const wallClockDescriptor = {
+  id: "descriptor",
+  timestampSource: "wall_clock" as const,
+  timestampPath: null,
+  timestampEncoding: null,
+  timestampFailurePolicy: null,
+};
+const fieldDescriptor = {
+  id: "field-descriptor",
+  timestampSource: "field" as const,
+  timestampPath: "payload.at",
+  timestampEncoding: "epoch_millis" as const,
+  timestampFailurePolicy: "wall_clock_fallback" as const,
+};
+
 describe("authoring form model", () => {
   test("preserves selector and label order when moving items", () => {
     expect(moveItem(["first", "second", "third"], 2, 0)).toEqual(["third", "first", "second"]);
@@ -36,6 +52,7 @@ describe("authoring form model", () => {
     expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "payload.amount", expected: { type: "number", value: "9007199254740993" } }],
+      timestampSource: { kind: "wallClock" },
     }).success).toBeTrue();
   });
 
@@ -43,6 +60,7 @@ describe("authoring form model", () => {
     expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "$.payload.event-name", expected: { type: "string", value: "paid" } }],
+      timestampSource: { kind: "wallClock" },
     }).success).toBeTrue();
   });
 
@@ -50,6 +68,7 @@ describe("authoring form model", () => {
     expect(descriptorDraftSchema.safeParse({
       name: "Checkout",
       selectors: [{ path: "items[0].amount", expected: { type: "number", value: "1.0" } }],
+      timestampSource: { kind: "wallClock" },
     }).error?.issues.map(({ path, message }) => [path.join("."), message])).toEqual([
       ["selectors.0.path", "Use a dotted object path without arrays or wildcards."],
       ["selectors.0.value", "Use a canonical decimal without an exponent, trailing zero, or unsafe rounding."],
@@ -75,11 +94,45 @@ describe("authoring form model", () => {
       valueExpression: "duration_ms", valueType: "numeric" as const,
       labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
       timestampSource: "wall_clock" as const, timestampPath: null, timestampEncoding: null,
+      timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
     };
-    expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "60" })).toBeFalse();
-    expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "5" })).toBeTrue();
-    expect(isBreakingDefinitionEdit(current, { ...definition, valueExpression: "latency_ms" })).toBeTrue();
-    expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone" }] })).toBeTrue();
+    const descriptors = [wallClockDescriptor, fieldDescriptor];
+    expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "60" }, descriptors)).toBeFalse();
+    expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "5" }, descriptors)).toBeTrue();
+    expect(isBreakingDefinitionEdit(current, { ...definition, valueExpression: "latency_ms" }, descriptors)).toBeTrue();
+    expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone" }] }, descriptors)).toBeTrue();
+  });
+
+  test("treats setting, clearing, and re-inheriting a timestamp override as breaking", () => {
+    const descriptors = [wallClockDescriptor, fieldDescriptor];
+    const inheriting = {
+      valueExpression: "duration_ms", valueType: "numeric" as const,
+      labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
+      timestampSource: null, timestampPath: null, timestampEncoding: null,
+      timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
+    };
+    const inheritingDraft: DefinitionDraftModel = { ...definition, timestampSource: null };
+
+    // Inheriting wall clock and overriding to wall clock resolve to the same
+    // policy, but the metric switches which thing owns it.
+    expect(isBreakingDefinitionEdit(inheriting, inheritingDraft, descriptors)).toBeFalse();
+    expect(isBreakingDefinitionEdit(inheriting, definition, descriptors)).toBeTrue();
+
+    // Re-pointing an inheriting metric at a descriptor whose default reads a
+    // different field changes what its stored points mean.
+    expect(isBreakingDefinitionEdit(
+      inheriting,
+      { ...inheritingDraft, descriptors: [{ descriptorId: "field-descriptor" }] },
+      descriptors,
+    )).toBeTrue();
+
+    // An explicit override is unaffected by which descriptors are selected.
+    const overridden = { ...inheriting, timestampSource: "wall_clock" as const };
+    expect(isBreakingDefinitionEdit(
+      overridden,
+      { ...definition, descriptors: [{ descriptorId: "field-descriptor" }] },
+      descriptors,
+    )).toBeFalse();
   });
 
   test("treats a binding change as continuous because it selects events, not meaning", () => {
@@ -87,12 +140,13 @@ describe("authoring form model", () => {
       valueExpression: "duration_ms", valueType: "numeric" as const,
       labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
       timestampSource: "wall_clock" as const, timestampPath: null, timestampEncoding: null,
+      timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
     };
     const bound: DefinitionDraftModel = {
       ...definition,
       descriptors: [{ descriptorId: "descriptor", keyBinding: [{ path: "eventName", values: [{ type: "string", value: "login" }] }] }],
     };
-    expect(isBreakingDefinitionEdit(current, bound)).toBeFalse();
+    expect(isBreakingDefinitionEdit(current, bound, [wallClockDescriptor])).toBeFalse();
   });
 
   test("keeps catalog number text verbatim so unsafe integers and decimals survive", () => {
