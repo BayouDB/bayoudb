@@ -1,6 +1,6 @@
 import type { LabelDeclaration } from "@/lib/db/metadata-types";
 import type { Aggregation, LabelFilter, QueryRequest, VersionSelection } from "@/lib/query/contract";
-import type { QueryResponse } from "@/lib/query/types";
+import type { QueryResponse, Measurement } from "@/lib/query/types";
 
 /**
  * The console authors filter values as text because it must reach LIKE patterns
@@ -11,6 +11,7 @@ import type { QueryResponse } from "@/lib/query/types";
 export type BrowserFilterDraft = { label: string; op: LabelFilter["op"]; values: string };
 
 export type BrowserQueryState = {
+  sourceKind: "metric" | "derived_metric";
   definitionId: string;
   versionMode: "current" | "number" | "all";
   versionNumber: string;
@@ -42,20 +43,69 @@ export type BrowserChartData = {
   points: Array<{ bucket: string } & Record<string, number>>;
 };
 
-export type BrowserDefinitionMetadata = {
-  id: string;
-  metricId: string;
+// The discovery catalog, restated for the browser. `lib/query/metadata.ts` is
+// server-only, so these mirror its wire shapes rather than importing them.
+export type VersionQueryMetadata = {
+  sourceVersionId: string;
   version: number;
   valueType: "numeric" | "string";
   granularitySeconds: number;
   labels: LabelDeclaration[];
-  schedulingStatus?: "scheduled" | "unscheduled" | "disabled";
 };
 
-export type VersionQueryMetadata = Omit<BrowserDefinitionMetadata, "id" | "schedulingStatus">;
+export type BrowserDependencyIssue = {
+  slot: number;
+  alias: string;
+  issue: "unavailable" | "deleted" | "disabled" | "superseded";
+  unavailableReason?: string;
+};
+
+export type BrowserMetricSource = {
+  kind: "metric";
+  definitionId: string;
+  name: string;
+  description: string | null;
+  currentVersion: number;
+  versions: VersionQueryMetadata[];
+};
+
+export type BrowserDerivedSource = {
+  kind: "derived_metric";
+  definitionId: string;
+  name: string;
+  description: string | null;
+  currentVersion: number;
+  status: "current" | "needs_review" | "disabled";
+  minimumGranularitySeconds: number;
+  dimensions: { id: string; name: string }[];
+  outputUnit: string | null;
+  formulaSummary: string;
+  dependencyIssues: BrowserDependencyIssue[];
+};
+
+export type BrowserSource = BrowserMetricSource | BrowserDerivedSource;
+
 export type HistoryQueryShape =
-  | { compatible: true; valueType: "numeric" | "string"; granularitySeconds: number; labels: VersionQueryMetadata["labels"] }
+  | { compatible: true; valueType: "numeric" | "string"; granularitySeconds: number; labels: { name: string }[] }
   | { compatible: false; reason: string };
+
+/**
+ * What the builder may offer for the current selection. A derived source has
+ * no aggregation choice and no value type: its aggregates belong to its
+ * published version, and offering chips here would imply an authority the
+ * caller does not have.
+ */
+export type BrowserBuilderShape =
+  | { kind: "metric"; valueType: "numeric" | "string"; granularitySeconds: number; labels: { name: string }[] }
+  | {
+      kind: "derived_metric";
+      granularitySeconds: number;
+      labels: { name: string }[];
+      status: BrowserDerivedSource["status"];
+      outputUnit: string | null;
+      formulaSummary: string;
+      dependencyIssues: BrowserDependencyIssue[];
+    };
 
 function greatestCommonDivisor(left: number, right: number): number {
   while (right) [left, right] = [right, left % right];
@@ -93,20 +143,92 @@ export function localDateTime(date: Date): string {
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
 }
 
-export function initialBrowserQuery(definitions: BrowserDefinitionMetadata[], now = new Date()): BrowserQueryState {
-  const selected = definitions.find(({ schedulingStatus }) => schedulingStatus === "scheduled") ?? definitions[0];
+function currentMetricVersion(source: BrowserMetricSource): VersionQueryMetadata | undefined {
+  return source.versions.find(({ version }) => version === source.currentVersion);
+}
+
+/** The builder defaults one source implies: bucket, aggregation, grouping. */
+export function defaultsForSource(source: BrowserSource): Partial<BrowserQueryState> {
+  if (source.kind === "derived_metric") {
+    return {
+      sourceKind: "derived_metric",
+      definitionId: source.definitionId,
+      versionMode: "current",
+      versionNumber: String(source.currentVersion),
+      bucketSeconds: String(source.minimumGranularitySeconds),
+      groupBy: source.dimensions.map(({ name }) => name),
+      filters: [],
+    };
+  }
+  const version = currentMetricVersion(source);
   return {
-    definitionId: selected?.id ?? "",
+    sourceKind: "metric",
+    definitionId: source.definitionId,
     versionMode: "current",
-    versionNumber: selected ? String(selected.version) : "1",
-    fromLocal: localDateTime(new Date(now.getTime() - 60 * 60_000)),
-    toLocal: localDateTime(now),
-    bucketSeconds: selected ? String(selected.granularitySeconds) : "30",
-    aggregation: selected?.valueType === "string" ? "approx_distinct" : "sum",
-    percentiles: "0.5, 0.99, 0.999",
-    groupBy: selected?.labels.map(({ name }) => name) ?? [],
+    versionNumber: String(version?.version ?? source.currentVersion),
+    bucketSeconds: String(version?.granularitySeconds ?? 30),
+    aggregation: version?.valueType === "string" ? "approx_distinct" : "sum",
+    groupBy: version?.labels.map(({ name }) => name) ?? [],
     filters: [],
   };
+}
+
+export function initialBrowserQuery(sources: BrowserSource[], now = new Date()): BrowserQueryState {
+  const base: BrowserQueryState = {
+    sourceKind: "metric",
+    definitionId: "",
+    versionMode: "current",
+    versionNumber: "1",
+    fromLocal: localDateTime(new Date(now.getTime() - 60 * 60_000)),
+    toLocal: localDateTime(now),
+    bucketSeconds: "30",
+    aggregation: "sum",
+    percentiles: "0.5, 0.99, 0.999",
+    groupBy: [],
+    filters: [],
+  };
+  const selected = sources[0];
+  return selected ? { ...base, ...defaultsForSource(selected) } : base;
+}
+
+/**
+ * The dimensions, bucket, and (for a base metric) value type the builder is
+ * currently offering. `undefined` means the selection cannot be built at all.
+ */
+export function builderShape(state: BrowserQueryState, sources: BrowserSource[]): BrowserBuilderShape | undefined {
+  const source = sources.find(({ definitionId }) => definitionId === state.definitionId);
+  if (!source) return undefined;
+  if (source.kind === "derived_metric") {
+    return {
+      kind: "derived_metric",
+      granularitySeconds: source.minimumGranularitySeconds,
+      labels: source.dimensions.map(({ name }) => ({ name })),
+      status: source.status,
+      outputUnit: source.outputUnit,
+      formulaSummary: source.formulaSummary,
+      dependencyIssues: source.dependencyIssues,
+    };
+  }
+  const shape = state.versionMode === "all"
+    ? deriveHistoryQueryShape(source.versions)
+    : state.versionMode === "number"
+      ? source.versions.find(({ version }) => version === Number(state.versionNumber))
+      : currentMetricVersion(source);
+  if (!shape) return undefined;
+  if ("compatible" in shape) {
+    return shape.compatible
+      ? { kind: "metric", valueType: shape.valueType, granularitySeconds: shape.granularitySeconds, labels: shape.labels }
+      : undefined;
+  }
+  return { kind: "metric", valueType: shape.valueType, granularitySeconds: shape.granularitySeconds, labels: shape.labels };
+}
+
+/** Why the current selection cannot be run, in the operator's words. */
+export function builderError(state: BrowserQueryState, sources: BrowserSource[]): string | null {
+  const source = sources.find(({ definitionId }) => definitionId === state.definitionId);
+  if (!source || source.kind !== "metric" || state.versionMode !== "all") return null;
+  const history = deriveHistoryQueryShape(source.versions);
+  return history.compatible ? null : history.reason;
 }
 
 function versionSelection(state: BrowserQueryState): VersionSelection {
@@ -115,16 +237,10 @@ function versionSelection(state: BrowserQueryState): VersionSelection {
 }
 
 export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
-  const aggregation: Aggregation = state.aggregation === "percentiles"
-    ? { kind: "percentiles", values: state.percentiles.split(",").map(Number).filter((value) => Number.isFinite(value)) }
-    : { kind: state.aggregation as Exclude<Aggregation["kind"], "percentiles"> };
-  return {
-    definitionId: state.definitionId,
-    version: versionSelection(state),
+  const shared = {
     from: new Date(state.fromLocal).toISOString(),
     to: new Date(state.toLocal).toISOString(),
     bucketSeconds: Number(state.bucketSeconds),
-    aggregation,
     groupBy: state.groupBy,
     filters: state.filters
       .map(({ label, op, values }) => ({ label, op, values: [...new Set(values.split(",").map((value) => value.trim()).filter(Boolean))] }))
@@ -133,23 +249,49 @@ export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
     pointLimit: 50_000,
     excludeInProgress: false,
   };
+  if (state.sourceKind === "derived_metric") {
+    // A derived source carries no caller aggregation and no `all` history; the
+    // API rejects both, so the builder never offers them.
+    const version = state.versionMode === "number"
+      ? ({ mode: "number", number: Number(state.versionNumber) } as const)
+      : ({ mode: "current" } as const);
+    return { source: { kind: "derived_metric", definitionId: state.definitionId, version }, ...shared };
+  }
+  const aggregation: Aggregation = state.aggregation === "percentiles"
+    ? { kind: "percentiles", values: state.percentiles.split(",").map(Number).filter((value) => Number.isFinite(value)) }
+    : { kind: state.aggregation as Exclude<Aggregation["kind"], "percentiles"> };
+  return {
+    source: { kind: "metric", definitionId: state.definitionId, version: versionSelection(state), aggregation },
+    ...shared,
+  };
+}
+
+/** The operator-facing name of one measurement. */
+export function measurementLabel(measurement: Measurement): string {
+  if (measurement.kind === "derived") return "derived";
+  if (measurement.kind === "percentile") return `p${measurement.level * 100}`;
+  return measurement.aggregation.replace("_", " ");
+}
+
+function measurementKey(measurement: Measurement): string {
+  if (measurement.kind === "derived") return "derived";
+  return measurement.kind === "percentile" ? `p:${measurement.level}` : `a:${measurement.aggregation}`;
 }
 
 export function queryTableRows(response: QueryResponse): BrowserTableRow[] {
   return response.series.flatMap((series, seriesIndex) => {
     const labels = Object.entries(series.labels).map(([key, value]) => `${key}=${value}`).join(", ") || "All labels";
-    return series.points.flatMap((point, pointIndex) => {
-      const measurements = typeof point.value === "number" ? [["value", point.value] as const] : Object.entries(point.value);
-      return measurements.map(([measurement, value]) => ({
-        key: `${seriesIndex}:${pointIndex}:${measurement}`,
-        chartSeriesKey: `${series.metricId}:${JSON.stringify(series.labels)}:${measurement}`,
-        version: series.version,
-        labels,
-        bucket: point.bucket,
-        measurement: measurement === "value" ? "Value" : `p${Number(measurement) * 100}`,
-        value,
-      }));
-    });
+    const measurement = measurementLabel(series.measurement);
+    const chartSeriesKey = `${series.sourceVersionId}:${JSON.stringify(series.labels)}:${measurementKey(series.measurement)}`;
+    return series.points.map((point, pointIndex) => ({
+      key: `${seriesIndex}:${pointIndex}`,
+      chartSeriesKey,
+      version: series.version,
+      labels,
+      bucket: point.bucket,
+      measurement,
+      value: point.value,
+    }));
   });
 }
 

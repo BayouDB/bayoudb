@@ -1,0 +1,165 @@
+import "server-only";
+
+import {
+  DERIVED_CLICKHOUSE_BUDGET,
+  executeClickHouseQuery,
+} from "../clickhouse/client";
+import { resolveDerivedMetricVersion, type ResolvedDerivedMetricVersion } from "../db/derived";
+import { ApplicationError, notFound, validationError } from "../errors/application-error";
+import { buildDerivedQuery, type DerivedQueryExecutionRequest } from "./derived-sql";
+
+export type DerivedQuerySeries = {
+  labels: Record<string, string>;
+  points: { bucket: string; value: number }[];
+};
+
+export type DerivedQueryExecutionResult = {
+  sourceVersionId: string;
+  version: number;
+  series: DerivedQuerySeries[];
+};
+
+/**
+ * One safe completion record per execution. Deliberately carries no SQL, no
+ * credentials, no upstream body, and no filter labels or values: the point is
+ * to explain cost and outcome, and a filter value is customer data.
+ */
+export type DerivedQueryObservation = {
+  outcome: "completed" | "failed";
+  definitionId: string;
+  sourceVersionId: string;
+  version: number;
+  sourceCount: number;
+  from: string;
+  to: string;
+  bucketSeconds: number;
+  outputRows: number;
+  durationMs: number;
+  /** Generic classification only — never the upstream message. */
+  failure?: "upstream_unavailable" | "upstream_invalid" | "limit_exceeded";
+};
+
+export type DerivedQueryDependencies = {
+  resolve: typeof resolveDerivedMetricVersion;
+  execute: typeof executeClickHouseQuery;
+  observe?: (observation: DerivedQueryObservation) => void;
+  now?: () => number;
+};
+
+type DerivedRow = { bucket: string; labels: Record<string, string>; value: number | string | null };
+
+function utf8Compare(left: string, right: string): number {
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+}
+
+/**
+ * Reject the pins a query cannot honestly answer. A *deleted*, *disabled*, or
+ * *superseded* source is still exactly the series it was pinned to, so those
+ * stay queryable on purpose; only `unavailable` means the row set is gone.
+ */
+function assertQueryable(version: ResolvedDerivedMetricVersion): void {
+  const unavailable = version.dependencyStatus.issues.filter((issue) => issue.issue === "unavailable");
+  if (!unavailable.length) return;
+  throw validationError({
+    inputs: unavailable.map(
+      (issue) => `input ${issue.alias} cannot be queried: its pinned source is ${issue.unavailableReason}`,
+    ),
+  });
+}
+
+export async function executeDerivedQueryUsing(
+  request: DerivedQueryExecutionRequest,
+  dependencies: DerivedQueryDependencies,
+): Promise<DerivedQueryExecutionResult> {
+  const now = dependencies.now ?? Date.now;
+  const startedAt = now();
+  const version = await dependencies.resolve(request.definitionId, request.version);
+  if (!version.inputs.length) throw notFound("Derived metric version");
+  assertQueryable(version);
+
+  const built = buildDerivedQuery(version, request);
+  const observe = (outcome: DerivedQueryObservation["outcome"], outputRows: number, failure?: DerivedQueryObservation["failure"]) => {
+    dependencies.observe?.({
+      outcome,
+      definitionId: version.definitionId,
+      sourceVersionId: version.sourceVersionId,
+      version: version.version,
+      sourceCount: version.inputs.length,
+      from: request.from,
+      to: request.to,
+      bucketSeconds: built.bucketSeconds,
+      outputRows,
+      durationMs: now() - startedAt,
+      ...(failure ? { failure } : {}),
+    });
+  };
+
+  let text: string;
+  try {
+    // One statement, one budget. Aggregation, alignment, missing-value
+    // handling, and arithmetic all happen server-side; nothing here fetches
+    // per-input series or evaluates the formula in application memory.
+    text = await dependencies.execute(built.sql, built.parameters, undefined, DERIVED_CLICKHOUSE_BUDGET);
+  } catch {
+    observe("failed", 0, "upstream_unavailable");
+    throw new ApplicationError("upstream", "Aggregate query service unavailable");
+  }
+
+  let rows: DerivedRow[];
+  try {
+    rows = text.trim() ? text.trimEnd().split("\n").map((line) => JSON.parse(line) as DerivedRow) : [];
+  } catch {
+    observe("failed", 0, "upstream_invalid");
+    throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+  }
+  if (rows.length > request.pointLimit) {
+    observe("failed", rows.length, "limit_exceeded");
+    throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+  }
+
+  const seriesByKey = new Map<string, DerivedQuerySeries>();
+  let points = 0;
+  for (const row of rows) {
+    if (typeof row.bucket !== "string" || !row.labels || typeof row.labels !== "object" || Array.isArray(row.labels)) {
+      observe("failed", rows.length, "upstream_invalid");
+      throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+    }
+    const parsedBucket = Date.parse(row.bucket);
+    const value = Number(row.value);
+    if (!Number.isFinite(parsedBucket) || row.value === null || !Number.isFinite(value)) {
+      observe("failed", rows.length, "upstream_invalid");
+      throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+    }
+    const labels = Object.fromEntries(Object.entries(row.labels).sort(([a], [b]) => utf8Compare(a, b)));
+    const key = JSON.stringify(labels);
+    let series = seriesByKey.get(key);
+    if (!series) {
+      if (seriesByKey.size >= request.seriesLimit) {
+        observe("failed", rows.length, "limit_exceeded");
+        throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+      }
+      series = { labels, points: [] };
+      seriesByKey.set(key, series);
+    }
+    series.points.push({ bucket: new Date(parsedBucket).toISOString(), value });
+    points += 1;
+    if (points > request.pointLimit) {
+      observe("failed", rows.length, "limit_exceeded");
+      throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+    }
+  }
+
+  observe("completed", points);
+  return {
+    sourceVersionId: version.sourceVersionId,
+    version: version.version,
+    series: [...seriesByKey.values()].sort((a, b) => utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels))),
+  };
+}
+
+export function executeDerivedQuery(request: DerivedQueryExecutionRequest): Promise<DerivedQueryExecutionResult> {
+  return executeDerivedQueryUsing(request, {
+    resolve: resolveDerivedMetricVersion,
+    execute: executeClickHouseQuery,
+  });
+}

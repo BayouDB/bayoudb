@@ -13,6 +13,29 @@ export type ClickHouseParameter = { type: string; value: string };
 export const CLICKHOUSE_TIMEOUT_MS = 10_000;
 export const MAX_CLICKHOUSE_RESPONSE_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Per-query execution ceiling. Every caller gets `BASE_CLICKHOUSE_BUDGET`
+ * unless it explicitly asks for more, so raising the derived ceiling cannot
+ * silently raise it for the catalog, activity, or recommendation reads.
+ */
+export type ClickHouseExecutionBudget = {
+  maxMemoryBytes: number;
+  /**
+   * `join_use_nulls=1`. This is the documented correctness exception to
+   * `query-join-null-handling`: a derived input that produced no row for a
+   * driver bucket must stay distinguishable from one that produced a real
+   * zero, and ClickHouse's default fills an unmatched `LEFT JOIN` column with
+   * the type's zero rather than NULL.
+   */
+  joinUseNulls?: boolean;
+};
+
+export const BASE_CLICKHOUSE_BUDGET: ClickHouseExecutionBudget = { maxMemoryBytes: 256 * 1024 * 1024 };
+export const DERIVED_CLICKHOUSE_BUDGET: ClickHouseExecutionBudget = {
+  maxMemoryBytes: 512 * 1024 * 1024,
+  joinUseNulls: true,
+};
+
 export class ClickHouseQueryError extends Error {
   constructor() {
     super("Aggregate query service unavailable");
@@ -64,6 +87,7 @@ export async function executeClickHouseQueryUsing(
   query: string,
   parameters: Readonly<Record<string, ClickHouseParameter>> = {},
   maximumBytes = MAX_CLICKHOUSE_RESPONSE_BYTES,
+  budget: ClickHouseExecutionBudget = BASE_CLICKHOUSE_BUDGET,
 ): Promise<string> {
   const endpoint = new URL(connection.url);
   // ClickHouse recognizes database and execution settings only in the request
@@ -71,7 +95,13 @@ export async function executeClickHouseQueryUsing(
   // multipart fields below and therefore out of access logs.
   endpoint.searchParams.set("database", connection.database);
   endpoint.searchParams.set("max_execution_time", "10");
-  endpoint.searchParams.set("max_memory_usage", String(256 * 1024 * 1024));
+  endpoint.searchParams.set("max_memory_usage", String(budget.maxMemoryBytes));
+  // Spilling at half the ceiling keeps a large GROUP BY or ORDER BY degrading
+  // to disk instead of being killed at the memory limit.
+  const spillBytes = String(Math.floor(budget.maxMemoryBytes / 2));
+  endpoint.searchParams.set("max_bytes_before_external_group_by", spillBytes);
+  endpoint.searchParams.set("max_bytes_before_external_sort", spillBytes);
+  if (budget.joinUseNulls) endpoint.searchParams.set("join_use_nulls", "1");
   const form = new FormData();
   form.set("query", query);
   for (const [name, parameter] of Object.entries(parameters)) {
@@ -118,6 +148,14 @@ export function executeClickHouseQuery(
   query: string,
   parameters?: Readonly<Record<string, ClickHouseParameter>>,
   maximumBytes?: number,
+  budget?: ClickHouseExecutionBudget,
 ): Promise<string> {
-  return executeClickHouseQueryUsing(fetch, clickHouseConnectionFromEnvironment(), query, parameters, maximumBytes);
+  return executeClickHouseQueryUsing(
+    fetch,
+    clickHouseConnectionFromEnvironment(),
+    query,
+    parameters,
+    maximumBytes,
+    budget,
+  );
 }

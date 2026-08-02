@@ -1,0 +1,254 @@
+import { describe, expect, test } from "bun:test";
+
+import { DERIVED_CLICKHOUSE_BUDGET } from "../clickhouse/client";
+import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
+import { ApplicationError } from "../errors/application-error";
+import {
+  executeDerivedQueryUsing,
+  type DerivedQueryDependencies,
+  type DerivedQueryObservation,
+} from "./derived-service";
+import type { DerivedQueryExecutionRequest } from "./derived-sql";
+
+const DERIVED_DEFINITION = "d0000000-0000-4000-8000-00000000d001";
+const DERIVED_VERSION = "d0000000-0000-4000-8000-00000000d002";
+const SOURCE_A_VERSION = "aaaaaaaa-1111-4111-8111-111111111111";
+const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
+const REGION = "dim00000-0000-4000-8000-000000000001";
+
+function input(slot: number, overrides: Partial<ResolvedDerivedInput> = {}): ResolvedDerivedInput {
+  return {
+    slot,
+    alias: `slot${slot}`,
+    sourceDefinitionId: "11111111-1111-4111-8111-111111111111",
+    sourceMetricVersionId: slot === 6 ? SOURCE_A_VERSION : SOURCE_B_VERSION,
+    aggregation: "sum",
+    percentileLevel: null,
+    filters: [],
+    labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "datacenter" }],
+    missingPolicy: "omit",
+    valueType: "numeric",
+    granularitySeconds: 60,
+    sourceLabels: [{ name: "datacenter", path: "p.dc" }],
+    ...overrides,
+  };
+}
+
+function version(overrides: Partial<ResolvedDerivedMetricVersion> = {}): ResolvedDerivedMetricVersion {
+  return {
+    definitionId: DERIVED_DEFINITION,
+    sourceVersionId: DERIVED_VERSION,
+    version: 3,
+    driverSlot: 6,
+    outputDimensions: [{ id: REGION, name: "region", driverSourceLabelName: "datacenter" }],
+    formulaAst: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
+    outputUnit: null,
+    minimumGranularitySeconds: 60,
+    dependencyStatus: { status: "current", issues: [] },
+    inputs: [input(6, { alias: "errors" }), input(1, { alias: "successes" })],
+    ...overrides,
+  };
+}
+
+function request(overrides: Partial<DerivedQueryExecutionRequest> = {}): DerivedQueryExecutionRequest {
+  return {
+    definitionId: DERIVED_DEFINITION,
+    version: { mode: "current" },
+    from: "2026-01-01T00:00:00Z",
+    to: "2026-01-01T01:00:00Z",
+    groupBy: ["region"],
+    filters: [],
+    seriesLimit: 100,
+    pointLimit: 50_000,
+    excludeInProgress: false,
+    ...overrides,
+  };
+}
+
+function rows(...lines: object[]): string {
+  return lines.map((line) => JSON.stringify(line)).join("\n");
+}
+
+type Executed = { sql: string; maximumBytes?: number; budget?: unknown };
+
+function dependencies(
+  resolved: ResolvedDerivedMetricVersion,
+  body: string | (() => never),
+  observations: DerivedQueryObservation[] = [],
+  executed: Executed[] = [],
+): DerivedQueryDependencies {
+  return {
+    resolve: async () => resolved,
+    execute: async (sql, _parameters, maximumBytes, budget) => {
+      executed.push({ sql, maximumBytes, budget });
+      if (typeof body === "function") return body();
+      return body;
+    },
+    observe: (observation) => observations.push(observation),
+    now: () => 1_000,
+  };
+}
+
+describe("executeDerivedQueryUsing", () => {
+  test("executes exactly one statement under the derived budget", async () => {
+    const executed: Executed[] = [];
+    const result = await executeDerivedQueryUsing(
+      request(),
+      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "us-east" }, value: 3 }), [], executed),
+    );
+    expect(executed.length).toBe(1);
+    expect(executed[0]?.budget).toBe(DERIVED_CLICKHOUSE_BUDGET);
+    expect(result).toEqual({
+      sourceVersionId: DERIVED_VERSION,
+      version: 3,
+      series: [{ labels: { region: "us-east" }, points: [{ bucket: "2026-01-01T00:00:00.000Z", value: 3 }] }],
+    });
+  });
+
+  test("an empty read is an empty series list, not an error", async () => {
+    const result = await executeDerivedQueryUsing(request(), dependencies(version(), ""));
+    expect(result.series).toEqual([]);
+  });
+
+  test("groups rows into series and keeps label and series order deterministic", async () => {
+    const result = await executeDerivedQueryUsing(
+      request(),
+      dependencies(
+        version(),
+        rows(
+          { bucket: "2026-01-01T00:00:00Z", labels: { zone: "b", region: "us-west" }, value: 1 },
+          { bucket: "2026-01-01T00:01:00Z", labels: { zone: "b", region: "us-west" }, value: 2 },
+          { bucket: "2026-01-01T00:00:00Z", labels: { zone: "a", region: "us-east" }, value: 5 },
+        ),
+      ),
+    );
+    // Labels are sorted by UTF-8 byte order within a series, and series by the
+    // byte order of that canonical label object.
+    expect(result.series.map((series) => Object.keys(series.labels))).toEqual([
+      ["region", "zone"],
+      ["region", "zone"],
+    ]);
+    expect(result.series.map((series) => series.labels.region)).toEqual(["us-east", "us-west"]);
+    expect(result.series[1]?.points.map((point) => point.value)).toEqual([1, 2]);
+  });
+
+  test("an unavailable dependency fails before any statement is executed", async () => {
+    const executed: Executed[] = [];
+    const broken = version({
+      dependencyStatus: {
+        status: "needs_review",
+        issues: [
+          {
+            slot: 1,
+            alias: "successes",
+            sourceDefinitionId: "11111111-1111-4111-8111-111111111111",
+            sourceMetricVersionId: SOURCE_B_VERSION,
+            issue: "unavailable",
+            unavailableReason: "missing_version",
+          },
+        ],
+      },
+    });
+    await expect(
+      executeDerivedQueryUsing(request(), dependencies(broken, "", [], executed)),
+    ).rejects.toMatchObject({ code: "validation" });
+    expect(executed).toEqual([]);
+  });
+
+  test.each([["deleted"], ["disabled"], ["superseded"]] as const)(
+    "an intact pin on a %s source stays queryable",
+    async (issue) => {
+      const flagged = version({
+        dependencyStatus: {
+          status: "needs_review",
+          issues: [
+            {
+              slot: 1,
+              alias: "successes",
+              sourceDefinitionId: "11111111-1111-4111-8111-111111111111",
+              sourceMetricVersionId: SOURCE_B_VERSION,
+              issue,
+            },
+          ],
+        },
+      });
+      const result = await executeDerivedQueryUsing(
+        request(),
+        dependencies(flagged, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 })),
+      );
+      expect(result.series.length).toBe(1);
+    },
+  );
+
+  test.each([
+    ["a non-numeric value", rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: "abc" })],
+    ["a null value", rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: null })],
+    ["an unparseable bucket", rows({ bucket: "not-a-time", labels: {}, value: 1 })],
+    ["a non-object label map", rows({ bucket: "2026-01-01T00:00:00Z", labels: [], value: 1 })],
+    ["malformed JSON", "{not json"],
+  ])("rejects %s from upstream", async (_label, body) => {
+    await expect(executeDerivedQueryUsing(request(), dependencies(version(), body))).rejects.toMatchObject({
+      code: "upstream",
+    });
+  });
+
+  test("an upstream failure is reported generically and never leaks the cause", async () => {
+    const observations: DerivedQueryObservation[] = [];
+    const failing = dependencies(version(), () => {
+      throw new Error("Code: 241. DB::Exception: Memory limit exceeded");
+    }, observations);
+    const error = await executeDerivedQueryUsing(request(), failing).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApplicationError);
+    expect((error as ApplicationError).message).toBe("Aggregate query service unavailable");
+    expect(JSON.stringify(observations)).not.toContain("Memory limit");
+    expect(observations[0]).toMatchObject({ outcome: "failed", failure: "upstream_unavailable" });
+  });
+
+  test("enforces the requested point and series limits", async () => {
+    const manyPoints = rows(
+      { bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 },
+      { bucket: "2026-01-01T00:01:00Z", labels: {}, value: 2 },
+    );
+    await expect(
+      executeDerivedQueryUsing(request({ pointLimit: 1 }), dependencies(version(), manyPoints)),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    const manySeries = rows(
+      { bucket: "2026-01-01T00:00:00Z", labels: { region: "a" }, value: 1 },
+      { bucket: "2026-01-01T00:00:00Z", labels: { region: "b" }, value: 2 },
+    );
+    await expect(
+      executeDerivedQueryUsing(request({ seriesLimit: 1 }), dependencies(version(), manySeries)),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+
+  test("emits one safe observation carrying cost but no query text or filter data", async () => {
+    const observations: DerivedQueryObservation[] = [];
+    await executeDerivedQueryUsing(
+      request({ filters: [{ label: "region", op: "in", values: ["secret-tenant"] }] }),
+      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "a" }, value: 1 }), observations),
+    );
+    expect(observations.length).toBe(1);
+    expect(observations[0]).toEqual({
+      outcome: "completed",
+      definitionId: DERIVED_DEFINITION,
+      sourceVersionId: DERIVED_VERSION,
+      version: 3,
+      sourceCount: 2,
+      from: "2026-01-01T00:00:00Z",
+      to: "2026-01-01T01:00:00Z",
+      bucketSeconds: 60,
+      outputRows: 1,
+      durationMs: 0,
+    });
+    const serialized = JSON.stringify(observations);
+    expect(serialized).not.toContain("secret-tenant");
+    expect(serialized).not.toContain("SELECT");
+  });
+
+  test("a structural rejection from the builder surfaces as validation, not upstream", async () => {
+    await expect(
+      executeDerivedQueryUsing(request({ groupBy: ["nope"] }), dependencies(version(), "")),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+});

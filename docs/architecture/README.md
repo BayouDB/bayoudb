@@ -12,6 +12,7 @@ This directory is the durable source for the system's design decisions and contr
 | Schema and definition lifecycle | [Definitions](definitions.md) |
 | Events, descriptors, samples, and consent | [Events](events.md) |
 | Metric extraction and indexing | [Metrics](metrics.md) |
+| Derived metrics: driver-shaped alignment and query-time evaluation | [Derived metrics](derived-metrics.md) |
 | AI recommendation design | [Recommendations](recommendations.md) |
 | Performance, observability, and open risks | [Operations](operations.md) |
 

@@ -35,27 +35,21 @@ import type { Aggregation, LabelFilter, QueryRequest } from "@/lib/query/contrac
 import type { QueryResponse } from "@/lib/query/types";
 import {
   buildBrowserQuery,
-  deriveHistoryQueryShape,
+  builderError,
+  builderShape,
+  defaultsForSource,
   initialBrowserQuery,
   queryChartData,
   queryTableRows,
   type BrowserFilterDraft,
   type BrowserQueryState,
+  type BrowserSource,
   type BrowserTableRow,
-  type VersionQueryMetadata,
 } from "@/lib/ui/query-browser";
 
 import { api } from "./api";
 import { DataTable } from "./data-table";
 import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
-
-type QueryDefinition = {
-  definitionId: string;
-  name: string;
-  description: string | null;
-  currentVersion: number;
-  versions: VersionQueryMetadata[];
-};
 
 type ResultMode = "chart" | "table";
 
@@ -64,14 +58,15 @@ type ChartSeries = {
   dataKey: string;
 };
 
-const EMPTY_DEFINITIONS: QueryDefinition[] = [];
+const EMPTY_DEFINITIONS: BrowserSource[] = [];
 const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "percentiles"];
 const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
-function currentVersion(definition: QueryDefinition | undefined): VersionQueryMetadata | undefined {
-  return definition?.versions.find(({ version }) => version === definition.currentVersion);
-}
 
+/** Two catalogs share one picker, so the option has to say which it is. */
+function sourceLabel(source: BrowserSource): string {
+  return source.kind === "derived_metric" ? `${source.name} · derived` : source.name;
+}
 
 function QueryEmpty({ title, detail }: { title: string; detail?: string }) {
   return (
@@ -87,7 +82,7 @@ function QueryEmpty({ title, detail }: { title: string; detail?: string }) {
 export function QueryConsole() {
   const metadata = useQuery({
     queryKey: ["query", "metadata"],
-    queryFn: () => api<{ definitions: QueryDefinition[] }>("/api/query/v1/metadata"),
+    queryFn: () => api<{ definitions: BrowserSource[] }>("/api/query/v1/metadata"),
   });
   const definitions = metadata.data?.definitions ?? EMPTY_DEFINITIONS;
   const [state, setState] = useState<BrowserQueryState>(() => initialBrowserQuery([]));
@@ -99,36 +94,24 @@ export function QueryConsole() {
     }),
   });
 
-  // Seed the form defaults from the first definition once metadata arrives.
-  // Runs at render under a guard so it cannot cascade, instead of in an effect.
+  // Seed the form defaults from the first source once metadata arrives. Runs
+  // at render under a guard so it cannot cascade, instead of in an effect.
   if (!state.definitionId && definitions.length) {
     const first = definitions[0];
-    const version = currentVersion(first);
-    if (first && version) {
-      setState((current) => ({
-        ...current,
-        definitionId: first.definitionId,
-        versionMode: "current",
-        versionNumber: String(version.version),
-        bucketSeconds: String(version.granularitySeconds),
-        aggregation: version.valueType === "string" ? "approx_distinct" : "sum",
-        groupBy: version.labels.map(({ name }) => name),
-        filters: [],
-      }));
-    }
+    if (first) setState((current) => ({ ...current, ...defaultsForSource(first) }));
   }
 
-  const selectedDefinition = useMemo(
+  const selectedSource = useMemo(
     () => definitions.find(({ definitionId }) => definitionId === state.definitionId),
     [definitions, state.definitionId],
   );
-  const versions = useMemo(() => selectedDefinition?.versions ?? [], [selectedDefinition]);
-  const historyShape = useMemo(() => deriveHistoryQueryShape(versions), [versions]);
-  const selectedVersion = state.versionMode === "number"
-    ? versions.find(({ version }) => version === Number(state.versionNumber))
-    : currentVersion(selectedDefinition);
-  const queryShape = state.versionMode === "all" ? (historyShape.compatible ? historyShape : undefined) : selectedVersion;
-  const historyError = state.versionMode === "all" && !historyShape.compatible ? historyShape.reason : null;
+  const versions = useMemo(
+    () => (selectedSource?.kind === "metric" ? selectedSource.versions : []),
+    [selectedSource],
+  );
+  const derived = selectedSource?.kind === "derived_metric" ? selectedSource : null;
+  const queryShape = builderShape(state, definitions);
+  const historyError = builderError(state, definitions);
   const result = query.data ?? null;
   const rows = useMemo(() => result ? queryTableRows(result) : [], [result]);
   const chartData = useMemo(() => queryChartData(rows), [rows]);
@@ -155,33 +138,23 @@ export function QueryConsole() {
   }
 
   function selectDefinition(definitionId: string) {
-    const definition = definitions.find((candidate) => candidate.definitionId === definitionId);
-    const version = currentVersion(definition);
-    if (!definition || !version) return;
-    patch({
-      definitionId,
-      versionMode: "current",
-      versionNumber: String(version.version),
-      bucketSeconds: String(version.granularitySeconds),
-      aggregation: version.valueType === "string" ? "approx_distinct" : "sum",
-      groupBy: version.labels.map(({ name }) => name),
-      filters: [],
-    });
+    const source = definitions.find((candidate) => candidate.definitionId === definitionId);
+    if (!source) return;
+    patch(defaultsForSource(source));
     query.reset();
   }
 
   function selectVersionMode(versionMode: BrowserQueryState["versionMode"]) {
-    const shape = versionMode === "number"
-      ? versions.find(({ version }) => version === Number(state.versionNumber)) ?? versions.at(-1)
-      : versionMode === "all" && historyShape.compatible
-        ? historyShape
-        : currentVersion(selectedDefinition);
+    const shape = builderShape({ ...state, versionMode }, definitions);
+    const version = versionMode === "number"
+      ? versions.find((candidate) => candidate.version === Number(state.versionNumber)) ?? versions.at(-1)
+      : undefined;
     patch({
       versionMode,
+      ...(version ? { versionNumber: String(version.version) } : {}),
       ...(shape ? {
-        ...("version" in shape ? { versionNumber: String(shape.version) } : {}),
         bucketSeconds: String(shape.granularitySeconds),
-        aggregation: shape.valueType === "string" ? "approx_distinct" : "sum",
+        ...(shape.kind === "metric" ? { aggregation: shape.valueType === "string" ? "approx_distinct" as const : "sum" as const } : {}),
         groupBy: shape.labels.map(({ name }) => name),
         filters: [],
       } : {}),
@@ -352,15 +325,49 @@ export function QueryConsole() {
                 <QueryEmpty title="Build a query" detail="Choose a metric, version, range, rollup, aggregation, labels, and filters." />
               )}
             </Pane>
-            <Pane title="Builder" aside={queryShape ? <Badge variant="info">{queryShape.valueType}</Badge> : undefined} pad>
+            <Pane
+              title="Builder"
+              aside={queryShape ? <Badge variant="info">{queryShape.kind === "metric" ? queryShape.valueType : "derived"}</Badge> : undefined}
+              pad
+            >
               <form id="query-builder" className="grid gap-3" onSubmit={(event) => { event.preventDefault(); runQuery(); }}>
                 <Field>
-                  <FieldLabel htmlFor="query-definition">Metric definition</FieldLabel>
-                  <Select items={definitions.map((definition) => ({ value: definition.definitionId, label: definition.name }))} value={state.definitionId} onValueChange={(value) => { if (value) selectDefinition(value); }}>
+                  <FieldLabel htmlFor="query-definition">Metric</FieldLabel>
+                  {/* The trigger renders the item's `label`, so the kind
+                      suffix has to live there and not only in the menu row, or
+                      the closed control would drop the distinction. */}
+                  <Select items={definitions.map((definition) => ({ value: definition.definitionId, label: sourceLabel(definition) }))} value={state.definitionId} onValueChange={(value) => { if (value) selectDefinition(value); }}>
                     <SelectTrigger className="w-full" id="query-definition"><SelectValue /></SelectTrigger>
-                    <SelectContent>{definitions.map((definition) => <SelectItem key={`value:${definition.definitionId}`} value={definition.definitionId}>{definition.name}</SelectItem>)}</SelectContent>
+                    <SelectContent>{definitions.map((definition) => <SelectItem key={`value:${definition.definitionId}`} value={definition.definitionId}>{sourceLabel(definition)}</SelectItem>)}</SelectContent>
                   </Select>
                 </Field>
+                {derived ? (
+                  <Field data-derived-detail>
+                    <FieldLabel>Derived metric</FieldLabel>
+                    <div className="grid gap-1 text-xs">
+                      <Badge variant={derived.status === "current" ? "ok" : derived.status === "disabled" ? "off" : "warn"}>{derived.status.replace("_", " ")}</Badge>
+                      <code className="font-mono" data-derived-formula>{derived.formulaSummary}</code>
+                      <span className="text-muted-foreground">
+                        Minimum bucket {derived.minimumGranularitySeconds}s{derived.outputUnit ? ` · ${derived.outputUnit}` : ""}
+                      </span>
+                      <span className="text-muted-foreground">
+                        Dimensions: {derived.dimensions.map(({ name }) => name).join(", ") || "none"}
+                      </span>
+                      {derived.dependencyIssues.length ? (
+                        <ul className="text-muted-foreground grid gap-0.5" aria-label="Dependency issues">
+                          {derived.dependencyIssues.map((issue) => (
+                            <li key={`${issue.slot}:${issue.issue}`}>
+                              {issue.alias}: {issue.issue.replace("_", " ")}{issue.unavailableReason ? ` (${issue.unavailableReason.replace(/_/g, " ")})` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  </Field>
+                ) : null}
+                {/* A derived metric publishes exactly one version lineage and no
+                    cross-version arithmetic, so it offers current-or-specific
+                    only; the API rejects `all` for it outright. */}
                 <Field>
                   <FieldLabel>Metric version</FieldLabel>
                   <ToggleGroup
@@ -374,16 +381,22 @@ export function QueryConsole() {
                   >
                     <ToggleGroupItem value="current">Current</ToggleGroupItem>
                     <ToggleGroupItem value="number">Specific</ToggleGroupItem>
-                    <ToggleGroupItem value="all">All history</ToggleGroupItem>
+                    {derived ? null : <ToggleGroupItem value="all">All history</ToggleGroupItem>}
                   </ToggleGroup>
                 </Field>
-                {state.versionMode === "number" ? (
+                {state.versionMode === "number" && !derived ? (
                   <Field>
                     <FieldLabel htmlFor="query-version">Version number</FieldLabel>
                     <Select items={versions.map((version) => ({ value: String(version.version), label: `v${version.version} · ${version.granularitySeconds}s · ${version.labels.map(({ name }) => name).join(", ") || "global"}` }))} value={state.versionNumber} onValueChange={(value) => { if (value) selectVersionNumber(value); }}>
                       <SelectTrigger className="w-full" id="query-version"><SelectValue /></SelectTrigger>
                       <SelectContent>{versions.map((version) => <SelectItem key={`value:${version.version}`} value={String(version.version)}>v{version.version} · {version.granularitySeconds}s · {version.labels.map(({ name }) => name).join(", ") || "global"}</SelectItem>)}</SelectContent>
                     </Select>
+                  </Field>
+                ) : null}
+                {state.versionMode === "number" && derived ? (
+                  <Field>
+                    <FieldLabel htmlFor="query-version">Version number</FieldLabel>
+                    <Input id="query-version" className="font-mono" type="number" min={1} step={1} value={state.versionNumber} onChange={(event) => patch({ versionNumber: event.target.value })} />
                   </Field>
                 ) : null}
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
@@ -402,15 +415,20 @@ export function QueryConsole() {
                     <Input id="query-bucket" className="font-mono" type="number" min={queryShape?.granularitySeconds ?? 1} step={queryShape?.granularitySeconds ?? 1} value={state.bucketSeconds} onChange={(event) => patch({ bucketSeconds: event.target.value })} />
                     {queryShape ? <FieldDescription>Minimum and step: {queryShape.granularitySeconds}s</FieldDescription> : null}
                   </Field>
-                  <Field>
-                    <FieldLabel htmlFor="query-aggregation">Aggregation</FieldLabel>
-                    <Select items={(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => ({ value: kind, label: kind.replace("_", " ") }))} value={state.aggregation} onValueChange={(value) => { if (value) patch({ aggregation: value as Aggregation["kind"] }); }}>
-                      <SelectTrigger className="w-full" id="query-aggregation"><SelectValue /></SelectTrigger>
-                      <SelectContent>{(queryShape?.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => <SelectItem key={`value:${kind}`} value={kind}>{kind.replace("_", " ")}</SelectItem>)}</SelectContent>
-                    </Select>
-                  </Field>
+                  {/* No aggregation chips for a derived source: its aggregates
+                      are part of the published version, and the API rejects a
+                      caller-supplied one. */}
+                  {queryShape?.kind === "metric" ? (
+                    <Field>
+                      <FieldLabel htmlFor="query-aggregation">Aggregation</FieldLabel>
+                      <Select items={(queryShape.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => ({ value: kind, label: kind.replace("_", " ") }))} value={state.aggregation} onValueChange={(value) => { if (value) patch({ aggregation: value as Aggregation["kind"] }); }}>
+                        <SelectTrigger className="w-full" id="query-aggregation"><SelectValue /></SelectTrigger>
+                        <SelectContent>{(queryShape.valueType === "string" ? ["approx_distinct"] : numericAggregations).map((kind) => <SelectItem key={`value:${kind}`} value={kind}>{kind.replace("_", " ")}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </Field>
+                  ) : null}
                 </div>
-                {state.aggregation === "percentiles" ? (
+                {queryShape?.kind === "metric" && state.aggregation === "percentiles" ? (
                   <Field>
                     <FieldLabel htmlFor="query-percentiles">Percentiles</FieldLabel>
                     <Input id="query-percentiles" className="font-mono" value={state.percentiles} onChange={(event) => patch({ percentiles: event.target.value })} />
@@ -418,7 +436,7 @@ export function QueryConsole() {
                   </Field>
                 ) : null}
                 <Field>
-                  <FieldLabel>Group by declared labels</FieldLabel>
+                  <FieldLabel>{derived ? "Group by canonical dimensions" : "Group by declared labels"}</FieldLabel>
                   <FieldDescription>Clear every label for a global rollup. Specific versions use their historical declarations.</FieldDescription>
                   <div className="grid gap-2">
                     {queryShape?.labels.length ? queryShape.labels.map(({ name }) => (

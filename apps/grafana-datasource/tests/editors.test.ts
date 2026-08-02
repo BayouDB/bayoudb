@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 
-import type { BayouDefinitionMetadata, BayouQuery } from "../src/types";
+import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuery } from "../src/types";
 
 type ElementNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 mock.module("react", () => ({
@@ -51,23 +51,48 @@ function text(node: unknown): string {
 
 const labels = [{ name: "region", path: "context.region" }, { name: "platform", path: "context.platform" }];
 const definitions: BayouDefinitionMetadata[] = [{
+  kind: "metric",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
   name: "Login latency",
   description: "Observed login duration",
   currentVersion: 3,
   versions: [
-    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987b", version: 1, valueType: "numeric", granularitySeconds: 30, labels },
-    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 3, valueType: "numeric", granularitySeconds: 60, labels },
+    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a", sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987b", version: 1, valueType: "numeric", granularitySeconds: 30, labels },
+    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a", sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 3, valueType: "numeric", granularitySeconds: 60, labels },
   ],
 }, {
+  kind: "metric",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaaa",
   name: "Checkout revenue",
   description: "Order totals per checkout",
   currentVersion: 1,
   versions: [
-    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaaa", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0aaab", version: 1, valueType: "numeric", granularitySeconds: 60, labels: [] },
+    { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaaa", sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaab", version: 1, valueType: "numeric", granularitySeconds: 60, labels: [] },
   ],
 }];
+
+/** A published derived source: two canonical dimensions, no dependency issues. */
+const derivedDefinition: BayouDerivedDefinitionMetadata = {
+  kind: "derived_metric",
+  definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
+  name: "Checkout error share",
+  description: "Share of checkouts that failed",
+  currentVersion: 2,
+  status: "current",
+  minimumGranularitySeconds: 60,
+  dimensions: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0e001", name: "region" }, { id: "018f47a8-20cf-7af7-8f14-4fe57df0e002", name: "platform" }],
+  outputUnit: "%",
+  formulaSummary: "100 * errors / (successes + errors)",
+  dependencyIssues: [],
+};
+const mixedDefinitions: BayouDefinitionMetadata[] = [...definitions, derivedDefinition];
+const derivedQuery: BayouQuery = {
+  refId: "A",
+  sourceKind: "derived_metric",
+  definitionId: derivedDefinition.definitionId,
+  version: { mode: "current" },
+  filters: [],
+};
 
 type FormProps = Parameters<typeof import("../src/editors").QueryEditorForm>[0];
 type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<string | null> };
@@ -226,13 +251,14 @@ test("switching version keeps the functions the new version supports and resurre
   // One definition whose value type changes across versions: a numeric v1 and a
   // string v2, so switching between them makes each other's functions illegal.
   const shifting: BayouDefinitionMetadata[] = [{
+    kind: "metric",
     definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb",
     name: "Checkout outcome",
     description: "Whether a checkout completed",
     currentVersion: 2,
     versions: [
-      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb1", version: 1, valueType: "numeric", granularitySeconds: 60, labels },
-      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", metricId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb2", version: 2, valueType: "string", granularitySeconds: 60, labels },
+      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb1", version: 1, valueType: "numeric", granularitySeconds: 60, labels },
+      { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb", sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbb2", version: 2, valueType: "string", granularitySeconds: 60, labels },
     ],
   }];
   const query: BayouQuery = {
@@ -397,7 +423,9 @@ test("the metric dropdown leads with the shape that survives an ellipsized menu 
   expect(patches.at(-1)).toEqual({
     definitionId: definitions[1]!.definitionId,
     version: { mode: "current" },
+    sourceKind: "metric",
     aggregations: [{ kind: "sum" }],
+    groupBy: undefined,
     bucketSeconds: undefined,
     filters: [],
   });
@@ -458,7 +486,9 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(searched.patches.at(-1)).toEqual({
     definitionId: definitions[1]!.definitionId,
     version: { mode: "current" },
+    sourceKind: "metric",
     aggregations: [{ kind: "sum" }],
+    groupBy: undefined,
     bucketSeconds: undefined,
     filters: [],
   });
@@ -478,4 +508,180 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(text(boundedDrawer)).toContain("260 of 260 metrics");
   expect(text(boundedDrawer)).toContain("Showing the first 200 matches — search to narrow the remaining 60.");
   expect(elements(boundedDrawer, "button")).toHaveLength(200);
+});
+
+test("a derived selection reads its own shape and offers no aggregation to choose", async () => {
+  const { tree } = await render({ definitions: mixedDefinitions, query: derivedQuery });
+  const rendered = text(tree);
+
+  // The picker lists both kinds, and a derived option's shape is the direct
+  // analogue of a metric's: health, version, resolution, unit, dimensions.
+  expect(dropdown(tree, "bayou-metric").props.options.at(-1)).toEqual({
+    value: derivedDefinition.definitionId,
+    label: "Checkout error share",
+    description: "current · v2 · 1m · % · region platform — Share of checkouts that failed",
+  });
+
+  // Nothing offers an aggregation: the published version owns them, and the API
+  // rejects a caller that sends one.
+  expect(elements(tree, "combobox").map((element) => element.props.id))
+    .toEqual(["bayou-metric", "bayou-version", "bayou-rollup"]);
+  expect(rendered).not.toContain("+ function");
+  expect(rendered).not.toContain("Functions");
+  expect(rendered).not.toContain("Percentiles");
+  expect(elements(tree, "button").filter((element) => String(element.props["aria-label"] ?? "").startsWith("Edit "))).toHaveLength(0);
+
+  // What it computes reads where the functions would have been.
+  expect(rendered).toContain("100 * errors / (successes + errors)");
+  expect(rendered).toContain("current");
+  expect(rendered).toContain("minimum granularity 1m · unit %");
+  expect(elements(tree, "span").find((element) => element.props["aria-label"] === "Derived metric status")).toBeDefined();
+  expect(rendered).toContain('"Checkout error share" v2 every 1m');
+
+  // A derived version can change formula and dimensions outright, so charting a
+  // history together is never offered — only current or one specific version.
+  expect(dropdown(tree, "bayou-version").props.options).toEqual([
+    { value: "current", label: "Current · v2" },
+    { value: "v:1", label: "Version 1" },
+    { value: "v:2", label: "Version 2" },
+  ]);
+  expect(rendered).not.toContain("All compatible history");
+  expect(dropdown(tree, "bayou-version").props.value).toBe("current");
+
+  // The rollup menu is built from the derived minimum bucket, not a stored one.
+  expect(dropdown(tree, "bayou-rollup").props.disabled).toBe(false);
+  expect(dropdown(tree, "bayou-rollup").props.options.map(({ value }) => value)).toContain("60");
+  expect(dropdown(tree, "bayou-rollup").props.options.map(({ value }) => value)).not.toContain("30");
+});
+
+test("a needs-review derived source names every pin that wants attention", async () => {
+  const flagged: BayouDerivedDefinitionMetadata = {
+    ...derivedDefinition,
+    status: "needs_review",
+    outputUnit: null,
+    dependencyIssues: [
+      { slot: 1, alias: "errors", issue: "superseded" },
+      { slot: 6, alias: "successes", issue: "unavailable", unavailableReason: "missing_version" },
+    ],
+  };
+  const { tree } = await render({ definitions: [flagged], query: derivedQuery });
+  const rendered = text(tree);
+  expect(rendered).toContain("needs review");
+  expect(rendered).toContain("errors has a newer version");
+  expect(rendered).toContain("successes is unavailable (missing_version)");
+  // A definition with no output unit says nothing about one rather than "null".
+  expect(rendered).toContain("minimum granularity 1m");
+  expect(rendered).not.toContain("unit");
+  expect(dropdown(tree, "bayou-metric").props.options[0]!.description)
+    .toBe("needs review · v2 · 1m · region platform — Share of checkouts that failed");
+});
+
+test("derived grouping and filtering are driven by canonical dimension names", async () => {
+  const grouped = await render({ definitions: mixedDefinitions, query: { ...derivedQuery, groupBy: ["region"] } });
+  const tag = (harness: Harness, ariaLabel: string) =>
+    elements(harness.tree, "button").find((element) => element.props["aria-label"] === ariaLabel);
+
+  expect(text(grouped.tree)).toContain("Group by");
+  expect(tag(grouped, "Ungroup by region")!.props["aria-pressed"]).toBe(true);
+  expect(tag(grouped, "Group by platform")!.props["aria-pressed"]).toBe(false);
+  expect(text(grouped.tree)).toContain('"Checkout error share" v2 by region every 1m');
+
+  // Grouping is target-wide for a derived source, so it patches `groupBy` and
+  // never a per-function projection. Dimension order, not click order.
+  (tag(grouped, "Group by platform")!.props.onClick as () => void)();
+  expect(grouped.patches.at(-1)).toEqual({ groupBy: ["region", "platform"] });
+  (tag(grouped, "Ungroup by region")!.props.onClick as () => void)();
+  expect(grouped.patches.at(-1)).toEqual({ groupBy: undefined });
+
+  const ungrouped = await render({ definitions: mixedDefinitions, query: derivedQuery });
+  expect(text(ungrouped.tree)).toContain("Charts one line across every series");
+
+  // Filters read the same as a metric's, over dimension names.
+  const add = elements(ungrouped.tree, "button").find((element) => text(element) === "+ filter");
+  expect(add!.props.disabled).toBe(false);
+  expect(add!.props.title).toBe("Filter on a canonical dimension");
+  (add!.props.onClick as () => void)();
+  expect(ungrouped.patches.at(-1)).toEqual({ filters: [{ label: "region", op: "in", values: [] }] });
+  expect(ungrouped.requested).toEqual(["region"]);
+
+  const filtered = await render({
+    definitions: mixedDefinitions,
+    query: { ...derivedQuery, filters: [{ label: "platform", op: "in", values: ["web"] }] },
+    labelValues: new Map([["platform", ["android", "web"]]]),
+  });
+  expect(dropdown(filtered.tree, "bayou-filter-0-label").props.options)
+    .toEqual([{ value: "region", label: "region" }, { value: "platform", label: "platform" }]);
+  expect(text(filtered.tree)).toContain('"Checkout error share" v2 {platform in ("web")} every 1m');
+
+  const dimensionless = await render({
+    definitions: [{ ...derivedDefinition, dimensions: [] }],
+    query: derivedQuery,
+  });
+  expect(text(dimensionless.tree)).toContain("This derived metric declares no dimensions");
+  const blocked = elements(dimensionless.tree, "button").find((element) => text(element) === "+ filter");
+  expect(blocked!.props.disabled).toBe(true);
+  expect(blocked!.props.title).toBe("This derived metric declares no dimensions to filter on");
+});
+
+test("switching a target between kinds fixes its source kind and keeps only what still resolves", async () => {
+  // Metric to derived: the function selection cannot carry over, but a filter
+  // the new dimension set still names does.
+  const toDerived = await render({
+    definitions: mixedDefinitions,
+    query: { ...baseQuery, filters: [{ label: "region", op: "in", values: ["eu"] }, { label: "platform", op: "in", values: ["web"] }] },
+  });
+  choose(dropdown(toDerived.tree, "bayou-metric"), derivedDefinition.definitionId);
+  expect(toDerived.patches.at(-1)).toEqual({
+    definitionId: derivedDefinition.definitionId,
+    sourceKind: "derived_metric",
+    version: { mode: "current" },
+    aggregations: undefined,
+    groupBy: undefined,
+    bucketSeconds: undefined,
+    filters: [{ label: "region", op: "in", values: ["eu"] }, { label: "platform", op: "in", values: ["web"] }],
+  });
+
+  // Derived to metric: target-wide grouping has no meaning on a base metric,
+  // and the default function for the new version takes over.
+  const toMetric = await render({
+    definitions: mixedDefinitions,
+    query: { ...derivedQuery, groupBy: ["region"], filters: [{ label: "region", op: "in", values: ["eu"] }] },
+  });
+  choose(dropdown(toMetric.tree, "bayou-metric"), definitions[0]!.definitionId);
+  expect(toMetric.patches.at(-1)).toEqual({
+    definitionId: definitions[0]!.definitionId,
+    sourceKind: "metric",
+    version: { mode: "current" },
+    aggregations: [{ kind: "sum" }],
+    groupBy: undefined,
+    bucketSeconds: undefined,
+    filters: [],
+  });
+
+  // Derived to derived: whatever the new dimension set no longer names is
+  // dropped from both the grouping and the filters.
+  const narrower: BayouDerivedDefinitionMetadata = {
+    ...derivedDefinition,
+    definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0dddd",
+    name: "Checkout latency ratio",
+    dimensions: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0e002", name: "platform" }],
+  };
+  const narrowed = await render({
+    definitions: [derivedDefinition, narrower],
+    query: { ...derivedQuery, groupBy: ["region", "platform"], filters: [{ label: "region", op: "in", values: ["eu"] }, { label: "platform", op: "in", values: ["web"] }] },
+  });
+  choose(dropdown(narrowed.tree, "bayou-metric"), narrower.definitionId);
+  expect(narrowed.patches.at(-1)).toMatchObject({
+    sourceKind: "derived_metric",
+    groupBy: ["platform"],
+    filters: [{ label: "platform", op: "in", values: ["web"] }],
+  });
+
+  // A specific derived version is selectable and patches nothing else; `all` is
+  // not offered and a stray one is refused rather than sent.
+  const versioned = await render({ definitions: mixedDefinitions, query: derivedQuery });
+  choose(dropdown(versioned.tree, "bayou-version"), "v:1");
+  expect(versioned.patches.at(-1)).toEqual({ version: { mode: "number", number: 1 } });
+  choose(dropdown(versioned.tree, "bayou-version"), "all");
+  expect(versioned.patches).toHaveLength(1);
 });

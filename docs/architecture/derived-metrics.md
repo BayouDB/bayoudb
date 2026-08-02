@@ -1,0 +1,230 @@
+# Derived metrics: driver-shaped alignment and query-time evaluation
+
+A **derived metric** is a named, versioned, query-time calculation over two through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
+
+## 1. Semantic boundary
+
+The boundary below is what makes the feature implementable in one bounded ClickHouse statement. Each decision exists to close a specific failure mode, and relaxing any one of them reopens it.
+
+| Decision | Rationale |
+| --- | --- |
+| A derived metric is a **separate Postgres-owned logical definition with immutable versions**, stored beside metric definitions and never sent to the engine. | It has no ingestion behavior, so it has nothing to contribute to the engine snapshot. Reusing the metric-definition tables would force every base-metric reader to understand a row shape that has no `metric_id` in ClickHouse. Logical ID plus immutable versions is the same two-UUID lifetime already established for metrics in [Storage](storage.md), so history stays inspectable under one model. |
+| Every derived version **pins each input's base metric-version UUID**. | A breaking edit to a source metric mints a new version UUID. Without pinning, a published KPI would silently change meaning when someone edited an unrelated metric. Pinning makes that change visible as a review task instead of a value drift. |
+| Exactly one input is the **driver**; it owns the result's rows and its dimensions. | This is the whole safety argument. The driver's aggregate is the final row set, so the join can never emit a row the driver does not have, and it can never emit more rows than the driver has. Exposing relational join types instead would put many-to-many multiplication and Cartesian products one misconfiguration away, with no way for the planner to prove otherwise. |
+| Every non-driver is **match-or-broadcast per canonical dimension**, chosen explicitly. | Match aligns on exact string equality of values, so two labels with different names (`datacenter` → `region`) align without transforming values. Broadcast repeats one coarser value across the driver's rows at that dimension. Together these cover same-labels, renamed-labels, partial-labels, and no-labels, and every non-driver is unique at its join key by construction. A non-driver may never introduce a dimension the driver does not own. |
+| Source labels a non-driver does not map are **rolled up before alignment**. | Grouping each input to exactly its join key is what guarantees join-key uniqueness. It also makes the formula evaluate at the requested grain rather than per fine-grained series, which matters because a ratio of sums is not the sum of ratios. |
+| Each non-driver carries an **explicit `omit` or `zero` missing policy**. | Absence and numeric zero are different claims. `omit` (the default) propagates `NULL` and emits no point; `zero` is an operator assertion, shown in review text. The UI must never infer zero from absence, and there is no carry-forward or interpolation. Division renders safely, so a zero or missing denominator yields `NULL` rather than `Infinity`, `NaN`, or a fabricated zero; non-finite finals are rejected as upstream corruption. |
+| Buckets are **epoch-aligned in UTC**, and the minimum width is the **least common multiple of every pinned input's stored granularity**. The driver gets no precedence. | One shared origin means range selection cannot shift one input's windows relative to another's. LCM rather than "the larger width" is required because BayouDB never splits a stored aggregate state: 30s and 45s inputs share no common boundary below 90s. Giving the driver precedence would make the same pair of inputs answer differently depending on which one was picked as driver, which is not a defensible contract. A requested `bucketSeconds` must equal that minimum or be an exact multiple of it. |
+| The formula is a **typed AST**, never executable text. | Only allowlisted node kinds and generated internal identifiers reach SQL. Nothing persisted or request-supplied is interpolated. Aliases are presentation metadata. The AST is acyclic, at most 64 nodes, references only inputs of its own version, and uses every configured input. |
+| Evaluation is **one ClickHouse statement**. The Next.js process performs **no joins and no formula evaluation**. | Aggregation, alignment, missing-value handling, and arithmetic all happen server-side; the API receives only final output rows. Fetching independent input series and combining them in application memory would move an unbounded intermediate result set through Node, defeat the 256-MiB ClickHouse boundary as the real limit, and reintroduce exactly the client-side combination this feature exists to remove. |
+| There is **no engine snapshot change, no ingestion change, and no ClickHouse-schema change**. | Derived metadata is not serialized into the snapshot and must not bump `snapshot_version`. Reads use the existing `metrics` table, the existing mergeable aggregate states, and the existing partial-label rollup. |
+
+Consequences worth stating plainly: derived metrics cannot be inputs to other derived metrics; there are no recursive formulas or dependency graphs; and the existing 1,000-series, 50,000-point, 10-second, 256-MiB, 8-MiB, and `queries:read` boundaries all remain in force unchanged.
+
+## 2. Dependency status and review UX
+
+This contract is settled **before** any schema plan, because the failure it prevents is a schema-shaped one: a status query that silently drops the rows it should be reporting on.
+
+### Computing status
+
+Status is computed with a **left join / anti-join from every pinned input** of the derived version. The driving side of the query is the set of pinned inputs, not the set of resolvable sources. A pinned input whose target row no longer exists must appear in the result as an issue; an inner join would make it vanish and report the definition as healthy.
+
+Every pinned input yields zero or one issue. Issue precedence, highest first:
+
+| Precedence | Issue | Meaning |
+| --- | --- | --- |
+| 1 | `unavailable` | The input cannot be resolved to a queryable source at all. |
+| 2 | `deleted` | The source logical definition is soft-deleted but the pinned version row is intact. |
+| 3 | `disabled` | The source logical definition exists and is not deleted, but is disabled. |
+| 4 | `superseded` | The pinned version is intact but is no longer the source's current version. |
+
+`unavailable` covers exactly these conditions:
+
+- the pinned metric-version row is missing;
+- the source logical definition is missing;
+- the source has no current-version row;
+- ownership does not match (the pinned version belongs to a different tenant or a different logical definition than the input records);
+- the resolved metadata is structurally non-queryable (for example a value type or stored granularity that cannot satisfy the input's aggregation or the version's minimum bucket).
+
+### Reporting status
+
+- A **live, enabled** derived definition is `needs_review` when any input has any issue, and `current` when no input has an issue.
+- A **disabled** derived definition is `disabled`, regardless of its inputs. Disabled is a state of the derived object itself and is not a dependency verdict.
+- An `unavailable` issue additionally makes **query resolution fail explicitly**. It does not return partial data, does not substitute the current source version, and does not drop the affected input from the formula. Every other issue class remains fully queryable.
+
+`superseded`, `disabled`, and soft-deleted-but-intact pinned versions therefore remain available to both current and explicit-historical queries. The pinned data is still correct; only its provenance has changed, and that is a review signal rather than a read failure.
+
+### Review source update
+
+`Review source update` is an explicit authoring action on a derived definition with issues. It:
+
+1. substitutes the sources' **current** version UUIDs into a **draft**;
+2. **invalidates** every mapping and aggregation confirmation that the substitution could have changed, so the operator re-confirms them rather than inheriting a stale assertion;
+3. requires an explicit **new-version publish** to take effect.
+
+It **never** rebinds saved inputs automatically. A published derived version's pinned UUIDs are immutable for the life of that version. Auto-rebinding would make the pinning decision in §1 decorative.
+
+## 3. Contract trace: the atomic query-contract cutover
+
+Nothing is deployed. The implementation plan that follows this gate migrates every in-repository caller in **one pass**, with no dual request parser, no deprecated top-level aliases, and no compatibility shim.
+
+### Request
+
+`POST /api/query/v1` stays at `v1`. Its top-level `definitionId`, `version`, and `aggregation` are **replaced** by a discriminated `source`:
+
+| `source.kind` | Owns | Forbids |
+| --- | --- | --- |
+| `"metric"` | `definitionId`, the existing `version: { mode: "current" \| "number" \| "all" }` selection, and the existing `aggregation` (including `percentiles`). | — |
+| `"derived_metric"` | `definitionId` and `version: { mode: "current" \| "number" }`. | A caller-supplied `aggregation` — the published formula *is* the value. `version.mode: "all"` — an all-history derived read has no single formula or minimum granularity to answer with. |
+
+`from`, `to`, `bucketSeconds`, `groupBy`, `filters`, `seriesLimit`, `pointLimit`, and `excludeInProgress` are shared and unchanged in meaning. Derived `groupBy` and `filters` name canonical output dimensions; filters restrict driver rows and are applied to the driver and every non-driver that owns the filtered dimension, before rollup. A broadcaster is never independently filtered on a dimension it does not own.
+
+### Metadata
+
+`GET /api/query/v1/metadata` becomes a **base/derived catalog union**. A derived entry exposes:
+
+status, minimum granularity, canonical dimensions, output unit/format hint, a human-readable formula summary, and its dependency issues.
+
+It exposes **none of**: the formula AST, generated or rendered SQL, input stored filters or filter values, source credentials, or ClickHouse hosts. Discovery is what a visual client needs to build controls, not a definition export.
+
+### Response envelope
+
+The generic envelope is fixed **now**, before the benchmark, so that serialized capacity bytes and the caller migration are both measurable against the shape that will actually ship:
+
+```json
+{
+  "apiVersion": "v1",
+  "source": { "kind": "metric" | "derived_metric", "definitionId": "uuid" },
+  "from": "...",
+  "to": "...",
+  "series": [
+    {
+      "sourceVersionId": "uuid",
+      "version": 3,
+      "measurement": { "kind": "derived" },
+      "labels": { },
+      "points": [{ "bucket": "...", "value": 0 }]
+    }
+  ]
+}
+```
+
+`measurement` is one of `{ "kind": "derived" }`, `{ "kind": "aggregate", "aggregation": ... }`, or `{ "kind": "percentile", "level": ... }`.
+
+This envelope explicitly preserves:
+
+- **deterministic ordering** — labels emitted in UTF-8 key order, points ascending by bucket, series ordered deterministically;
+- **base percentile identity** — a percentile read keeps its level on the series through `measurement.kind: "percentile"` rather than folding levels into an object-valued point, so a panel can still identify which level it charted;
+- **finite values only** — non-finite results are rejected as upstream corruption, never serialized;
+- **empty reads as `series: []`** — never fabricated zeros;
+- **the existing limits** — 1,000 series, 50,000 points, 8-MiB response, 31-day range, 10-second and 256-MiB ClickHouse bounds;
+- **the `queries:read` boundary** — identical for both source kinds.
+
+`sourceVersionId` generalizes the current `metricId`: for a metric source it is the selected metric-version UUID; for a derived source it is the selected derived-version UUID.
+
+### Caller trace
+
+Every file below exists today and must change in the same pass.
+
+| File | What must change |
+| --- | --- |
+| `apps/web/lib/query/contract.ts` | `QueryRequest` gains the discriminated `source`; `parseQueryRequest` parses one source union instead of top-level `definitionId`/`version`/`aggregation`, rejects caller aggregation and `mode: "all"` for `derived_metric`, and validates `groupBy`/`filters` against canonical dimensions for derived sources. Limit constants are unchanged. |
+| `apps/web/lib/query/metadata.ts` | `listQueryDefinitionsUsing` returns the base/derived catalog union; a derived resolver joins the derived version, its inputs, and every pinned source version, and computes the §2 status with the left-join/anti-join. `resolveMetricVersionsUsing` stays the metric-source path. |
+| `apps/web/lib/query/sql.ts` | Gains the derived builder implementing the selected execution shape (§4) beside `buildMetricQuery`/`buildMetricVersionsQuery`. Both remain trusted-fragment builders over typed parameters. |
+| `apps/web/lib/query/service.ts` | `executeMetricQueryUsing` dispatches on `source.kind`, fails explicitly on an `unavailable` dependency issue, and serializes both kinds through the one envelope. `MAX_QUERY_VERSIONS` continues to bound the metric `all` path only. |
+| `apps/web/lib/query/types.ts` | `QuerySeries`/`QueryResponse` become the envelope above: `metricId` → `sourceVersionId`, plus `measurement` and the `source` discriminator. `ResolvedMetricVersion` gains a resolved-derived sibling. |
+| `apps/web/app/api/query/v1/route.ts` | Request body shape only; authentication, capability check, and ordering are unchanged and must stay ahead of parsing. |
+| `apps/web/app/api/query/v1/route.test.ts` | Request/response fixtures move to the discriminated shape. **Carry forward** the authentication-before-parse, authentication-before-storage-access, and response-cap cases unchanged in intent; add the derived-source equivalents. |
+| `apps/web/app/api/query/v1/metadata/route.ts` | Serves the catalog union and derived version resolution, still exposing no extraction expressions, samples, SQL, filter values, or credentials. |
+| `apps/web/app/api/query/v1/metadata/route.test.ts` | **Carry forward** the capability checks; add derived catalog entries and dependency-issue assertions. |
+| `apps/web/lib/ui/query-browser.ts` | `BrowserQueryState`, `BrowserDefinitionMetadata`, `initialBrowserQuery`, and `buildBrowserQuery` model a source kind; a derived source has no aggregation control and no `all` history mode. `queryTableRows`/`queryChartData` read `sourceVersionId` and `measurement`. |
+| `apps/web/lib/ui/query-browser.test.ts` | Cover both source kinds, derived dimension-only `groupBy`/filters, and the absent aggregation/history controls. |
+| `apps/web/components/console/query-console.tsx` | Source picker offers both kinds and adapts its controls: a derived source shows status, formula summary, minimum granularity, and dimensions instead of aggregation chips and version-history mode. |
+| `apps/web/integration/postgres.live.ts` | Query bodies move to the discriminated shape. **Carry forward** browser-session/query-key equivalence and restricted-key denial; add a derived-source pass through the same two credential paths. |
+| `apps/web/integration/browser/phase6-query.pw.ts` | Query bodies and console assertions move to the discriminated shape. |
+| `apps/web/scripts/query-capacity.ts` | Capacity request/response bodies move to the discriminated shape; the `--derived-proof` mode added at this gate is proof-only and is not promoted to production code. |
+| `apps/web/scripts/grafana-live.ts` | Live datasource exercise moves to the discriminated shape. |
+| `apps/grafana-datasource/src/types.ts` | `BayouApiRequest`/`BayouApiResponse` mirror the discriminated request and the envelope; `BayouQuery` carries a source kind; `BayouDefinitionMetadata` carries derived status, dimensions, minimum granularity, and formula summary. |
+| `apps/grafana-datasource/src/contract.ts` | `buildApiRequest` emits `source`; `targetAggregations` yields no aggregations for a derived target; `SCALAR_KINDS` remains the metric-source vocabulary. |
+| `apps/grafana-datasource/src/datasource.ts` | Query fan-out is per charted function for a metric source and exactly one request for a derived source. |
+| `apps/grafana-datasource/src/editors.ts` | Metric picker shows a derived badge, formula summary, dimensions, minimum granularity, and status; selecting a derived metric hides aggregation chips while keeping grouping and filters. |
+| `apps/grafana-datasource/src/mapping.ts` | `responseToFrames` reads `sourceVersionId`/`measurement`; a derived series frames as one value field with no aggregation suffix. |
+| `apps/grafana-datasource/tests/datasource.test.ts` | Request/response fixtures and fan-out expectations for both source kinds. |
+| `apps/grafana-datasource/tests/editors.test.ts` | Derived-source editor behavior: badge, hidden aggregation controls, retained grouping/filters. |
+| `apps/grafana-datasource/tests/build.test.ts` | Confirm the bundle/externals contract still holds after the type and editor changes. |
+| `docs/query-api.md` | Rewrite the request section around `source`, document the derived variant's forbidden fields, and replace the response envelope. |
+| `docs/testing.md` | Record the derived integration/browser coverage and the derived capacity harness alongside the existing Phase 6 conventions. |
+| `docs/architecture/storage.md` | Query API v1 contract subsection adopts the discriminated request and the generic envelope, and references the selected derived execution shape. |
+| `docs/architecture/metrics.md` | Note that a metric version UUID is a pinnable derived-input target and that breaking edits produce `needs_review` dependents. |
+| `docs/architecture/control-plane.md` | Add the derived-metrics catalog/authoring route and the dependency-review surface to the authoring principles. |
+
+**Preserved coverage.** The migration is a contract change, not a security change. These must carry forward with equivalent assertions:
+
+- `apps/web/lib/auth/query.test.ts` — machine-key (`byq_`) acceptance and revocation.
+- `apps/web/app/api/query/v1/route.test.ts` — authentication before request parsing, authentication before any storage access, and the response-cap behavior.
+- `apps/web/app/api/query/v1/metadata/route.test.ts` — capability checks on discovery.
+- `apps/web/integration/postgres.live.ts` — browser-session and query-key result equivalence, and restricted-key denial.
+
+**Every source kind uses the same `queries:read` boundary.** There is no derived-specific read capability, no derived-specific credential, and no relaxation of the authentication ordering for either kind.
+
+## 4. Proof status
+
+Specification §16 forbids approving an implementation plan until the architecture decision exists, the SQL shape is prototyped against ClickHouse `26.3.17.56`, and the 2/4/8-input capacity is measured. Sections 1–3 above close requirements 1, 5, and 6.
+
+Requirements 2–4 are closed by measurement, not by preference. Two bounded statement shapes are prototyped and benchmarked against the pinned server: **per-input subqueries** (one physical `metrics` scan per pinned input, driver rows preserved by nullable `LEFT JOIN` on bucket plus matched dimensions) and **shared scan** (exactly one physical `metrics` scan, expanded per input slot by `ARRAY JOIN`, aligned through per-input `Map(String, Float64)` lookups keyed by a collision-free length-prefixed canonical join key). Both must return byte-identical ordered results across the semantic fixture set before any timing is recorded.
+
+**Selected execution shape: per-input subqueries.** One aggregate CTE per pinned input, each merging
+its own state to a scalar before any join; the driver CTE is the final row set; nullable `LEFT JOIN`s
+on output bucket plus matched dimensions, bucket only for a full broadcaster; `join_use_nulls = 1`.
+
+Measured on 2026-08-02 against ClickHouse `26.3.17.56` at three cardinalities and reported in
+[`docs/benchmarks/derived-metrics-query-2026-08-02.md`](../benchmarks/derived-metrics-query-2026-08-02.md).
+
+**The shared scan is eliminated.** It failed 7 of 9 cells at 10,000 series per source and 6 of 9 at
+1,000, and was worse on every axis wherever both completed. The cause is structural: sharing one
+`GROUP BY` across slots with heterogeneous aggregations forces the whole allowlisted aggregate block —
+`quantilesDDMerge` and `uniqCombinedMerge` included — to be materialised for every group in every
+slot. Collapsing `N` scans into one is not a saving when the price is `N` × the full aggregate
+vocabulary. Do not revisit this shape without changing that cost.
+
+Three findings the implementation must carry:
+
+1. **The join is not the cost, and must not be "optimised".** Merging to scalars inside each CTE
+   reduces 9.2 M state rows to 14.7 K joined rows at eight inputs — a 630× reduction. No rejection in
+   any run occurred in a join operator; every one was in `MergeTreeSelect`, `AggregatingTransform`, or
+   a timeout. Cost scales with inputs × rows scanned per input, nothing else.
+2. **`join_use_nulls = 1` is correctness, not tuning.** With it off, an unmatched `LEFT JOIN` reads as
+   Float64 zero and the query emits a point that should not exist, silently breaking the omit policy.
+3. **Set the spill thresholds.** Self-hosted ClickHouse gives GROUP BY and ORDER BY no memory ceiling
+   of their own; Cloud enables both by default. `apps/web/lib/clickhouse/client.ts` currently sets
+   `max_memory_usage` and `max_execution_time` but neither `max_bytes_before_external_group_by` nor
+   `max_bytes_before_external_sort`. Adding them converts a class of hard `MEMORY_LIMIT_EXCEEDED`
+   failures into slower successes and should ship with the implementation.
+
+Semantics are settled: every §§6.4–6.8 fixture passes, and wherever both candidates executed a cell
+their complete ordered result sets were byte-identical. **The driver-shaped model in §1 is validated.**
+
+### Capacity requirements
+
+At 1,000 series per source, the closed shape-selection study found that
+per-input subqueries clear eight of nine cells under the old 256-MiB base-read
+setting. The ninth — eight inputs over 24 hours — used **282.8 MiB and 57.9 s
+of server CPU** when ceilings were lifted.
+
+Those figures select the derived statement budget; they are **not** a
+derived-specific product range promise:
+
+- The 282.8 MiB result exceeds the former **256-MiB application setting**, not
+  the host. Derived statements therefore use a **512-MiB per-query budget**
+  (1.8× measured headroom; four concurrent callers remain bounded to 2 GiB).
+- The laptop's 14.0 s wall-clock result on eight cores had approximately 2×
+  run-to-run variance. We deliberately do not turn it into an operand/range
+  limit and do not require representative-hardware benchmarking to release.
+
+Peak-memory measurements justified the budget decision; wall-clock figures are
+directional only. `just benchmark-derived-query-shipping-capacity` remains an
+optional operator diagnostic: it records production-builder results at 1,000
+series/source across the 1h/6h/24h × 2/4/8-input matrix, but it neither gates a
+release nor authorizes a new capacity claim. The 2–8-input contract in §3
+continues to rely on the ordinary Query API request limits and the bounded
+per-query budget.

@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  doublePrecision,
   foreignKey,
   integer,
   index,
@@ -17,7 +18,15 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "./metadata-types";
+import type {
+  DerivedFormulaNode,
+  DerivedLabelMapping,
+  DerivedOutputDimension,
+  DerivedStoredFilter,
+  DescriptorSelector,
+  KeyBindingEntry,
+  LabelDeclaration,
+} from "./metadata-types";
 
 export const metricValueType = pgEnum("metric_value_type", [
   "numeric",
@@ -45,6 +54,21 @@ export const suggestionKind = pgEnum("suggestion_kind", ["descriptor", "definiti
 export const suggestionStatus = pgEnum("suggestion_status", ["suggested", "accepted", "dismissed"]);
 export const recommendationJobStatus = pgEnum("recommendation_job_status", ["queued", "running", "succeeded", "failed"]);
 export const recommendationTrigger = pgEnum("recommendation_trigger", ["descriptor_created", "consent_enabled", "periodic", "shape_drift"]);
+
+export const derivedMetricAggregation = pgEnum("derived_metric_aggregation", [
+  "count",
+  "min",
+  "max",
+  "sum",
+  "avg",
+  "first",
+  "last",
+  "variance",
+  "stddev",
+  "approx_distinct",
+  "percentile",
+]);
+export const derivedMetricMissingPolicy = pgEnum("derived_metric_missing_policy", ["omit", "zero"]);
 
 /** One row, locked by UPDATE whenever snapshot-bearing metadata changes. */
 export const snapshotState = pgTable(
@@ -297,6 +321,14 @@ export const metricDefinitionVersions = pgTable(
       table.definitionId,
       table.version,
     ),
+    // Supports the composite foreign key a derived input uses to pin a source
+    // version *and* prove the logical definition it claims actually owns it.
+    // Without this pair a derived row could name a real version UUID beside an
+    // unrelated definition UUID and read as a valid pin.
+    unique("metric_definition_versions_id_definition_key").on(
+      table.id,
+      table.definitionId,
+    ),
     uniqueIndex("metric_definition_versions_one_current_idx")
       .on(table.definitionId)
       .where(sql`${table.isCurrent}`),
@@ -435,5 +467,150 @@ export const metricDefinitionDescriptors = pgTable(
       "metric_definition_descriptors_key_binding_array_check",
       sql`${table.keyBinding} IS NULL OR (jsonb_typeof(${table.keyBinding}) = 'array' AND jsonb_array_length(${table.keyBinding}) >= 1)`,
     ),
+  ],
+);
+
+/**
+ * Stable logical identity of a derived metric. Derived metadata is *not*
+ * engine snapshot state: nothing about a derived metric changes what the ingest
+ * path extracts, so these tables deliberately never bump `snapshot_state`.
+ */
+export const derivedMetricDefinitions = pgTable(
+  "derived_metric_definitions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    description: text("description"),
+    enabled: boolean("enabled").notNull().default(true),
+    revision: integer("revision").notNull().default(1),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("derived_metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
+    check("derived_metric_definitions_name_present_check", sql`length(btrim(${table.name})) > 0`),
+  ],
+);
+
+/**
+ * One immutable published version. Every value-bearing edit mints a new row
+ * rather than mutating this one, so a retained version always describes exactly
+ * what a stored query result meant. Only `is_current` may change after insert.
+ */
+export const derivedMetricVersions = pgTable(
+  "derived_metric_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    definitionId: uuid("definition_id").notNull(),
+    version: integer("version").notNull(),
+    isCurrent: boolean("is_current").notNull().default(true),
+    /**
+     * The input whose rows drive the output. Its foreign key is composite and
+     * DEFERRABLE (see migration 0012): composite so the driver provably belongs
+     * to *this* version, deferred so one transaction can insert the version row
+     * before the input rows it points at.
+     */
+    driverInputId: uuid("driver_input_id").notNull(),
+    outputDimensions: jsonb("output_dimensions")
+      .$type<DerivedOutputDimension[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    formulaAst: jsonb("formula_ast").$type<DerivedFormulaNode>().notNull(),
+    outputUnit: text("output_unit"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: "derived_metric_versions_definition_fk",
+      columns: [table.definitionId],
+      foreignColumns: [derivedMetricDefinitions.id],
+    }).onDelete("restrict"),
+    check("derived_metric_versions_version_positive_check", sql`${table.version} > 0`),
+    check(
+      "derived_metric_versions_dimensions_shape_check",
+      sql`jsonb_typeof(${table.outputDimensions}) = 'array' AND jsonb_array_length(${table.outputDimensions}) <= 32`,
+    ),
+    check(
+      "derived_metric_versions_formula_object_check",
+      sql`jsonb_typeof(${table.formulaAst}) = 'object'`,
+    ),
+    unique("derived_metric_versions_definition_version_key").on(table.definitionId, table.version),
+    // Proves "at most one current". "At least one" needs a deferred constraint
+    // trigger, because a mint legitimately has zero current rows mid-transaction.
+    uniqueIndex("derived_metric_versions_one_current_idx")
+      .on(table.definitionId)
+      .where(sql`${table.isCurrent}`),
+  ],
+);
+
+/**
+ * One configured aggregate over one pinned base metric version. `slot` — not
+ * array position — is the stable identity a formula and the driver reference,
+ * so a draft may remove or reorder inputs without re-pointing the rest.
+ */
+export const derivedMetricInputs = pgTable(
+  "derived_metric_inputs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    derivedVersionId: uuid("derived_version_id").notNull(),
+    slot: integer("slot").notNull(),
+    alias: text("alias").notNull(),
+    sourceDefinitionId: uuid("source_definition_id").notNull(),
+    sourceMetricVersionId: uuid("source_metric_version_id").notNull(),
+    aggregation: derivedMetricAggregation("aggregation").notNull(),
+    percentileLevel: doublePrecision("percentile_level"),
+    filters: jsonb("filters")
+      .$type<DerivedStoredFilter[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    labelMappings: jsonb("label_mappings")
+      .$type<DerivedLabelMapping[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    missingPolicy: derivedMetricMissingPolicy("missing_policy").notNull().default("omit"),
+  },
+  (table) => [
+    foreignKey({
+      name: "derived_metric_inputs_version_fk",
+      columns: [table.derivedVersionId],
+      foreignColumns: [derivedMetricVersions.id],
+    }).onDelete("restrict"),
+    // Composite on purpose: a pin must name a version UUID *and* the logical
+    // definition that owns it, or a row could pin a real version beside an
+    // unrelated definition and read as valid.
+    foreignKey({
+      name: "derived_metric_inputs_source_fk",
+      columns: [table.sourceMetricVersionId, table.sourceDefinitionId],
+      foreignColumns: [metricDefinitionVersions.id, metricDefinitionVersions.definitionId],
+    }).onDelete("restrict"),
+    check("derived_metric_inputs_slot_range_check", sql`${table.slot} >= 0 AND ${table.slot} <= 7`),
+    check("derived_metric_inputs_alias_present_check", sql`length(btrim(${table.alias})) > 0`),
+    check(
+      "derived_metric_inputs_percentile_check",
+      sql`(${table.aggregation} = 'percentile') = (${table.percentileLevel} IS NOT NULL)
+        AND (
+          ${table.percentileLevel} IS NULL
+          OR (
+            ${table.percentileLevel} > 0
+            AND ${table.percentileLevel} < 1
+            AND ${table.percentileLevel} = ${table.percentileLevel}
+          )
+        )`,
+    ),
+    check(
+      "derived_metric_inputs_filters_array_check",
+      sql`jsonb_typeof(${table.filters}) = 'array' AND jsonb_array_length(${table.filters}) <= 20`,
+    ),
+    check(
+      "derived_metric_inputs_mappings_array_check",
+      sql`jsonb_typeof(${table.labelMappings}) = 'array' AND jsonb_array_length(${table.labelMappings}) <= 32`,
+    ),
+    unique("derived_metric_inputs_version_slot_key").on(table.derivedVersionId, table.slot),
+    // Case-sensitive by default, which is what an alias is: `Errors` and
+    // `errors` are two readable names, not one.
+    unique("derived_metric_inputs_version_alias_key").on(table.derivedVersionId, table.alias),
+    // Referenced by the deferred composite driver foreign key on the version.
+    unique("derived_metric_inputs_id_version_key").on(table.id, table.derivedVersionId),
   ],
 );

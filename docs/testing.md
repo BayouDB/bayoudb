@@ -55,10 +55,11 @@ Three layers, three homes, three commands.
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
 | Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
 | Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
-| Phase 4 + 5 + 6 + 7 Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
+| Phase 4 + 5 + 6 + 7 + derived-authoring Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
 | Phase 6 aggregate route/live + Grafana frame acceptance | `apps/web/integration/postgres.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 | Grafana datasource contract/build | `apps/grafana-datasource/tests/*.test.ts` | No | `cd apps/grafana-datasource && bun run check` |
 | Query endpoint capacity (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-query-capacity` |
+| Derived shipping capacity diagnostic (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-derived-query-shipping-capacity` |
 | Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
@@ -305,9 +306,10 @@ bunx playwright install chromium  # once per machine
 bun run test:browser       # requires just up; rendered journey (Phase 5 mode by default)
 bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
 bun run test:phase5        # route/live sampling + real-sample browser acceptance
-bun run test:phase6        # five live query shapes + table/chart acceptance; chart lines stay series/measurement-local
+bun run test:phase6        # six live query shapes including a derived source; chart lines stay series/measurement-local
 bun run test:phase7        # cold-start fake-provider recommendation, privacy, lifecycle, retry, drift
-bun run test:acceptance    # route/live once + phase-isolated Phase 4, 5, 6, and 7 browsers
+bun run test:derived-authoring  # route/live + the guided derived-metric publish journey
+bun run test:acceptance    # route/live once + Phase 4, 5, 6, 7, and derived-authoring browsers
 
 cd ../grafana-datasource
 bun install --frozen-lockfile
@@ -521,6 +523,84 @@ BAYOU_RUN_CLICKHOUSE_BENCH=1 \
 `just benchmark-query-capacity` runs the workload frozen in `architecture/storage.md`: 1,000 full-label series, three compatible versions, 24 hours of 30-second buckets, and 24 retained hourly parts per version (8.64 million rows). It validates exact totals, the 1,000-series boundary, history cardinality, and p50/p99/p999 against the DDSketch 1% relative-error contract before timing. Seven query shapes then run as five waves of four concurrent authenticated clients through `/api/query/v1` under its production 10-second/256-MiB limits. The output records per-shape wall p50/p95/worst and failures plus ClickHouse rows, bytes, and peak memory in `target/benchmark-results/query-capacity-local.json`.
 
 This long operator run is deliberately absent from normal CI. Any failure, p95/worst at or above 10 seconds, or peak memory above 256 MiB exits non-zero and changes the evidence decision to `base-table-missed-budget-evaluate-rollup`; only that result triggers a hot-rollup candidate experiment.
+
+Both commands reach the real `server-only` ClickHouse client, so they run under
+`bun --conditions react-server`, the same mechanism as the
+`worker:recommendations` package script.
+
+### Derived-metrics statement-shape proof
+
+`just benchmark-derived-query-capacity` runs the `specs/derived-metrics.md` §16
+gate: it prototypes two bounded ClickHouse statement shapes for a derived metric
+— per-input subqueries and one shared physical scan — proves them semantically
+equivalent, then measures both at two, four, and eight inputs and applies a
+deterministic selection rule. It runs the Rust harness
+(`query_projection --derived-inputs 2,4,8`) and then the TypeScript
+client-boundary harness (`query-capacity.ts --derived-proof`), writing
+`target/benchmark-results/derived-query-shapes-local.json` and
+`derived-query-capacity-local.json`.
+
+Both harnesses load the slot, cardinality, distribution, and formula matrix from
+`crates/bayou-bench/fixtures/derived-query-proof.json`; neither keeps a private
+copy, because their shared cells are meant to be comparable. The decision
+fixture is seven sources × 10,000 series × 2,880 30-second buckets — 201.6
+million rows and roughly 100 minutes of untimed setup per harness.
+
+Correctness runs before any timing and exits non-zero on failure: every semantic
+fixture (renamed mapping, broadcast, rolled-up labels, omit versus zero, safe
+division, epoch-LCM bucketing, filter propagation, join-key encoding, response
+serialization), per-slot join-key uniqueness, `final_rows <= driver_rows`, and
+byte-identical ordered results between the two candidates. A candidate that
+cannot execute within the production 10-second/256-MiB bounds is recorded as a
+*measured rejection* with the server's own error text and the matrix continues —
+that is evidence, not a harness failure. The harness's own verification queries
+deliberately run unbounded, so "we could not verify this cell" never masquerades
+as "this candidate failed".
+
+`join_use_nulls = 1` is correctness rather than tuning here: with it off, an
+unmatched `LEFT JOIN` reads as Float64 zero and the per-input candidate emits a
+point that should not exist.
+
+A fast development run reproduces every semantic fixture and the full rejection
+matrix but is **not** decision evidence; each result file records its effective
+series per source so the two cannot be confused:
+
+```sh
+just benchmark-derived-query-capacity series="1500"
+```
+
+The pure generator and selection-rule assertions need no stack:
+
+```sh
+cd apps/web && bun test scripts/derived-query-proof.test.ts
+```
+
+The proof harness is **retained** rather than deleted now that production ships
+its own builder. Its 50 assertions still cover things the production tests do
+not and should not: the eliminated shared-scan candidate, the deterministic
+selection rule, and the evidence SQL (baseline read rows, per-slot join-key
+uniqueness, the driver key set). Delete it only when a coverage-by-coverage
+comparison shows nothing unique remains.
+
+### Derived-metrics shipping capacity
+
+`just benchmark-derived-query-shipping-capacity` is an **optional operator
+diagnostic**, not a shipping gate. It measures the production
+`buildDerivedQuery` under `DERIVED_CLICKHOUSE_BUDGET` (512 MiB,
+`join_use_nulls`, external group-by and sort spilling at half the ceiling) with
+1,000 raw series/source across the 1h/6h/24h × 2/4/8-input matrix. It takes one
+warmup and five samples per cell, then writes
+`target/benchmark-results/derived-query-shipping-capacity-local.json`.
+
+Its `scale.kind: "shipping_capacity"` record identifies diagnostic evidence;
+it does **not** authorize a derived-specific operand/range promise, set a
+release condition, or require a production-class host. The 10,000-series
+`isDecisionScale` flag belongs only to the closed shape-selection evidence.
+
+The 2026-08-02 study is reported in
+[`benchmarks/derived-metrics-query-2026-08-02.md`](./benchmarks/derived-metrics-query-2026-08-02.md).
+Its peak-memory result justified the 512-MiB configuration; its laptop
+wall-clock result is directional only.
 
 Narrower runs while working on something specific:
 

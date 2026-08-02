@@ -1,0 +1,303 @@
+{
+  "schemaVersion": 1,
+  "comment": [
+    "Shared slot/cardinality/distribution/formula matrix for the derived-metrics",
+    "SQL-shape proof (specs/derived-metrics.md §16). Both the Rust harness",
+    "(crates/bayou-bench/benches/query_projection.rs) and the TypeScript harness",
+    "(apps/web/scripts/query-capacity.ts --derived-proof) load this file. Neither",
+    "may keep a private copy of these numbers: the two harnesses must measure the",
+    "same workload for their shared 256-series cells to be hash-comparable."
+  ],
+  "clickHouseVersion": "26.3.17.56",
+
+  "sources": {
+    "numeric_a": {
+      "metricVersionId": "a0000000-0000-4000-8000-000000000001",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    },
+    "numeric_b": {
+      "metricVersionId": "b0000000-0000-4000-8000-000000000002",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "datacenter",
+      "labels": ["environment", "host", "platform", "datacenter", "service", "tier", "version", "zone"]
+    },
+    "numeric_c": {
+      "metricVersionId": "c0000000-0000-4000-8000-000000000003",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    },
+    "numeric_d": {
+      "metricVersionId": "d0000000-0000-4000-8000-000000000004",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    },
+    "numeric_e": {
+      "metricVersionId": "e0000000-0000-4000-8000-000000000005",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    },
+    "numeric_f": {
+      "metricVersionId": "f0000000-0000-4000-8000-000000000006",
+      "valueType": "numeric",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    },
+    "string_g": {
+      "metricVersionId": "40000000-0000-4000-8000-000000000007",
+      "valueType": "string",
+      "granularitySeconds": 30,
+      "regionLabel": "region",
+      "labels": ["environment", "host", "platform", "region", "service", "tier", "version", "zone"]
+    }
+  },
+
+  "distributions": {
+    "benchmark": {
+      "comment": [
+        "Production-shaped Phase 6 fixture, one per source. Series index i runs",
+        "0..seriesPerSource; region = i % 16 and platform = intDiv(i,16) % 16 give",
+        "all 256 projected keys, and the remaining six labels fill the 10,000-series",
+        "cardinality. environment splits prod/staging on",
+        "intDiv(i, region*platform) % 2 rather than i % 2: i % 2 would correlate",
+        "perfectly with region = i % 16, so the stored environment=prod filter would",
+        "drop whole regions instead of selecting half of every projected key."
+      ],
+      "seriesPerSource": 10000,
+      "bucketsPerSource": 2880,
+      "storedBucketSeconds": 30,
+      "hours": 24,
+      "startTimestamp": "2024-01-01 00:00:00",
+      "projectedSeries": 256,
+      "labelCardinality": {
+        "environment": 2,
+        "host": 10000,
+        "platform": 16,
+        "region": 16,
+        "service": 20,
+        "tier": 4,
+        "version": 10,
+        "zone": 16
+      },
+      "driverKeyDimensions": ["region", "platform"]
+    },
+    "client_boundary": {
+      "comment": [
+        "Separately fixed TypeScript-only 1-hour cell. Raw 10,000-series sources",
+        "collapse to region × platform × service = 10 × 10 × 10 = 1,000 canonical",
+        "driver keys, which sits exactly on the production 1,000-series limit.",
+        "It reuses the same pinned metric ids as the benchmark distribution, so it",
+        "MUST occupy a disjoint time window (2024-01-02) — otherwise the two",
+        "label cardinalities would merge inside one metric and corrupt both."
+      ],
+      "seriesPerSource": 10000,
+      "bucketsPerSource": 120,
+      "storedBucketSeconds": 30,
+      "hours": 1,
+      "startTimestamp": "2024-01-02 00:00:00",
+      "projectedSeries": 1000,
+      "labelCardinality": {
+        "environment": 2,
+        "host": 10000,
+        "platform": 10,
+        "region": 10,
+        "service": 10,
+        "tier": 4,
+        "version": 10,
+        "zone": 16
+      },
+      "driverKeyDimensions": ["region", "platform", "service"]
+    }
+  },
+
+  "dimensions": ["region", "platform", "service"],
+
+  "slots": [
+    {
+      "slot": 0,
+      "alias": "input_0",
+      "source": "numeric_a",
+      "aggregation": "sum",
+      "driver": true,
+      "mappings": { "region": "region", "platform": "platform", "service": "service" },
+      "filters": [],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "Driver. Owns every canonical dimension and the result grain."
+    },
+    {
+      "slot": 1,
+      "alias": "input_1",
+      "source": "numeric_b",
+      "aggregation": "count",
+      "driver": false,
+      "mappings": { "region": "datacenter", "platform": "platform", "service": "service" },
+      "filters": [],
+      "missingPolicy": "zero",
+      "absentEveryNthProjectedKey": 10,
+      "note": "Exact value alignment under a renamed source label, with a sparse key set."
+    },
+    {
+      "slot": 2,
+      "alias": "input_2",
+      "source": "numeric_c",
+      "aggregation": "avg",
+      "driver": false,
+      "mappings": { "region": "region" },
+      "filters": [{ "label": "environment", "op": "in", "values": ["prod"] }],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "Region match, platform/service broadcast, half-selective stored filter."
+    },
+    {
+      "slot": 3,
+      "alias": "input_3",
+      "source": "numeric_d",
+      "aggregation": { "kind": "percentile", "level": 0.99 },
+      "driver": false,
+      "mappings": {},
+      "filters": [],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "Fully broadcast percentile input: one value per bucket for every driver row."
+    },
+    {
+      "slot": 4,
+      "alias": "input_4",
+      "source": "numeric_a",
+      "aggregation": "count",
+      "driver": false,
+      "mappings": { "region": "region", "platform": "platform", "service": "service" },
+      "filters": [{ "label": "environment", "op": "in", "values": ["prod"] }],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "Inner-metric path: reuses the driver's own base metric under a different aggregation and filter."
+    },
+    {
+      "slot": 5,
+      "alias": "input_5",
+      "source": "numeric_e",
+      "aggregation": "variance",
+      "driver": false,
+      "mappings": { "region": "region", "platform": "platform", "service": "service" },
+      "filters": [],
+      "missingPolicy": "zero",
+      "absentEveryNthProjectedKey": 4,
+      "note": "Population variance over a sparser key set with an explicit zero policy."
+    },
+    {
+      "slot": 6,
+      "alias": "input_6",
+      "source": "numeric_f",
+      "aggregation": "first",
+      "driver": false,
+      "mappings": { "region": "region" },
+      "filters": [],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "argMin state, region match, platform/service broadcast."
+    },
+    {
+      "slot": 7,
+      "alias": "input_7",
+      "source": "string_g",
+      "aggregation": "approx_distinct",
+      "driver": false,
+      "mappings": { "region": "region", "platform": "platform", "service": "service" },
+      "filters": [],
+      "missingPolicy": "omit",
+      "absentEveryNthProjectedKey": 0,
+      "note": "String-valued source: approx_distinct is numeric, so it is a valid derived input."
+    }
+  ],
+
+  "formulas": {
+    "2": {
+      "text": "100 * input_1 / (input_0 + input_1)",
+      "numeratorSlots": [1],
+      "denominatorSlots": [0, 1]
+    },
+    "4": {
+      "text": "100 * (input_1 + input_2) / (input_0 + input_1 + input_2 + input_3)",
+      "numeratorSlots": [1, 2],
+      "denominatorSlots": [0, 1, 2, 3]
+    },
+    "8": {
+      "text": "100 * (input_1 + input_2 + input_3 + input_4) / (input_0 + ... + input_7)",
+      "numeratorSlots": [1, 2, 3, 4],
+      "denominatorSlots": [0, 1, 2, 3, 4, 5, 6, 7]
+    }
+  },
+
+  "inputCounts": [2, 4, 8],
+
+  "cells": [
+    {
+      "name": "1h",
+      "distribution": "benchmark",
+      "rangeHours": 1,
+      "bucketSeconds": 300,
+      "groupBy": ["region", "platform"],
+      "expectedDriverSeries": 256,
+      "expectedPoints": 3072,
+      "harnesses": ["rust", "typescript"]
+    },
+    {
+      "name": "6h",
+      "distribution": "benchmark",
+      "rangeHours": 6,
+      "bucketSeconds": 300,
+      "groupBy": ["region", "platform"],
+      "expectedDriverSeries": 256,
+      "expectedPoints": 18432,
+      "harnesses": ["rust", "typescript"]
+    },
+    {
+      "name": "24h",
+      "distribution": "benchmark",
+      "rangeHours": 24,
+      "bucketSeconds": 600,
+      "groupBy": ["region", "platform"],
+      "expectedDriverSeries": 256,
+      "expectedPoints": 36864,
+      "harnesses": ["rust", "typescript"]
+    },
+    {
+      "name": "1h-1000key",
+      "distribution": "client_boundary",
+      "rangeHours": 1,
+      "bucketSeconds": 300,
+      "groupBy": ["region", "platform", "service"],
+      "expectedDriverSeries": 1000,
+      "expectedPoints": 12000,
+      "harnesses": ["typescript"]
+    }
+  ],
+
+  "measurement": {
+    "warmupPerCell": 1,
+    "samplesPerCell": 5,
+    "alternateCandidateOrder": true,
+    "useQueryCache": false,
+    "concurrentClients": 4,
+    "maxExecutionSeconds": 10,
+    "maxMemoryBytes": 268435456,
+    "maxBytesBeforeExternalGroupBy": 134217728,
+    "maxBytesBeforeExternalSort": 134217728,
+    "maxResponseBytes": 8388608,
+    "maxResponsePoints": 50000,
+    "sharedScanBaselineReadRowTolerance": 1.1,
+    "sharedScanRegressionTolerance": 0.1,
+    "scoreTieTolerance": 0.01
+  }
+}

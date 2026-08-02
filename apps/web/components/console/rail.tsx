@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Boxes,
+  Calculator,
   KeyRound,
   ListTree,
   Settings,
@@ -23,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 const RAIL_ICONS = {
   activity: Activity,
   boxes: Boxes,
+  calculator: Calculator,
   key: KeyRound,
   listTree: ListTree,
   settings: Settings,

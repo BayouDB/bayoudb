@@ -123,7 +123,7 @@ test("an administrator authors a metric and visibly observes collection", async 
     await expect(page.getByText("Retained samples are quota-capped and are never presented as a traffic rate", { exact: false })).toBeVisible();
   }
 
-  await page.getByRole("link", { name: "Metrics" }).click();
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
   await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
   await page.locator("header").getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
@@ -181,7 +181,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   expect(apiKey).toMatch(/^byu_/);
 
   await fixture.ingestWhenReady(apiKey!);
-  await page.getByRole("link", { name: "Metrics" }).click();
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page
     .getByRole("table", { name: "Metric definitions" })
     .getByRole("row")
@@ -197,7 +197,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await keyRow.getByRole("button", { name: "Revoke ingestion key Browser producer" }).click();
   await expect(keyRow).toContainText("Revoked");
 
-  await page.getByRole("link", { name: "Metrics" }).click();
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page
     .getByRole("table", { name: "Metric definitions" })
     .getByRole("row")
@@ -272,7 +272,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await descriptorRow.getByRole("button", { name: "Disable descriptor Browser acceptance edited" }).click();
   await expect(descriptorRow.getByRole("img", { name: "Disabled descriptor" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Metrics" }).click();
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page
     .getByRole("table", { name: "Metric definitions" })
     .getByRole("row")

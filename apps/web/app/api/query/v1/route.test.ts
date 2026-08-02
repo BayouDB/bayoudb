@@ -46,11 +46,26 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
   const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
   const request = () => new Request("http://localhost/api/query/v1", {
     method: "POST",
-    body: JSON.stringify({ definitionId, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z", aggregation: { kind: "sum" }, groupBy: [], filters: [] }),
+    body: JSON.stringify({
+      source: { kind: "metric", definitionId, aggregation: { kind: "sum" } },
+      from: "2027-01-15T08:00:00Z",
+      to: "2027-01-15T09:00:00Z",
+      groupBy: [],
+      filters: [],
+    }),
   });
   const result = (labelBytes: number): QueryResponse => ({
-    apiVersion: "v1", definitionId, from: "2027-01-15T08:00:00.000Z", to: "2027-01-15T09:00:00.000Z",
-    series: [{ metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987b", version: 1, labels: { boundary: "x".repeat(labelBytes) }, points: [{ bucket: "2027-01-15T08:00:00.000Z", value: 1 }] }],
+    apiVersion: "v1",
+    source: { kind: "metric", definitionId },
+    from: "2027-01-15T08:00:00.000Z",
+    to: "2027-01-15T09:00:00.000Z",
+    series: [{
+      sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987b",
+      version: 1,
+      measurement: { kind: "aggregate", aggregation: "sum" },
+      labels: { boundary: "x".repeat(labelBytes) },
+      points: [{ bucket: "2027-01-15T08:00:00.000Z", value: 1 }],
+    }],
   });
   const fixedBytes = Buffer.byteLength(JSON.stringify(result(0)));
   const dependencies = (size: number) => ({
@@ -68,6 +83,45 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
   expect(await over.json()).toEqual({
     error: { code: "validation", message: "Request validation failed", fields: { pointLimit: ["serialized result exceeds 8 MiB"] } },
   });
+});
+
+test("a derived body reaches the service and the removed flat body is rejected without storage", async () => {
+  const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+  const authorize = async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) });
+  const post = (body: unknown, execute: () => Promise<QueryResponse>) =>
+    POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: JSON.stringify(body) }), { authorize, execute });
+
+  let dispatched: unknown;
+  const derived = await post(
+    { source: { kind: "derived_metric", definitionId }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z" },
+    async () => {
+      dispatched = "derived";
+      return { apiVersion: "v1", source: { kind: "derived_metric", definitionId }, from: "2027-01-15T08:00:00.000Z", to: "2027-01-15T09:00:00.000Z", series: [] };
+    },
+  );
+  expect(derived.status).toBe(200);
+  expect(dispatched).toBe("derived");
+
+  let executions = 0;
+  const execute = async (): Promise<QueryResponse> => {
+    executions += 1;
+    throw new Error("storage must not run");
+  };
+  for (const body of [
+    // The removed flat shape.
+    { definitionId, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z", aggregation: { kind: "sum" } },
+    // A caller-chosen aggregation on a derived source.
+    { source: { kind: "derived_metric", definitionId, aggregation: { kind: "sum" } }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z" },
+    // Cross-version arithmetic has no meaning for a derived metric.
+    { source: { kind: "derived_metric", definitionId, version: { mode: "all" } }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z" },
+  ]) {
+    const rejected = await post(body, execute);
+    const text = await rejected.text();
+    expect(rejected.status).toBe(400);
+    expect(JSON.parse(text).error.code).toBe("validation");
+    expect(text).not.toContain("SELECT");
+  }
+  expect(executions).toBe(0);
 });
 
 test("revoked or malformed machine credentials fail closed before storage", async () => {

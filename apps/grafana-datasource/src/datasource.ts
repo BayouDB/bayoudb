@@ -1,7 +1,7 @@
 import { DataSourceApi } from "@grafana/data";
 import { getBackendSrv } from "@grafana/runtime";
 
-import { buildApiRequest, metadataProxyPath, queryProxyPath, targetAggregations } from "./contract";
+import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, metadataProxyPath, queryProxyPath, targetAggregations } from "./contract";
 import { responseToFrames } from "./mapping";
 import type {
   BayouApiResponse,
@@ -28,16 +28,22 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<{ data: unknown[] }> {
     const from = request.range.from.toDate();
     const to = request.range.to.toDate();
-    const frames = await Promise.all(request.targets
-      .filter((target) => !target.hide && target.definitionId)
-      .flatMap((target) => targetAggregations(target).map(async (aggregation) => {
+    const active = request.targets.filter((target) => !target.hide && target.definitionId);
+    const frames = await Promise.all(active.flatMap((target) => {
+      // One request for a derived target; one per selected function for a base
+      // metric, because the API accepts exactly one aggregation per request.
+      const bodies = isDerivedTarget(target)
+        ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress)]
+        : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress));
+      return bodies.map(async (data) => {
         const response = await this.backend.datasourceRequest<BayouApiResponse>({
           url: queryProxyPath(this.uid),
           method: "POST",
-          data: buildApiRequest(target, aggregation, from, to, this.excludeInProgress),
+          data,
         });
-        return responseToFrames(response.data, target.refId, aggregation);
-      })));
+        return responseToFrames(response.data, target.refId);
+      });
+    }));
     return { data: frames.flat() };
   }
 
@@ -65,16 +71,24 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       compatibleGranularitySeconds,
       Math.floor(rangeSeconds / compatibleGranularitySeconds) * compatibleGranularitySeconds,
     );
+    // The one bucket covering the range is enough to enumerate a label's values,
+    // and the label being edited is excluded so its own filter cannot hide the
+    // rest of its values.
+    const narrowed = { ...target, bucketSeconds, filters: (target.filters ?? []).filter((filter) => filter.label !== label) };
     const response = await this.backend.datasourceRequest<BayouApiResponse>({
       url: queryProxyPath(this.uid),
       method: "POST",
-      data: buildApiRequest(
-        { ...target, bucketSeconds, filters: (target.filters ?? []).filter((filter) => filter.label !== label) },
-        valueType === "string" ? { kind: "approx_distinct", groupBy: [label] } : { kind: "count", groupBy: [label] },
-        from,
-        to,
-        this.excludeInProgress,
-      ),
+      // A derived target carries no caller aggregation, so its value discovery
+      // is the derived query itself grouped by the one dimension.
+      data: isDerivedTarget(target)
+        ? buildDerivedApiRequest({ ...narrowed, groupBy: [label] }, from, to, this.excludeInProgress)
+        : buildApiRequest(
+          narrowed,
+          valueType === "string" ? { kind: "approx_distinct", groupBy: [label] } : { kind: "count", groupBy: [label] },
+          from,
+          to,
+          this.excludeInProgress,
+        ),
     });
     return Array.from(new Set(
       response.data.series

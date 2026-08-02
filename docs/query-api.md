@@ -1,6 +1,6 @@
 # Query API v1
 
-`POST /api/query/v1` reads aggregate states from ClickHouse after resolving the logical definition and permitted versions in Postgres. Responses and errors always carry `Cache-Control: private, no-store`.
+`POST /api/query/v1` reads aggregate states from ClickHouse after resolving a **source** in Postgres. A source is either a base `metric` — a logical definition and the versions it permits — or a `derived_metric`, whose aggregation, alignment, missing-value handling, and arithmetic are part of its published version and are performed in one bounded ClickHouse statement. Responses and errors always carry `Cache-Control: private, no-store`.
 
 ## Authentication
 
@@ -18,12 +18,15 @@ printf '%s' "$key" | shasum -a 256
 
 ```json
 {
-  "definitionId": "logical-definition-uuid",
-  "version": { "mode": "current" },
+  "source": {
+    "kind": "metric",
+    "definitionId": "logical-definition-uuid",
+    "version": { "mode": "current" },
+    "aggregation": { "kind": "sum" }
+  },
   "from": "2027-01-15T08:00:00Z",
   "to": "2027-01-15T09:00:00Z",
   "bucketSeconds": 300,
-  "aggregation": { "kind": "sum" },
   "groupBy": ["region"],
   "filters": [{ "label": "platform", "op": "in", "values": ["pc", "mobile"] }],
   "seriesLimit": 100,
@@ -32,7 +35,30 @@ printf '%s' "$key" | shasum -a 256
 }
 ```
 
-Version modes are `current`, `number` (add a positive `number`), and `all`. Explicit version selection can reach soft-deleted history; current/all normal browsing cannot reach a deleted definition. Selected versions must have compatible value and label types.
+A derived source names no aggregation at all:
+
+```json
+{
+  "source": {
+    "kind": "derived_metric",
+    "definitionId": "derived-definition-uuid",
+    "version": { "mode": "current" }
+  },
+  "from": "2027-01-15T08:00:00Z",
+  "to": "2027-01-15T09:00:00Z",
+  "bucketSeconds": 300,
+  "groupBy": ["region"],
+  "filters": []
+}
+```
+
+`source` is required and discriminated. A body that still carries a top-level `definitionId`, `version`, or `aggregation` is rejected outright rather than read as a metric source, so an unmigrated caller fails loudly instead of silently.
+
+Metric version modes are `current`, `number` (add a positive `number`), and `all`. Explicit version selection can reach soft-deleted history; current/all normal browsing cannot reach a deleted definition. Selected versions must have compatible value and label types.
+
+A derived source accepts `current` and `number` only. `all` is rejected: arithmetic across versions of a derived metric has no defined meaning. A caller-supplied `aggregation` on a derived source is also rejected — the aggregates belong to the published version, and accepting one would let a caller change what the number means.
+
+A derived request groups and filters by the version's **canonical dimension names**, not by the source metrics' own label names. Its output bucket must be the least common multiple of every pinned input's stored granularity, or an exact multiple of it; anything finer is rejected rather than silently rounded. A dependency whose pin is *unavailable* fails the request; an intact pin on a deleted, disabled, or superseded source stays queryable, because it still names exactly the series it was pinned to.
 
 Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `last`, `variance`, `stddev`, and `percentiles` (`values`: 1–8 finite levels strictly between 0 and 1). String definitions support `approx_distinct` only. Percentiles are deduplicated/sorted and read from one fixed-accuracy DDSketch merge.
 
@@ -56,35 +82,65 @@ All identifiers, timestamps, labels, values, and patterns are typed ClickHouse p
 
 `excludeInProgress` (optional, boolean, default `false`) omits output buckets whose interval has not yet ended. A bucket `[B, B+W)` is dropped while `now < B + W`, so on a live dashboard the still-filling "current" bucket is held back rather than read as a misleading trough. Late-arriving data for already-complete buckets is unaffected; explicitly historical ranges (where `to` is in the past) see no change because no bucket is in progress. The Grafana datasource can enable this per datasource so live panels never show half-filled buckets while manual API queries keep the raw current value by default.
 
-## Five supported shapes
+## Six supported shapes
 
 Change only these fields in the base request:
 
 ```json
-{"aggregation":{"kind":"sum"},"groupBy":["region","platform"]}
-{"aggregation":{"kind":"sum"},"groupBy":["region"]}
-{"bucketSeconds":300,"aggregation":{"kind":"avg"}}
-{"filters":[{"label":"region","op":"not_in","values":["eu"]}]}
-{"aggregation":{"kind":"percentiles","values":[0.5,0.99,0.999]}}
+{"source":{"kind":"metric","definitionId":"…","aggregation":{"kind":"sum"}},"groupBy":["region","platform"]}
+{"source":{"kind":"metric","definitionId":"…","aggregation":{"kind":"sum"}},"groupBy":["region"]}
+{"source":{"kind":"metric","definitionId":"…","aggregation":{"kind":"avg"}},"bucketSeconds":300}
+{"source":{"kind":"metric","definitionId":"…","aggregation":{"kind":"sum"}},"filters":[{"label":"region","op":"not_in","values":["eu"]}]}
+{"source":{"kind":"metric","definitionId":"…","aggregation":{"kind":"percentiles","values":[0.5,0.99,0.999]}}}
+{"source":{"kind":"derived_metric","definitionId":"…"},"groupBy":["region"]}
 ```
 
-The range is half-open `[from,to)`, UTC only, non-empty, and at most 31 days. Server bounds are 32 projected labels, 20 filters, 1,000 series, 50,000 points, 10 seconds, 256 MiB ClickHouse memory, 64 KiB request, and 8 MiB serialized/upstream response.
+The range is half-open `[from,to)`, UTC only, non-empty, and at most 31 days. Server bounds are 32 projected labels, 20 filters, 1,000 series, 50,000 points, 10 seconds, 64 KiB request, and 8 MiB serialized/upstream response. A base-metric statement runs under a 256 MiB ClickHouse memory ceiling; a derived statement runs under 512 MiB with `join_use_nulls=1`, which is the documented correctness exception that keeps a missing input distinguishable from a matched numeric zero. Both spill external group-by and sort at half their ceiling.
 
 ## Response
 
 ```json
 {
   "apiVersion": "v1",
-  "definitionId": "logical-definition-uuid",
+  "source": {"kind":"metric","definitionId":"logical-definition-uuid"},
   "from": "2027-01-15T08:00:00.000Z",
   "to": "2027-01-15T09:00:00.000Z",
   "series": [{
-    "metricId": "metric-version-uuid",
+    "sourceVersionId": "metric-version-uuid",
     "version": 2,
+    "measurement": {"kind":"aggregate","aggregation":"sum"},
     "labels": {"region":"us"},
     "points": [{"bucket":"2027-01-15T08:00:00.000Z","value":49.5}]
   }]
 }
 ```
 
-Percentile point values are objects keyed by canonical levels. Empty reads return `series: []`. Series, labels, and points are deterministic; non-finite values and unsafe integer counts are rejected as upstream corruption. Errors use `{ "error": { "code", "message", "fields"? } }` and never contain ClickHouse SQL, host, credentials, or response bodies.
+`sourceVersionId` is the immutable version row the series came from: a metric version UUID for a base source, a derived version UUID for a derived one. `measurement` says what the numbers mean — `{"kind":"aggregate","aggregation":…}`, `{"kind":"percentile","level":…}`, or `{"kind":"derived"}`.
+
+A percentile request returns **one scalar series per level** rather than one series of objects, so `value` is always a number and no reader branches on its type. Empty reads return `series: []`. Series, labels, and points are deterministic; non-finite values and unsafe integer counts are rejected as upstream corruption. A derived point that the formula could not produce — a missing input under the `omit` policy, or a zero denominator — is simply absent, not a fabricated zero. Errors use `{ "error": { "code", "message", "fields"? } }` and never contain ClickHouse SQL, host, credentials, or response bodies.
+
+## Discovery
+
+`GET /api/query/v1/metadata` returns `{ "definitions": [...] }` over both catalogs, excluding soft-deleted logical definitions. A metric entry carries `kind: "metric"` plus its safe value-type, granularity, and label fields per version. A derived entry carries:
+
+```json
+{
+  "kind": "derived_metric",
+  "definitionId": "derived-definition-uuid",
+  "name": "Error share",
+  "description": null,
+  "currentVersion": 3,
+  "status": "needs_review",
+  "minimumGranularitySeconds": 90,
+  "dimensions": [{"id":"…","name":"region"}],
+  "outputUnit": "percent",
+  "formulaSummary": "100 × errors ÷ (errors + successes)",
+  "dependencyIssues": [{"slot":1,"alias":"successes","issue":"superseded"}]
+}
+```
+
+Discovery never returns formula ASTs, pinned source UUIDs, stored filter labels or values, rendered SQL, hosts, or credentials.
+
+Explicit version discovery is `GET /api/query/v1/metadata?kind=metric|derived_metric&definitionId=<uuid>`, returning `{ "kind", "definitionId", "versions" }`. Both parameters are required together: a UUID alone cannot say which catalog it belongs to, and guessing would let a derived UUID read as an empty metric history. Explicit derived history may resolve a soft-deleted logical definition under the same authorization boundary, because a saved dashboard link pins a version.
+
+`status` is `current` for an enabled, issue-free definition, `needs_review` for an enabled one with any dependency issue, and `disabled` for a disabled definition whatever its pins look like. `issue` is one of `unavailable`, `deleted`, `disabled`, or `superseded`, in that precedence; an `unavailable` issue also carries `unavailableReason` (`missing_version`, `missing_definition`, `missing_current_version`, `ownership_mismatch`, or `non_queryable`).

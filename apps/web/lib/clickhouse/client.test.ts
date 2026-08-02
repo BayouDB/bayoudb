@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { clickHouseConnectionFromEnvironment, executeClickHouseQueryUsing } from "./client";
+import {
+  clickHouseConnectionFromEnvironment,
+  DERIVED_CLICKHOUSE_BUDGET,
+  executeClickHouseQueryUsing,
+} from "./client";
 
 const connection = { url: "http://clickhouse.internal:8123", database: "db", username: "reader", password: "server-secret" };
 
@@ -26,6 +30,39 @@ describe("ClickHouse server transport", () => {
     expect(form.get("database")).toBeNull();
     expect(form.get("param_id")).toBe("018f47a8-20cf-7af7-8f14-4fe57df0987a");
     expect(form.get("param_pattern")).toBe("\\\\%");
+  });
+
+  test("defaults every caller to the 256 MiB base budget with half-budget spill and no join_use_nulls", async () => {
+    let captured: URL | undefined;
+    await executeClickHouseQueryUsing(async (input) => {
+      captured = new URL(String(input));
+      return new Response("ok");
+    }, connection, "SELECT 1");
+    expect(captured?.searchParams.get("max_memory_usage")).toBe(String(256 * 1024 * 1024));
+    expect(captured?.searchParams.get("max_bytes_before_external_group_by")).toBe(String(128 * 1024 * 1024));
+    expect(captured?.searchParams.get("max_bytes_before_external_sort")).toBe(String(128 * 1024 * 1024));
+    expect(captured?.searchParams.get("join_use_nulls")).toBeNull();
+  });
+
+  test("the derived budget raises memory and turns on join_use_nulls without touching the timeout", async () => {
+    let captured: URL | undefined;
+    await executeClickHouseQueryUsing(
+      async (input) => {
+        captured = new URL(String(input));
+        return new Response("ok");
+      },
+      connection,
+      "SELECT 1",
+      {},
+      undefined,
+      DERIVED_CLICKHOUSE_BUDGET,
+    );
+    expect(captured?.searchParams.get("max_memory_usage")).toBe(String(512 * 1024 * 1024));
+    expect(captured?.searchParams.get("max_bytes_before_external_group_by")).toBe(String(256 * 1024 * 1024));
+    expect(captured?.searchParams.get("max_bytes_before_external_sort")).toBe(String(256 * 1024 * 1024));
+    // Missing must stay distinguishable from a matched numeric zero.
+    expect(captured?.searchParams.get("join_use_nulls")).toBe("1");
+    expect(captured?.searchParams.get("max_execution_time")).toBe("10");
   });
 
   test("passes an Array(...) parameter's pre-formatted literal through without re-escaping its backslashes", async () => {

@@ -67,6 +67,22 @@ Whichever the source, the timestamp is **bucketed according to the metric defini
 
 The rounding happens in the engine, so the metric that arrives at ClickHouse **already carries its bucketed timestamp**. The target table never has to think about granularity.
 
+**A metric version UUID is a pinnable target.** A derived metric (see
+[Derived metrics](derived-metrics.md)) pins each of its inputs to one metric-version UUID, so a
+breaking edit here — which mints a new version — does not silently change a published derived
+calculation's meaning. It instead marks every dependent derived definition `needs_review` in
+authoring and discovery, and accepting the new source version requires reviewing the mappings and
+publishing a new derived version. Non-breaking edits retain the UUID and require nothing.
+
+**Derived output granularity is the least common multiple of its inputs' stored granularities**, not
+the driver's and not merely the larger one, and every bucket is aligned on the Unix epoch rather than
+on the query range's start. BayouDB never splits a stored aggregate state, so 30-second and 45-second
+inputs share no common boundary below 90 seconds, and a 5-second input cannot produce a 5-second
+derived point when combined with a 1-minute one — the finer input is rolled up to the common width.
+Giving the driver precedence would make the same pair of inputs answer differently depending on which
+was chosen as driver, which is not a defensible contract. A requested output bucket must equal that
+minimum or be an exact multiple of it.
+
 ### Scheduling & Indexing
 
 One event may have zero or more metric definitions scheduled against it. To scale, we index definitions by descriptor **and by index binding**: resolve the event's descriptors, compute the binding hashes, then look up which definitions match.

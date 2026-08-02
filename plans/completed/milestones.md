@@ -117,6 +117,14 @@ metadata tied to the bundle digest; per-function arguments (`BayouFunction` =
 `BayouAggregation & { groupBy? }`); emptied-function selection as a "No data"
 state rather than a refused click. Complete.
 
+## Derived metrics
+
+Immutable derived definitions, dependency-aware source discovery, one bounded
+ClickHouse statement, guided console authoring, and Grafana parity. Per-input
+subqueries are the measured shape; the 512-MiB derived budget and spill
+thresholds ship. The shipping-capacity harness remains an optional diagnostic,
+not a representative-hardware release gate. Complete.
+
 ## Cross-cutting — observability and performance
 
 OTel `MetricsLayer` seam (off unless `OTEL_EXPORTER_OTLP_ENDPOINT` set);

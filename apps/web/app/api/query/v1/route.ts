@@ -3,7 +3,7 @@ import { MAX_CLICKHOUSE_RESPONSE_BYTES } from "@/lib/clickhouse/client";
 import { ApplicationError, validationError } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
 import { parseQueryRequest, QueryValidationError } from "@/lib/query/contract";
-import { executeMetricQuery } from "@/lib/query/service";
+import { executeQuery } from "@/lib/query/service";
 
 const MAX_REQUEST_BYTES = 64 * 1024;
 
@@ -35,7 +35,7 @@ async function boundedRequestText(request: Request): Promise<string> {
 
 export type QueryRouteDependencies = {
   authorize: typeof authorizeQueryRequest;
-  execute: typeof executeMetricQuery;
+  execute: typeof executeQuery;
 };
 
 export async function POSTUsing(request: Request, dependencies: QueryRouteDependencies): Promise<Response> {
@@ -63,5 +63,5 @@ export async function POSTUsing(request: Request, dependencies: QueryRouteDepend
 }
 
 export function POST(request: Request): Promise<Response> {
-  return POSTUsing(request, { authorize: authorizeQueryRequest, execute: executeMetricQuery });
+  return POSTUsing(request, { authorize: authorizeQueryRequest, execute: executeQuery });
 }

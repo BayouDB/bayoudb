@@ -725,21 +725,27 @@ describe("live Postgres metadata boundary", () => {
         ('${definition.value.metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, 104, map('region','eu','platform',''), 40),
         ('${definition.value.metricId}', '2027-01-15 08:05:00', '2027-01-15 08:05:10', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
 
-      const queryBody = (overrides: Record<string, unknown> = {}) => ({
-        definitionId: definition.value.metricId,
-        from: "2027-01-15T08:00:00Z",
-        to: "2027-01-15T08:05:00Z",
-        bucketSeconds: 300,
-        aggregation: { kind: "sum" },
-        groupBy: ["region"],
-        filters: [],
-        ...overrides,
-      });
-      // Query metadata resolves the stable logical definition, not the ClickHouse metric UUID.
+      /**
+       * Call sites still name `definitionId`, `version`, and `aggregation` as
+       * flat overrides because that is how a case reads; the helper lifts them
+       * into the discriminated `source` the API now requires. Query metadata
+       * resolves the stable logical definition, not the ClickHouse metric UUID.
+       */
       const query = async (authorization: { cookie?: string; bearer?: string }, overrides: Record<string, unknown> = {}) => {
+        const { definitionId, version, aggregation, sourceKind, ...shared } = overrides;
         const body = {
-          ...queryBody(overrides),
-          definitionId: typeof overrides.definitionId === "string" ? overrides.definitionId : definition.value.definitionId,
+          source: {
+            kind: sourceKind ?? "metric",
+            definitionId: typeof definitionId === "string" ? definitionId : definition.value.definitionId,
+            ...(version === undefined ? {} : { version }),
+            ...(sourceKind === "derived_metric" ? {} : { aggregation: aggregation ?? { kind: "sum" } }),
+          },
+          from: "2027-01-15T08:00:00Z",
+          to: "2027-01-15T08:05:00Z",
+          bucketSeconds: 300,
+          groupBy: ["region"],
+          filters: [],
+          ...shared,
         };
         return fetch(`${fixture.controlOrigin}/api/query/v1`, {
           method: "POST",
@@ -768,8 +774,14 @@ describe("live Postgres metadata boundary", () => {
       const utf8Forward = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["region", "platform"] });
       const utf8Reverse = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["platform", "region"] });
       expect(await utf8Reverse.text()).toBe(await utf8Forward.clone().text());
-      expect((await utf8Forward.json() as { series: Array<{ metricId: string; version: number; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }> }).series)
-        .toEqual([{ metricId: definition.value.metricId, version: 1, labels: { platform: "東京", region: "éire" }, points: [{ bucket: "2027-01-15T08:25:00.000Z", value: 24 }] }]);
+      expect((await utf8Forward.json() as { series: Array<{ sourceVersionId: string; version: number; measurement: unknown; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }> }).series)
+        .toEqual([{
+          sourceVersionId: definition.value.metricId,
+          version: 1,
+          measurement: { kind: "aggregate", aggregation: "sum" },
+          labels: { platform: "東京", region: "éire" },
+          points: [{ bucket: "2027-01-15T08:25:00.000Z", value: 24 }],
+        }]);
       // Five in-window observations: 49.5 @ 08:00:00, 10 @ 08:00:10,
       // 20 @ 08:00:40, 30 @ 08:04:10, 40 @ 08:04:40. Mean 29.9, population
       // variance 196.04. `first`/`last` follow the timestamps, not the values,
@@ -865,8 +877,16 @@ describe("live Postgres metadata boundary", () => {
         aggregation: { kind: "percentiles", values: [0.5, 0.99, 0.999] },
         groupBy: [],
       });
-      const percentileValue = ((await percentiles.json()) as { series: Array<{ points: Array<{ value: Record<string, number> }> }> }).series[0]!.points[0]!.value;
-      expect(Object.keys(percentileValue)).toEqual(["0.5", "0.99", "0.999"]);
+      // One scalar series per level, so every point stays a number.
+      const percentileSeries = ((await percentiles.json()) as {
+        series: Array<{ measurement: { kind: string; level?: number }; points: Array<{ value: number }> }>;
+      }).series;
+      expect(percentileSeries.map(({ measurement }) => measurement)).toEqual([
+        { kind: "percentile", level: 0.5 },
+        { kind: "percentile", level: 0.99 },
+        { kind: "percentile", level: 0.999 },
+      ]);
+      const percentileValue = Object.fromEntries(percentileSeries.map((series) => [String(series.measurement.level), series.points[0]!.value]));
       expect(Object.values(percentileValue).every(Number.isFinite)).toBeTrue();
       expect(percentileValue["0.5"]).toBeGreaterThanOrEqual(50 * 0.99);
       expect(percentileValue["0.5"]).toBeLessThanOrEqual(50 * 1.01);
@@ -879,7 +899,7 @@ describe("live Postgres metadata boundary", () => {
       expect(machineQuery.status).toBe(200);
       const machineData = await machineQuery.json();
       expect(machineData).toEqual(browserData);
-      const grafanaFrames = responseToFrames(machineData as Parameters<typeof responseToFrames>[0], "A", { kind: "sum" });
+      const grafanaFrames = responseToFrames(machineData as Parameters<typeof responseToFrames>[0], "A");
       expect(grafanaFrames).toHaveLength(2);
       expect(grafanaFrames.map(({ name }) => name)).toEqual(["sum v1 region=eu", "sum v1 region=us"]);
       expect(grafanaFrames.every(({ fields }) => fields[0]?.type === "time" && fields[1]?.type === "number")).toBeTrue();
@@ -1424,4 +1444,271 @@ describe("live Postgres metadata boundary", () => {
     await expect(softDeleteDescriptorUsing(database, descriptorId, beforeDelete!.revision))
       .rejects.toThrow("descriptor not found");
   });
+
+  test("derived metrics reject broken shapes at commit, persist immutably, and answer one aligned statement", async () => {
+    const fixture = await FullStackFixture.start();
+    // The fixture owns an isolated database; every direct assertion below has
+    // to run against it rather than the suite's outer one.
+    const fixtureSql = postgres(fixture.postgresUrl, { max: 2 });
+    const fixtureDb = drizzle(fixtureSql, { schema });
+    try {
+      const cookie = await fixture.login();
+      const descriptor = await fixture.mutate<{ value: { descriptorId: string; revision: number } }>(cookie, "/api/control/descriptors", {
+        name: "derived acceptance",
+        selectors: [{ path: "derived", expected: { type: "boolean", value: true } }],
+        timestampSource: { kind: "wallClock" },
+      });
+      const baseDraft = {
+        enabled: true,
+        descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+        filterExpression: null,
+        valueType: "numeric" as const,
+        timestampSource: null,
+      };
+      // The driver stores at 5s and the other input at 60s, so the least common
+      // multiple — the only window both can fill exactly — is 60s.
+      const successes = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+        ...baseDraft,
+        name: "derived successes",
+        valueExpression: "payload.successes",
+        granularitySeconds: 5,
+        labels: [{ name: "datacenter", path: "payload.dc" }],
+      });
+      const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+        ...baseDraft,
+        name: "derived errors",
+        valueExpression: "payload.errors",
+        granularitySeconds: 60,
+        labels: [{ name: "region", path: "payload.region" }],
+      });
+
+      // --- commit-time invariants -------------------------------------------
+      // A one-input version is only illegal at COMMIT: the constraint trigger
+      // is deferred so a transaction may legitimately pass through an
+      // incomplete state while it inserts the version before its inputs.
+      const derivedDefinitionId = "cccccccc-1111-4111-8111-111111111111";
+      const derivedVersionId = "cccccccc-2222-4222-8222-222222222222";
+      await expect(fixtureDb.transaction(async (tx) => {
+        await tx.insert(schema.derivedMetricDefinitions).values({ id: derivedDefinitionId, name: "one input" });
+        await tx.insert(schema.derivedMetricVersions).values({
+          id: derivedVersionId,
+          definitionId: derivedDefinitionId,
+          version: 1,
+          driverInputId: "cccccccc-3333-4333-8333-333333333333",
+          formulaAst: { kind: "input", slot: 0 },
+        });
+        await tx.insert(schema.derivedMetricInputs).values({
+          id: "cccccccc-3333-4333-8333-333333333333",
+          derivedVersionId,
+          slot: 0,
+          alias: "only",
+          sourceDefinitionId: successes.value.definitionId,
+          sourceMetricVersionId: successes.value.metricId,
+          aggregation: "sum",
+        });
+      })).rejects.toThrow(/between 2 and 8 are required/);
+      expect((await fixtureDb.select().from(schema.derivedMetricDefinitions)).length).toBe(0);
+
+      const snapshotBefore = (await fixtureDb.select().from(snapshotState))[0]!.snapshotVersion;
+
+      // --- a real published version ----------------------------------------
+      const REGION = "dddddddd-0000-4000-8000-000000000001";
+      const derivedDraft = (missingPolicy: "omit" | "zero", name: string) => ({
+        name,
+        description: null,
+        enabled: true,
+        outputUnit: "percent",
+        driverSlot: 6,
+        outputDimensions: [
+          { id: REGION, name: "region", driverSourceLabelName: "datacenter", driverMappingConfirmed: true },
+        ],
+        inputs: [
+          {
+            slot: 6,
+            alias: "successes",
+            sourceDefinitionId: successes.value.definitionId,
+            sourceMetricVersionId: successes.value.metricId,
+            aggregation: "sum",
+            percentileLevel: null,
+            aggregationConfirmed: true,
+            filters: [],
+            labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "datacenter" }],
+            confirmedBroadcastDimensionIds: [],
+            missingPolicy: "omit",
+          },
+          {
+            slot: 1,
+            alias: "errors",
+            sourceDefinitionId: errors.value.definitionId,
+            sourceMetricVersionId: errors.value.metricId,
+            aggregation: "sum",
+            percentileLevel: null,
+            aggregationConfirmed: true,
+            filters: [],
+            // The source calls it `region`; the canonical dimension is also
+            // `region`, and the driver supplies its values from `datacenter`.
+            labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }],
+            confirmedBroadcastDimensionIds: [],
+            missingPolicy,
+          },
+        ],
+        // 100 × errors ÷ (successes + errors)
+        formulaAst: {
+          kind: "binary",
+          op: "*",
+          left: { kind: "constant", value: 100 },
+          right: {
+            kind: "binary",
+            op: "/",
+            left: { kind: "input", slot: 1 },
+            right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
+          },
+        },
+      });
+      const zeroPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string; version: number; revision: number; versionCreated: boolean }>(
+        cookie, "/api/control/derived", derivedDraft("zero", "error share (zero)"),
+      );
+      expect(zeroPolicy).toMatchObject({ version: 1, revision: 1, versionCreated: true });
+      const omitPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string }>(
+        cookie, "/api/control/derived", derivedDraft("omit", "error share (omit)"),
+      );
+
+      // Derived metadata is not engine snapshot state.
+      expect((await fixtureDb.select().from(snapshotState))[0]!.snapshotVersion).toBe(snapshotBefore);
+
+      /**
+       * Drizzle replaces a statement-level failure's message with its own
+       * "Failed query: …" text and keeps the server's wording on `cause`, so a
+       * plain `rejects.toThrow` here would assert nothing about *why* Postgres
+       * refused. A transaction that fails at COMMIT is unwrapped, which is why
+       * the deferred-trigger case above can match directly.
+       */
+      const refusal = async (statement: Promise<unknown>): Promise<string> => {
+        try {
+          await statement;
+        } catch (error) {
+          const cause = error instanceof Error ? error.cause : undefined;
+          return `${error instanceof Error ? error.message : String(error)} ${cause instanceof Error ? cause.message : ""}`;
+        }
+        throw new Error("expected Postgres to refuse the statement");
+      };
+
+      // The published rows are immutable; only `is_current` may change.
+      expect(await refusal(fixtureDb
+        .update(schema.derivedMetricVersions)
+        .set({ outputUnit: "ratio" })
+        .where(eq(schema.derivedMetricVersions.id, zeroPolicy.sourceVersionId))))
+        .toMatch(/immutable/);
+      expect(await refusal(fixtureDb
+        .delete(schema.derivedMetricInputs)
+        .where(eq(schema.derivedMetricInputs.derivedVersionId, zeroPolicy.sourceVersionId))))
+        .toMatch(/immutable/);
+      // Flipping the only current version out leaves the definition with none,
+      // which the deferred trigger refuses at COMMIT.
+      expect(await refusal(fixtureDb
+        .update(schema.derivedMetricVersions)
+        .set({ isCurrent: false })
+        .where(eq(schema.derivedMetricVersions.id, zeroPolicy.sourceVersionId))))
+        .toMatch(/exactly one is required/);
+      // The partial unique index refuses a second current version outright.
+      expect(await refusal(fixtureDb.insert(schema.derivedMetricVersions).values({
+        id: "cccccccc-4444-4444-8444-444444444444",
+        definitionId: zeroPolicy.definitionId,
+        version: 2,
+        driverInputId: "cccccccc-5555-4555-8555-555555555555",
+        formulaAst: { kind: "input", slot: 0 },
+      }))).toMatch(/derived_metric_versions_one_current_idx/);
+
+      // --- one aligned statement over real rows -----------------------------
+      // Bucket 08:00 has both inputs; 08:01 has successes only (a missing
+      // input); 08:02 has neither value non-zero, so the denominator is 0.
+      await fixture.clickhouse(`INSERT INTO metrics_ingest
+        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('${successes.value.metricId}', '2027-03-01 08:00:00', '2027-03-01 08:00:01', 5, 11, map('datacenter','us'), 30),
+        ('${successes.value.metricId}', '2027-03-01 08:00:05', '2027-03-01 08:00:06', 5, 11, map('datacenter','us'), 60),
+        ('${successes.value.metricId}', '2027-03-01 08:01:00', '2027-03-01 08:01:01', 5, 11, map('datacenter','us'), 15),
+        ('${successes.value.metricId}', '2027-03-01 08:02:00', '2027-03-01 08:02:01', 5, 11, map('datacenter','us'), 0),
+        ('${errors.value.metricId}',    '2027-03-01 08:00:00', '2027-03-01 08:00:30', 60, 21, map('region','us'), 10),
+        ('${errors.value.metricId}',    '2027-03-01 08:02:00', '2027-03-01 08:02:30', 60, 21, map('region','us'), 0)`,
+        fixture.clickhouseDatabase);
+
+      const derivedQuery = (definitionId: string, overrides: Record<string, unknown> = {}) => fetch(`${fixture.controlOrigin}/api/query/v1`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          source: { kind: "derived_metric", definitionId, version: { mode: "current" } },
+          from: "2027-03-01T08:00:00Z",
+          to: "2027-03-01T08:03:00Z",
+          groupBy: ["region"],
+          filters: [],
+          ...overrides,
+        }),
+      });
+
+      // A bucket finer than the 60s minimum is rejected, never silently rounded.
+      const tooFine = await derivedQuery(zeroPolicy.definitionId, { bucketSeconds: 5 });
+      expect(tooFine.status).toBe(400);
+      expect(await tooFine.json()).toHaveProperty("error.fields.bucketSeconds");
+
+      const aligned = await derivedQuery(zeroPolicy.definitionId, { bucketSeconds: 60 });
+      if (!aligned.ok) throw new Error(`derived query failed (${aligned.status}): ${await aligned.text()}\n${fixture.logs()}`);
+      const alignedBody = await aligned.json() as {
+        source: { kind: string };
+        series: Array<{ version: number; measurement: { kind: string }; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }>;
+      };
+      expect(alignedBody.source.kind).toBe("derived_metric");
+      expect(alignedBody.series).toHaveLength(1);
+      expect(alignedBody.series[0]).toMatchObject({ version: 1, measurement: { kind: "derived" }, labels: { region: "us" } });
+      // 08:00 → 100 × 10 ÷ (90 + 10) = 10. 08:01 has no errors row, and the
+      // `zero` policy makes it 100 × 0 ÷ (15 + 0) = 0 rather than a gap.
+      // 08:02 has a zero denominator, so it yields NULL and no point at all.
+      expect(alignedBody.series[0]!.points).toEqual([
+        { bucket: "2027-03-01T08:00:00.000Z", value: 10 },
+        { bucket: "2027-03-01T08:01:00.000Z", value: 0 },
+      ]);
+
+      const omitted = await derivedQuery(omitPolicy.definitionId, { bucketSeconds: 60 });
+      const omittedBody = await omitted.json() as { series: Array<{ points: Array<{ bucket: string; value: number }> }> };
+      // With `omit`, the missing 08:01 input produces no production point.
+      expect(omittedBody.series[0]!.points).toEqual([{ bucket: "2027-03-01T08:00:00.000Z", value: 10 }]);
+
+      // Bucket boundaries are anchored on the epoch, so requesting a shifted
+      // window cannot move which observations land together.
+      const shifted = await derivedQuery(zeroPolicy.definitionId, {
+        from: "2027-03-01T07:59:37Z",
+        to: "2027-03-01T08:03:00Z",
+        bucketSeconds: 60,
+      });
+      const shiftedBody = await shifted.json() as { series: Array<{ points: Array<{ bucket: string }> }> };
+      expect(shiftedBody.series[0]!.points.map(({ bucket }) => bucket)).toEqual([
+        "2027-03-01T08:00:00.000Z",
+        "2027-03-01T08:01:00.000Z",
+      ]);
+
+      // Every derived read above was one statement that joined the driver CTE
+      // to the other input, and it scanned `metrics` exactly once per pinned
+      // input rather than fetching per-input series and combining them here.
+      await fixture.clickhouse("SYSTEM FLUSH LOGS");
+      const derivedStatements = await fixture.clickhouse(
+        `SELECT count() FROM system.query_log
+         WHERE type = 'QueryFinish' AND current_database = '${fixture.clickhouseDatabase}'
+           AND query LIKE '%FROM input_6 AS driver%'
+         FORMAT TabSeparatedRaw`,
+      );
+      // Exactly three: the aligned read, the omit-policy read, and the shifted
+      // read. The rejected 5-second request is absent, which proves the bucket
+      // rejection happened before any storage access.
+      expect(Number(derivedStatements.trim())).toBe(3);
+      const scansPerStatement = await fixture.clickhouse(
+        `SELECT max(countSubstrings(query, 'FROM metrics')) FROM system.query_log
+         WHERE type = 'QueryFinish' AND current_database = '${fixture.clickhouseDatabase}'
+           AND query LIKE '%FROM input_6 AS driver%'
+         FORMAT TabSeparatedRaw`,
+      );
+      expect(Number(scansPerStatement.trim())).toBe(2);
+    } finally {
+      await fixtureSql.end({ timeout: 5 });
+      await fixture.stop();
+    }
+  }, 210_000);
 });

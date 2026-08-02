@@ -63,9 +63,11 @@ async fn a_handle_arrives_named_migrated_and_empty() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
+    // `descriptor_timestamp_default_cutover` is migration 0018's marker table,
+    // not a data object; a fresh database gets it like any other migration.
     assert_eq!(
         tables,
-        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['descriptor_timestamp_default_cutover','event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier
@@ -151,7 +153,9 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
         .query_one("SELECT snapshot_version FROM snapshot_state", &[])
         .await
         .expect("query migrated snapshot state");
-    assert_eq!(state.get::<_, i64>(0), 3);
+    // 0011 truncates the singleton back to 0 and then bumps it once, so a fresh
+    // database starts at 1 rather than accumulating the pre-cutover bumps.
+    assert_eq!(state.get::<_, i64>(0), 1);
     let trigger = db
         .client()
         .query_one(

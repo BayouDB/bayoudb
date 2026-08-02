@@ -371,11 +371,14 @@ async function verifyQuery(definitionId, fromMillis, toMillis) {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${required("BAYOU_DEMO_QUERY_KEY")}` },
     body: JSON.stringify({
-      definitionId,
-      version: { mode: "current" },
+      source: {
+        kind: "metric",
+        definitionId,
+        version: { mode: "current" },
+        aggregation: { kind: "avg" },
+      },
       from: new Date(fromMillis).toISOString(),
       to: new Date(toMillis).toISOString(),
-      aggregation: { kind: "avg" },
       groupBy: ["region", "platform"],
       filters: [],
       seriesLimit: 1000,

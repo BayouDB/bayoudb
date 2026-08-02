@@ -2,35 +2,85 @@ import { describe, expect, test } from "bun:test";
 
 import { parseQueryRequest, QueryValidationError } from "./contract";
 
-const valid = {
-  definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
+const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+
+const shared = {
   from: "2027-01-01T00:00:00Z",
   to: "2027-01-02T00:00:00Z",
-  aggregation: { kind: "sum" },
   groupBy: ["region"],
   filters: [{ label: "platform", op: "in", values: ["pc", "mobile"] }],
 };
 
+const valid = { ...shared, source: { kind: "metric", definitionId: DEFINITION_ID, aggregation: { kind: "sum" } } };
+const derived = { ...shared, source: { kind: "derived_metric", definitionId: DEFINITION_ID } };
+
+function metricSource(overrides: Record<string, unknown>) {
+  return { ...valid, source: { ...valid.source, ...overrides } };
+}
+
 describe("query v1 contract", () => {
   test("normalizes defaults and percentile ordering", () => {
-    expect(parseQueryRequest(valid)).toMatchObject({ version: { mode: "current" }, seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false });
+    const parsed = parseQueryRequest(valid);
+    expect(parsed).toMatchObject({ seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false });
+    expect(parsed.source).toEqual({ kind: "metric", definitionId: DEFINITION_ID, version: { mode: "current" }, aggregation: { kind: "sum" } });
     expect(parseQueryRequest({ ...valid, excludeInProgress: true }).excludeInProgress).toBe(true);
-    expect(parseQueryRequest({ ...valid, aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99, 0.5] } }).aggregation)
-      .toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
+    const percentiles = parseQueryRequest(metricSource({ aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99, 0.5] } })).source;
+    expect(percentiles.kind === "metric" && percentiles.aggregation).toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
   });
 
   test("accepts every scalar kind and no others", () => {
     for (const kind of ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"] as const) {
-      expect(parseQueryRequest({ ...valid, aggregation: { kind } }).aggregation).toEqual({ kind });
+      const parsed = parseQueryRequest(metricSource({ aggregation: { kind } })).source;
+      expect(parsed.kind === "metric" && parsed.aggregation).toEqual({ kind });
     }
     for (const kind of ["stdev", "varianceSamp", "median", "first_value", ""]) {
-      expect(() => parseQueryRequest({ ...valid, aggregation: { kind } })).toThrow(QueryValidationError);
+      expect(() => parseQueryRequest(metricSource({ aggregation: { kind } }))).toThrow(QueryValidationError);
+    }
+  });
+
+  test("accepts a derived source with current or a specific version", () => {
+    expect(parseQueryRequest(derived).source).toEqual({ kind: "derived_metric", definitionId: DEFINITION_ID, version: { mode: "current" } });
+    expect(parseQueryRequest({ ...derived, source: { ...derived.source, version: { mode: "number", number: 4 } } }).source)
+      .toEqual({ kind: "derived_metric", definitionId: DEFINITION_ID, version: { mode: "number", number: 4 } });
+  });
+
+  test("rejects a caller aggregation on a derived source", () => {
+    // The aggregates belong to the published derived version; accepting one
+    // here would let a caller silently change what the number means.
+    let fields: Record<string, string[]> = {};
+    try {
+      parseQueryRequest({ ...derived, source: { ...derived.source, aggregation: { kind: "sum" } } });
+    } catch (error) {
+      fields = (error as QueryValidationError).fields;
+    }
+    expect(fields.aggregation?.[0]).toContain("chosen by the derived metric");
+  });
+
+  test("rejects all-version history on a derived source", () => {
+    expect(() => parseQueryRequest({ ...derived, source: { ...derived.source, version: { mode: "all" } } })).toThrow(QueryValidationError);
+    expect(parseQueryRequest(metricSource({ version: { mode: "all" } })).source).toMatchObject({ version: { mode: "all" } });
+  });
+
+  test("rejects the removed flat body outright rather than reading it as a metric source", () => {
+    for (const legacy of [
+      { ...shared, definitionId: DEFINITION_ID, aggregation: { kind: "sum" } },
+      { ...valid, definitionId: DEFINITION_ID },
+      { ...valid, version: { mode: "current" } },
+      { ...valid, aggregation: { kind: "sum" } },
+    ]) {
+      expect(() => parseQueryRequest(legacy)).toThrow(QueryValidationError);
+    }
+  });
+
+  test("rejects an unknown or missing source kind", () => {
+    for (const source of [undefined, null, {}, { kind: "table", definitionId: DEFINITION_ID }, { kind: "metric" }]) {
+      expect(() => parseQueryRequest({ ...shared, source })).toThrow(QueryValidationError);
     }
   });
 
   test("rejects malformed and oversized requests", () => {
     for (const body of [
-      { ...valid, definitionId: "x' OR 1=1 --" },
+      metricSource({ definitionId: "x' OR 1=1 --" }),
       { ...valid, to: "2027-03-02T00:00:00Z" },
       { ...valid, from: "2027-02-30T00:00:00Z" },
       { ...valid, from: "2027-01-01T24:00:00Z" },
@@ -46,7 +96,7 @@ describe("query v1 contract", () => {
       { ...valid, filters: [{ label: "region", op: "in", values: Array.from({ length: 51 }, (_, index) => `r${index}`) }] },
       { ...valid, filters: [{ label: "region", op: "equals", values: ["us"] }] },
       { ...valid, filters: [{ label: "region", op: "in", value: "us" }] },
-      { ...valid, aggregation: { kind: "percentiles", values: Array(9).fill(0.5) } },
+      metricSource({ aggregation: { kind: "percentiles", values: Array(9).fill(0.5) } }),
       { ...valid, excludeInProgress: "yes" },
       { ...valid, excludeInProgress: 1 },
     ]) expect(() => parseQueryRequest(body)).toThrow(QueryValidationError);

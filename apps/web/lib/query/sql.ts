@@ -1,5 +1,5 @@
 import type { ClickHouseParameter } from "../clickhouse/client";
-import type { QueryRequest } from "./contract";
+import type { MetricQueryRequest } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
 
 export type BuiltMetricQuery = { sql: string; parameters: Record<string, ClickHouseParameter> };
@@ -11,7 +11,7 @@ function pairExpression(label: string, value: string): string {
   return `concat(toString(length(${label})), ':', ${label}, toString(length(${value})), ':', ${value})`;
 }
 
-export function buildMetricVersionsQuery(request: QueryRequest, metrics: ResolvedMetricVersion[]): BuiltMetricQuery {
+export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): BuiltMetricQuery {
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
   const parameters: Record<string, ClickHouseParameter> = {
@@ -20,7 +20,7 @@ export function buildMetricVersionsQuery(request: QueryRequest, metrics: Resolve
     to: { type: "DateTime64(3, 'UTC')", value: request.to.replace("T", " ").replace(/Z$/, "") },
     group_by: { type: "Array(String)", value: arrayParameter(request.groupBy) },
   };
-  metrics.forEach((metric, index) => { parameters[`metric_id_${index}`] = { type: "UUID", value: metric.metricId }; });
+  metrics.forEach((metric, index) => { parameters[`metric_id_${index}`] = { type: "UUID", value: metric.sourceVersionId }; });
   const metricParameters = metrics.map((_, index) => `{metric_id_${index}:UUID}`).join(", ");
   const predicates: string[] = [];
   request.filters.forEach((filter, index) => {
@@ -43,9 +43,10 @@ export function buildMetricVersionsQuery(request: QueryRequest, metrics: Resolve
     }
   });
 
+  const { aggregation } = request.source;
   let aggregate: string;
-  if (request.aggregation.kind === "percentiles") {
-    aggregate = `quantilesDDMerge(0.01, ${request.aggregation.values.map(String).join(", ")})(num_quantiles) AS values`;
+  if (aggregation.kind === "percentiles") {
+    aggregate = `quantilesDDMerge(0.01, ${aggregation.values.map(String).join(", ")})(num_quantiles) AS values`;
   } else {
     // Whole expressions, rendered by trusted code — never user input. `stddev`
     // needs no new machinery for that reason: it is `sqrt` over the one stored
@@ -68,7 +69,7 @@ export function buildMetricVersionsQuery(request: QueryRequest, metrics: Resolve
       stddev: "sqrt(varPopMerge(num_var))",
       approx_distinct: "uniqCombinedMerge(14)(str_uniq)",
     } as const;
-    aggregate = `${functions[request.aggregation.kind]} AS value`;
+    aggregate = `${functions[aggregation.kind]} AS value`;
   }
 
   return {
@@ -91,6 +92,6 @@ FORMAT JSONEachRow`,
   };
 }
 
-export function buildMetricQuery(request: QueryRequest, metric: ResolvedMetricVersion): BuiltMetricQuery {
+export function buildMetricQuery(request: MetricQueryRequest, metric: ResolvedMetricVersion): BuiltMetricQuery {
   return buildMetricVersionsQuery(request, [metric]);
 }

@@ -1,28 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { parseQueryRequest } from "./contract";
+import { parseQueryRequest, type MetricQueryRequest } from "./contract";
 import { buildMetricQuery } from "./sql";
 
 const metric = {
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
-  metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987b",
+  sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987b",
   version: 1,
   valueType: "numeric" as const,
   granularitySeconds: 5,
   labels: [{ name: "region", path: "region" }, { name: "platform", path: "platform" }],
 };
-function request(overrides: Record<string, unknown> = {}) {
-  return parseQueryRequest({
-    definitionId: metric.definitionId,
+/**
+ * Every case here is a base-metric case, so the narrowing assertion states a
+ * fact the parser already proved rather than papering over an unchecked shape.
+ */
+function request(overrides: Record<string, unknown> = {}, aggregation: unknown = { kind: "sum" }): MetricQueryRequest {
+  const parsed = parseQueryRequest({
+    source: { kind: "metric", definitionId: metric.definitionId, aggregation },
     from: "2027-01-01T00:00:00Z",
     to: "2027-01-01T01:00:00Z",
     bucketSeconds: 300,
-    aggregation: { kind: "sum" },
     groupBy: ["region"],
     filters: [],
     ...overrides,
   });
+  if (parsed.source.kind !== "metric") throw new Error("expected a metric source");
+  return { ...parsed, source: parsed.source };
 }
 
 describe("pure aggregate SQL builder", () => {
@@ -33,7 +38,7 @@ describe("pure aggregate SQL builder", () => {
     expect(built.sql).toContain("mapFilter");
     expect(built.sql).toContain("INTERVAL 300 SECOND");
     expect(built.sql).toContain("GROUP BY metric_id, output_bucket, projected_labels");
-    expect(built.sql).not.toContain(metric.metricId);
+    expect(built.sql).not.toContain(metric.sourceVersionId);
   });
 
   test("parameterizes injection payloads and makes missing-label semantics explicit", () => {
@@ -54,7 +59,7 @@ describe("pure aggregate SQL builder", () => {
   });
 
   test("renders one fixed-accuracy multi-level sketch merge", () => {
-    const built = buildMetricQuery(request({ aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99] } }), metric);
+    const built = buildMetricQuery(request({}, { kind: "percentiles", values: [0.999, 0.5, 0.99] }), metric);
     expect(built.sql.match(/quantilesDDMerge/g)?.length).toBe(1);
     expect(built.sql).toContain("quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)");
   });
@@ -73,7 +78,7 @@ describe("pure aggregate SQL builder", () => {
       ["stddev", "sqrt(varPopMerge(num_var)) AS value"],
       ["approx_distinct", "uniqCombinedMerge(14)(str_uniq) AS value"],
     ]) {
-      const built = buildMetricQuery(request({ aggregation: { kind } }), metric);
+      const built = buildMetricQuery(request({}, { kind }), metric);
       expect(built.sql).toContain(expression);
     }
   });
@@ -92,7 +97,7 @@ describe("pure aggregate SQL builder", () => {
     const declared = migration.match(/AggregateFunction\(uniqCombined\((\d+)\), String\)/);
     expect(declared?.[1]).toBeDefined();
 
-    const built = buildMetricQuery(request({ aggregation: { kind: "approx_distinct" } }), metric);
+    const built = buildMetricQuery(request({}, { kind: "approx_distinct" }), metric);
     expect(built.sql).toContain(`uniqCombinedMerge(${declared![1]})(str_uniq)`);
   });
 

@@ -66,3 +66,85 @@ export type TimestampSource =
       encoding: TimestampEncoding;
       onFailure: TimestampFailurePolicy;
     };
+
+/**
+ * Scalar aggregates a derived input may configure over one pinned base metric
+ * version. `percentile` is the only one that carries a level, and it is stored
+ * in its own column rather than inside this union so a row CHECK can prove the
+ * pairing.
+ */
+export type DerivedAggregation =
+  | "count"
+  | "min"
+  | "max"
+  | "sum"
+  | "avg"
+  | "first"
+  | "last"
+  | "variance"
+  | "stddev"
+  | "approx_distinct"
+  | "percentile";
+
+export const DERIVED_SCALAR_AGGREGATIONS = [
+  "count",
+  "min",
+  "max",
+  "sum",
+  "avg",
+  "first",
+  "last",
+  "variance",
+  "stddev",
+  "approx_distinct",
+] as const;
+
+/** How one input's absence at a driver row is resolved (spec §6.7). */
+export type DerivedMissingPolicy = "omit" | "zero";
+
+/**
+ * A canonical output dimension of a published derived version. `name` is the
+ * public label a query groups and filters by; `driverSourceLabelName` is the
+ * driver input's own label that supplies its values.
+ */
+export type DerivedOutputDimension = {
+  id: string;
+  name: string;
+  driverSourceLabelName: string;
+};
+
+/**
+ * Formula nodes reference **slots**, not aliases. A slot is the stable
+ * identifier of an input inside its version, so removing or reordering a draft
+ * input never silently re-points an existing reference at another input.
+ */
+export type DerivedFormulaNode =
+  | { kind: "input"; slot: number }
+  | { kind: "constant"; value: number }
+  | { kind: "binary"; op: "+" | "-" | "*" | "/"; left: DerivedFormulaNode; right: DerivedFormulaNode }
+  | { kind: "negate"; operand: DerivedFormulaNode };
+
+/** A stored, owner-only label predicate applied to one input before rollup. */
+export type DerivedStoredFilter = {
+  label: string;
+  op: "in" | "not_in" | "not_like";
+  values: string[];
+};
+
+/**
+ * One input's alignment for one canonical dimension. A dimension with **no**
+ * persisted mapping is a broadcast for that input: the deliberate confirmation
+ * an operator gives while drafting is not retained, because a published version
+ * is by construction complete.
+ */
+export type DerivedLabelMapping = {
+  outputDimensionId: string;
+  sourceLabelName: string;
+};
+
+export const MIN_DERIVED_INPUTS = 2;
+export const MAX_DERIVED_INPUTS = 8;
+/** Slots are stable identifiers in this range, never array indexes. */
+export const MAX_DERIVED_SLOT = MAX_DERIVED_INPUTS - 1;
+export const MAX_DERIVED_DIMENSIONS = 32;
+export const MAX_DERIVED_FORMULA_NODES = 64;

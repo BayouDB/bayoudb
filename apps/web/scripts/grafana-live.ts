@@ -49,6 +49,72 @@ async function main(): Promise<void> {
       ('${definition.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 901, map('region','us'), 10),
       ('${definition.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
 
+    const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+      name: "Grafana runtime errors",
+      enabled: true,
+      descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+      valueExpression: "errors",
+      filterExpression: null,
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [{ name: "region", path: "region" }],
+      timestampSource: { kind: "wallClock" },
+    });
+    await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('${errors.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 911, map('region','us'), 2),
+      ('${errors.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 912, map('region','us'), 3)`, fixture.clickhouseDatabase);
+
+    // The same two sources published as one derived metric, so the proxy is
+    // exercised on a source whose aggregates the panel cannot choose.
+    const REGION = "eeeeeeee-0000-4000-8000-00000000e001";
+    const derived = await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+      name: "Grafana runtime error share",
+      description: null,
+      enabled: true,
+      outputUnit: "percent",
+      driverSlot: 6,
+      outputDimensions: [{ id: REGION, name: "region", driverSourceLabelName: "region", driverMappingConfirmed: true }],
+      inputs: [
+        {
+          slot: 6,
+          alias: "total",
+          sourceDefinitionId: definition.value.definitionId,
+          sourceMetricVersionId: definition.value.metricId,
+          aggregation: "sum",
+          percentileLevel: null,
+          aggregationConfirmed: true,
+          filters: [],
+          labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }],
+          confirmedBroadcastDimensionIds: [],
+          missingPolicy: "omit",
+        },
+        {
+          slot: 1,
+          alias: "errors",
+          sourceDefinitionId: errors.value.definitionId,
+          sourceMetricVersionId: errors.value.metricId,
+          aggregation: "sum",
+          percentileLevel: null,
+          aggregationConfirmed: true,
+          filters: [],
+          labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }],
+          confirmedBroadcastDimensionIds: [],
+          missingPolicy: "zero",
+        },
+      ],
+      formulaAst: {
+        kind: "binary",
+        op: "*",
+        left: { kind: "constant", value: 100 },
+        right: {
+          kind: "binary",
+          op: "/",
+          left: { kind: "input", slot: 1 },
+          right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
+        },
+      },
+    });
+
     run([process.execPath, "run", "scripts/build.mjs"], {
       BAYOU_GRAFANA_API_URL: `http://host.docker.internal:${new URL(fixture.controlOrigin).port}`,
       BAYOU_GRAFANA_ALLOW_LOCAL_HTTP: "1",
@@ -78,27 +144,65 @@ async function main(): Promise<void> {
 
     const to = new Date();
     const from = new Date(to.getTime() - 5 * 60_000);
-    const query = async (aggregation: unknown) => grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1", {
+    const query = async (source: Record<string, unknown>) => grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1", {
       method: "POST",
       body: JSON.stringify({
-        definitionId: definition.value.definitionId,
-        version: { mode: "current" },
+        source,
         from: from.toISOString(),
         to: to.toISOString(),
         bucketSeconds: 30,
-        aggregation,
         groupBy: ["region"],
         filters: [],
         seriesLimit: 1_000,
         pointLimit: 50_000,
       }),
     });
-    const scalar = await query({ kind: "sum" });
+    const metricSource = (aggregation: unknown) => ({
+      kind: "metric",
+      definitionId: definition.value.definitionId,
+      version: { mode: "current" },
+      aggregation,
+    });
+    const scalar = await query(metricSource({ kind: "sum" }));
     const scalarJson = await scalar.json() as { series?: unknown[] };
     if (!scalar.ok || scalarJson.series?.length !== 1) throw new Error(`Grafana scalar proxy query failed (${scalar.status})`);
-    const percentiles = await query({ kind: "percentiles", values: [0.5, 0.99] });
+    // Two levels are two scalar series now, not one series of objects.
+    const percentiles = await query(metricSource({ kind: "percentiles", values: [0.5, 0.99] }));
     const percentileJson = await percentiles.json() as { series?: unknown[] };
-    if (!percentiles.ok || percentileJson.series?.length !== 1) throw new Error(`Grafana percentile proxy query failed (${percentiles.status})`);
+    if (!percentiles.ok || percentileJson.series?.length !== 2) throw new Error(`Grafana percentile proxy query failed (${percentiles.status})`);
+
+    // The derived source travels the same proxy and credential, carries no
+    // caller aggregation, and comes back as one `derived` series.
+    const derivedResponse = await query({ kind: "derived_metric", definitionId: derived.definitionId, version: { mode: "current" } });
+    const derivedText = await derivedResponse.text();
+    if (!derivedResponse.ok) throw new Error(`Grafana derived proxy query failed (${derivedResponse.status}): ${derivedText}`);
+    const derivedJson = JSON.parse(derivedText) as {
+      source?: { kind?: string };
+      series?: Array<{ measurement?: { kind?: string }; points?: Array<{ value: number }> }>;
+    };
+    if (derivedJson.source?.kind !== "derived_metric" || derivedJson.series?.length !== 1) {
+      throw new Error(`Grafana derived proxy query returned an unexpected envelope: ${derivedText}`);
+    }
+    if (derivedJson.series[0]?.measurement?.kind !== "derived") {
+      throw new Error(`Grafana derived proxy query returned the wrong measurement: ${derivedText}`);
+    }
+    // The two seeded observations are 30 seconds apart and the derived minimum
+    // bucket is 30 seconds, so they stay in adjacent buckets rather than being
+    // summed: 100 × 2 ÷ (10 + 2), then 100 × 3 ÷ (20 + 3).
+    const derivedPoints = derivedJson.series[0]?.points ?? [];
+    const expectedPoints = [(100 * 2) / 12, (100 * 3) / 23];
+    if (derivedPoints.length !== expectedPoints.length
+      || expectedPoints.some((expected, index) => Math.abs((derivedPoints[index]?.value ?? NaN) - expected) > 1e-9)) {
+      throw new Error(`Grafana derived proxy query returned ${JSON.stringify(derivedPoints)}, expected ${JSON.stringify(expectedPoints)}`);
+    }
+    const derivedCatalog = await grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1/metadata");
+    const derivedCatalogText = await derivedCatalog.text();
+    if (!derivedCatalog.ok || !derivedCatalogText.includes('"kind":"derived_metric"')) {
+      throw new Error(`Grafana metadata discovery did not expose the derived source (${derivedCatalog.status})`);
+    }
+    if (derivedCatalogText.includes("formulaAst") || derivedCatalogText.includes("sourceMetricVersionId")) {
+      throw new Error("Grafana metadata discovery leaked derived authoring internals");
+    }
 
     const dashboard = await grafana("/api/dashboards/db", {
       method: "POST",
@@ -106,8 +210,8 @@ async function main(): Promise<void> {
         id: null, uid: "bayou-runtime-acceptance", title: "BayouDB runtime acceptance", schemaVersion: 42,
         time: { from: "now-5m", to: "now" },
         panels: [
-          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max", groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
-          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
+          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max", groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
+          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
         ],
       } }),
     });
@@ -132,7 +236,8 @@ async function main(): Promise<void> {
       });
       await page.goto(`${grafanaOrigin}/d/bayou-runtime-acceptance/bayoudb-runtime-acceptance?orgId=1&refresh=5s`);
       await page.getByText("Bayou scalar frame", { exact: true }).waitFor({ timeout: 30_000 });
-      await page.getByText("us", { exact: true }).first().waitFor({ timeout: 30_000 });
+      // The frame names below assert the same rendering precisely; a bare "us"
+      // match depended on whichever legend cell Grafana happened to draw first.
       await page.getByText(/sum v1 region=us/).waitFor({ timeout: 30_000 });
       await page.getByText(/max v1 region=us/).waitFor({ timeout: 30_000 });
       await page.getByText(/p50 v1 region=us/).waitFor({ timeout: 30_000 });
@@ -144,7 +249,12 @@ async function main(): Promise<void> {
     }
 
     await fixture.restartControlPlane({ BAYOU_QUERY_KEY_SHA256: "" });
-    const revoked = await query({ kind: "count" });
+    const revoked = await query(metricSource({ kind: "count" }));
+    const revokedDerived = await query({ kind: "derived_metric", definitionId: derived.definitionId, version: { mode: "current" } });
+    const revokedDerivedText = await revokedDerived.text();
+    if (revokedDerived.status !== 400 || !revokedDerivedText.includes("Authentication to data source failed")) {
+      throw new Error(`Revoked Grafana key was not rejected for a derived source (${revokedDerived.status}): ${revokedDerivedText}`);
+    }
     const revokedText = await revoked.text();
     // Grafana intentionally maps an upstream 401 to its datasource-proxy 400.
     if (revoked.status !== 400 || !revokedText.includes("Authentication to data source failed")) {
@@ -161,6 +271,9 @@ async function main(): Promise<void> {
       proxyAuthorizationAccepted: true,
       scalarQueryAccepted: true,
       percentileQueryAccepted: true,
+      derivedQueryAccepted: true,
+      derivedDiscoveryExposedWithoutAuthoringInternals: true,
+      revokedKeyRejectedForDerivedSource: true,
       saveAndTestSucceededInBrowser: true,
       scalarPanelFrameRenderedInBrowser: true,
       percentilePanelFramesRenderedInBrowser: true,

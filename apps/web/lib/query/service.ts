@@ -2,25 +2,27 @@ import "server-only";
 
 import { executeClickHouseQuery } from "../clickhouse/client";
 import { ApplicationError, notFound, validationError } from "../errors/application-error";
-import type { QueryRequest } from "./contract";
+import type { Aggregation, MetricQueryRequest, QueryRequest } from "./contract";
+import { executeDerivedQuery } from "./derived-service";
 import { resolveMetricVersions } from "./metadata";
 import { buildMetricVersionsQuery } from "./sql";
-import type { QueryResponse, QuerySeries, ResolvedMetricVersion } from "./types";
+import type { Measurement, QueryResponse, QuerySeries, ResolvedMetricVersion } from "./types";
 
 type QueryRow = { selected_metric_id: string; bucket: string; projected_labels: Record<string, string>; value?: number | string; values?: Array<number | string> };
 export const MAX_QUERY_VERSIONS = 64;
 export type QueryDependencies = {
   resolve: typeof resolveMetricVersions;
   execute: typeof executeClickHouseQuery;
+  executeDerived: typeof executeDerivedQuery;
 };
 
-function validateAgainstMetadata(request: QueryRequest, metrics: ResolvedMetricVersion[]): void {
+function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): void {
   if (!metrics.length) throw notFound("Metric definition or version");
   if (metrics.length > MAX_QUERY_VERSIONS) throw validationError({ version: [`selects more than ${MAX_QUERY_VERSIONS} versions`] });
   const valueTypes = new Set(metrics.map((metric) => metric.valueType));
   if (valueTypes.size !== 1) throw validationError({ version: ["selected versions have incompatible value types"] });
   const valueType = metrics[0]!.valueType;
-  if ((valueType === "string") !== (request.aggregation.kind === "approx_distinct")) {
+  if ((valueType === "string") !== (request.source.aggregation.kind === "approx_distinct")) {
     throw validationError({ aggregation: [valueType === "string" ? "string metrics support approx_distinct only" : "numeric metrics do not support approx_distinct"] });
   }
   const declared = new Set(metrics[0]!.labels.map((label) => label.name));
@@ -55,14 +57,29 @@ function sortedLabels(labels: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(labels).sort(([a], [b]) => utf8Compare(a, b)));
 }
 
-export async function executeMetricQueryUsing(
-  request: QueryRequest,
-  dependencies: QueryDependencies,
-): Promise<QueryResponse> {
-  const metrics = await dependencies.resolve(request);
+/**
+ * Every measurement one aggregation produces, in response order. A percentile
+ * request fans out into one scalar series per level so that a point's `value`
+ * is always a number and no reader has to branch on its type.
+ */
+function measurementsOf(aggregation: Aggregation): Measurement[] {
+  if (aggregation.kind !== "percentiles") return [{ kind: "aggregate", aggregation: aggregation.kind }];
+  return aggregation.values.map((level) => ({ kind: "percentile", level }));
+}
+
+function measurementOrder(measurement: Measurement): string {
+  return measurement.kind === "percentile" ? `1:${measurement.level.toFixed(6)}` : `0:${measurement.kind === "aggregate" ? measurement.aggregation : ""}`;
+}
+
+async function executeBaseMetricQuery(
+  request: MetricQueryRequest,
+  dependencies: Pick<QueryDependencies, "resolve" | "execute">,
+): Promise<QuerySeries[]> {
+  const metrics = await dependencies.resolve(request.source);
   validateAgainstMetadata(request, metrics);
+  const measurements = measurementsOf(request.source.aggregation);
   const seriesByKey = new Map<string, QuerySeries>();
-  const metricsById = new Map(metrics.map((metric) => [metric.metricId.toLowerCase(), metric]));
+  const metricsById = new Map(metrics.map((metric) => [metric.sourceVersionId.toLowerCase(), metric]));
   let points = 0;
   const built = buildMetricVersionsQuery(request, metrics);
   let text: string;
@@ -79,40 +96,93 @@ export async function executeMetricQueryUsing(
   }
   if (rows.length > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
   for (const row of rows) {
-      const metric = typeof row.selected_metric_id === "string" ? metricsById.get(row.selected_metric_id.toLowerCase()) : undefined;
-      if (!metric || !row.projected_labels || typeof row.projected_labels !== "object" || Number.isNaN(Date.parse(row.bucket))) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
-      // A bucket is "in progress" while its end boundary `[B, B+W)` lies in
-      // the future; excludeInProgress drops those so a live dashboard does not
-      // read a half-filled bucket as a misleading trough.
-      if (request.excludeInProgress) {
-        const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
-        if (Date.now() < Date.parse(row.bucket) + widthSeconds * 1000) continue;
-      }
-      const labels = sortedLabels(row.projected_labels);
-      const key = `${metric.metricId}\0${JSON.stringify(labels)}`;
+    const metric = typeof row.selected_metric_id === "string" ? metricsById.get(row.selected_metric_id.toLowerCase()) : undefined;
+    if (!metric || !row.projected_labels || typeof row.projected_labels !== "object" || Number.isNaN(Date.parse(row.bucket))) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+    // A bucket is "in progress" while its end boundary `[B, B+W)` lies in
+    // the future; excludeInProgress drops those so a live dashboard does not
+    // read a half-filled bucket as a misleading trough.
+    if (request.excludeInProgress) {
+      const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
+      if (Date.now() < Date.parse(row.bucket) + widthSeconds * 1000) continue;
+    }
+    const labels = sortedLabels(row.projected_labels);
+    // One upstream row carries every level of a percentile request, so it fans
+    // out here into the scalar series the envelope promises.
+    const values: number[] = [];
+    if (request.source.aggregation.kind === "percentiles") {
+      if (!Array.isArray(row.values) || row.values.length !== measurements.length) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+      for (const value of row.values) values.push(finiteNumber(value));
+    } else if (row.value !== undefined) {
+      values.push(finiteNumber(
+        row.value,
+        request.source.aggregation.kind === "count" || request.source.aggregation.kind === "approx_distinct",
+      ));
+    } else throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+
+    measurements.forEach((measurement, index) => {
+      const key = `${metric.sourceVersionId}\0${measurementOrder(measurement)}\0${JSON.stringify(labels)}`;
       let series = seriesByKey.get(key);
       if (!series) {
         if (seriesByKey.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
-        series = { metricId: metric.metricId, version: metric.version, labels, points: [] };
+        series = { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement, labels, points: [] };
         seriesByKey.set(key, series);
       }
-      let value: number | Record<string, number>;
-      if (request.aggregation.kind === "percentiles") {
-        if (!Array.isArray(row.values) || row.values.length !== request.aggregation.values.length) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
-        value = Object.fromEntries(request.aggregation.values.map((percentile, index) => [String(percentile), finiteNumber(row.values![index]!)]));
-      } else if (row.value !== undefined) value = finiteNumber(
-        row.value,
-        request.aggregation.kind === "count" || request.aggregation.kind === "approx_distinct",
-      );
-      else throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
-      series.points.push({ bucket: new Date(row.bucket).toISOString(), value });
+      series.points.push({ bucket: new Date(row.bucket).toISOString(), value: values[index]! });
       points += 1;
       if (points > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+    });
   }
-  const series = [...seriesByKey.values()].sort((a, b) => a.version - b.version || utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)));
-  return { apiVersion: "v1", definitionId: request.definitionId, from: new Date(request.from).toISOString(), to: new Date(request.to).toISOString(), series };
+  return [...seriesByKey.values()].sort(
+    (a, b) =>
+      a.version - b.version ||
+      utf8Compare(measurementOrder(a.measurement), measurementOrder(b.measurement)) ||
+      utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)),
+  );
 }
 
-export function executeMetricQuery(request: QueryRequest): Promise<QueryResponse> {
-  return executeMetricQueryUsing(request, { resolve: resolveMetricVersions, execute: executeClickHouseQuery });
+export async function executeQueryUsing(
+  request: QueryRequest,
+  dependencies: QueryDependencies,
+): Promise<QueryResponse> {
+  const envelope = {
+    apiVersion: "v1" as const,
+    source: { kind: request.source.kind, definitionId: request.source.definitionId },
+    from: new Date(request.from).toISOString(),
+    to: new Date(request.to).toISOString(),
+  };
+  if (request.source.kind === "derived_metric") {
+    const derived = await dependencies.executeDerived({
+      definitionId: request.source.definitionId,
+      version: request.source.version,
+      from: request.from,
+      to: request.to,
+      bucketSeconds: request.bucketSeconds,
+      groupBy: request.groupBy,
+      filters: request.filters,
+      seriesLimit: request.seriesLimit,
+      pointLimit: request.pointLimit,
+      excludeInProgress: request.excludeInProgress,
+    });
+    return {
+      ...envelope,
+      series: derived.series.map((series) => ({
+        sourceVersionId: derived.sourceVersionId,
+        version: derived.version,
+        measurement: { kind: "derived" as const },
+        labels: series.labels,
+        points: series.points,
+      })),
+    };
+  }
+  const metricRequest: MetricQueryRequest = { ...request, source: request.source };
+  return { ...envelope, series: await executeBaseMetricQuery(metricRequest, dependencies) };
 }
+
+export function executeQuery(request: QueryRequest): Promise<QueryResponse> {
+  return executeQueryUsing(request, {
+    resolve: resolveMetricVersions,
+    execute: executeClickHouseQuery,
+    executeDerived: executeDerivedQuery,
+  });
+}
+

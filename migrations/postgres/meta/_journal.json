@@ -85,6 +85,13 @@
       "when": 1785500000000,
       "tag": "0011_descriptor_timestamp_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1785701768052,
+      "tag": "0012_derived_metrics",
+      "breakpoints": true
     }
   ]
 }

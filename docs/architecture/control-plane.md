@@ -14,6 +14,32 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 - Query surface over the aggregations stored in ClickHouse.
 - Foundation for higher layers (e.g. Grafana plugin).
 
+**Derived metrics are a second catalog the control plane owns outright.** A derived metric is a named,
+versioned calculation over two through eight base metric aggregates, stored in Postgres and evaluated
+only when queried. It is never sent to the engine and must not bump `snapshot_version`, because it has
+no ingestion behavior. Navigation gains a distinct *Derived metrics* catalog and authoring route;
+base-metric authoring stays event- and extraction-focused. Full model:
+[Derived metrics](derived-metrics.md).
+
+Two consequences for this layer:
+
+- **Discovery is a base/derived union, and status is load-bearing.** A derived entry exposes its
+  status, minimum granularity, canonical dimensions, output unit, formula summary, and dependency
+  issues — never the formula AST, generated SQL, input filters, or credentials. Dependency status is
+  computed with a left-join/anti-join from *every* pinned input so a missing row cannot vanish from
+  the result, with precedence `unavailable > deleted > disabled > superseded`. A live enabled
+  definition is `needs_review` when any issue exists; an `unavailable` issue additionally makes query
+  resolution fail explicitly rather than return partial data.
+- **The query surface takes a discriminated source.** `POST /api/query/v1` stays v1 but replaces
+  top-level `definitionId`/`version`/`aggregation` with `source.kind = "metric" | "derived_metric"`.
+  A derived source forbids a caller-supplied aggregation — the published formula *is* the value — and
+  forbids all-history reads. Both kinds share the one `queries:read` boundary; there is no
+  derived-specific capability or credential.
+
+The Next.js process validates metadata, builds typed parameters and trusted SQL fragments, executes
+one statement, and serializes the rows. It must not fetch independent input series, build label maps
+for joining, or evaluate a formula point by point.
+
 **Long-lived, not serverless.** The engine polls this API every 5–10s per node, and the deferred push path needs streaming connections — neither fits a serverless model.
 
 **Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
@@ -27,7 +53,7 @@ The console uses a dark-only aubergine operator-console system defined by [the v
 Three rules follow from that, and each is testable:
 
 - **No view scrolls prose.** Explanation lives in one-line captions, inline field hints, and disclosure popovers. A paragraph the user must read before they can act is a design defect: if the constraint matters, encode it in the control.
-- **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/suggestions`, `/keys`, `/settings`. Only the work surface scrolls, and it scrolls rows, not a document.
+- **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/derived`, `/suggestions`, `/keys`, `/settings`. Only the work surface scrolls, and it scrolls rows, not a document.
 - **A page of text boxes is the last resort.** Authoring is a guided sequence over a real event. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
 
 #### Authoring Experience
@@ -56,6 +82,27 @@ Descriptor creation is a five-step guided flow over one real unclassified event,
 5. **Review** — confirm what the descriptor will do, commit, and land on the saved descriptor.
 
 `Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Normal authoring never asks the operator to order selectors — stored order stays deterministic (an observed path is placed at its payload-order position among other observed paths). Custom selector ordering, typed paths, and tagged scalars remain reachable only behind the advanced affordance, because selector order changes index identity.
+
+**Derived-metric authoring is a separate four-step flow, and it never becomes a SQL editor.** Because
+a derived metric is assembled from existing catalog objects rather than a payload, there is no
+grounding event and no extraction pane. The steps are *Inputs* (pick metrics and scalar aggregates,
+alias each, choose which one drives the result), *Align*, *Calculate*, and *Review and publish*.
+
+Two rules carry the design:
+
+- **Alignment is a guided choice, not join vocabulary.** For every non-driver input and every
+  canonical dimension the operator picks *match* (map one source label, aligning on exact value
+  equality even when the names differ) or an explicit plain-language *broadcast* — "use one value for
+  every service". Unmapped source labels are shown as "rolled up". The draft records that a broadcast
+  was deliberately confirmed, so an unfinished mapping can never be mistaken for one. Completion is
+  blocked when a mapping is ambiguous, duplicated, or would add a dimension the driver does not own.
+- **Missing data is an operator assertion.** The UI must never infer zero from absence: each
+  non-driver carries an explicit omit-or-zero policy, and the choice is restated in the review
+  summary. Divide-by-zero and missing inputs surface as omitted preview points, not query failures.
+
+Formulas are built from input chips, constants, and arithmetic operators — the operator never types
+an identifier or sees SQL — and are stored as a typed AST rather than executable text. Editing any
+value-bearing field states plainly that it will mint a new version.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.

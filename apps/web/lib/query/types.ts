@@ -2,23 +2,39 @@ import type { LabelDeclaration } from "../db/metadata-types";
 
 export type ResolvedMetricVersion = {
   definitionId: string;
-  metricId: string;
+  /** The version UUID written as `metric_id` to ClickHouse. */
+  sourceVersionId: string;
   version: number;
   valueType: "numeric" | "string";
   granularitySeconds: number;
   labels: LabelDeclaration[];
 };
 
-export type QueryPoint = { bucket: string; value: number | Record<string, number> };
+/**
+ * What one series' numbers mean. A base percentile request produces one series
+ * per level rather than one series of objects, so every point stays a scalar
+ * and a chart never has to unpack a value.
+ */
+export type Measurement =
+  | { kind: "derived" }
+  | { kind: "aggregate"; aggregation: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
+  | { kind: "percentile"; level: number };
+
+export type QueryPoint = { bucket: string; value: number };
 export type QuerySeries = {
-  metricId: string;
+  /**
+   * The immutable version row this series came from: a metric version UUID for
+   * a base source, a derived version UUID for a derived one.
+   */
+  sourceVersionId: string;
   version: number;
+  measurement: Measurement;
   labels: Record<string, string>;
   points: QueryPoint[];
 };
 export type QueryResponse = {
   apiVersion: "v1";
-  definitionId: string;
+  source: { kind: "metric" | "derived_metric"; definitionId: string };
   from: string;
   to: string;
   series: QuerySeries[];

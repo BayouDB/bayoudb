@@ -425,8 +425,31 @@ benchmark-ingest-ack:
         cargo bench --locked -p bayou-bench --bench ingest_ack
 
 # Run the frozen authenticated Query API capacity workload (long; not a CI gate)
+#
+# `--conditions react-server` is required because this script reaches the real
+# `lib/clickhouse/client.ts`, which is `server-only`. Same mechanism as the
+# `worker:recommendations` package script.
 benchmark-query-capacity:
-    cd {{web_dir}} && bun run scripts/query-capacity.ts
+    cd {{web_dir}} && bun --conditions react-server scripts/query-capacity.ts
+
+# Run the derived-metrics SQL-shape proof: both harnesses, then the selection.
+# Long operator run; not a CI gate. Requires `just up`. See
+# specs/derived-metrics.md §16 and docs/architecture/derived-metrics.md.
+#
+# Pass `series="256"` for a fast development run that reproduces every semantic
+# fixture but is NOT decision evidence; the recorded `scale.isDecisionScale`
+# flag says which one a result file is.
+benchmark-derived-query-capacity series="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    BAYOU_RUN_CLICKHOUSE_BENCH=1 \
+    BAYOU_DERIVED_SHAPES_RESULT="{{justfile_directory()}}/target/benchmark-results/derived-query-shapes-local.json" \
+        cargo bench --locked -p bayou-bench --bench query_projection -- \
+        --derived-inputs 2,4,8 --samples 5 {{ if series == "" { "--series 10000" } else { "--series " + series } }}
+    cd {{web_dir}} && bun --conditions react-server scripts/query-capacity.ts --derived-proof {{ if series == "" { "" } else { "--series=" + series } }}
+# Measure the advertised derived operand/range bound on a production-class host
+benchmark-derived-query-shipping-capacity:
+    cd {{web_dir}} && bun --conditions react-server scripts/query-capacity.ts --derived-shipping-capacity
 
 # Exercise the built datasource through a real pinned Grafana proxy runtime
 test-grafana-live:

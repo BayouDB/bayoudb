@@ -7,6 +7,8 @@ export const MAX_LABEL_FILTERS = 20;
 export const MAX_FILTER_VALUES = 50;
 
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
+/** A derived metric has no `all`: arithmetic across versions has no meaning. */
+export type DerivedVersionSelection = { mode: "current" } | { mode: "number"; number: number };
 /**
  * `variance` and `stddev` are POPULATION statistics over the observations in
  * the output bucket, and `first`/`last` order by `(event_ts, value)` — so the
@@ -21,13 +23,31 @@ export type Aggregation =
  * `not_like` tests every value as an independent SQL-LIKE pattern.
  */
 export type LabelFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
-export type QueryRequest = {
+
+/**
+ * What a request reads from. The two kinds are discriminated rather than
+ * flattened because they carry genuinely different authority: a caller chooses
+ * the aggregate for a base metric, while a derived metric's aggregates are
+ * part of its published definition and a caller may not override them.
+ */
+export type MetricQuerySource = {
+  kind: "metric";
   definitionId: string;
   version: VersionSelection;
+  aggregation: Aggregation;
+};
+export type DerivedMetricQuerySource = {
+  kind: "derived_metric";
+  definitionId: string;
+  version: DerivedVersionSelection;
+};
+export type QuerySource = MetricQuerySource | DerivedMetricQuerySource;
+
+export type QueryRequest = {
+  source: QuerySource;
   from: string;
   to: string;
   bucketSeconds?: number;
-  aggregation: Aggregation;
   groupBy: string[];
   filters: LabelFilter[];
   seriesLimit: number;
@@ -42,6 +62,10 @@ export type QueryRequest = {
    */
   excludeInProgress: boolean;
 };
+
+/** A request already narrowed to the base-metric branch. */
+export type MetricQueryRequest = QueryRequest & { source: MetricQuerySource };
+export type DerivedQueryRequest = QueryRequest & { source: DerivedMetricQuerySource };
 
 export class QueryValidationError extends Error {
   constructor(public readonly fields: Record<string, string[]>) {
@@ -70,20 +94,72 @@ function stringArray(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
 }
 
+const SCALAR_KINDS = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"];
+
+/**
+ * Parse the discriminated source. Nothing is deployed, so the old flat body is
+ * rejected outright rather than accepted by a compatibility branch: a request
+ * that still names a top-level `definitionId` is a caller that was never
+ * migrated, and silently reading it as a metric source would hide that.
+ */
+function parseSource(body: Record<string, unknown>, fields: Record<string, string[]>): QuerySource {
+  for (const legacy of ["definitionId", "version", "aggregation"]) {
+    if (body[legacy] !== undefined) {
+      fields.source = [`must be an object; ${legacy} is no longer a top-level field`];
+      return { kind: "metric", definitionId: "", version: { mode: "current" }, aggregation: { kind: "count" } };
+    }
+  }
+  const source = object(body.source);
+  if (!source) {
+    fields.source = ["must be an object naming a metric or derived_metric source"];
+    return { kind: "metric", definitionId: "", version: { mode: "current" }, aggregation: { kind: "count" } };
+  }
+  const kind = source.kind === "metric" || source.kind === "derived_metric" ? source.kind : null;
+  if (!kind) fields.source = ["kind must be metric or derived_metric"];
+
+  const definitionId = typeof source.definitionId === "string" && UUID.test(source.definitionId) ? source.definitionId : "";
+  if (!definitionId) fields.definitionId = ["must be a UUID"];
+
+  let version: VersionSelection = { mode: "current" };
+  if (source.version !== undefined) {
+    const candidate = object(source.version);
+    if (candidate?.mode === "current") version = { mode: "current" };
+    else if (candidate?.mode === "all") {
+      if (kind === "derived_metric") fields.version = ["a derived metric cannot be queried across all versions"];
+      else version = { mode: "all" };
+    } else if (candidate?.mode === "number" && Number.isSafeInteger(candidate.number) && Number(candidate.number) > 0) {
+      version = { mode: "number", number: Number(candidate.number) };
+    } else fields.version = ["must select current, all, or a positive version number"];
+  }
+
+  if (kind === "derived_metric") {
+    // A derived metric's aggregates belong to its published version. Accepting
+    // one here would let a caller silently change what the number means.
+    if (source.aggregation !== undefined) fields.aggregation = ["is chosen by the derived metric, not the caller"];
+    return { kind, definitionId, version: version as DerivedVersionSelection };
+  }
+
+  const aggregationInput = object(source.aggregation);
+  let aggregation: Aggregation = { kind: "count" };
+  if (aggregationInput && SCALAR_KINDS.includes(String(aggregationInput.kind))) {
+    aggregation = { kind: aggregationInput.kind as Aggregation["kind"] } as Aggregation;
+  } else if (aggregationInput?.kind === "percentiles" && Array.isArray(aggregationInput.values)) {
+    const values = aggregationInput.values;
+    if (values.length < 1 || values.length > MAX_PERCENTILES || !values.every((p) => typeof p === "number" && Number.isFinite(p) && p > 0 && p < 1)) {
+      fields.aggregation = ["percentiles must contain 1 through 8 finite values strictly between 0 and 1"];
+    } else {
+      aggregation = { kind: "percentiles", values: [...new Set(values)].sort((a, b) => a - b) };
+    }
+  } else fields.aggregation = ["is unsupported"];
+
+  return { kind: "metric", definitionId, version, aggregation };
+}
+
 export function parseQueryRequest(input: unknown): QueryRequest {
   const body = object(input);
   const fields: Record<string, string[]> = {};
   if (!body) throw new QueryValidationError({ body: ["must be an object"] });
-  const definitionId = typeof body.definitionId === "string" && UUID.test(body.definitionId) ? body.definitionId : "";
-  if (!definitionId) fields.definitionId = ["must be a UUID"];
-
-  let version: VersionSelection = { mode: "current" };
-  if (body.version !== undefined) {
-    const candidate = object(body.version);
-    if (candidate?.mode === "current" || candidate?.mode === "all") version = { mode: candidate.mode };
-    else if (candidate?.mode === "number" && Number.isSafeInteger(candidate.number) && Number(candidate.number) > 0) version = { mode: "number", number: Number(candidate.number) };
-    else fields.version = ["must select current, all, or a positive version number"];
-  }
+  const source = parseSource(body, fields);
 
   const from = typeof body.from === "string" ? body.from : "";
   const to = typeof body.to === "string" ? body.to : "";
@@ -98,20 +174,6 @@ export function parseQueryRequest(input: unknown): QueryRequest {
     if (!Number.isSafeInteger(body.bucketSeconds) || Number(body.bucketSeconds) <= 0 || Number(body.bucketSeconds) > MAX_QUERY_RANGE_MS / 1000) fields.bucketSeconds = ["must be a positive whole number no larger than 31 days"];
     else bucketSeconds = Number(body.bucketSeconds);
   }
-
-  const aggregationInput = object(body.aggregation);
-  let aggregation: Aggregation = { kind: "count" };
-  const scalarKinds = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"];
-  if (aggregationInput && scalarKinds.includes(String(aggregationInput.kind))) {
-    aggregation = { kind: aggregationInput.kind as Aggregation["kind"] } as Aggregation;
-  } else if (aggregationInput?.kind === "percentiles" && Array.isArray(aggregationInput.values)) {
-    const values = aggregationInput.values;
-    if (values.length < 1 || values.length > MAX_PERCENTILES || !values.every((p) => typeof p === "number" && Number.isFinite(p) && p > 0 && p < 1)) {
-      fields.aggregation = ["percentiles must contain 1 through 8 finite values strictly between 0 and 1"];
-    } else {
-      aggregation = { kind: "percentiles", values: [...new Set(values)].sort((a, b) => a - b) };
-    }
-  } else fields.aggregation = ["is unsupported"];
 
   const groupBy = stringArray(body.groupBy ?? []);
   if (!groupBy || groupBy.length > MAX_GROUP_BY_LABELS || new Set(groupBy).size !== groupBy.length || groupBy.some((label) => !label)) fields.groupBy = ["must contain at most 32 unique non-empty label names"];
@@ -147,5 +209,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { definitionId, version, from, to, bucketSeconds, aggregation, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { source, from, to, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

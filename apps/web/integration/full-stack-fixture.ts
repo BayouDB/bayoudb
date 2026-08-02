@@ -103,6 +103,16 @@ export class FullStackFixture {
     }
   }
 
+  /**
+   * The isolated Postgres database this fixture's processes are pointed at. A
+   * case that needs to assert a server-side invariant directly — a deferred
+   * constraint trigger, say — has to open its own client against this URL, not
+   * the suite's outer database.
+   */
+  get postgresUrl(): string {
+    return this.databaseUrl.toString();
+  }
+
   private async initializeDatabases(): Promise<void> {
     this.admin = postgres(this.maintenanceUrl, { max: 1 });
     await this.admin.unsafe(`CREATE DATABASE "${this.databaseName}"`);

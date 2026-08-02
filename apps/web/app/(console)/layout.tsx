@@ -60,6 +60,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           tally: definitions.length,
           alert: unscheduled > 0,
         },
+        { href: "/derived", label: "Derived metrics", icon: "calculator" },
         {
           href: "/suggestions",
           label: "Suggestions",

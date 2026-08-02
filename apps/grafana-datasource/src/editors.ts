@@ -6,8 +6,11 @@ import type { BayouDataSource } from "./datasource";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import type {
   BayouDefinitionMetadata,
+  BayouDependencyIssue,
+  BayouDerivedDefinitionMetadata,
   BayouFilter,
   BayouFunction,
+  BayouMetricDefinitionMetadata,
   BayouMetricVersionMetadata,
   BayouOptions,
   BayouQuery,
@@ -161,11 +164,38 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
+/** How a derived definition's health reads wherever it is named. */
+const DERIVED_STATUS: Record<BayouDerivedDefinitionMetadata["status"], string> = {
+  current: "current",
+  needs_review: "needs review",
+  disabled: "disabled",
+};
+/** Why a pinned dependency is worth mentioning, in the operator's words. */
+const DEPENDENCY_ISSUE: Record<BayouDependencyIssue["issue"], string> = {
+  unavailable: "is unavailable",
+  deleted: "was deleted",
+  disabled: "is disabled",
+  superseded: "has a newer version",
+};
+
 /**
  * What tells two similarly named definitions apart, in a fixed short form that
- * survives a dropdown menu's one ellipsized line.
+ * survives a dropdown menu's one ellipsized line. A derived definition has no
+ * value type and no stored resolution of its own, so its shape leads with the
+ * health of its pins and reads its canonical dimensions where a base metric
+ * reads declared labels.
  */
 function definitionShape(definition: BayouDefinitionMetadata): string {
+  if (definition.kind === "derived_metric") {
+    const dimensions = definition.dimensions.map(({ name }) => name);
+    return [
+      DERIVED_STATUS[definition.status],
+      `v${definition.currentVersion}`,
+      formatDuration(definition.minimumGranularitySeconds),
+      ...definition.outputUnit ? [definition.outputUnit] : [],
+      dimensions.length ? dimensions.join(" ") : "no dimensions",
+    ].join(" · ");
+  }
   const current = definition.versions.find((item) => item.version === definition.currentVersion);
   const labels = current?.labels.map(({ name }) => name) ?? [];
   return [
@@ -185,7 +215,7 @@ function describeDefinition(definition: BayouDefinitionMetadata): string {
   return definition.description ? `${definitionShape(definition)} — ${definition.description}` : definitionShape(definition);
 }
 
-function selectedVersions(definition: BayouDefinitionMetadata | undefined, version: BayouVersion): BayouMetricVersionMetadata[] {
+function selectedVersions(definition: BayouMetricDefinitionMetadata | undefined, version: BayouVersion): BayouMetricVersionMetadata[] {
   if (!definition) return [];
   if (version.mode === "all") return definition.versions;
   const number = version.mode === "number" ? version.number : definition.currentVersion;
@@ -401,14 +431,26 @@ export function QueryEditorForm({
   onExplorer,
 }: QueryEditorFormProps) {
   const definition = definitions.find((item) => item.definitionId === query.definitionId);
+  const derived = definition?.kind === "derived_metric" ? definition : undefined;
+  const base = definition?.kind === "metric" ? definition : undefined;
+  // A saved derived target whose definition has not arrived yet still hides the
+  // base-metric controls, so the form never offers an aggregation the API would
+  // reject the moment discovery catches up.
+  const derivedTarget = definition ? derived !== undefined : query.sourceKind === "derived_metric";
   const version = query.version ?? { mode: "current" as const };
-  const versions = selectedVersions(definition, version);
+  const versions = selectedVersions(base, version);
   const metadataCompatible = versionsAreCompatible(versions);
   const metadata = versions[0];
   const labels = metadataCompatible ? (metadata?.labels ?? []) : [];
-  const granularitySeconds = compatibleGranularity(versions);
+  // Grouping and filtering read the same either way: a derived version publishes
+  // canonical dimension names where a base version declares labels.
+  const projection = derived ? derived.dimensions.map(({ name }) => name) : labels.map(({ name }) => name);
+  const granularitySeconds = derived ? derived.minimumGranularitySeconds : compatibleGranularity(versions);
   const functionOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
   const aggregations = targetAggregations(query);
+  // A derived target groups once for the whole request; only a base metric's
+  // grouping is per function.
+  const groupBy = derivedTarget ? (query.groupBy ?? []).filter((name) => projection.includes(name)) : [];
   // A dropdown's value is always a plain id resolved against its own options, so
   // discovery in flight reads as its placeholder rather than as a raw UUID, and a
   // deleted definition names itself through an option of its own rather than a
@@ -426,55 +468,99 @@ export function QueryEditorForm({
     });
   }
   const definitionValue = definition || (query.definitionId && !loading) ? query.definitionId : null;
-  const versionOptions: Option[] = definition ? [
-    { value: "current", label: `Current · v${definition.currentVersion}` },
-    ...definition.versions.map((item) => ({ value: `v:${item.version}`, label: `Version ${item.version}` })),
-    // An incompatible history cannot be charted, so it is absent from the menu
-    // rather than offered and then refused.
-    ...versionsAreCompatible(definition.versions) ? [{ value: "all", label: "All compatible history" }] : [],
-  ] : [];
+  const versionOptions: Option[] = derived
+    ? [
+      { value: "current", label: `Current · v${derived.currentVersion}` },
+      // A derived version can change formula and dimensions outright, so there
+      // is no compatible history to chart together: exactly one resolves.
+      ...Array.from({ length: derived.currentVersion }, (_, index) => ({ value: `v:${index + 1}`, label: `Version ${index + 1}` })),
+    ]
+    : base ? [
+      { value: "current", label: `Current · v${base.currentVersion}` },
+      ...base.versions.map((item) => ({ value: `v:${item.version}`, label: `Version ${item.version}` })),
+      // An incompatible history cannot be charted, so it is absent from the menu
+      // rather than offered and then refused.
+      ...versionsAreCompatible(base.versions) ? [{ value: "all", label: "All compatible history" }] : [],
+    ] : [];
   const versionValue = definition ? version.mode === "number" ? `v:${version.number}` : version.mode : null;
   const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
   const rollupValue = query.bucketSeconds === undefined ? rollupNeedsSelection ? null : "" : String(query.bucketSeconds);
   const filters = query.filters ?? [];
-  const filtersUsable = labels.length > 0 && metadataCompatible;
+  const filtersUsable = projection.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
   const complete = filters.filter((filter) => filter.values.length > 0);
-  const expression = [
+  const filterText = complete.length
+    ? `{${complete
+      .map((filter) => `${filter.label} ${FILTER_OPERATORS.find(({ value }) => value === filter.op)?.label ?? filter.op} (${filter.values.map((value) => `"${value}"`).join(", ")})`)
+      .join(", ")}}`
+    : "";
+  const expression = (derivedTarget ? [
+    definition ? `"${definition.name}"` : "«choose a metric»",
+    `v${version.mode === "number" ? version.number : derived?.currentVersion ?? "?"}`,
+    groupBy.length ? `by ${groupBy.join(", ")}` : "",
+    filterText,
+    `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
+  ] : [
     aggregations.length ? aggregations.map(functionLabel).join(", ") : "«choose a function»",
     definition ? `"${definition.name}"` : "«choose a metric»",
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
-    complete.length
-      ? `{${complete
-        .map((filter) => `${filter.label} ${FILTER_OPERATORS.find(({ value }) => value === filter.op)?.label ?? filter.op} (${filter.values.map((value) => `"${value}"`).join(", ")})`)
-        .join(", ")}}`
-      : "",
+    filterText,
     `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
-  ].filter(Boolean).join(" ");
+  ]).filter(Boolean).join(" ");
 
   function changeDefinition(definitionId: string) {
     const nextDefinition = definitions.find((item) => item.definitionId === definitionId);
-    const current = nextDefinition?.versions.find((item) => item.version === nextDefinition.currentVersion);
-    if (!nextDefinition || !current) return;
+    if (!nextDefinition) return;
+    if (nextDefinition.kind === "derived_metric") {
+      const dimensions = nextDefinition.dimensions.map(({ name }) => name);
+      const keptGroupBy = dimensions.filter((name) => groupBy.includes(name));
+      onPatch({
+        definitionId,
+        sourceKind: "derived_metric",
+        version: { mode: "current" },
+        // The published version owns the aggregates, so a carried-over function
+        // would name one the caller never chose — and the API rejects it.
+        aggregations: undefined,
+        // Grouping and filters survive whatever the new dimension set still
+        // names; anything it dropped cannot be requested at all.
+        groupBy: keptGroupBy.length ? keptGroupBy : undefined,
+        bucketSeconds: undefined,
+        filters: filters.filter((filter) => dimensions.includes(filter.label)),
+      });
+      return;
+    }
+    const current = nextDefinition.versions.find((item) => item.version === nextDefinition.currentVersion);
+    if (!current) return;
     onPatch({
       definitionId,
+      sourceKind: "metric",
       version: { mode: "current" },
       aggregations: defaultAggregations(current.valueType),
+      // Target-wide grouping belongs to a derived source alone; a base metric
+      // groups per function.
+      groupBy: undefined,
       bucketSeconds: undefined,
       filters: [],
     });
   }
 
   function changeVersion(value: string) {
-    if (!definition) return;
+    if (derived) {
+      // `all` is never offered for a derived source, and a stray one is refused
+      // rather than sent for the API to reject.
+      if (value === "all") return;
+      onPatch({ version: value === "current" ? { mode: "current" } : { mode: "number", number: Number(value.slice(2)) } });
+      return;
+    }
+    if (!base) return;
     const nextVersion: BayouVersion = value === "all"
       ? { mode: "all" }
       : value === "current"
         ? { mode: "current" }
         : { mode: "number", number: Number(value.slice(2)) };
-    const nextVersions = selectedVersions(definition, nextVersion);
+    const nextVersions = selectedVersions(base, nextVersion);
     const nextMetadata = nextVersions[0];
     if (!nextMetadata || !versionsAreCompatible(nextVersions)) return;
     const nextLabels = new Set(nextMetadata.labels.map(({ name }) => name));
@@ -546,14 +632,56 @@ export function QueryEditorForm({
         options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
-        disabled: !metadata || !metadataCompatible,
+        disabled: derivedTarget ? !derived : !metadata || !metadataCompatible,
         width: "auto",
         minWidth: 14,
         maxWidth: 24,
         onChange: (option) => onPatch({ bucketSeconds: option.value ? Number(option.value) : undefined }),
       }),
     ),
-    h("div", { style: STYLES.row },
+    // A derived source explains itself where a base metric offers functions:
+    // the panel cannot change what it computes, so it says what that is.
+    derived ? h("div", { style: STYLES.row },
+      h("span", { style: STYLES.rowLabel }, "Derived"),
+      h("span", {
+        style: derived.status === "current" ? STYLES.tagOff : STYLES.tagOn,
+        "aria-label": "Derived metric status",
+      }, DERIVED_STATUS[derived.status]),
+      h("span", { style: STYLES.muted }, `minimum granularity ${formatDuration(derived.minimumGranularitySeconds)}${derived.outputUnit ? ` · unit ${derived.outputUnit}` : ""}`),
+    ) : null,
+    derived ? h("p", { style: STYLES.expression, "aria-label": "Formula summary" }, derived.formulaSummary) : null,
+    derived && derived.dependencyIssues.length ? h("div", { style: STYLES.subRow },
+      ...derived.dependencyIssues.map((issue) => h("span", {
+        key: `${issue.slot}:${issue.alias}`,
+        style: STYLES.muted,
+      }, `${issue.alias} ${DEPENDENCY_ISSUE[issue.issue]}${issue.unavailableReason ? ` (${issue.unavailableReason})` : ""}`)),
+    ) : null,
+    // Grouping is target-wide for a derived source, so it gets a row of its own
+    // rather than living inside a function it does not have.
+    derivedTarget ? h("div", { style: STYLES.row },
+      h("span", { style: STYLES.rowLabel }, "Group by"),
+      projection.length === 0
+        ? h("span", { style: STYLES.muted }, "This derived metric declares no dimensions")
+        : h("div", { style: STYLES.tags }, projection.map((name) => {
+          const selected = groupBy.includes(name);
+          return h("button", {
+            key: name,
+            type: "button",
+            style: selected ? STYLES.tagOn : STYLES.tagOff,
+            "aria-label": `${selected ? "Ungroup" : "Group"} by ${name}`,
+            "aria-pressed": selected,
+            onClick: () => {
+              // Dimension order, not click order, keeps legends stable.
+              const next = projection.filter((item) => item === name ? !selected : groupBy.includes(item));
+              onPatch({ groupBy: next.length ? next : undefined });
+            },
+          }, name);
+        })),
+      projection.length > 0 && groupBy.length === 0
+        ? h("span", { style: STYLES.muted }, "Charts one line across every series")
+        : null,
+    ) : null,
+    derivedTarget ? null : h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Functions"),
       // The picker owns this row alone and the selection flows left to right on
       // the row beneath it, so neither the control that adds a function nor an
@@ -585,7 +713,7 @@ export function QueryEditorForm({
         ? h("span", { style: STYLES.muted }, "No function selected — this panel charts nothing until one is applied")
         : null,
     ),
-    aggregations.length ? h("div", { style: STYLES.subRow },
+    !derivedTarget && aggregations.length ? h("div", { style: STYLES.subRow },
       ...aggregations.map((charted) => h(SmartFunction, {
         key: charted.kind,
         charted,
@@ -607,9 +735,11 @@ export function QueryEditorForm({
         type: "button",
         style: filtersUsable ? STYLES.chip : { ...STYLES.chip, cursor: "not-allowed", opacity: 0.45 },
         disabled: !filtersUsable,
-        title: filtersUsable ? "Filter on a declared label" : "This metric declares no labels to filter on",
+        title: filtersUsable
+          ? derivedTarget ? "Filter on a canonical dimension" : "Filter on a declared label"
+          : derivedTarget ? "This derived metric declares no dimensions to filter on" : "This metric declares no labels to filter on",
         onClick: () => {
-          const label = labels[0]?.name;
+          const label = projection[0];
           if (!label) return;
           onPatch({ filters: [...filters, { label, op: "in", values: [] }] });
           onLoadLabelValues(label);
@@ -625,7 +755,7 @@ export function QueryEditorForm({
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
           label: "Filter label",
-          options: labels.map(({ name }) => ({ value: name, label: name })),
+          options: projection.map((name) => ({ value: name, label: name })),
           value: filter.label,
           width: "auto",
           minWidth: 12,
@@ -709,18 +839,24 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
         setDefinitions(items);
         setError(null);
         const first = items[0];
-        const current = first?.versions.find((item) => item.version === first.currentVersion);
-        if (!query.definitionId && first && current) {
-          onChange({
-            ...query,
-            definitionId: first.definitionId,
-            version: { mode: "current" },
-            aggregations: defaultAggregations(current.valueType),
-            bucketSeconds: undefined,
-            filters: [],
-          });
-          onRunQuery();
-        }
+        if (query.definitionId || !first) return;
+        // A derived first entry seeds no functions: its version publishes them.
+        const seeded: Partial<BayouQuery> | undefined = first.kind === "derived_metric"
+          ? { sourceKind: "derived_metric", aggregations: undefined, groupBy: undefined }
+          : (() => {
+            const current = first.versions.find((item) => item.version === first.currentVersion);
+            return current ? { sourceKind: "metric" as const, aggregations: defaultAggregations(current.valueType) } : undefined;
+          })();
+        if (!seeded) return;
+        onChange({
+          ...query,
+          definitionId: first.definitionId,
+          version: { mode: "current" },
+          bucketSeconds: undefined,
+          filters: [],
+          ...seeded,
+        });
+        onRunQuery();
       })
       .catch((reason) => {
         if (active) setError(reason instanceof Error ? reason.message : "Could not discover BayouDB definitions.");
@@ -732,14 +868,24 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   async function loadLabelValues(label: string) {
     if (!query.definitionId || loadingLabels.has(label)) return;
     const definition = definitions.find((item) => item.definitionId === query.definitionId);
-    const versions = selectedVersions(definition, query.version ?? { mode: "current" });
-    const metadata = versions[0];
-    if (!metadata || !versionsAreCompatible(versions)) return;
+    if (!definition) return;
+    // A derived source has no value type of its own; discovery runs the derived
+    // query itself grouped by the one dimension, at its minimum granularity.
+    const discovery = definition.kind === "derived_metric"
+      ? { valueType: "numeric" as const, granularitySeconds: definition.minimumGranularitySeconds }
+      : (() => {
+        const versions = selectedVersions(definition, query.version ?? { mode: "current" });
+        const metadata = versions[0];
+        return metadata && versionsAreCompatible(versions)
+          ? { valueType: metadata.valueType, granularitySeconds: compatibleGranularity(versions) }
+          : undefined;
+      })();
+    if (!discovery) return;
     setLoadingLabels((current) => new Set(current).add(label));
     const to = range?.to.toDate() ?? new Date();
     const from = range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000);
     try {
-      const values = await datasource.getLabelValues(query, label, metadata.valueType, compatibleGranularity(versions), from, to);
+      const values = await datasource.getLabelValues(query, label, discovery.valueType, discovery.granularitySeconds, from, to);
       setLabelValues((current) => new Map(current).set(label, values));
       setError(null);
     } catch (reason) {

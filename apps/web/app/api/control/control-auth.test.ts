@@ -3,9 +3,20 @@ import { describe, expect, test } from "bun:test";
 import { DELETE as descriptorDelete } from "./descriptors/[id]/route";
 import { GET as descriptorsGet } from "./descriptors/route";
 import { GET as definitionsGet } from "./definitions/route";
+import { PATCH as derivedEnabledPatch } from "./derived/[id]/enabled/route";
+import { POST as derivedReviewSourcePost } from "./derived/[id]/review-source-update/route";
+import {
+  DELETE as derivedDelete,
+  GET as derivedGet,
+  PATCH as derivedPatch,
+} from "./derived/[id]/route";
+import { POST as derivedPreviewPost } from "./derived/preview/route";
+import { GET as derivedListGet, POST as derivedCreatePost } from "./derived/route";
+import { POST as derivedValidatePost } from "./derived/validate/route";
 import { GET as keysGet } from "./ingestion-keys/route";
 
 const descriptorId = "11111111-1111-1111-1111-111111111111";
+const derivedId = "cccccccc-3333-4333-8333-333333333333";
 
 /**
  * Revisioned routes take a params context; authorization runs before it is
@@ -16,6 +27,15 @@ const handlers: ((request: Request) => Promise<Response>)[] = [
   definitionsGet,
   keysGet,
   (request) => descriptorDelete(request, { params: Promise.resolve({ id: descriptorId }) }),
+  derivedListGet,
+  derivedCreatePost,
+  derivedValidatePost,
+  derivedPreviewPost,
+  (request) => derivedGet(request, { params: Promise.resolve({ id: derivedId }) }),
+  (request) => derivedPatch(request, { params: Promise.resolve({ id: derivedId }) }),
+  (request) => derivedDelete(request, { params: Promise.resolve({ id: derivedId }) }),
+  (request) => derivedEnabledPatch(request, { params: Promise.resolve({ id: derivedId }) }),
+  (request) => derivedReviewSourcePost(request, { params: Promise.resolve({ id: derivedId }) }),
 ];
 
 describe("control API authentication boundary", () => {

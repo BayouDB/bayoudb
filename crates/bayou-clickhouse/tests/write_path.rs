@@ -1013,9 +1013,12 @@ async fn each_test_gets_its_own_migrated_database() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
+    // `descriptor_timestamp_default_cutover` is the marker table migration 0018
+    // creates, not a data object; a fresh database gets it like any other
+    // applied migration.
     assert_eq!(
         tables,
-        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['descriptor_timestamp_default_cutover','event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
 }

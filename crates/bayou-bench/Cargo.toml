@@ -23,8 +23,13 @@ bayou-clickhouse = { path = "../bayou-clickhouse" }
 bayou-engine = { path = "../bayou-engine" }
 bayou-testkit = { path = "../bayou-testkit" }
 axum.workspace = true
+chrono.workspace = true
 criterion = "0.5"
 reqwest = { workspace = true, features = ["json"] }
+# The derived-metrics shape proof deserializes the shared fixture matrix and
+# hashes its result sets so the Rust and TypeScript harnesses are comparable.
+serde.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

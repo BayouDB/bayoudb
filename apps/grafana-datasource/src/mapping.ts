@@ -1,4 +1,4 @@
-import type { BayouAggregation, BayouApiResponse } from "./types";
+import type { BayouApiResponse, BayouMeasurement } from "./types";
 
 export type GrafanaField = {
   name: string;
@@ -19,33 +19,36 @@ function labelName(labels: Record<string, string>): string {
 }
 
 /**
- * One target charts several functions, so the function has to lead the legend:
- * `sum v3 region=us` and `p99 v3 region=us` are separate lines from the same
- * panel. Percentile measurements name themselves; scalars use their kind.
+ * The legend name of one measurement. A derived series has no aggregation
+ * suffix at all: there is exactly one value field and calling it `sum` would
+ * name an aggregate the caller never chose.
  */
-export function responseToFrames(response: BayouApiResponse, refId: string, aggregation: BayouAggregation): GrafanaFrame[] {
-  return response.series.flatMap((series) => {
-    const first = series.points[0]?.value;
-    const measurements = typeof first === "object" && first !== null ? Object.keys(first) : ["value"];
-    return measurements.map((measurement) => {
-      const points = series.points.map((point) => ({
-        time: Date.parse(point.bucket),
-        value: typeof point.value === "number" ? point.value : point.value[measurement],
-      }));
-      if (points.some(({ time, value }) => !Number.isFinite(time) || !Number.isFinite(value))) {
-        throw new Error("BayouDB returned a non-finite point");
-      }
-      const display = measurement === "value" ? aggregation.kind : `p${Number(measurement) * 100}`;
-      const name = `${display} v${series.version} ${labelName(series.labels)}`;
-      return {
-        name,
-        refId,
-        length: points.length,
-        fields: [
-          { name: "Time", type: "time", values: points.map(({ time }) => time), config: {} },
-          { name: display, type: "number", values: points.map(({ value }) => value!), config: { displayName: name }, labels: series.labels },
-        ],
-      };
-    });
+function measurementName(measurement: BayouMeasurement): string {
+  if (measurement.kind === "derived") return "value";
+  return measurement.kind === "percentile" ? `p${measurement.level * 100}` : measurement.aggregation;
+}
+
+/**
+ * The envelope already carries one scalar series per measurement, so a frame is
+ * a direct projection: no unpacking of percentile objects, and no branch on the
+ * point's value type.
+ */
+export function responseToFrames(response: BayouApiResponse, refId: string): GrafanaFrame[] {
+  return response.series.map((series) => {
+    const display = measurementName(series.measurement);
+    const points = series.points.map((point) => ({ time: Date.parse(point.bucket), value: point.value }));
+    if (points.some(({ time, value }) => !Number.isFinite(time) || !Number.isFinite(value))) {
+      throw new Error("BayouDB returned a non-finite point");
+    }
+    const name = `${display} v${series.version} ${labelName(series.labels)}`;
+    return {
+      name,
+      refId,
+      length: points.length,
+      fields: [
+        { name: "Time", type: "time" as const, values: points.map(({ time }) => time), config: {} },
+        { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name }, labels: series.labels },
+      ],
+    };
   });
 }

@@ -1,0 +1,339 @@
+/**
+ * The one bounded ClickHouse statement a derived metric compiles to.
+ *
+ * This is the *measured winner* of the specs/derived-metrics.md §16 proof gate
+ * (`scripts/derived-query-proof.ts`, candidate "per-input subqueries"), ported
+ * rather than promoted: the proof harness interpolates numeric constants and
+ * dimension names as SQL text and addresses inputs by array position, neither
+ * of which is safe in production. Every semantic invariant it measured is
+ * preserved exactly:
+ *
+ *   - one scalar-merging aggregate CTE per pinned input, one `metrics` scan
+ *     each, filtered and aggregated *before* any join (`query-join-filter-before`);
+ *   - the driver CTE is the final row set, so a join can add columns but never
+ *     rows — right-hand keys are unique by construction;
+ *   - a regular nullable `LEFT JOIN` on the epoch-aligned bucket plus the
+ *     canonical dimensions the input maps, or on the bucket alone for a full
+ *     broadcaster. Not `ANY`, and no forced algorithm: `query-join-use-any`
+ *     and `query-join-choose-algorithm` both require new measurement, and the
+ *     measured joins were never the bottleneck;
+ *   - labels an input does not map are rolled up by its own GROUP BY before
+ *     the join, so alignment never multiplies rows;
+ *   - stored and request filters apply only to an input that owns the label;
+ *   - half-open `[from, to)` bounds, and `excludeInProgress` applied once to
+ *     the coarsened derived output bucket;
+ *   - `/ nullIf(denominator, 0)`, so a zero denominator is NULL and never
+ *     Infinity, NaN, or a fabricated zero.
+ *
+ * Inputs are addressed through a slot-keyed map, never `inputs[slot]`: a draft
+ * that survived edits has sparse, reordered slots, and array position would
+ * silently point the driver or a formula reference at the wrong input.
+ */
+
+import type { ClickHouseParameter } from "../clickhouse/client";
+import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
+import type { DerivedAggregation, DerivedFormulaNode } from "../db/metadata-types";
+import { minimumBucketSeconds } from "../derived/formula";
+import { validationError } from "../errors/application-error";
+import type { LabelFilter } from "./contract";
+import { MAX_QUERY_RANGE_MS } from "./contract";
+
+export type DerivedQueryExecutionRequest = {
+  definitionId: string;
+  version: { mode: "current" } | { mode: "number"; number: number };
+  from: string;
+  to: string;
+  bucketSeconds?: number;
+  groupBy: string[];
+  filters: LabelFilter[];
+  seriesLimit: number;
+  pointLimit: number;
+  excludeInProgress: boolean;
+};
+
+export type BuiltDerivedQuery = {
+  sql: string;
+  parameters: Readonly<Record<string, ClickHouseParameter>>;
+  bucketSeconds: number;
+  /** `FROM metrics` scans the statement performs: exactly one per pinned input. */
+  physicalScans: number;
+};
+
+/** The tenant column exists for a future multi-tenant split; today it is fixed. */
+const TENANT_ID = "default";
+
+const PERCENTILE_RELATIVE_ACCURACY = 0.01;
+
+/**
+ * Allowlisted merge expressions. Whole fragments, rendered by trusted code —
+ * never assembled from request text. `uniqCombinedMerge(14)`'s precision must
+ * match `migrations/clickhouse/0015_swap_str_uniq_to_uniq_combined.sql`.
+ */
+const SCALAR_AGGREGATE_SQL: Record<Exclude<DerivedAggregation, "percentile">, string> = {
+  count: "countMerge(num_count)",
+  min: "minMerge(num_min)",
+  max: "maxMerge(num_max)",
+  sum: "sumMerge(num_sum)",
+  avg: "avgMerge(num_avg)",
+  first: "argMinMerge(num_first)",
+  last: "argMaxMerge(num_last)",
+  variance: "varPopMerge(num_var)",
+  stddev: "sqrt(varPopMerge(num_var))",
+  approx_distinct: "uniqCombinedMerge(14)(str_uniq)",
+};
+
+const BINARY_SQL: Record<"+" | "-" | "*", string> = { "+": "+", "-": "-", "*": "*" };
+
+/**
+ * Typed, positionally-named bindings. Names are generated (`p0`, `p1`, …), so
+ * no request value can ever reach the statement text — only its placeholder.
+ */
+class ParameterBag {
+  private readonly values: Record<string, ClickHouseParameter> = {};
+  private next = 0;
+
+  bind(type: string, value: string): string {
+    const name = `p${this.next}`;
+    this.next += 1;
+    this.values[name] = { type, value };
+    return `{${name}:${type}}`;
+  }
+
+  /**
+   * An array parameter travels as a fully-formatted array literal with its own
+   * escaping baked in, exactly as `arrayParameter` does in `sql.ts`; the client
+   * deliberately does not re-escape a value whose type starts with `Array(`.
+   */
+  bindStringArray(values: readonly string[]): string {
+    const literal = `[${values.map((value) => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`).join(",")}]`;
+    return this.bind("Array(String)", literal);
+  }
+
+  snapshot(): Readonly<Record<string, ClickHouseParameter>> {
+    return { ...this.values };
+  }
+}
+
+function labelPredicate(bag: ParameterBag, sourceLabel: string, filter: LabelFilter): string {
+  const label = bag.bind("String", sourceLabel);
+  const list = bag.bindStringArray(filter.values);
+  switch (filter.op) {
+    case "in":
+      return `(mapContains(labels, ${label}) AND has(${list}, labels[${label}]))`;
+    case "not_in":
+      return `(NOT mapContains(labels, ${label}) OR NOT has(${list}, labels[${label}]))`;
+    case "not_like":
+      return `(NOT mapContains(labels, ${label}) OR NOT arrayExists((p) -> labels[${label}] LIKE p, ${list}))`;
+  }
+}
+
+function aggregateSql(input: ResolvedDerivedInput): string {
+  if (input.aggregation !== "percentile") return SCALAR_AGGREGATE_SQL[input.aggregation];
+  const level = input.percentileLevel;
+  if (level === null || !Number.isFinite(level) || level <= 0 || level >= 1) {
+    throw validationError({ inputs: [`slot ${input.slot} has an unusable percentile level`] });
+  }
+  // The relative accuracy must match the accuracy the state was built at; a
+  // mismatch is silently accepted by the server, so it is a constant here and
+  // never derived from stored data.
+  return `arrayElement(quantilesDDMerge(${PERCENTILE_RELATIVE_ACCURACY}, ${level})(num_quantiles), 1)`;
+}
+
+export function resolveDerivedBucketSeconds(
+  version: ResolvedDerivedMetricVersion,
+  requested: number | undefined,
+): number {
+  const granularities = version.inputs.map((input) => input.granularitySeconds);
+  if (granularities.some((seconds) => !Number.isSafeInteger(seconds) || seconds <= 0)) {
+    throw validationError({ inputs: ["a pinned source has no usable stored granularity"] });
+  }
+  const minimum = minimumBucketSeconds(granularities);
+  if (!Number.isSafeInteger(minimum) || minimum * 1000 > MAX_QUERY_RANGE_MS) {
+    throw validationError({
+      bucketSeconds: [`the combined minimum bucket of ${minimum}s exceeds the maximum query range`],
+    });
+  }
+  if (requested === undefined) return minimum;
+  if (requested < minimum) {
+    throw validationError({ bucketSeconds: [`must be at least the ${minimum}s minimum derived granularity`] });
+  }
+  if (requested % minimum !== 0) {
+    throw validationError({ bucketSeconds: [`must be an exact multiple of the ${minimum}s minimum derived granularity`] });
+  }
+  return requested;
+}
+
+/**
+ * Compile the formula against per-slot value expressions. A `zero` missing
+ * policy collapses an unmatched (NULL) input to 0 here — after the join, where
+ * "absent" is still distinguishable, which is the whole reason the derived
+ * budget turns on `join_use_nulls`.
+ */
+function compileFormula(
+  node: DerivedFormulaNode,
+  bag: ParameterBag,
+  valueRef: (slot: number) => string,
+): string {
+  switch (node.kind) {
+    case "input":
+      return valueRef(node.slot);
+    case "constant":
+      // Bound, not interpolated. The proof harness inlines this literal; a
+      // production builder that did the same would put a stored number into
+      // statement text for no benefit.
+      return `CAST(${bag.bind("Float64", String(node.value))}, 'Float64')`;
+    case "negate":
+      return `(-(${compileFormula(node.operand, bag, valueRef)}))`;
+    case "binary": {
+      const left = compileFormula(node.left, bag, valueRef);
+      const right = compileFormula(node.right, bag, valueRef);
+      if (node.op === "/") return `((${left}) / nullIf((${right}), 0))`;
+      return `((${left}) ${BINARY_SQL[node.op]} (${right}))`;
+    }
+  }
+}
+
+export function buildDerivedQuery(
+  version: ResolvedDerivedMetricVersion,
+  request: DerivedQueryExecutionRequest,
+  projection: "result" | "preview" = "result",
+): BuiltDerivedQuery {
+  // Slot-keyed, never positional: a draft that survived edits has sparse and
+  // reordered slots, and array position would address the wrong input.
+  const bySlot = new Map(version.inputs.map((input) => [input.slot, input]));
+  const driver = bySlot.get(version.driverSlot);
+  if (!driver) throw new Error(`derived version ${version.sourceVersionId} has no driver input`);
+
+  const bucketSeconds = resolveDerivedBucketSeconds(version, request.bucketSeconds);
+  const bag = new ParameterBag();
+  const tenant = bag.bind("String", TENANT_ID);
+  // ClickHouse's DateTime64 parameter parser rejects the ISO `T`/`Z` form.
+  const from = bag.bind("DateTime64(3, 'UTC')", request.from.replace("T", " ").replace(/Z$/, ""));
+  const to = bag.bind("DateTime64(3, 'UTC')", request.to.replace("T", " ").replace(/Z$/, ""));
+  const timeRange = `bucket_ts >= ${from} AND bucket_ts < ${to}`;
+  // Every duration bucket shares the Unix epoch as its alignment origin, so no
+  // query range can shift one input's windows relative to another's.
+  const outputBucket = `toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC')`;
+
+  const requestedNames = new Set(request.groupBy);
+  const active = version.outputDimensions.filter((dimension) => requestedNames.has(dimension.name));
+  const filterByDimensionId = new Map<string, LabelFilter[]>();
+  for (const filter of request.filters) {
+    const dimension = version.outputDimensions.find((candidate) => candidate.name === filter.label);
+    if (!dimension) throw validationError({ filters: [`${filter.label} is not a dimension of this derived metric`] });
+    filterByDimensionId.set(dimension.id, [...(filterByDimensionId.get(dimension.id) ?? []), filter]);
+  }
+  for (const name of request.groupBy) {
+    if (!version.outputDimensions.some((dimension) => dimension.name === name)) {
+      throw validationError({ groupBy: [`${name} is not a dimension of this derived metric`] });
+    }
+  }
+
+  /** Active dimension positions this input maps, in canonical order. */
+  const mappedPositions = (input: ResolvedDerivedInput): number[] => {
+    const positions: number[] = [];
+    active.forEach((dimension, position) => {
+      if (input.labelMappings.some((mapping) => mapping.outputDimensionId === dimension.id)) positions.push(position);
+    });
+    return positions;
+  };
+  const sourceLabelFor = (input: ResolvedDerivedInput, dimensionId: string): string | undefined =>
+    input.labelMappings.find((mapping) => mapping.outputDimensionId === dimensionId)?.sourceLabelName;
+
+  const slots = [...bySlot.keys()].sort((a, b) => a - b);
+  const ctes = slots.map((slot) => {
+    const input = bySlot.get(slot)!;
+    const positions = mappedPositions(input);
+    const dimensionColumns = positions.map((position) => {
+      const label = bag.bind("String", sourceLabelFor(input, active[position]!.id)!);
+      return `labels[${label}] AS d_${position}`;
+    });
+    const predicates = input.filters.map((filter) => labelPredicate(bag, filter.label, filter));
+    for (const dimension of version.outputDimensions) {
+      // Only an owner filters: a broadcaster holds no key for this dimension,
+      // so filtering it would silently drop its single value instead of
+      // narrowing the output.
+      const sourceLabel = sourceLabelFor(input, dimension.id);
+      if (sourceLabel === undefined) continue;
+      for (const filter of filterByDimensionId.get(dimension.id) ?? []) {
+        predicates.push(labelPredicate(bag, sourceLabel, filter));
+      }
+    }
+    const metricId = bag.bind("UUID", input.sourceMetricVersionId);
+    // `tenant_id`, `metric_id`, and `bucket_ts` stay inside every CTE so the
+    // `(tenant_id, metric_id, bucket_ts, label_hash)` order-key prefix is usable.
+    // Labels this input does not map are absent from GROUP BY and therefore
+    // rolled up here, before any join can multiply them.
+    return (
+      `input_${slot} AS (\n` +
+      `  SELECT\n` +
+      `    ${outputBucket} AS output_bucket,\n` +
+      (dimensionColumns.length ? `    ${dimensionColumns.join(",\n    ")},\n` : "") +
+      `    ${aggregateSql(input)} AS value\n` +
+      `  FROM metrics\n` +
+      `  PREWHERE tenant_id = ${tenant} AND metric_id = ${metricId}\n` +
+      `  WHERE ${timeRange}` +
+      (predicates.length ? `\n    AND ${predicates.join("\n    AND ")}` : "") +
+      `\n  GROUP BY ${["output_bucket", ...positions.map((position) => `d_${position}`)].join(", ")}\n` +
+      `)`
+    );
+  });
+
+  const joins = slots
+    .filter((slot) => slot !== version.driverSlot)
+    .map((slot) => {
+      const conditions = [
+        `driver.output_bucket = input_${slot}.output_bucket`,
+        ...mappedPositions(bySlot.get(slot)!).map((position) => `driver.d_${position} = input_${slot}.d_${position}`),
+      ];
+      return `LEFT JOIN input_${slot} ON ${conditions.join(" AND ")}`;
+    });
+
+  const rawValue = (slot: number) => (slot === version.driverSlot ? "driver.value" : `input_${slot}.value`);
+  const valueRef = (slot: number): string => {
+    if (slot === version.driverSlot) return "driver.value";
+    const input = bySlot.get(slot);
+    if (!input) throw validationError({ formulaAst: [`references slot ${slot}, which this version does not configure`] });
+    return input.missingPolicy === "zero" ? `ifNull(input_${slot}.value, 0)` : `input_${slot}.value`;
+  };
+
+  const driverPositions = mappedPositions(driver);
+  const labelPairs = driverPositions.map((position) => `${bag.bind("String", active[position]!.name)}, driver.d_${position}`);
+  const labelsColumn = labelPairs.length ? `map(${labelPairs.join(", ")})` : "map()";
+  const value = compileFormula(version.formulaAst, bag, valueRef);
+  const inProgress = request.excludeInProgress
+    ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= ${to}`
+    : "";
+
+  const projectionColumns =
+    projection === "result"
+      ? `  ${value} AS value`
+      : // Preview keeps every driver row and every raw input value nullable, so
+        // the authoring UI can explain matched, broadcast, missing, and
+        // divide-by-zero outcomes without joining or calculating in Node.
+        [
+          ...slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`),
+          `  ${value} AS value`,
+          `  ${slots
+            .filter((slot) => slot !== version.driverSlot && bySlot.get(slot)!.missingPolicy === "omit")
+            .map((slot) => `input_${slot}.value IS NULL`)
+            .join(" OR ") || "0"} AS missing_input`,
+        ].join(",\n");
+
+  const sql =
+    `WITH\n${ctes.join(",\n")}\n` +
+    `SELECT\n` +
+    `  formatDateTime(driver.output_bucket, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS bucket,\n` +
+    `  ${labelsColumn} AS labels,\n` +
+    `${projectionColumns}\n` +
+    `FROM input_${version.driverSlot} AS driver\n` +
+    (joins.length ? `${joins.join("\n")}\n` : "") +
+    // `result` emits only finite, non-null rows; `preview` retains a driver row
+    // whatever the formula produced, because the omission itself is the answer.
+    `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}\n` +
+    `ORDER BY bucket ASC, labels ASC\n` +
+    `LIMIT ${request.pointLimit + 1}\n` +
+    `FORMAT JSONEachRow`;
+
+  return { sql, parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length };
+}

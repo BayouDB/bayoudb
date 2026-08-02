@@ -1,57 +1,135 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Definition } from "@/components/console/api";
-import { buildBrowserQuery, deriveHistoryQueryShape, initialBrowserQuery, queryChartData, queryTableRows } from "./query-browser";
+import {
+  buildBrowserQuery,
+  builderError,
+  builderShape,
+  deriveHistoryQueryShape,
+  initialBrowserQuery,
+  measurementLabel,
+  queryChartData,
+  queryTableRows,
+  type BrowserDerivedSource,
+  type BrowserMetricSource,
+  type VersionQueryMetadata,
+} from "./query-browser";
 
-const definition = {
-  id: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
-  name: "Latency",
-  metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987b",
+const METRIC_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+const VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987b";
+const DERIVED_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987d";
+const DERIVED_VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987e";
+
+const labels = [{ name: "region", path: "payload.region" }, { name: "platform", path: "payload.platform" }];
+const version: VersionQueryMetadata = {
+  sourceVersionId: VERSION_ID,
   version: 2,
   valueType: "numeric",
   granularitySeconds: 30,
-  labels: [{ name: "region", path: "payload.region" }, { name: "platform", path: "payload.platform" }],
-  schedulingStatus: "scheduled",
-} as Definition;
+  labels,
+};
+const metricSource: BrowserMetricSource = {
+  kind: "metric",
+  definitionId: METRIC_ID,
+  name: "Latency",
+  description: null,
+  currentVersion: 2,
+  versions: [version],
+};
+const derivedSource: BrowserDerivedSource = {
+  kind: "derived_metric",
+  definitionId: DERIVED_ID,
+  name: "Error share",
+  description: null,
+  currentVersion: 3,
+  status: "needs_review",
+  minimumGranularitySeconds: 90,
+  dimensions: [{ id: "dim-1", name: "region" }],
+  outputUnit: "percent",
+  formulaSummary: "100 × errors ÷ (errors + successes)",
+  dependencyIssues: [{ slot: 1, alias: "successes", issue: "superseded" }],
+};
 
 describe("data browser model", () => {
-  test("builds a bounded API request from current-version controls", () => {
-    const state = initialBrowserQuery([definition], new Date("2027-01-15T09:00:00Z"));
+  test("builds a bounded metric request from current-version controls", () => {
+    const state = initialBrowserQuery([metricSource], new Date("2027-01-15T09:00:00Z"));
     const request = buildBrowserQuery({ ...state, fromLocal: "2027-01-15T08:00", toLocal: "2027-01-15T09:00" });
     expect(request).toMatchObject({
-      definitionId: definition.id,
-      version: { mode: "current" },
+      source: { kind: "metric", definitionId: METRIC_ID, version: { mode: "current" }, aggregation: { kind: "sum" } },
       bucketSeconds: 30,
-      aggregation: { kind: "sum" },
       groupBy: ["region", "platform"],
       seriesLimit: 100,
       pointLimit: 50_000,
     });
   });
 
-  test("normalizes percentile controls and flattens percentile points for the table", () => {
-    const state = initialBrowserQuery([definition]);
-    expect(buildBrowserQuery({ ...state, aggregation: "percentiles", percentiles: "0.99, bad, 0.5" }).aggregation)
-      .toEqual({ kind: "percentiles", values: [0.99, 0.5] });
+  test("a derived selection defaults to its minimum bucket and every dimension", () => {
+    const state = initialBrowserQuery([derivedSource], new Date("2027-01-15T09:00:00Z"));
+    expect(state).toMatchObject({ sourceKind: "derived_metric", definitionId: DERIVED_ID, bucketSeconds: "90", groupBy: ["region"] });
+    const request = buildBrowserQuery(state);
+    // No caller aggregation reaches the wire for a derived source.
+    expect(request.source).toEqual({ kind: "derived_metric", definitionId: DERIVED_ID, version: { mode: "current" } });
+    expect("aggregation" in request.source).toBe(false);
+  });
+
+  test("a derived selection never emits all-version history even if the state carries it", () => {
+    const state = { ...initialBrowserQuery([derivedSource]), versionMode: "all" as const };
+    expect(buildBrowserQuery(state).source).toMatchObject({ version: { mode: "current" } });
+  });
+
+  test("the builder shape hides the value type for a derived source and surfaces its status", () => {
+    const derivedState = initialBrowserQuery([derivedSource]);
+    expect(builderShape(derivedState, [derivedSource])).toEqual({
+      kind: "derived_metric",
+      granularitySeconds: 90,
+      labels: [{ name: "region" }],
+      status: "needs_review",
+      outputUnit: "percent",
+      formulaSummary: "100 × errors ÷ (errors + successes)",
+      dependencyIssues: derivedSource.dependencyIssues,
+    });
+    expect(builderError(derivedState, [derivedSource])).toBeNull();
+
+    const metricState = initialBrowserQuery([metricSource]);
+    expect(builderShape(metricState, [metricSource])).toMatchObject({ kind: "metric", valueType: "numeric", granularitySeconds: 30 });
+  });
+
+  test("normalizes percentile controls and reads one scalar series per level", () => {
+    const state = initialBrowserQuery([metricSource]);
+    const source = buildBrowserQuery({ ...state, aggregation: "percentiles", percentiles: "0.99, bad, 0.5" }).source;
+    expect(source.kind === "metric" && source.aggregation).toEqual({ kind: "percentiles", values: [0.99, 0.5] });
+
     const rows = queryTableRows({
-      apiVersion: "v1", definitionId: definition.id, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
-      series: [{ metricId: definition.metricId, version: 2, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: { "0.5": 42, "0.99": 99 } }] }],
+      apiVersion: "v1", source: { kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      series: [
+        { sourceVersionId: VERSION_ID, version: 2, measurement: { kind: "percentile", level: 0.5 }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 42 }] },
+        { sourceVersionId: VERSION_ID, version: 2, measurement: { kind: "percentile", level: 0.99 }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 99 }] },
+      ],
     });
     expect(rows.map(({ measurement, value }) => [measurement, value])).toEqual([["p50", 42], ["p99", 99]]);
     expect(queryChartData(rows).series).toHaveLength(2);
   });
 
-  test("charts each API series and percentile independently without connecting unrelated points", () => {
+  test("names each measurement the way an operator reads it", () => {
+    expect(measurementLabel({ kind: "derived" })).toBe("derived");
+    expect(measurementLabel({ kind: "aggregate", aggregation: "approx_distinct" })).toBe("approx distinct");
+    expect(measurementLabel({ kind: "percentile", level: 0.999 })).toBe("p99.9");
+  });
+
+  test("charts each series and measurement independently without connecting unrelated points", () => {
+    const percentile = (level: number, region: string, points: Array<{ bucket: string; value: number }>) => ({
+      sourceVersionId: VERSION_ID,
+      version: 2,
+      measurement: { kind: "percentile" as const, level },
+      labels: { region },
+      points,
+    });
     const rows = queryTableRows({
-      apiVersion: "v1", definitionId: definition.id, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      apiVersion: "v1", source: { kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [
-        { metricId: definition.metricId, version: 2, labels: { region: "eu" }, points: [
-          { bucket: "2027-01-15T08:00:00Z", value: { "0.5": 10, "0.99": 20 } },
-          { bucket: "2027-01-15T08:05:00Z", value: { "0.5": 11, "0.99": 21 } },
-        ] },
-        { metricId: definition.metricId, version: 2, labels: { region: "us" }, points: [
-          { bucket: "2027-01-15T08:00:00Z", value: { "0.5": 30, "0.99": 40 } },
-        ] },
+        percentile(0.5, "eu", [{ bucket: "2027-01-15T08:00:00Z", value: 10 }, { bucket: "2027-01-15T08:05:00Z", value: 11 }]),
+        percentile(0.99, "eu", [{ bucket: "2027-01-15T08:00:00Z", value: 20 }, { bucket: "2027-01-15T08:05:00Z", value: 21 }]),
+        percentile(0.5, "us", [{ bucket: "2027-01-15T08:00:00Z", value: 30 }]),
+        percentile(0.99, "us", [{ bucket: "2027-01-15T08:00:00Z", value: 40 }]),
       ],
     });
     const chart = queryChartData(rows);
@@ -61,8 +139,24 @@ describe("data browser model", () => {
     expect(chart.series.map((key) => chart.points.filter((point) => point[key] !== undefined).length)).toEqual([2, 2, 1, 1]);
   });
 
+  test("a derived response charts one series per label set", () => {
+    const rows = queryTableRows({
+      apiVersion: "v1", source: { kind: "derived_metric", definitionId: DERIVED_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      series: [{ sourceVersionId: DERIVED_VERSION_ID, version: 3, measurement: { kind: "derived" }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 12.5 }] }],
+    });
+    expect(rows).toEqual([{
+      key: "0:0",
+      chartSeriesKey: `${DERIVED_VERSION_ID}:{"region":"us"}:derived`,
+      version: 3,
+      labels: "region=us",
+      bucket: "2027-01-15T08:00:00Z",
+      measurement: "derived",
+      value: 12.5,
+    }]);
+  });
+
   test("splits authored filter text into value sets and drops empty rows", () => {
-    const state = initialBrowserQuery([definition]);
+    const state = initialBrowserQuery([metricSource]);
     const request = buildBrowserQuery({
       ...state,
       groupBy: [],
@@ -81,25 +175,31 @@ describe("data browser model", () => {
 
   test("derives a shared history shape and least common output bucket", () => {
     const shape = deriveHistoryQueryShape([
-      definition,
-      { ...definition, metricId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 1, granularitySeconds: 45, labels: [...definition.labels].reverse() },
+      version,
+      { ...version, sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 1, granularitySeconds: 45, labels: [...labels].reverse() },
     ]);
     expect(shape).toEqual({
       compatible: true,
       valueType: "numeric",
       granularitySeconds: 90,
-      labels: [...definition.labels].sort((left, right) => left.name.localeCompare(right.name)),
+      labels: [...labels].sort((left, right) => left.name.localeCompare(right.name)),
     });
   });
 
   test("explains incompatible value types and labels before history submission", () => {
-    expect(deriveHistoryQueryShape([definition, { ...definition, valueType: "string", version: 1 }])).toEqual({
+    expect(deriveHistoryQueryShape([version, { ...version, valueType: "string", version: 1 }])).toEqual({
       compatible: false,
       reason: "History contains both numeric and string versions.",
     });
-    expect(deriveHistoryQueryShape([definition, { ...definition, version: 1, labels: [{ name: "region", path: "payload.region" }] }])).toEqual({
+    expect(deriveHistoryQueryShape([version, { ...version, version: 1, labels: [{ name: "region", path: "payload.region" }] }])).toEqual({
       compatible: false,
       reason: "History contains incompatible label declarations.",
     });
+    const incompatible: BrowserMetricSource = {
+      ...metricSource,
+      versions: [version, { ...version, version: 1, valueType: "string" }],
+    };
+    expect(builderError({ ...initialBrowserQuery([incompatible]), versionMode: "all" }, [incompatible]))
+      .toBe("History contains both numeric and string versions.");
   });
 });

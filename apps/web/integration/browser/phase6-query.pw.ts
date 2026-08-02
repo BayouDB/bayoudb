@@ -4,6 +4,8 @@ import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
 import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
+let derivedDefinitionId: string;
+let queryCookie: string;
 
 const phase6 = process.env.BAYOU_ACCEPTANCE_PHASE === "6";
 test.skip(!phase6, "Phase 6 browser acceptance runs only in BAYOU_ACCEPTANCE_PHASE=6 mode");
@@ -41,6 +43,70 @@ test.beforeAll(async () => {
       ('${metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, ${303 + offset * 10}, map('region','eu'), 30),
       ('${metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, ${304 + offset * 10}, map('region','eu','platform',''), 40)`, fixture.clickhouseDatabase);
   }
+
+  // A second numeric source, so a derived metric has two real inputs to align.
+  const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+    ...draft,
+    name: "Query acceptance errors",
+    valueExpression: "errors",
+  });
+  await fixture.clickhouse(`INSERT INTO metrics_ingest
+    (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+    ('${errors.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 401, map('region','us','platform','pc'), 5),
+    ('${errors.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 402, map('region','eu','platform','pc'), 5)`,
+    fixture.clickhouseDatabase);
+
+  // Error share over the two sources: 100 × errors ÷ (amount + errors), driven
+  // by the amount metric and aligned on one canonical `region` dimension.
+  const REGION = "eeeeeeee-0000-4000-8000-000000000001";
+  derivedDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+    name: "Query acceptance error share",
+    description: null,
+    enabled: true,
+    outputUnit: "percent",
+    driverSlot: 6,
+    outputDimensions: [{ id: REGION, name: "region", driverSourceLabelName: "region", driverMappingConfirmed: true }],
+    inputs: [
+      {
+        slot: 6,
+        alias: "amount",
+        sourceDefinitionId: definition.value.definitionId,
+        sourceMetricVersionId: current.value.metricId,
+        aggregation: "sum",
+        percentileLevel: null,
+        aggregationConfirmed: true,
+        filters: [],
+        labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }],
+        confirmedBroadcastDimensionIds: [],
+        missingPolicy: "omit",
+      },
+      {
+        slot: 1,
+        alias: "errors",
+        sourceDefinitionId: errors.value.definitionId,
+        sourceMetricVersionId: errors.value.metricId,
+        aggregation: "sum",
+        percentileLevel: null,
+        aggregationConfirmed: true,
+        filters: [],
+        labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }],
+        confirmedBroadcastDimensionIds: [],
+        missingPolicy: "zero",
+      },
+    ],
+    formulaAst: {
+      kind: "binary",
+      op: "*",
+      left: { kind: "constant", value: 100 },
+      right: {
+        kind: "binary",
+        op: "/",
+        left: { kind: "input", slot: 1 },
+        right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
+      },
+    },
+  })).definitionId;
+  queryCookie = cookie;
 });
 
 test.afterAll(async () => { await fixture?.stop(); });
@@ -69,7 +135,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   const chart = query.getByRole("img", { name: "Aggregate query chart" });
   const table = query.getByRole("table", { name: "Aggregate query values" });
 
-  await chooseSelectOption(page, query.getByLabel("Metric definition"), "Query acceptance amount");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance amount");
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
   await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
 
@@ -136,7 +202,9 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await query.getByRole("textbox", { name: /^Percentiles/ }).fill("0.5, 0.99, 0.999");
   await runQuery();
   await expect(query.getByText("6 points", { exact: true })).toBeVisible();
-  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  // Three levels across two label sets are six scalar series, not two series
+  // of object-valued points.
+  await expect(query.getByText("6 series", { exact: true })).toBeVisible();
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table.getByText("p50", { exact: true }).first()).toBeVisible();
   await expect(table.getByText("p99", { exact: true }).first()).toBeVisible();
@@ -161,4 +229,46 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
   await expect(chart.locator(".recharts-line")).toHaveCount(8);
   await expect(chart.locator(".recharts-line-dots circle")).toHaveCount(8);
+
+  // Shape 6: a derived source. It offers no aggregation and no all-history
+  // control, groups by canonical dimensions, and renders exactly the values the
+  // direct API returns for the same range.
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance error share · derived");
+  await expect(query.getByText("100 × errors ÷ (amount + errors)")).toBeVisible();
+  await expect(query.getByLabel("Aggregation")).toHaveCount(0);
+  await expect(query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" })).toHaveCount(0);
+  await query.getByLabel("Output bucket (seconds)").fill("300");
+  await runQuery();
+
+  const direct = await fetch(`${fixture.controlOrigin}/api/query/v1`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: queryCookie },
+    body: JSON.stringify({
+      source: { kind: "derived_metric", definitionId: derivedDefinitionId, version: { mode: "current" } },
+      from: "2027-01-15T08:00:00Z",
+      to: "2027-01-15T08:05:00Z",
+      bucketSeconds: 300,
+      groupBy: ["region"],
+      filters: [],
+    }),
+  });
+  expect(direct.status).toBe(200);
+  const body = await direct.json() as {
+    series: Array<{ measurement: { kind: string }; labels: Record<string, string>; points: Array<{ value: number }> }>;
+  };
+  expect(body.series.map(({ measurement }) => measurement.kind)).toEqual(["derived", "derived"]);
+  // eu: 100 × 5 ÷ (70 + 5). us: 100 × 5 ÷ (30 + 5). Compared to a tolerance
+  // because ClickHouse's evaluation order differs from JavaScript's by one ULP.
+  expect(body.series.map(({ labels }) => labels.region)).toEqual(["eu", "us"]);
+  expect(body.series[0]!.points[0]!.value).toBeCloseTo(100 * 5 / 75, 10);
+  expect(body.series[1]!.points[0]!.value).toBeCloseTo(100 * 5 / 35, 10);
+
+  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  await expect(chart.locator(".recharts-line")).toHaveCount(2);
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  for (const series of body.series) {
+    await expect(table.getByRole("cell", { name: String(series.points[0]!.value), exact: true })).toBeVisible();
+  }
+  await expect(table.getByText("derived", { exact: true }).first()).toBeVisible();
 });
