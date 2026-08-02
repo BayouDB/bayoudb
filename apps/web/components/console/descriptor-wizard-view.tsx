@@ -1,15 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
+import { CheckIcon } from "lucide-react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
 import type { z } from "zod";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -40,6 +41,7 @@ import {
   isKeySelector,
   type DescriptorSelector,
   type TaggedScalar,
+  type TimestampSource,
 } from "@/lib/db/metadata-types";
 import { isExactJsonNumber, parseExactJson } from "@/lib/recommendations/exact-json";
 import {
@@ -56,20 +58,23 @@ import {
   api,
   catalogBase,
   decodePayload,
+  keyValueText,
   type CatalogPage,
   type CatalogPayload,
   type Descriptor,
 } from "./api";
 import { AiConsentControl } from "./ai-consent-control";
 import { DataTable } from "./data-table";
+import { DescriptorDeleteDialog } from "./descriptor-delete-dialog";
 import { KeyCombinationPicker } from "./key-combination-picker";
 import { PathField } from "./path-field";
 import { PayloadView } from "./payload-view";
 import { Toolbar, View, ViewHeader } from "./primitives";
 import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
 
-type StepId = "source" | "identity" | "timestamp" | "retention" | "review";
+type StepId = "event" | "identify" | "timestamp" | "retention" | "review";
 type SelectorMode = "ignore" | "key" | "match";
+type FieldTimestamp = Extract<TimestampSource, { kind: "field" }>;
 type DescriptorForm = z.infer<typeof descriptorFormSchema>;
 type MutationResponse = {
   value: { descriptorId: string; revision: number };
@@ -78,11 +83,24 @@ type MutationResponse = {
 };
 type OversizedPayload = { oversized: { keyHash: string; encodedBytes: number } };
 type SuggestionsResponse = { suggestions: SuggestionView[] };
+
+/**
+ * The closed set of post-creation outcomes carried across the redirect. A
+ * descriptor that was created is never reported as a failure: the follow-up
+ * transitions that can fail on their own each get their own warning so the
+ * operator lands on the saved descriptor knowing exactly what is left to do.
+ */
+export type DescriptorCreatedResult =
+  | "ok"
+  | "retention-warning"
+  | "suggestion-warning"
+  | "retention-and-suggestion-warning";
+
 type SaveOutcome =
   | {
     kind: "created";
     savedId: string;
-    suggestionTransition: MutationResponse["suggestionTransition"];
+    result: DescriptorCreatedResult;
   }
   | {
     kind: "updated";
@@ -92,6 +110,8 @@ type SaveOutcome =
   };
 
 const DEFAULT_DESCRIPTOR_TTL_HOURS = 168;
+const MIN_DESCRIPTOR_TTL_HOURS = 1;
+const MAX_DESCRIPTOR_TTL_HOURS = 720;
 
 function scalarAtPath(payload: string, path: string): TaggedScalar | null {
   let current: unknown;
@@ -123,6 +143,57 @@ function scalarText(value: TaggedScalar): string {
   if (value.type === "null") return "null";
   if (value.type === "string") return JSON.stringify(value.value);
   return String(value.value);
+}
+
+function scalarsEqual(left: TaggedScalar, right: TaggedScalar): boolean {
+  return left.type === right.type && scalarText(left) === scalarText(right);
+}
+
+/**
+ * Say what the descriptor does as one sentence in stored order.
+ *
+ * The operator never has to reconstruct behaviour from a `key`/`match` table:
+ * the conjunction is exactly the predicate the engine will evaluate, and the
+ * grouping clause is the only consequence of a key that is not in it.
+ */
+function describeSelectors(selectors: readonly DescriptorSelector[]): {
+  sentence: string | null;
+  grouping: string | null;
+} {
+  const clauses = selectors
+    .filter(({ path }) => path.trim())
+    .map((selector) => selector.expected
+      ? `${selector.path} is exactly ${scalarText(selector.expected)}`
+      : `${selector.path} is present with any scalar value`);
+  const keyPaths = selectors
+    .filter((selector) => isKeySelector(selector) && selector.path.trim())
+    .map(({ path }) => path);
+  return {
+    sentence: clauses.length ? `Matches when ${clauses.join(" and ")}.` : null,
+    grouping: keyPaths.length ? `Catalog examples are grouped by ${keyPaths.join(", ")}.` : null,
+  };
+}
+
+/**
+ * Place a newly classified observed path at its payload-order position among
+ * the other observed paths, so the saved order depends on the event rather
+ * than on the order the operator happened to click. Selectors that are not
+ * observed in this example — from a suggestion, a saved descriptor, or the
+ * Advanced editor — keep their authored position.
+ */
+function insertObservedSelector(
+  selectors: readonly DescriptorSelector[],
+  selector: DescriptorSelector,
+  observedOrder: ReadonlyMap<string, number>,
+): DescriptorSelector[] {
+  const position = observedOrder.get(selector.path);
+  if (position === undefined) return [...selectors, selector];
+  const before = selectors.findIndex((item) => {
+    const order = observedOrder.get(item.path);
+    return order !== undefined && order > position;
+  });
+  if (before === -1) return [...selectors, selector];
+  return [...selectors.slice(0, before), selector, ...selectors.slice(before)];
 }
 
 function fieldErrorMessage(error: unknown): string | undefined {
@@ -232,6 +303,7 @@ export function DescriptorWizardView({
   initialDescriptor,
   initialSuggestion,
   initialKeyHash,
+  initialNotice,
   canRead,
   canWrite,
   canReadSamples,
@@ -244,6 +316,8 @@ export function DescriptorWizardView({
   initialDescriptor?: Descriptor;
   initialSuggestion?: string;
   initialKeyHash?: string;
+  /** One-time result of the create that redirected here. Never free text. */
+  initialNotice?: { tone: "ok" | "warn"; text: string };
   canRead: boolean;
   canWrite: boolean;
   canReadSamples: boolean;
@@ -256,14 +330,19 @@ export function DescriptorWizardView({
   const queryClient = useQueryClient();
   const editing = mode === "edit";
   const [descriptor, setDescriptor] = useState(initialDescriptor ?? null);
-  const [current, setCurrent] = useState<StepId>(editing ? "identity" : "source");
+  const [current, setCurrent] = useState<StepId>(editing ? "identify" : "event");
   const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(initialKeyHash ?? null);
   const [fallbackJson, setFallbackJson] = useState("");
   const [fallbackActive, setFallbackActive] = useState(false);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [sourceFilters, setSourceFilters] = useState<Record<string, string[]>>({});
   const [suggestionId, setSuggestionId] = useState<string | null>(null);
-  const [createdId, setCreatedId] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ tone: "ok" | "warn" | "danger"; text: string } | null>(null);
+  const [message, setMessage] = useState<{ tone: "ok" | "warn" | "danger"; text: string } | null>(
+    initialNotice ?? null,
+  );
+  const noticeConsumed = useRef(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const form = useForm<DescriptorForm>({
     resolver: zodResolver(descriptorFormSchema),
@@ -292,9 +371,36 @@ export function DescriptorWizardView({
   const ttlHours = useWatch({ control: form.control, name: "ttlHours" });
   const timestampSource = useWatch({ control: form.control, name: "timestampSource" });
 
+  // Comparing the two timestamp policies must not cost the operator the path,
+  // encoding, and failure policy they already typed.
+  const [fieldTimestampDraft, setFieldTimestampDraft] = useState<FieldTimestamp>(
+    initialDescriptor?.timestampSource === "field"
+      ? {
+        kind: "field",
+        path: initialDescriptor.timestampPath ?? "",
+        encoding: ({ epoch_seconds: "epochSeconds", epoch_millis: "epochMillis", iso8601: "iso8601" } as const)[initialDescriptor.timestampEncoding ?? "iso8601"],
+        onFailure: initialDescriptor.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback",
+      }
+      : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
+  );
+  // Turning retention off must not leave an unreachable invalid TTL blocking
+  // the commit, so the last whole-hour value in range is always restorable.
+  const [lastValidTtlHours, setLastValidTtlHours] = useState(
+    String(initialDescriptor?.samplingTtlHours ?? DEFAULT_DESCRIPTOR_TTL_HOURS),
+  );
+  const ttlRegistration = form.register("ttlHours");
+
   useEffect(() => {
     void form.trigger();
   }, [form]);
+
+  // The `?created=` result is read once on the server and then dropped from the
+  // URL, so a reload or a share never replays a stale creation notice.
+  useEffect(() => {
+    if (!initialNotice || noticeConsumed.current || !initialDescriptor) return;
+    noticeConsumed.current = true;
+    router.replace(`/descriptors/${initialDescriptor.id}`, { scroll: false });
+  }, [initialDescriptor, initialNotice, router]);
 
   const sourceBase = editing && descriptor
     ? catalogBase({ kind: "descriptor", descriptorId: descriptor.id })
@@ -306,7 +412,6 @@ export function DescriptorWizardView({
     enabled: !editing && canRead && canReadSamples && !initialSuggestion,
   });
   const catalog = catalogQuery.data ?? null;
-
 
   const selectedEntry = selectedKeyHash
     ? catalog?.entries.find(({ keyHash }) => keyHash === selectedKeyHash) ?? null
@@ -371,6 +476,10 @@ export function DescriptorWizardView({
         : null;
   const pathsResult = useMemo(() => payloadPaths(sourcePayload), [sourcePayload]);
   const scalarPaths = useMemo(() => pathsResult.paths.filter(({ leaf }) => leaf), [pathsResult.paths]);
+  const observedOrder = useMemo(
+    () => new Map(scalarPaths.map(({ path }, index) => [path, index] as const)),
+    [scalarPaths],
+  );
 
   const selectorErrors = form.formState.errors.selectors;
   const selectorsError = fieldErrorMessage(selectorErrors)
@@ -389,53 +498,78 @@ export function DescriptorWizardView({
     void form.trigger();
   }, [form]);
 
-  const selectorMode = useCallback((path: string): SelectorMode => {
-    const selector = selectors.find((item) => item.path === path);
-    if (!selector) return "ignore";
-    return isKeySelector(selector) ? "key" : "match";
-  }, [selectors]);
-
   const setGuidedMode = useCallback((path: string, selectorModeValue: SelectorMode) => {
-    const remaining = selectors.filter((selector) => selector.path !== path);
+    // A path the Advanced editor duplicated has no single guided meaning; the
+    // guided control is withheld rather than silently collapsing the pair.
+    if (selectors.filter((selector) => selector.path === path).length > 1) return;
+    const index = selectors.findIndex((selector) => selector.path === path);
     if (selectorModeValue === "ignore") {
-      selectorArray.replace(remaining);
+      if (index === -1) return;
+      selectorArray.replace(selectors.filter((_, position) => position !== index));
       revalidate();
       return;
     }
+    let next: DescriptorSelector;
     if (selectorModeValue === "key") {
-      selectorArray.replace([...remaining, { path }]);
-      revalidate();
-      return;
+      next = { path };
+    } else {
+      const expected = scalarAtPath(sourcePayload, path);
+      if (!expected) return;
+      next = { path, expected };
     }
-    const expected = scalarAtPath(sourcePayload, path);
-    if (expected) {
-      selectorArray.replace([...remaining, { path, expected }]);
-      revalidate();
+    if (index === -1) {
+      selectorArray.replace(insertObservedSelector(selectors, next, observedOrder));
+    } else {
+      const replaced = [...selectors];
+      replaced[index] = next;
+      selectorArray.replace(replaced);
     }
-  }, [revalidate, selectorArray, selectors, sourcePayload]);
+    revalidate();
+  }, [observedOrder, revalidate, selectorArray, selectors, sourcePayload]);
 
   function updateSelector(index: number, selector: DescriptorSelector) {
     form.setValue(`selectors.${index}`, selector, { shouldDirty: true, shouldValidate: true });
   }
 
-  const sourceBlocked = !suggestionId && !sourcePayload
-    ? "Choose an unclaimed event or provide fallback JSON."
-    : pathsResult.error
-      ? "Provide valid event JSON before continuing."
-      : null;
-  const identityBlocked = nameError ?? selectorsError ?? nestedSelectorError ?? null;
+  function chooseTimestampKind(kind: TimestampSource["kind"]) {
+    form.setValue(
+      "timestampSource",
+      kind === "wallClock" ? { kind: "wallClock" } : fieldTimestampDraft,
+      { shouldDirty: true, shouldValidate: true },
+    );
+  }
+
+  function updateFieldTimestamp(patch: Partial<Omit<FieldTimestamp, "kind">>) {
+    const next: FieldTimestamp = { ...fieldTimestampDraft, ...patch };
+    setFieldTimestampDraft(next);
+    form.setValue("timestampSource", next, { shouldDirty: true, shouldValidate: true });
+  }
+
+  const exampleReady = Boolean(sourcePayload) && !pathsResult.error;
+  const eventBlocked = oversized && !fallbackActive
+    ? "This example is too large to use. Choose another event shape or provide fallback JSON."
+    : !suggestionId && !sourcePayload
+      ? "Choose an example event or provide fallback JSON."
+      : pathsResult.error
+        ? "Provide valid event JSON before continuing."
+        : null;
+  const identifyBlocked = nameError ?? selectorsError ?? nestedSelectorError ?? null;
   const timestampPathError = (form.formState.errors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
   const timestampBlocked = timestampPathError ?? null;
-  const retentionBlocked = ttlError ?? null;
+  // An invalid TTL nobody can see must not block the commit, so it only counts
+  // while retention is on and the input is rendered.
+  const retentionBlocked = samplingEnabled ? ttlError ?? null : null;
   const steps: WizardStep[] = [
-    ...(!editing ? [{ id: "source", label: "Source", blocked: sourceBlocked } satisfies WizardStep] : []),
-    { id: "identity", label: "Identity", blocked: identityBlocked },
+    ...(!editing ? [{ id: "event", label: "Event", blocked: eventBlocked } satisfies WizardStep] : []),
+    { id: "identify", label: "Identify", blocked: identifyBlocked },
     { id: "timestamp", label: "Timestamp", blocked: timestampBlocked },
     { id: "retention", label: "Retention", blocked: retentionBlocked },
     { id: "review", label: "Review", blocked: null },
   ];
   const stepIndex = steps.findIndex(({ id }) => id === current);
   const currentStep = steps[stepIndex] ?? steps[0]!;
+
+  const summary = useMemo(() => describeSelectors(selectors), [selectors]);
 
   // Only source/path/encoding re-version inheriting metrics; a failure-policy
   // change continues every existing series, so warning about it would train
@@ -483,90 +617,95 @@ export function DescriptorWizardView({
 
   const saveMutation = useMutation({
     mutationFn: async (values: DescriptorForm): Promise<SaveOutcome> => {
-      let savedId = descriptor?.id ?? null;
-      let savedRevision = descriptor?.revision ?? 0;
-      let suggestionTransition: MutationResponse["suggestionTransition"];
-      const samplingWasEnabled = descriptor?.samplingEnabled ?? false;
-      try {
-        if (descriptor && canWrite) {
-          const result = await api<MutationResponse>(`/api/control/descriptors/${descriptor.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              name: values.name,
-              selectors: values.selectors,
-              timestampSource: values.timestampSource,
-              revision: descriptor.revision,
-            }),
-          });
-          savedRevision = result.value.revision;
-          setDescriptor({
-            ...descriptor,
-            ...descriptorTimestampFields(values.timestampSource),
+      const samplingRequest = async (savedId: string, revision: number) => {
+        const sampling = await api<MutationResponse>(`/api/control/descriptors/${savedId}/sampling`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            enabled: values.samplingEnabled,
+            ttlHours: Number(values.ttlHours),
+            revision,
+          }),
+        });
+        return sampling.value.revision;
+      };
+
+      // Creation is committed the moment the POST returns. A later retention or
+      // suggestion failure is reported as a warning on the saved descriptor —
+      // never as an error on a form that could create a second descriptor.
+      if (!descriptor) {
+        const result = await api<MutationResponse>("/api/control/descriptors", {
+          method: "POST",
+          body: JSON.stringify({
             name: values.name,
             selectors: values.selectors,
-            revision: savedRevision,
-          });
-        } else if (!descriptor) {
-          const result = await api<MutationResponse>("/api/control/descriptors", {
-            method: "POST",
-            body: JSON.stringify({
-              name: values.name,
-              selectors: values.selectors,
-              timestampSource: values.timestampSource,
-              ...(suggestionId ? { suggestionId } : {}),
-            }),
-          });
-          savedId = result.value.descriptorId;
-          savedRevision = result.value.revision;
-          suggestionTransition = result.suggestionTransition;
+            timestampSource: values.timestampSource,
+            ...(suggestionId ? { suggestionId } : {}),
+          }),
+        });
+        const savedId = result.value.descriptorId;
+        const suggestionWarning = Boolean(suggestionId) && result.suggestionTransition !== "accepted";
+        const samplingChanged = values.samplingEnabled
+          || Number(values.ttlHours) !== DEFAULT_DESCRIPTOR_TTL_HOURS;
+        let retentionWarning = false;
+        if (canWriteSampling && samplingChanged) {
+          try {
+            await samplingRequest(savedId, result.value.revision);
+          } catch {
+            retentionWarning = true;
+          }
         }
-
-        const samplingChanged = descriptor
-          ? values.samplingEnabled !== descriptor.samplingEnabled
-            || Number(values.ttlHours) !== descriptor.samplingTtlHours
-          : values.samplingEnabled || Number(values.ttlHours) !== DEFAULT_DESCRIPTOR_TTL_HOURS;
-        if (savedId && canWriteSampling && samplingChanged) {
-          const sampling = await api<MutationResponse>(`/api/control/descriptors/${savedId}/sampling`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              enabled: values.samplingEnabled,
-              ttlHours: Number(values.ttlHours),
-              revision: savedRevision,
-            }),
-          });
-          savedRevision = sampling.value.revision;
-        }
-
-        if (!descriptor && savedId) {
-          return { kind: "created", savedId, suggestionTransition };
-        }
-        return { kind: "updated", values, savedRevision, samplingWasEnabled };
-      } catch (cause) {
-        const prefix = !descriptor && savedId ? "Descriptor created, but retention could not be saved. " : "";
-        throw new Error(`${prefix}${cause instanceof Error ? cause.message : "Could not save the descriptor."}`);
+        return {
+          kind: "created",
+          savedId,
+          result: retentionWarning && suggestionWarning
+            ? "retention-and-suggestion-warning"
+            : retentionWarning
+              ? "retention-warning"
+              : suggestionWarning
+                ? "suggestion-warning"
+                : "ok",
+        };
       }
+
+      let savedRevision = descriptor.revision;
+      const samplingWasEnabled = descriptor.samplingEnabled;
+      if (canWrite) {
+        const result = await api<MutationResponse>(`/api/control/descriptors/${descriptor.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: values.name,
+            selectors: values.selectors,
+            timestampSource: values.timestampSource,
+            revision: descriptor.revision,
+          }),
+        });
+        savedRevision = result.value.revision;
+        setDescriptor({
+          ...descriptor,
+          ...descriptorTimestampFields(values.timestampSource),
+          name: values.name,
+          selectors: values.selectors,
+          revision: savedRevision,
+        });
+      }
+      const samplingChanged = values.samplingEnabled !== descriptor.samplingEnabled
+        || Number(values.ttlHours) !== descriptor.samplingTtlHours;
+      if (canWriteSampling && samplingChanged) {
+        savedRevision = await samplingRequest(descriptor.id, savedRevision);
+      }
+      return { kind: "updated", values, savedRevision, samplingWasEnabled };
     },
     onMutate: () => setMessage(null),
     onSuccess: (outcome) => {
       void queryClient.invalidateQueries({ queryKey: ["control", "descriptors"] });
       if (outcome.kind === "created") {
-        setCreatedId(outcome.savedId);
-        if (suggestionId && outcome.suggestionTransition !== "accepted") {
-          setMessage({
-            tone: "warn",
-            text: "Descriptor created, but the suggestion status was unchanged. Open the descriptor to review it.",
-          });
-          return;
-        }
-        // An accepted suggestion has nothing left to review on this page —
-        // open the created descriptor directly. A plain create instead
-        // leaves the "Open created descriptor" link for the operator to
-        // follow explicitly.
         if (suggestionId) {
           void queryClient.invalidateQueries({ queryKey: ["control", "suggestions"] });
-          router.push(`/descriptors/${outcome.savedId}`);
-          router.refresh();
         }
+        // `replace`, not `push`: Back must not restore a form that would create
+        // a second descriptor for work that already committed.
+        router.replace(`/descriptors/${outcome.savedId}?created=${outcome.result}`);
+        router.refresh();
         return;
       }
 
@@ -611,28 +750,83 @@ export function DescriptorWizardView({
       header: "Identity",
       enableSorting: false,
       cell: ({ row }) => {
-        const path = row.original;
+        const path = row.original.path;
+        const matching = selectors.filter((selector) => selector.path === path);
+        if (matching.length > 1) {
+          return (
+            <span className="text-muted-foreground text-xs">
+              Several rules use this field. Edit them in Advanced selector settings.
+            </span>
+          );
+        }
+        const configured = matching[0];
+        const sample = scalarAtPath(sourcePayload, path);
+        const mode: SelectorMode = !configured ? "ignore" : isKeySelector(configured) ? "key" : "match";
+        // Closed state and summary always speak for what is saved; the menu
+        // action speaks for this example and replaces the saved value.
+        const configuredText = configured?.expected
+          ? `Require ${scalarText(configured.expected)}`
+          : sample
+            ? `Require ${scalarText(sample)}`
+            : "Require this exact value";
+        const drifted = Boolean(
+          configured?.expected && sample && !scalarsEqual(configured.expected, sample),
+        );
         return (
-          <ToggleGroup
-            aria-label={`Selector mode for ${path.path}`}
-            value={[selectorMode(path.path)]}
-            onValueChange={([next]) => next && setGuidedMode(path.path, next as SelectorMode)}
-            disabled={!canWrite}
-            size="sm"
-            variant="outline"
-            spacing={0}
-          >
-            <ToggleGroupItem value="ignore">Ignore</ToggleGroupItem>
-            <ToggleGroupItem value="key">Key</ToggleGroupItem>
-            <ToggleGroupItem value="match" disabled={scalarAtPath(sourcePayload, path.path) === null}>
-              Match
-            </ToggleGroupItem>
-          </ToggleGroup>
+          <span className="grid justify-items-end gap-1">
+            <Select
+              items={[
+                { value: "ignore", label: "Ignore this field" },
+                { value: "key", label: "Accept any value" },
+                { value: "match", label: configuredText },
+              ]}
+              value={mode}
+              onValueChange={(next) => { if (next) setGuidedMode(path, next as SelectorMode); }}
+              disabled={!canWrite}
+            >
+              <SelectTrigger size="sm" aria-label={`Identity rule for ${path}`}>
+                <SelectValue />
+              </SelectTrigger>
+              {/* The trigger sits at the row's right edge, so an end-aligned
+                  popup keeps the option descriptions inside the viewport. */}
+              <SelectContent align="end" className="w-80">
+                <SelectItem value="ignore">
+                  <span className="grid min-w-0 gap-0.5 text-left whitespace-normal">
+                    <span>Ignore this field</span>
+                    <span className="text-muted-foreground text-xs">
+                      Setup only; this field is not saved in the descriptor.
+                    </span>
+                  </span>
+                </SelectItem>
+                <SelectItem value="key">
+                  <span className="grid min-w-0 gap-0.5 text-left whitespace-normal">
+                    <span>Accept any value</span>
+                    <span className="text-muted-foreground text-xs">
+                      The field must be present with a string, number, boolean, or null; metrics can target individual values later.
+                    </span>
+                  </span>
+                </SelectItem>
+                <SelectItem value="match" disabled={sample === null}>
+                  <span className="grid min-w-0 gap-0.5 text-left whitespace-normal">
+                    <span>{sample ? `Require ${scalarText(sample)}` : "Require this exact value"}</span>
+                    <span className="text-muted-foreground text-xs">
+                      The field must have this exact type and value.
+                    </span>
+                  </span>
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {drifted ? (
+              <span className="text-status-warn text-[11px]">
+                Configured exact value differs from this example.
+              </span>
+            ) : null}
+          </span>
         );
       },
       meta: { actions: true },
     },
-  ], [canWrite, selectorMode, setGuidedMode, sourcePayload]);
+  ], [canWrite, selectors, setGuidedMode, sourcePayload]);
 
   const reviewColumns = useMemo<ColumnDef<{ selector: DescriptorSelector; index: number }, unknown>[]>(() => [
     {
@@ -703,6 +897,90 @@ export function DescriptorWizardView({
             ? suggestionsQuery.error.message
             : null;
 
+  const messageAlert = message ? (
+    <Alert variant={message.tone}>
+      <AlertDescription>{message.text}</AlertDescription>
+    </Alert>
+  ) : null;
+
+  const descriptorSummary = summary.sentence ? (
+    <Alert variant="info">
+      <AlertTitle>What this descriptor will do</AlertTitle>
+      <AlertDescription>
+        {summary.sentence}
+        {summary.grouping ? ` ${summary.grouping}` : null}
+      </AlertDescription>
+    </Alert>
+  ) : selectorsError ? (
+    <Alert variant="danger">
+      <AlertDescription>{selectorsError}</AlertDescription>
+    </Alert>
+  ) : null;
+
+  const lastSeenText = selectedEntry
+    ? new Date(selectedEntry.lastSeenAt).toLocaleString()
+    : null;
+  const fieldCountText = `${scalarPaths.length} field${scalarPaths.length === 1 ? "" : "s"}`;
+  const selectedEntryText = selectedEntry
+    ? Object.entries(selectedEntry.keyValues)
+      .map(([path, value]) => `${path}=${keyValueText(value)}`)
+      .join(" · ")
+    : "";
+  const exampleAlert = suggestionId && !sourcePayload ? (
+    <Alert variant="info">
+      <AlertTitle>Descriptor suggestion loaded</AlertTitle>
+      <AlertDescription>
+        This draft came from a suggestion; no sampled event backs it.
+      </AlertDescription>
+    </Alert>
+  ) : fallbackActive && exampleReady ? (
+    <Alert variant="info">
+      <AlertTitle>Example event selected</AlertTitle>
+      <AlertDescription>{`${fieldCountText} · Fallback JSON`}</AlertDescription>
+    </Alert>
+  ) : !fallbackActive && exampleReady && selectedEntry ? (
+    <Alert variant="info">
+      <AlertTitle>Example event selected</AlertTitle>
+      <AlertDescription>
+        {`${selectedEntryText || fieldCountText} · Last seen ${lastSeenText}`}
+      </AlertDescription>
+    </Alert>
+  ) : null;
+
+  const fallbackDisclosure = (
+    <Collapsible
+      className="rounded-lg border"
+      open={fallbackOpen || Boolean(oversized) || fallbackActive}
+      onOpenChange={setFallbackOpen}
+    >
+      <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
+        <span className="font-mono" aria-hidden="true">›</span>
+        Advanced: fallback event JSON
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-2 px-3 pb-3 text-xs">
+        <Field data-invalid={Boolean(pathsResult.error)}>
+          <FieldLabel htmlFor="descriptor-fallback-json">Fallback event JSON</FieldLabel>
+          <Textarea
+            id="descriptor-fallback-json"
+            className="font-mono"
+            rows={10}
+            value={fallbackActive ? fallbackJson : ""}
+            aria-invalid={Boolean(pathsResult.error)}
+            onChange={(event) => {
+              setFallbackJson(event.target.value);
+              setFallbackActive(true);
+              setSelectedKeyHash(null);
+            }}
+          />
+          <FieldDescription>
+            Available only as a fallback when no retained sample can be selected.
+          </FieldDescription>
+          <FieldError>{pathsResult.error}</FieldError>
+        </Field>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+
   const submit = form.handleSubmit(
     (values) => {
       if (
@@ -727,7 +1005,9 @@ export function DescriptorWizardView({
     <View>
       <ViewHeader
         title={descriptor ? descriptor.name : "New descriptor"}
-        caption={descriptor ? `revision ${descriptor.revision} · ${descriptor.enabled ? "active" : "disabled"}` : "claim an observed event identity"}
+        caption={descriptor
+          ? `revision ${descriptor.revision} · ${descriptor.enabled ? "active" : "disabled"}`
+          : "Choose an example event, then define how BayouDB recognizes it."}
         actions={
           <>
             <Link className={buttonVariants({ variant: "outline", size: "sm" })} href="/descriptors">
@@ -745,16 +1025,38 @@ export function DescriptorWizardView({
                 {descriptor.enabled ? "Disable" : "Enable"}
               </Button>
             ) : null}
+            {descriptor && canWrite ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                aria-label={`Delete descriptor ${descriptor.name}`}
+                onClick={() => setDeleteOpen(true)}
+              >
+                Delete…
+              </Button>
+            ) : null}
           </>
         }
       />
+      {descriptor ? (
+        <DescriptorDeleteDialog
+          descriptor={descriptor}
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          onDeleted={() => {
+            setDeleteOpen(false);
+            router.replace("/descriptors?deleted=1");
+          }}
+        />
+      ) : null}
       <Toolbar>
         <Badge variant={editing ? "info" : "ok"}>{editing ? "Edit" : "Create"}</Badge>
-        <span className="text-muted-foreground">Source</span>
-        <span>{editing ? "matched catalog" : "unclaimed catalog"}</span>
-        {selectedEntry ? <code className="font-mono">{selectedEntry.keyHash}</code> : null}
+        <span className="text-muted-foreground">Example</span>
+        <span>{exampleReady || suggestionId ? "Selected" : "Not selected"}</span>
         <span className="ml-auto" />
-        <span className="text-muted-foreground">Selectors</span>
+        <span className="text-muted-foreground">Fields used</span>
         <span className="font-mono tabular-nums">{selectors.length}</span>
       </Toolbar>
       <Wizard
@@ -783,44 +1085,39 @@ export function DescriptorWizardView({
             disabled={Boolean(currentStep.blocked)}
             onClick={() => setCurrent(steps[stepIndex + 1]!.id as StepId)}
           >
-            Continue
+            {current === "event" ? "Use this event" : "Continue"}
           </Button>
         ) : undefined}
-        commit={current !== "review" ? undefined : createdId ? (
-          <Link className={buttonVariants({ size: "sm" })} href={`/descriptors/${createdId}`}>
-            Open created descriptor
-          </Link>
-        ) : canWrite || (descriptor && canWriteSampling) ? (
-          <Button
-            type="button"
-            size="sm"
-            disabled={pending || Boolean(identityBlocked) || Boolean(ttlError)}
-            onClick={() => void submit()}
-          >
-            {pending ? "Saving…" : descriptor ? canWrite ? "Save descriptor" : "Save retention" : "Create descriptor"}
-          </Button>
-        ) : undefined}
+        commit={current !== "review"
+          ? undefined
+          : canWrite || (descriptor && canWriteSampling) ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={pending || Boolean(identifyBlocked) || Boolean(retentionBlocked)}
+              onClick={() => void submit()}
+            >
+              {pending ? "Saving…" : descriptor ? canWrite ? "Save descriptor" : "Save retention" : "Create descriptor"}
+            </Button>
+          ) : undefined}
       >
-        {current === "source" ? (
+        {current === "event" ? (
           <WizardStepBody
+            key="event"
             full
-            lede={editing
-              ? "Choose a retained matched event to check selector values while editing."
-              : "Start from a real unclaimed event shape, then decide what identifies it."}
+            lede="Choose one real event BayouDB has not classified; it is only the setup example, and the fields you choose next become the descriptor."
           >
-            {message ? (
-              <Alert variant={message.tone}>
-                <AlertDescription>{message.text}</AlertDescription>
-              </Alert>
-            ) : queryMessage ? (
+            {messageAlert ?? (queryMessage ? (
               <Alert variant="danger">
                 <AlertDescription>{queryMessage}</AlertDescription>
               </Alert>
-            ) : null}
+            ) : null)}
             {catalogQuery.isLoading && !catalog ? (
               <Spinner aria-label="Loading event samples" />
             ) : null}
-            {catalog && catalog.entries.length > 0 ? (
+            {/* One retained shape is the whole answer; facets and a one-row
+                table would only ask the operator to confirm it twice. */}
+            {catalog && catalog.entries.length > 1 ? (
               <KeyCombinationPicker
                 facets={catalog.facets}
                 entries={catalog.entries}
@@ -834,62 +1131,40 @@ export function DescriptorWizardView({
                 onSelection={setSourceFilters}
                 caption="Choosing values narrows this list to the matching combinations."
                 truncated={catalog.truncated}
+                facetDisclosureLabel="Filter event shapes"
+                showSelectionHash={false}
               />
-            ) : !catalogQuery.isLoading ? (
+            ) : null}
+            {catalog && catalog.entries.length === 0 && !catalogQuery.isLoading ? (
               <Empty>
                 <EmptyHeader>
-                  <EmptyTitle>{editing ? "No retained matched events" : "No unclaimed events retained"}</EmptyTitle>
+                  <EmptyTitle>No unclassified events retained</EmptyTitle>
                   <EmptyDescription>Use the fallback only when no retained sample is available.</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : null}
             {payloadQuery.isLoading ? <Spinner aria-label="Loading retained event" /> : null}
-            {oversized ? (
+            {oversized && !fallbackActive ? (
               <Alert variant="warn">
+                <AlertTitle>This example is too large to use.</AlertTitle>
                 <AlertDescription>
-                  The selected payload is too large to display ({oversized.encodedBytes.toLocaleString()} encoded bytes).
+                  Choose another event shape or provide fallback JSON ({oversized.encodedBytes.toLocaleString()} encoded bytes).
                 </AlertDescription>
               </Alert>
-            ) : sourcePayload && !fallbackActive ? (
-              <PayloadView json={sourcePayload} label="Source event payload" />
             ) : null}
-            {(!catalog?.entries.length || !canReadSamples) ? (
-              <Collapsible className="rounded-lg border">
-                <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
-                  <span className="font-mono" aria-hidden="true">›</span>
-                  Advanced: fallback event JSON
-                </CollapsibleTrigger>
-                <CollapsibleContent className="space-y-2 px-3 pb-3 text-xs">
-                  <Field data-invalid={Boolean(pathsResult.error)}>
-                    <FieldLabel htmlFor="descriptor-fallback-json">Fallback event JSON</FieldLabel>
-                    <Textarea
-                      id="descriptor-fallback-json"
-                      className="font-mono"
-                      rows={10}
-                      value={fallbackActive ? fallbackJson : ""}
-                      aria-invalid={Boolean(pathsResult.error)}
-                      onChange={(event) => {
-                        setFallbackJson(event.target.value);
-                        setFallbackActive(true);
-                        setSelectedKeyHash(null);
-                      }}
-                    />
-                    <FieldDescription>
-                      Available only as a fallback when no retained sample can be selected.
-                    </FieldDescription>
-                    <FieldError>{pathsResult.error}</FieldError>
-                  </Field>
-                </CollapsibleContent>
-              </Collapsible>
+            {exampleAlert}
+            {exampleReady && !fallbackActive ? (
+              <PayloadView json={sourcePayload} label="Example event payload" />
             ) : null}
+            {!catalog?.entries.length || !canReadSamples || oversized ? fallbackDisclosure : null}
           </WizardStepBody>
-        ) : current === "identity" ? (
+        ) : current === "identify" ? (
           <WizardStepBody
+            key="identify"
             full
-            lede={editing
-              ? "This saved identity contains only the fields the engine keys or matches."
-              : "A key accepts any scalar and adds it to the catalog identity; a match requires one exact tagged scalar."}
+            lede="Choose which fields decide whether an event belongs to this descriptor."
           >
+            {messageAlert}
             <Field data-invalid={Boolean(nameError)}>
               <FieldLabel htmlFor="descriptor-name">Descriptor name</FieldLabel>
               <Input
@@ -914,10 +1189,11 @@ export function DescriptorWizardView({
                 columns={guidedColumns}
                 rows={scalarPaths}
                 getRowId={(path) => path.path}
-                empty={tableEmpty("Load a source payload to classify observed scalar fields.")}
+                empty={tableEmpty("Load an example event to classify observed scalar fields.")}
                 label="Observed scalar fields"
               />
             )}
+            {descriptorSummary}
             {selectors.some((selector, index) => selectors.findIndex((item) => item.path === selector.path) !== index) ? (
               <Alert variant="warn">
                 <AlertDescription>
@@ -925,16 +1201,23 @@ export function DescriptorWizardView({
                 </AlertDescription>
               </Alert>
             ) : null}
+            {/* Controlled, because a draft with selectors but no example — a
+                suggestion — has nothing to show in the guided table, and the
+                operator must still see what they are about to create. */}
             <Collapsible
-              defaultOpen={editing || scalarPaths.length === 0}
               className="rounded-lg border"
+              open={advancedOpen || editing || (scalarPaths.length === 0 && selectors.length > 0)}
+              onOpenChange={setAdvancedOpen}
             >
               <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
                 <span className="font-mono" aria-hidden="true">›</span>
-                {editing ? "Edit ordered selectors" : "Advanced: ordered selector editor"}
+                Advanced selector settings
               </CollapsibleTrigger>
               <CollapsibleContent className="px-3 pb-3">
                 <div className="grid gap-3">
+                  <p className="text-muted-foreground text-xs">
+                    Selector order changes index identity; leave it unchanged unless you are matching a known descriptor contract.
+                  </p>
                   {selectorArray.fields.map((arrayItem, index) => {
                     const selector = selectors[index] ?? arrayItem;
                     return (
@@ -1046,31 +1329,55 @@ export function DescriptorWizardView({
             </Collapsible>
           </WizardStepBody>
         ) : current === "timestamp" ? (
-          <WizardStepBody lede="Every metric on this descriptor uses this timestamp unless it sets its own override.">
+          <WizardStepBody key="timestamp" lede="Every metric on this descriptor uses this timestamp unless it sets its own override.">
+            {messageAlert}
             <Field>
               <FieldLabel>Timestamp source</FieldLabel>
+              {/* Each choice is its own surface: the pressed one is marked by a
+                  check, a border, and a background, never by colour alone. */}
               <ToggleGroup
                 aria-label="Timestamp source"
+                className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
                 value={[timestampSource.kind]}
                 onValueChange={([next]) => {
-                  if (!next) return;
-                  form.setValue(
-                    "timestampSource",
-                    next === "wallClock"
-                      ? { kind: "wallClock" }
-                      : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
-                    { shouldDirty: true, shouldValidate: true },
-                  );
+                  if (next) chooseTimestampKind(next as TimestampSource["kind"]);
                 }}
-                size="sm"
                 variant="outline"
               >
-                <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
-                <ToggleGroupItem value="field">Event field</ToggleGroupItem>
+                <ToggleGroupItem
+                  value="wallClock"
+                  aria-label="Arrival time"
+                  className="h-auto flex-col items-start gap-1 whitespace-normal p-3 text-left aria-pressed:border-primary aria-pressed:bg-control-active"
+                >
+                  <span className="flex w-full items-center gap-1.5">
+                    <span className="font-medium">Arrival time</span>
+                    <Badge variant="info">Recommended</Badge>
+                    <CheckIcon
+                      aria-hidden="true"
+                      className="ml-auto opacity-0 group-aria-pressed/toggle:opacity-100"
+                    />
+                  </span>
+                  <span className="text-muted-foreground text-xs font-normal">
+                    Use when BayouDB receives the event. Works without a timestamp field.
+                  </span>
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="field"
+                  aria-label="Event field"
+                  className="h-auto flex-col items-start gap-1 whitespace-normal p-3 text-left aria-pressed:border-primary aria-pressed:bg-control-active"
+                >
+                  <span className="flex w-full items-center gap-1.5">
+                    <span className="font-medium">Event field</span>
+                    <CheckIcon
+                      aria-hidden="true"
+                      className="ml-auto opacity-0 group-aria-pressed/toggle:opacity-100"
+                    />
+                  </span>
+                  <span className="text-muted-foreground text-xs font-normal">
+                    Use a timestamp carried by the event; choose its path, encoding, and parse-failure behavior.
+                  </span>
+                </ToggleGroupItem>
               </ToggleGroup>
-              <FieldDescription>
-                Arrival time buckets by when the engine received the event. An event field reads the time the event itself carries.
-              </FieldDescription>
             </Field>
             {timestampSource.kind === "field" ? (
               <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
@@ -1078,7 +1385,7 @@ export function DescriptorWizardView({
                   id="descriptor-timestamp-path"
                   label="Timestamp event path"
                   value={timestampSource.path}
-                  onChange={(value) => form.setValue("timestampSource", { ...timestampSource, path: value }, { shouldDirty: true, shouldValidate: true })}
+                  onChange={(value) => updateFieldTimestamp({ path: value })}
                   paths={scalarPaths}
                   payload={sourcePayload}
                   placeholder="timestamp"
@@ -1091,7 +1398,7 @@ export function DescriptorWizardView({
                     items={[{ value: "iso8601", label: "ISO 8601" }, { value: "epochSeconds", label: "Epoch seconds" }, { value: "epochMillis", label: "Epoch milliseconds" }]}
                     value={timestampSource.encoding}
                     onValueChange={(value) => {
-                      if (value) form.setValue("timestampSource", { ...timestampSource, encoding: value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true });
+                      if (value) updateFieldTimestamp({ encoding: value as FieldTimestamp["encoding"] });
                     }}
                   >
                     <SelectTrigger id="descriptor-timestamp-encoding" size="sm"><SelectValue /></SelectTrigger>
@@ -1108,7 +1415,7 @@ export function DescriptorWizardView({
                     items={[{ value: "wallClockFallback", label: "Use arrival time" }, { value: "rejectOutput", label: "Reject output" }]}
                     value={timestampSource.onFailure}
                     onValueChange={(value) => {
-                      if (value) form.setValue("timestampSource", { ...timestampSource, onFailure: value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true });
+                      if (value) updateFieldTimestamp({ onFailure: value as FieldTimestamp["onFailure"] });
                     }}
                   >
                     <SelectTrigger id="descriptor-timestamp-failure" size="sm"><SelectValue /></SelectTrigger>
@@ -1127,37 +1434,66 @@ export function DescriptorWizardView({
             ) : null}
           </WizardStepBody>
         ) : current === "retention" ? (
-          <WizardStepBody lede="Retention is opt-in per descriptor and applies only to future matching events.">
+          <WizardStepBody key="retention" lede="Retain future raw event payloads only when you need samples for metric authoring.">
+            {messageAlert}
             <Field orientation="horizontal" data-disabled={!canWriteSampling || undefined}>
               <Checkbox
                 id="descriptor-retain-matching"
-                nativeButton
-                render={<button type="button" />}
                 checked={samplingEnabled}
                 disabled={!canWriteSampling}
                 onCheckedChange={(checked) => {
                   form.setValue("samplingEnabled", checked, { shouldDirty: true, shouldValidate: true });
+                  // Restore the last valid TTL so an invalid value cannot hide
+                  // behind a collapsed field and block the commit.
+                  if (!checked) {
+                    form.setValue("ttlHours", lastValidTtlHours, { shouldDirty: true, shouldValidate: true });
+                  }
                 }}
               />
-              <FieldLabel htmlFor="descriptor-retain-matching">Retain future matching events</FieldLabel>
+              {/* Base UI points the visible control at `<id>-label`; without
+                  that id the checkbox has no accessible name. */}
+              <FieldLabel id="descriptor-retain-matching-label" htmlFor="descriptor-retain-matching">
+                Retain future matching events
+              </FieldLabel>
+              <Badge variant={samplingEnabled ? "ok" : "off"}>
+                {samplingEnabled ? "Retaining" : "Not retaining"}
+              </Badge>
             </Field>
-            <Field data-invalid={Boolean(ttlError)}>
-              <FieldLabel htmlFor="descriptor-retention-hours">Retention (hours)</FieldLabel>
-              <Input
-                id="descriptor-retention-hours"
-                className="font-mono"
-                inputMode="numeric"
-                disabled={!canWriteSampling}
-                aria-invalid={Boolean(ttlError)}
-                {...form.register("ttlHours")}
-              />
-              <FieldDescription>
-                {canWriteSampling
-                  ? "Applies to rows sampled after this save."
-                  : "Sampling settings are read-only for this session."}
-              </FieldDescription>
-              <FieldError>{ttlError}</FieldError>
-            </Field>
+            {samplingEnabled ? (
+              <>
+                <Alert variant="warn">
+                  <AlertDescription>
+                    Retains the full, unredacted event payload. It may contain credentials or personal data.
+                  </AlertDescription>
+                </Alert>
+                <Field data-invalid={Boolean(ttlError)}>
+                  <FieldLabel htmlFor="descriptor-retention-hours">Retention (hours)</FieldLabel>
+                  <Input
+                    id="descriptor-retention-hours"
+                    className="font-mono"
+                    inputMode="numeric"
+                    disabled={!canWriteSampling}
+                    aria-invalid={Boolean(ttlError)}
+                    {...ttlRegistration}
+                    onChange={(event) => {
+                      void ttlRegistration.onChange(event);
+                      const value = Number(event.target.value);
+                      if (
+                        Number.isInteger(value)
+                        && value >= MIN_DESCRIPTOR_TTL_HOURS
+                        && value <= MAX_DESCRIPTOR_TTL_HOURS
+                      ) setLastValidTtlHours(event.target.value);
+                    }}
+                  />
+                  <FieldDescription>
+                    {canWriteSampling
+                      ? "Applies to rows sampled after this save."
+                      : "Sampling settings are read-only for this session."}
+                  </FieldDescription>
+                  <FieldError>{ttlError}</FieldError>
+                </Field>
+              </>
+            ) : null}
             <Collapsible className="rounded-lg border">
               <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
                 <span className="font-mono" aria-hidden="true">›</span>
@@ -1178,12 +1514,8 @@ export function DescriptorWizardView({
             ) : null}
           </WizardStepBody>
         ) : (
-          <WizardStepBody full lede="Review the identity and retention policy before it reaches the engine snapshot.">
-            {message ? (
-              <Alert variant={message.tone}>
-                <AlertDescription>{message.text}</AlertDescription>
-              </Alert>
-            ) : null}
+          <WizardStepBody key="review" full lede="Confirm what this descriptor will do before it reaches the engine.">
+            {messageAlert}
             {suggestionId ? (
               <Alert variant="warn">
                 <AlertDescription>This editable suggestion is accepted only if Create descriptor succeeds.</AlertDescription>
@@ -1194,6 +1526,7 @@ export function DescriptorWizardView({
                 <AlertDescription>{inheritedVersionWarning}</AlertDescription>
               </Alert>
             ) : null}
+            {descriptorSummary}
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground font-medium">Name</dt>
               <dd><strong>{name}</strong></dd>
@@ -1205,16 +1538,24 @@ export function DescriptorWizardView({
                   ? "Arrival time"
                   : `${timestampSource.path} (${timestampSource.encoding}, ${timestampSource.onFailure === "rejectOutput" ? "reject output" : "fall back to arrival time"})`}
               </dd>
-              <dt className="text-muted-foreground font-medium">Source</dt>
-              <dd>{sourceKind === "catalog" ? "Retained real event" : sourceKind === "suggestion" ? "Editable suggestion" : sourceKind === "fallback" ? "Fallback JSON" : "No sample"}</dd>
+              <dt className="text-muted-foreground font-medium">Example</dt>
+              <dd>{sourceKind === "catalog" ? "Retained real event" : sourceKind === "suggestion" ? "Editable suggestion" : sourceKind === "fallback" ? "Fallback JSON" : "No example"}</dd>
             </dl>
-            <DataTable
-              columns={reviewColumns}
-              rows={selectors.map((selector, index) => ({ selector, index }))}
-              getRowId={({ index }) => String(index)}
-              empty={tableEmpty("Add at least one selector.")}
-              label="Ordered descriptor selectors"
-            />
+            <Collapsible className="rounded-lg border">
+              <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
+                <span className="font-mono" aria-hidden="true">›</span>
+                Technical selector details
+              </CollapsibleTrigger>
+              <CollapsibleContent className="px-3 pb-3">
+                <DataTable
+                  columns={reviewColumns}
+                  rows={selectors.map((selector, index) => ({ selector, index }))}
+                  getRowId={({ index }) => String(index)}
+                  empty={tableEmpty("Add at least one selector.")}
+                  label="Ordered descriptor selectors"
+                />
+              </CollapsibleContent>
+            </Collapsible>
             {descriptor?.definitions.length ? (
               <Collapsible className="rounded-lg border">
                 <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
@@ -1227,11 +1568,11 @@ export function DescriptorWizardView({
                       <li key={definition.id}>{definition.name}{definition.enabled ? "" : " (disabled)"}</li>
                     ))}
                   </ul>
-                  <p>Descriptors cannot be deleted. Reassign or disable associated definitions first.</p>
+                  <p>Deleting this descriptor is blocked only while an enabled metric relies on it as its last active descriptor.</p>
                 </CollapsibleContent>
               </Collapsible>
             ) : null}
-            {sourcePayload ? <PayloadView json={sourcePayload} label="Review source payload" /> : null}
+            {sourcePayload ? <PayloadView json={sourcePayload} label="Review example payload" /> : null}
           </WizardStepBody>
         )}
       </Wizard>

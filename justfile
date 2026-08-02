@@ -210,6 +210,13 @@ demo *args: check-tools
         BAYOU_GRAFANA_API_URL="http://host.docker.internal:${control_port}" \
         BAYOU_GRAFANA_ALLOW_LOCAL_HTTP=1 bun run build >/dev/null)
 
+    # Turbopack's persistent dev cache survives across sessions and can retain
+    # corrupted Tailwind class candidates from an earlier editing session; the
+    # symptom is a demo that serves 500s with "Parsing CSS source code failed"
+    # for globals.css. The demo is a first-impression command, so it always
+    # starts from a cold cache rather than inheriting one.
+    rm -rf {{web_dir}}/.next/dev/cache
+
     echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run dev --port "$control_port") >.demo/logs/web.log 2>&1 &
     pids+=($!)

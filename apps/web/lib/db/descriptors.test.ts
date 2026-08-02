@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { ApplicationError } from "../errors/application-error";
 import type { Database, DatabaseTransaction } from "./client";
 import type { DescriptorSelector } from "./metadata-types";
 import {
@@ -7,9 +8,10 @@ import {
   createDescriptorUsing,
   editDescriptorUsing,
   setDescriptorEnabledUsing,
+  softDeleteDescriptorUsing,
   unassignDefinitionDescriptorUsing,
 } from "./descriptors";
-import { descriptors, metricDefinitions } from "./schema";
+import { descriptors, metricDefinitionDescriptors, metricDefinitions } from "./schema";
 
 const descriptorId = "11111111-1111-1111-1111-111111111111";
 const definitionId = "22222222-2222-2222-2222-222222222222";
@@ -209,5 +211,176 @@ describe("descriptor snapshot mutations", () => {
       createDescriptorUsing(fakeDatabase(trace), { name: "empty", selectors: [], timestampSource: wallClock }),
     ).rejects.toThrow("at least one selector");
     expect(trace).toEqual([]);
+  });
+});
+
+type DeleteFixture = {
+  /** The live descriptor row the FOR UPDATE read returns, or null when gone. */
+  row?: { id: string; revision: number } | null;
+  /** Enabled metrics attached to the descriptor. */
+  affected?: { id: string; name: string }[];
+  /** Attachments of those metrics to some other active descriptor. */
+  alternatives?: { definitionId: string }[];
+  /** Whether the guarded update still matched the expected revision. */
+  updated?: boolean;
+};
+
+/**
+ * A narrower fake than `fakeDatabase`: soft deletion reads its own locked row,
+ * then two scheduling queries that differ only by their join table, so the
+ * fake answers by `from`/`innerJoin` pair.
+ */
+function fakeDeleteDatabase(trace: string[], fixture: DeleteFixture = {}) {
+  const {
+    row = { id: descriptorId, revision: 3 },
+    affected = [],
+    alternatives = [],
+    updated = true,
+  } = fixture;
+  const applied: Record<string, unknown>[] = [];
+  const tx = {
+    execute: async () => { trace.push("scheduling-lock"); },
+    select: () => {
+      let table: unknown;
+      let joined: unknown;
+      const chain: Record<string, unknown> = {};
+      const rows = () => {
+        if (table === descriptors) return row ? [row] : [];
+        if (table === metricDefinitionDescriptors) {
+          return joined === descriptors ? alternatives : affected;
+        }
+        return [];
+      };
+      for (const method of ["from", "innerJoin", "leftJoin", "where", "for", "limit", "orderBy"]) {
+        chain[method] = (first: unknown) => {
+          if (method === "from") table = first;
+          if (method === "innerJoin") joined = first;
+          return chain;
+        };
+      }
+      chain.then = (resolve: (value: unknown) => unknown) => resolve(rows());
+      return chain;
+    },
+    update: (table: unknown) => {
+      if (table !== descriptors) {
+        return {
+          set: () => ({
+            where: () => ({
+              returning: async () => {
+                trace.push("version-bump");
+                return [{ snapshotVersion: BigInt(9) }];
+              },
+            }),
+          }),
+        };
+      }
+      return {
+        set: (values: Record<string, unknown>) => {
+          applied.push(values);
+          return {
+            where: () => ({
+              returning: async () => {
+                trace.push("descriptor-update");
+                return updated ? [{ descriptorId, revision: values.revision }] : [];
+              },
+            }),
+          };
+        },
+      };
+    },
+  } as unknown as DatabaseTransaction;
+  const database = {
+    transaction: async (callback: (tx: DatabaseTransaction) => Promise<unknown>) => {
+      trace.push("begin");
+      const result = await callback(tx);
+      trace.push("commit");
+      return result;
+    },
+  } as unknown as Database;
+  return { database, applied };
+}
+
+describe("descriptor soft deletion", () => {
+  test("hides the descriptor, bumps its revision once, and bumps the snapshot once", async () => {
+    const trace: string[] = [];
+    const { database, applied } = fakeDeleteDatabase(trace);
+
+    const result = await softDeleteDescriptorUsing(database, descriptorId, 3);
+
+    expect(result.value).toEqual({ descriptorId, revision: 4 });
+    expect(result.snapshotVersion).toBe("9");
+    expect(applied).toHaveLength(1);
+    expect(applied[0]?.enabled).toBe(false);
+    expect(applied[0]?.deletedAt).toBeInstanceOf(Date);
+    expect(applied[0]?.revision).toBe(4);
+    expect(applied[0]?.updatedAt).toEqual(applied[0]?.deletedAt as Date);
+    expect(trace).toEqual(["begin", "scheduling-lock", "descriptor-update", "version-bump", "commit"]);
+  });
+
+  test("refuses a stale revision without writing or bumping", async () => {
+    const trace: string[] = [];
+    const { database, applied } = fakeDeleteDatabase(trace, { row: { id: descriptorId, revision: 5 } });
+
+    await expect(softDeleteDescriptorUsing(database, descriptorId, 3))
+      .rejects.toThrow("Descriptor was changed by another request");
+    expect(applied).toEqual([]);
+    expect(trace).toEqual(["begin", "scheduling-lock"]);
+  });
+
+  test("reports a missing or already deleted descriptor as not found", async () => {
+    const trace: string[] = [];
+    const { database, applied } = fakeDeleteDatabase(trace, { row: null });
+
+    await expect(softDeleteDescriptorUsing(database, descriptorId, 3))
+      .rejects.toThrow("descriptor not found");
+    expect(applied).toEqual([]);
+    expect(trace).toEqual(["begin", "scheduling-lock"]);
+  });
+
+  test("blocks deletion that would unschedule enabled metrics and names only those metrics", async () => {
+    const trace: string[] = [];
+    const covered = "33333333-3333-3333-3333-333333333333";
+    const { database, applied } = fakeDeleteDatabase(trace, {
+      affected: [
+        { id: definitionId, name: "checkout latency" },
+        { id: covered, name: "checkout volume" },
+      ],
+      alternatives: [{ definitionId: covered }],
+    });
+
+    const error = await softDeleteDescriptorUsing(database, descriptorId, 3).catch((thrown) => thrown);
+
+    expect(error).toBeInstanceOf(ApplicationError);
+    expect((error as ApplicationError).code).toBe("lifecycle_conflict");
+    expect((error as ApplicationError).message).toBe("Deleting this descriptor would unschedule enabled metrics");
+    expect((error as ApplicationError).details).toEqual({
+      definitions: [{ id: definitionId, name: "checkout latency" }],
+    });
+    expect(applied).toEqual([]);
+    expect(trace).toEqual(["begin", "scheduling-lock"]);
+  });
+
+  test("allows deletion when another active descriptor still schedules every enabled metric", async () => {
+    const trace: string[] = [];
+    const { database, applied } = fakeDeleteDatabase(trace, {
+      affected: [{ id: definitionId, name: "checkout latency" }],
+      alternatives: [{ definitionId }],
+    });
+
+    const result = await softDeleteDescriptorUsing(database, descriptorId, 3);
+
+    expect(result.value).toEqual({ descriptorId, revision: 4 });
+    expect(applied[0]?.enabled).toBe(false);
+    expect(trace).toContain("version-bump");
+  });
+
+  test("keeps the disable path's existing lifecycle message", async () => {
+    const trace: string[] = [];
+    const { database } = fakeDeleteDatabase(trace, {
+      affected: [{ id: definitionId, name: "checkout latency" }],
+    });
+
+    await expect(setDescriptorEnabledUsing(database, descriptorId, false, 3))
+      .rejects.toThrow("Disabling this descriptor would unschedule enabled definitions");
   });
 });

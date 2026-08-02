@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +21,7 @@ import { isKeySelector } from "@/lib/db/metadata-types";
 
 import { api, type Descriptor } from "./api";
 import { DataTable } from "./data-table";
+import { DescriptorDeleteDialog } from "./descriptor-delete-dialog";
 import { StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
 
 type DescriptorStatus = "all" | "active" | "disabled";
@@ -35,16 +36,27 @@ export function DescriptorListView({
   initialDescriptors,
   canRead,
   canWrite,
+  initialNotice,
 }: {
   initialDescriptors: Descriptor[];
   canRead: boolean;
   canWrite: boolean;
+  initialNotice?: string;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<DescriptorStatus>("all");
-  const [message, setMessage] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const [message, setMessage] = useState<{ tone: "ok" | "danger"; text: string } | null>(
+    initialNotice ? { tone: "ok", text: initialNotice } : null,
+  );
+  const [deleting, setDeleting] = useState<Descriptor | null>(null);
+
+  // The notice is already in local state; drop the query so a reload or a Back
+  // navigation does not replay it.
+  useEffect(() => {
+    if (initialNotice) router.replace("/descriptors", { scroll: false });
+  }, [initialNotice, router]);
 
   const descriptorsQuery = useQuery({
     queryKey: ["control", "descriptors"],
@@ -163,10 +175,10 @@ export function DescriptorListView({
             <Link
               className={buttonVariants({ variant: "outline", size: "sm" })}
               href={`/descriptors/${descriptor.id}`}
-              aria-label={`Edit descriptor ${descriptor.name}`}
+              aria-label={`${canWrite ? "Edit" : "View"} descriptor ${descriptor.name}`}
               onClick={(event) => event.stopPropagation()}
             >
-              Edit
+              {canWrite ? "Edit" : "View"}
             </Link>
             {canWrite ? (
               <Button
@@ -191,6 +203,20 @@ export function DescriptorListView({
                 {pending ? "Saving…" : descriptor.enabled ? "Disable" : "Enable"}
               </Button>
             ) : null}
+            {canWrite ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={`Delete descriptor ${descriptor.name}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setDeleting(descriptor);
+                }}
+              >
+                Delete…
+              </Button>
+            ) : null}
           </span>
         );
       },
@@ -204,7 +230,7 @@ export function DescriptorListView({
         <EmptyTitle>
           {query || status !== "all"
             ? "No descriptors match the current filters."
-            : "No descriptors yet. Create the first routing identity."}
+            : "Create the first descriptor to teach BayouDB how to recognize incoming events."}
         </EmptyTitle>
       </EmptyHeader>
     </Empty>
@@ -214,7 +240,7 @@ export function DescriptorListView({
     <View>
       <ViewHeader
         title="Descriptors"
-        caption="Ordered key and exact-match selectors route events to metrics"
+        caption="Descriptors tell BayouDB how to recognize incoming events and which metrics can use them."
         actions={canWrite ? (
           <Link className={buttonVariants({ size: "sm" })} href="/descriptors/new">
             New descriptor
@@ -280,6 +306,21 @@ export function DescriptorListView({
           />
         </Surface>
       )}
+      <DescriptorDeleteDialog
+        descriptor={deleting}
+        open={deleting !== null}
+        onOpenChange={(next) => {
+          if (!next) setDeleting(null);
+        }}
+        onDeleted={(descriptorId) => {
+          queryClient.setQueryData<Descriptor[]>(["control", "descriptors"], (current) =>
+            current?.filter((item) => item.id !== descriptorId),
+          );
+          setDeleting(null);
+          setMessage({ tone: "ok", text: "Descriptor deleted; associations and history were preserved." });
+          router.refresh();
+        }}
+      />
     </View>
   );
 }

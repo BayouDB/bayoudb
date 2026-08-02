@@ -54,10 +54,10 @@ async function acceptDescriptorSuggestion(
     hasText: "Suggestion opened as an editable draft. Nothing is accepted until descriptor creation succeeds.",
   })).toBeVisible();
 
-  await authoring.getByRole("button", { name: "Continue" }).click();
+  await authoring.getByRole("button", { name: "Use this event" }).click();
   const selectorPath = authoring.getByLabel("Selector path 1");
   if (!await selectorPath.isVisible()) {
-    await authoring.getByText("Advanced: ordered selector editor", { exact: true }).click();
+    await authoring.getByText("Advanced selector settings", { exact: true }).click();
   }
   await expect(authoring.getByLabel("Descriptor name")).toHaveValue(name);
   await expect(selectorPath).toHaveValue(path);

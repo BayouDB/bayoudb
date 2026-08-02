@@ -15,6 +15,7 @@ import {
   createDescriptorUsing,
   editDescriptorUsing,
   setDescriptorEnabledUsing,
+  softDeleteDescriptorUsing,
   unassignDefinitionDescriptorUsing,
 } from "../lib/db/descriptors";
 import {
@@ -35,10 +36,12 @@ import { ApplicationError } from "../lib/errors/application-error";
 import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
   adminLoginThrottle,
+  aiRecommendationSettings,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitionVersions,
   metricDefinitions,
+  recommendationJobs,
   snapshotState,
   unmatchedSamplingConfig,
 } from "../lib/db/schema";
@@ -1342,5 +1345,83 @@ describe("live Postgres metadata boundary", () => {
     expect(audit?.revokedAt).not.toBeNull();
     expect(JSON.stringify(audit)).not.toContain(key.value.apiKey);
     expect(JSON.stringify(audit)).not.toMatch(/[0-9a-f]{64}/);
+  });
+
+  test("descriptor soft deletion preserves dependents, refuses to unschedule, and leaves the snapshot", async () => {
+    const sole = await createDescriptorUsing(database, {
+      name: "soft delete sole",
+      selectors: [{ path: "kind", expected: { type: "string", value: "soft-delete" } }],
+      timestampSource: { kind: "wallClock" },
+    });
+    const descriptorId = sole.value.descriptorId;
+    const definition = await createDefinitionAggregateUsing(database, {
+      name: "soft delete metric",
+      enabled: true,
+      descriptors: [{ descriptorId }],
+      valueExpression: "payload.value",
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: { kind: "wallClock" },
+    }, () => {});
+    // `createDescriptorUsing` already writes the AI settings row and the
+    // creation job. Their foreign keys are ON DELETE RESTRICT, so a hard
+    // delete could not run at all and a soft delete must leave them untouched.
+
+    const blockedVersion = (await database.select().from(snapshotState))[0]!.snapshotVersion;
+    const blocked = await softDeleteDescriptorUsing(database, descriptorId, 1).catch((error) => error);
+    expect(blocked).toBeInstanceOf(ApplicationError);
+    expect((blocked as ApplicationError).code).toBe("lifecycle_conflict");
+    expect((blocked as ApplicationError).message).toBe("Deleting this descriptor would unschedule enabled metrics");
+    expect((blocked as ApplicationError).details).toEqual({
+      definitions: [{ id: definition.value.definitionId, name: "soft delete metric" }],
+    });
+    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(blockedVersion);
+
+    const alternate = await createDescriptorUsing(database, {
+      name: "soft delete alternate",
+      selectors: [{ path: "kind", expected: { type: "string", value: "soft-delete-alternate" } }],
+      timestampSource: { kind: "wallClock" },
+    });
+    await assignDefinitionDescriptorUsing(database, definition.value.definitionId, alternate.value.descriptorId);
+
+    // A live descriptor with a stale expected revision conflicts rather than
+    // silently deleting whatever the row happens to hold now.
+    await expect(softDeleteDescriptorUsing(database, alternate.value.descriptorId, 99))
+      .rejects.toThrow("Descriptor was changed by another request");
+
+    const [beforeDelete] = await database.select({ revision: descriptors.revision })
+      .from(descriptors).where(eq(descriptors.id, descriptorId));
+    const deleted = await softDeleteDescriptorUsing(database, descriptorId, beforeDelete!.revision);
+    expect(deleted.value.descriptorId).toBe(descriptorId);
+    expect(deleted.value.revision).toBe(beforeDelete!.revision + 1);
+
+    const [row] = await database
+      .select({ enabled: descriptors.enabled, deletedAt: descriptors.deletedAt, revision: descriptors.revision })
+      .from(descriptors).where(eq(descriptors.id, descriptorId));
+    expect(row?.enabled).toBeFalse();
+    expect(row?.deletedAt).not.toBeNull();
+    expect(row?.revision).toBe(beforeDelete!.revision + 1);
+
+    expect(await database.select().from(metricDefinitionDescriptors).where(and(
+      eq(metricDefinitionDescriptors.definitionId, definition.value.definitionId),
+      eq(metricDefinitionDescriptors.descriptorId, descriptorId),
+    ))).toHaveLength(1);
+    expect(await database.select().from(aiRecommendationSettings)
+      .where(eq(aiRecommendationSettings.descriptorId, descriptorId))).toHaveLength(1);
+    expect(await database.select().from(recommendationJobs)
+      .where(eq(recommendationJobs.descriptorId, descriptorId))).toHaveLength(1);
+
+    expect((await listDescriptorsUsing(database)).some((item) => item.id === descriptorId)).toBeFalse();
+    const snapshot = await readSnapshotUsing(database);
+    if (snapshot.kind !== "snapshot") throw new Error("expected a full snapshot");
+    expect(snapshot.snapshot.descriptors.some((item) => item.descriptorId === descriptorId)).toBeFalse();
+    expect(snapshot.snapshot.definitions
+      .find((item) => item.metricId === definition.value.metricId)?.descriptors
+      .some((item) => item.descriptorId === descriptorId)).toBeFalse();
+
+    // Once the row is soft deleted the same retry no longer finds a live row.
+    await expect(softDeleteDescriptorUsing(database, descriptorId, beforeDelete!.revision))
+      .rejects.toThrow("descriptor not found");
   });
 });

@@ -7,6 +7,12 @@ import { keyValueText, type CatalogEntry, type CatalogFacet } from "./api";
 import { DataTable } from "./data-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
@@ -40,6 +46,8 @@ export function KeyCombinationPicker({
   onSelection,
   caption,
   truncated,
+  facetDisclosureLabel,
+  showSelectionHash = true,
 }: {
   facets: readonly CatalogFacet[];
   entries: readonly CatalogEntry[];
@@ -51,6 +59,14 @@ export function KeyCombinationPicker({
   /** One line saying what choosing values does in this view. */
   caption?: string;
   truncated?: boolean;
+  /**
+   * Collapse the facet controls behind a disclosure with this label. The
+   * catalog browses by facet, so facets are its primary control; descriptor
+   * authoring only needs them when one example is not enough.
+   */
+  facetDisclosureLabel?: string;
+  /** The catalog's diagnostic key hash. Noise while authoring a descriptor. */
+  showSelectionHash?: boolean;
 }) {
   const visible = useMemo(() => {
     const active = Object.entries(selection).filter(([, values]) => values.length > 0);
@@ -98,59 +114,86 @@ export function KeyCombinationPicker({
     [paths],
   );
 
+  const activeValueCount = Object.values(selection).reduce((total, values) => total + values.length, 0);
+
+  const facetControls = facets.length ? (
+    <div className="grid gap-3">
+      {caption ? <p className="text-muted-foreground text-[11px]">{caption}</p> : null}
+      {facets.map((facet) => {
+        const chosen = selection[facet.path] ?? [];
+        const observed = new Set(facet.values.map(({ value }) => value));
+        // A chosen value the catalog no longer observes still gets a chip.
+        // Without one it would stay selected, invisible, and unclearable —
+        // and in the wizard that is a live binding nobody can see or undo.
+        const values = [
+          ...facet.values,
+          ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
+        ];
+        const label = facet.path || "(root)";
+        return (
+          <div className="grid min-w-0 gap-1" key={facet.path}>
+            <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
+              {label}
+              <span className="text-muted-foreground font-mono text-[10px] tracking-[0.08em] uppercase">
+                {chosen.length ? `${chosen.length} of ${facet.values.length} selected` : "every value"}
+              </span>
+            </span>
+            {/* Several values on one path narrow to their union, so the group is multi-select. */}
+            <ToggleGroup
+              aria-label={label}
+              multiple
+              className="flex-wrap"
+              size="sm"
+              variant="outline"
+              value={chosen}
+              onValueChange={(next) => onSelection({ ...selection, [facet.path]: next as string[] })}
+            >
+              {values.map(({ value, entries: count }) => (
+                <ToggleGroupItem key={value} value={value}>
+                  <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">{keyValueText(value)}</span>
+                  <span className="text-muted-foreground text-[10px]">{count}</span>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+
   return (
     <div className="grid gap-3">
-      {facets.length ? (
-        <div className="grid gap-3">
-          {caption ? <p className="text-muted-foreground text-[11px]">{caption}</p> : null}
-          {facets.map((facet) => {
-            const chosen = selection[facet.path] ?? [];
-            const observed = new Set(facet.values.map(({ value }) => value));
-            // A chosen value the catalog no longer observes still gets a chip.
-            // Without one it would stay selected, invisible, and unclearable —
-            // and in the wizard that is a live binding nobody can see or undo.
-            const values = [
-              ...facet.values,
-              ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
-            ];
-            const label = facet.path || "(root)";
-            return (
-              <div className="grid min-w-0 gap-1" key={facet.path}>
-                <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
-                  {label}
-                  <span className="text-muted-foreground font-mono text-[10px] tracking-[0.08em] uppercase">
-                    {chosen.length ? `${chosen.length} of ${facet.values.length} selected` : "every value"}
-                  </span>
-                </span>
-                {/* Several values on one path narrow to their union, so the group is multi-select. */}
-                <ToggleGroup
-                  aria-label={label}
-                  multiple
-                  className="flex-wrap"
-                  size="sm"
-                  variant="outline"
-                  value={chosen}
-                  onValueChange={(next) => onSelection({ ...selection, [facet.path]: next as string[] })}
-                >
-                  {values.map(({ value, entries: count }) => (
-                    <ToggleGroupItem key={value} value={value}>
-                      <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">{keyValueText(value)}</span>
-                      <span className="text-muted-foreground text-[10px]">{count}</span>
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+      {facetControls && facetDisclosureLabel ? (
+        <Collapsible className="rounded-lg border">
+          <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
+            <span className="font-mono" aria-hidden="true">›</span>
+            {facetDisclosureLabel}
+            {activeValueCount ? (
+              <Badge variant="info">{activeValueCount} filter{activeValueCount === 1 ? "" : "s"} active</Badge>
+            ) : null}
+          </CollapsibleTrigger>
+          <CollapsibleContent className="grid gap-3 px-3 pb-3">
+            {facetControls}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="justify-self-start"
+              disabled={activeValueCount === 0}
+              onClick={() => onSelection({})}
+            >
+              Clear filters
+            </Button>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : facetControls}
 
       {truncated ? (
         <Alert variant="warn">
           <AlertTitle>Catalog window is full.</AlertTitle>
           <AlertDescription>
-            More combinations exist than this page returned. Narrow with a key value, or key the
-            descriptor on a coarser field.
+            More combinations exist than this page returned. Narrow with{" "}
+            {facetDisclosureLabel ?? "a key value"}, or key the descriptor on a coarser field.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -185,7 +228,7 @@ export function KeyCombinationPicker({
       {visible.length ? (
         <p className="text-muted-foreground text-[11px]">
           {visible.length} of {entries.length} combination{entries.length === 1 ? "" : "s"}
-          {selectedKeyHash ? (
+          {showSelectionHash && selectedKeyHash ? (
             <>
               {" · selected "}
               <Badge variant="info">key {selectedKeyHash.slice(0, 8)}</Badge>

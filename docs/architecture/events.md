@@ -93,7 +93,7 @@ Semantics:
 
 That the binding and the [event catalog](events.md#event-sampling) share one hash construction is the point rather than a convenience: the catalog's key values are exactly the menu a binding is chosen from, so the values an operator clicks are values the system has provably observed, and the hash they produce is the hash the engine will compute on the next matching event.
 
-Selectors and associations are authored through the Postgres control plane. Descriptor deletion remains restricted while associations exist; deciding a user-facing delete/cascade policy belongs to Phase 4.
+Selectors and associations are authored through the Postgres control plane. Descriptor deletion is a **safe soft delete**: the descriptor is marked deleted and disabled, while metric associations, recommendation evidence, retained samples, and historical metric rows are preserved. Deleted descriptors do not appear in console lists or engine snapshots. Deletion is rejected only when an enabled metric would lose its last active descriptor; the conflict names those metrics so the operator can disable or reassign them first. There is no hard delete or cascade.
 
 A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](events.md#event-sampling)). Those fields arrive in Phase 5 and are not part of the Phase 3 schema.
 

@@ -46,5 +46,5 @@ Granularity changes are a special case worth calling out, because they are asymm
 
 **Orphaned data stays orphaned.** Deleting a definition leaves its ClickHouse rows in place; nothing chases them down. Simple and non-destructive, at the cost of rows nobody can reach through the UI. Acceptable now — revisit if orphaned volume becomes material.
 
-**Phase 4 descriptor lifecycle:** deletion remains blocked and no descriptor `DELETE` API is exposed. The control plane lists associated definitions and guides the user to reassign or disable them instead of cascading configuration loss.
+**Phase 4 descriptor lifecycle:** descriptor deletion is a soft delete with no hard delete and no cascade. `DELETE /api/control/descriptors/<id>?revision=<n>` marks the descriptor deleted and disabled; hidden or deleted descriptors do not enter console lists or engine snapshots, while associations, AI records, suggestions, retained samples, and historical metric rows survive untouched. The transaction rejects the delete when an enabled metric would lose its last active descriptor and returns the affected metric names in a lifecycle conflict, so the operator can disable or reassign them first.
 

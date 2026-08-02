@@ -142,13 +142,22 @@ export type PreviewResult = {
   failure: { message: string } | null;
 };
 
-export type ApiError = { error?: { message?: string; fields?: Record<string, string[]> } };
+export type ApiError = {
+  error?: {
+    message?: string;
+    fields?: Record<string, string[]>;
+    code?: string;
+    details?: Record<string, unknown>;
+  };
+};
 
 export class ApiRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly fields?: Record<string, string[]>,
+    readonly code?: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiRequestError";
@@ -169,6 +178,8 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
       body.error?.message ?? `Request failed (${response.status})`,
       response.status,
       body.error?.fields,
+      body.error?.code,
+      body.error?.details,
     );
   }
   return body;

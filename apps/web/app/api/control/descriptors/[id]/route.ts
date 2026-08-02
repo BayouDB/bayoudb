@@ -1,6 +1,6 @@
 import { authorizeControlRequest } from "@/lib/auth/request";
 import { getDb } from "@/lib/db/client";
-import { editDescriptorUsing, setDescriptorEnabledUsing } from "@/lib/db/descriptors";
+import { editDescriptorUsing, setDescriptorEnabledUsing, softDeleteDescriptorUsing } from "@/lib/db/descriptors";
 import type { DescriptorSelector } from "@/lib/db/metadata-types";
 import { validationError } from "@/lib/errors/application-error";
 import { controlHandler } from "@/lib/errors/http";
@@ -27,5 +27,14 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
       selectors: body.selectors as DescriptorSelector[],
       timestampSource: parseTimestampSource(body.timestampSource, { nullable: false }),
     }, revision);
+  });
+}
+
+export async function DELETE(request: Request, context: Context): Promise<Response> {
+  return controlHandler(async () => {
+    await authorizeControlRequest(request, "descriptors:write", true);
+    const revision = requiredRevision(Number(new URL(request.url).searchParams.get("revision")));
+    const { id } = await context.params;
+    return softDeleteDescriptorUsing(getDb(), id, revision);
   });
 }

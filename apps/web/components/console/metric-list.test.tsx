@@ -55,7 +55,7 @@ test("queries each collection activity once instead of polling the whole list", 
     }
     return Response.json({ definitions: [definition] });
   });
-  globalThis.fetch = fetchMock as typeof fetch;
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
   try {
     renderWithClient(<MetricList initialDefinitions={[definition]} canWrite={false} />);
     await waitFor(() => {

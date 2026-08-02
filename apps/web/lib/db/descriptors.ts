@@ -379,6 +379,45 @@ export function setDescriptorEnabled(
   return setDescriptorEnabledUsing(getDb(), descriptorId, enabled);
 }
 
+/**
+ * Reject deactivating a descriptor that is the last active one scheduling an
+ * enabled metric. Shared by disable and soft delete so both lifecycle paths
+ * enforce the identical scheduling invariant inside the same transaction.
+ */
+async function assertDescriptorCanDeactivate(
+  tx: DatabaseTransaction,
+  descriptorId: string,
+  action: "disable" | "delete",
+) {
+  const affected = await tx.select({ id: metricDefinitions.id, name: metricDefinitions.name })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(metricDefinitions, and(
+      eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
+      eq(metricDefinitions.enabled, true),
+      isNull(metricDefinitions.deletedAt),
+    ))
+    .where(eq(metricDefinitionDescriptors.descriptorId, descriptorId));
+  if (!affected.length) return;
+  const alternatives = await tx.select({ definitionId: metricDefinitionDescriptors.definitionId })
+    .from(metricDefinitionDescriptors)
+    .innerJoin(descriptors, and(
+      eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+      eq(descriptors.enabled, true),
+      isNull(descriptors.deletedAt),
+      ne(descriptors.id, descriptorId),
+    ))
+    .where(inArray(metricDefinitionDescriptors.definitionId, affected.map((item) => item.id)));
+  const scheduled = new Set(alternatives.map((item) => item.definitionId));
+  const blocked = affected.filter((item) => !scheduled.has(item.id));
+  if (!blocked.length) return;
+  throw lifecycleConflict(
+    action === "disable"
+      ? "Disabling this descriptor would unschedule enabled definitions"
+      : "Deleting this descriptor would unschedule enabled metrics",
+    { definitions: blocked },
+  );
+}
+
 export async function setDescriptorEnabledUsing(
   database: Database,
   descriptorId: string,
@@ -387,34 +426,7 @@ export async function setDescriptorEnabledUsing(
 ): Promise<SnapshotMutationResult<DescriptorMutation>> {
   return withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
-    if (!enabled) {
-      const affected = await tx.select({ id: metricDefinitions.id, name: metricDefinitions.name })
-        .from(metricDefinitionDescriptors)
-        .innerJoin(metricDefinitions, and(
-          eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
-          eq(metricDefinitions.enabled, true),
-          isNull(metricDefinitions.deletedAt),
-        ))
-        .where(eq(metricDefinitionDescriptors.descriptorId, descriptorId));
-      if (affected.length) {
-        const alternatives = await tx.select({ definitionId: metricDefinitionDescriptors.definitionId })
-          .from(metricDefinitionDescriptors)
-          .innerJoin(descriptors, and(
-            eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
-            eq(descriptors.enabled, true),
-            isNull(descriptors.deletedAt),
-            ne(descriptors.id, descriptorId),
-          ))
-          .where(inArray(metricDefinitionDescriptors.definitionId, affected.map((item) => item.id)));
-        const scheduled = new Set(alternatives.map((item) => item.definitionId));
-        const blocked = affected.filter((item) => !scheduled.has(item.id));
-        if (blocked.length) {
-          throw lifecycleConflict("Disabling this descriptor would unschedule enabled definitions", {
-            definitions: blocked,
-          });
-        }
-      }
-    }
+    if (!enabled) await assertDescriptorCanDeactivate(tx, descriptorId, "disable");
     const [row] = await tx
       .update(descriptors)
       .set({ enabled, revision: sql`${descriptors.revision} + 1`, updatedAt: new Date() })
@@ -427,6 +439,40 @@ export async function setDescriptorEnabledUsing(
     if (!row) throw expectedRevision === undefined
       ? notFound("descriptor")
       : conflict("Descriptor was changed by another request");
+    return row;
+  });
+}
+
+/**
+ * Hide a descriptor from the console and the engine snapshot without touching
+ * any dependent row. Associations, AI settings, recommendation jobs,
+ * suggestions, retained samples, and historical metric rows are preserved;
+ * only an enabled metric losing its last active descriptor blocks the delete.
+ */
+export async function softDeleteDescriptorUsing(
+  database: Database,
+  descriptorId: string,
+  expectedRevision: number,
+): Promise<SnapshotMutationResult<DescriptorMutation>> {
+  return withSnapshotMutationUsing(database, async (tx) => {
+    await lockSchedulingInvariant(tx);
+    const [existing] = await tx
+      .select({ id: descriptors.id, revision: descriptors.revision })
+      .from(descriptors)
+      .where(and(eq(descriptors.id, descriptorId), isNull(descriptors.deletedAt)))
+      .for("update");
+    if (!existing) throw notFound("descriptor");
+    if (existing.revision !== expectedRevision) {
+      throw conflict("Descriptor was changed by another request");
+    }
+    await assertDescriptorCanDeactivate(tx, descriptorId, "delete");
+    const now = new Date();
+    const [row] = await tx
+      .update(descriptors)
+      .set({ enabled: false, deletedAt: now, revision: existing.revision + 1, updatedAt: now })
+      .where(and(eq(descriptors.id, descriptorId), eq(descriptors.revision, existing.revision)))
+      .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
+    if (!row) throw conflict("Descriptor was changed by another request");
     return row;
   });
 }

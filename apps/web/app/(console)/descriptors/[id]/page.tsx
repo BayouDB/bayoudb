@@ -5,7 +5,27 @@ import { getSession } from "@/lib/auth/session";
 import { listDescriptorsUsing } from "@/lib/db/control-queries";
 
 type RouteParams = Promise<{ id: string }>;
-type SearchParams = Promise<{ key?: string | string[] }>;
+type SearchParams = Promise<{ key?: string | string[]; created?: string | string[] }>;
+
+/**
+ * The closed set of creation results. Anything else in the query string is
+ * ignored rather than echoed, so the notice can never carry attacker text.
+ */
+const CREATED_NOTICE: Record<string, { tone: "ok" | "warn"; text: string }> = {
+  "ok": { tone: "ok", text: "Descriptor created and active." },
+  "retention-warning": {
+    tone: "warn",
+    text: "Descriptor created, but retention settings were not saved. Review Retention and save again.",
+  },
+  "suggestion-warning": {
+    tone: "warn",
+    text: "Descriptor created, but the suggestion status was unchanged.",
+  },
+  "retention-and-suggestion-warning": {
+    tone: "warn",
+    text: "Descriptor created, but retention settings were not saved. Review Retention and save again. Descriptor created, but the suggestion status was unchanged.",
+  },
+};
 
 export default async function DescriptorPage({
   params,
@@ -27,6 +47,7 @@ export default async function DescriptorPage({
       mode="edit"
       initialDescriptor={descriptor}
       initialKeyHash={typeof query.key === "string" ? query.key : undefined}
+      initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}
       canRead={canRead}
       canWrite={capabilities.includes("descriptors:write")}
       canReadSamples={capabilities.includes("descriptor_samples:read")}

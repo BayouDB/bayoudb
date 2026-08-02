@@ -34,13 +34,14 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByRole("button", { name: "Advanced: fallback event JSON" }).click();
   await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Use this event" }).click();
 
   await page.getByLabel("Descriptor name").fill("Browser acceptance");
-  await page
-    .getByRole("group", { name: "Selector mode for acceptance" })
-    .getByRole("button", { name: "Match" })
-    .click();
+  // Plain language, not Key/Match: the rule is chosen from what the example
+  // actually carries.
+  await expect(page.getByRole("button", { name: "Match", exact: true })).toHaveCount(0);
+  await page.getByLabel("Identity rule for acceptance").click();
+  await page.getByRole("option", { name: "Require true", exact: false }).click();
   await page.getByRole("button", { name: "Continue" }).click();
   // Creation leaves the new Timestamp step on its arrival-time default; the
   // edit pass below is what switches this descriptor to the event field.
@@ -50,20 +51,33 @@ test("an administrator authors a metric and visibly observes collection", async 
   if (phase5) {
     await page.getByRole("checkbox", { name: "Retain future matching events" }).click();
     await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
+    await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
     await page.getByLabel("Retention (hours)").fill("48");
   }
   await page.getByRole("button", { name: "Continue" }).click();
 
+  // Review speaks the descriptor's behaviour before it speaks its selectors.
+  await expect(page.getByText(
+    "Matches when acceptance is exactly true.",
+    { exact: false },
+  ).first()).toBeVisible();
+  await page.getByRole("button", { name: "Technical selector details" }).click();
   const descriptorReview = page.getByRole("table", { name: "Ordered descriptor selectors" });
   await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("match");
   await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("true");
   await page.getByRole("button", { name: "Create descriptor" }).click();
-  await page.getByRole("link", { name: "Open created descriptor" }).click();
+  // Creation redirects on its own; there is no link left for the operator to
+  // notice, and Back cannot resubmit the committed form.
+  await expect(page.getByRole("link", { name: "Open created descriptor" })).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Browser acceptance" })).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Descriptor created and active." }).first(),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/descriptors\/[0-9a-f-]+$/);
   await page
     .getByRole("navigation", { name: "Wizard steps" })
-    .getByRole("button", { name: "Identity" })
+    .getByRole("button", { name: "Identify" })
     .click();
   await page.getByLabel("Descriptor name").fill("Browser acceptance edited");
   // The timestamp policy is authored once here, on the descriptor. The metric
@@ -83,7 +97,8 @@ test("an administrator authors a metric and visibly observes collection", async 
       .getByRole("navigation", { name: "Wizard steps" })
       .getByRole("button", { name: "Retention" })
       .click();
-    await expect(page.getByLabel("Retain future matching events")).toBeChecked();
+    await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
+    await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Retention (hours)")).toHaveValue("48");
   }
   await page
@@ -266,4 +281,19 @@ test("an administrator authors a metric and visibly observes collection", async 
   await metricRow.getByRole("button", { name: "Soft-delete Browser amount" }).click();
   await expect(metricRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Definition soft-deleted" })).toBeVisible();
+
+  // The metric is disabled and soft-deleted, so nothing would be unscheduled:
+  // the descriptor deletes and its history is explicitly preserved.
+  await page.getByRole("link", { name: "Descriptors" }).click();
+  descriptorRow = page
+    .getByRole("table", { name: "Descriptors" })
+    .getByRole("row")
+    .filter({ hasText: "Browser acceptance edited" });
+  await descriptorRow.getByRole("button", { name: "Delete descriptor Browser acceptance edited" }).click();
+  await expect(page.getByRole("heading", { name: "Delete descriptor “Browser acceptance edited”?" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete descriptor", exact: true }).click();
+  await expect(descriptorRow).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Descriptor deleted; associations and history were preserved." }),
+  ).toBeVisible();
 });

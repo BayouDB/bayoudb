@@ -47,7 +47,15 @@ This is the main argument for pairing Next.js with Zen: one engine, two runtimes
 
 Sample events for the preview come from [Event Sampling](events.md#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
 
-Descriptor creation starts from an **unclaimed traffic shape** in the catalog, where the operator classifies observed fields as ignored, a **key**, or an exact **match** (see [Data Descriptors](events.md#data-descriptors)). `Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Saved descriptor surfaces show only the ordered key and match selectors. Typing paths and tagged scalars remains available behind the advanced affordance.
+Descriptor creation is a five-step guided flow over one real unclassified event, phrased in operator language rather than engine terms:
+
+1. **Event** — choose one real event BayouDB has not classified. It is only the setup example; the fields chosen next become the descriptor.
+2. **Identify** — decide how each observed scalar field affects matching: ignore it, require it to be present with any scalar value, or require an exact value.
+3. **Timestamp** — use arrival time, or a timestamp carried by the event.
+4. **Retention** — optionally retain future raw payloads for metric authoring.
+5. **Review** — confirm what the descriptor will do, commit, and land on the saved descriptor.
+
+`Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Normal authoring never asks the operator to order selectors — stored order stays deterministic (an observed path is placed at its payload-order position among other observed paths). Custom selector ordering, typed paths, and tagged scalars remain reachable only behind the advanced affordance, because selector order changes index identity.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
