@@ -7,6 +7,7 @@ import {
   parsePreviewJsonEachRow,
   resolveDraftForPreviewUsing,
   validateDraftUsing,
+  type DerivedPreviewStage,
 } from "@/lib/derived/preview";
 import { validationError, type FieldErrors } from "@/lib/errors/application-error";
 import { controlHandler } from "@/lib/errors/http";
@@ -16,18 +17,32 @@ import { parseJsonObject } from "@/lib/validation/request";
 /**
  * Preview runs the *production* builder against an unpersisted draft, once.
  * Nothing is written, no separate input series is fetched, and no arithmetic
- * happens here — the `preview` projection already carries each raw input value
- * and the missing-input flag beside the final value.
+ * happens here — the projection already carries each raw input value, and for
+ * the calculation stage the missing-input flag beside the final value.
+ *
+ * `stage` is required and has no default. The two stages ask genuinely
+ * different questions and are validated by different rules: alignment executes
+ * no formula and therefore accepts a draft that has none, while calculation
+ * demands a complete AST. A default would silently pick one of them and hand
+ * back a validation failure for the other.
  */
 export async function POST(request: Request): Promise<Response> {
   return controlHandler(async () => {
     await authorizeControlRequest(request, "definitions:write", true);
     const body = await parseJsonObject(request);
+    if (body.stage !== "alignment" && body.stage !== "calculation") {
+      throw validationError({ stage: ["must be alignment or calculation"] });
+    }
+    const stage = body.stage as DerivedPreviewStage;
     const draft = parseDerivedMetricDraft(body.draft);
     const query = parseDerivedPreviewQuery(body.query);
 
     const database = getDb();
-    const { diagnostics } = await validateDraftUsing(database, draft);
+    const { diagnostics } = await validateDraftUsing(
+      database,
+      draft,
+      stage === "alignment" ? "alignment_preview" : "calculation_preview",
+    );
     if (diagnostics.length) {
       const fields: FieldErrors = {};
       for (const diagnostic of diagnostics) (fields[diagnostic.field] ??= []).push(diagnostic.message);
@@ -38,7 +53,7 @@ export async function POST(request: Request): Promise<Response> {
     const built = buildDerivedQuery(
       version,
       { definitionId: version.definitionId, version: { mode: "current" }, ...query },
-      "preview",
+      stage === "alignment" ? "alignment_preview" : "preview",
     );
     const raw = parsePreviewJsonEachRow(
       await executeClickHouseQuery(built.sql, built.parameters, undefined, DERIVED_CLICKHOUSE_BUDGET),
@@ -49,7 +64,7 @@ export async function POST(request: Request): Promise<Response> {
       throw validationError({ pointLimit: [`the selected range produces more than ${query.pointLimit} preview rows`] });
     }
 
-    const rows = mapPreviewRows(version, raw);
+    const rows = mapPreviewRows(version, raw, stage);
     const series = new Set(rows.map((row) => JSON.stringify(row.labels)));
     if (series.size > query.seriesLimit) {
       throw validationError({ seriesLimit: [`the selected range produces more than ${query.seriesLimit} series`] });
@@ -83,14 +98,20 @@ export async function POST(request: Request): Promise<Response> {
       };
     }
 
+    // Counts within the selected range only. A global estimate would need a
+    // second, unbounded scan to say something the operator did not ask about.
+    if (stage === "alignment") {
+      return { stage, columns, rows, coverage: { driverRows: rows.length, byInput } };
+    }
     return {
+      stage,
       columns,
       rows,
-      // Counts within the selected range only. A global estimate would need a
-      // second, unbounded scan to say something the operator did not ask about.
       coverage: {
         driverRows: rows.length,
-        outputRows: rows.filter((row) => row.value !== null).length,
+        // `stage === "calculation"` narrows the overload's return, so `value`
+        // is present here and nowhere else.
+        outputRows: (rows as { value: number | null }[]).filter((row) => row.value !== null).length,
         byInput,
       },
     };

@@ -25,14 +25,9 @@ const ZONE = "d0000000-0000-4000-8000-000000000002";
 
 const ERROR_SHARE: DerivedFormulaNode = {
   kind: "binary",
-  op: "*",
-  left: { kind: "constant", value: 100 },
-  right: {
-    kind: "binary",
-    op: "/",
-    left: { kind: "input", slot: 6 },
-    right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
-  },
+  op: "/",
+  left: { kind: "binary", op: "*", left: { kind: "constant", value: 100 }, right: { kind: "input", slot: 6 } },
+  right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
 };
 
 const SOURCE_ROWS = [
@@ -607,12 +602,13 @@ describe("POST /api/control/derived/preview", () => {
       JSON.stringify({ bucket: "2026-01-01T00:03:00Z", labels: { region: "iad" }, input_1_value: 0, input_6_value: 0, value: null, missing_input: 0 }),
     ].join("\n");
 
-    const response = await preview.POST(post("http://localhost/api/control/derived/preview", { draft: draftBody(), query: previewQuery }));
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", { stage: "calculation", draft: draftBody(), query: previewQuery }));
     expect(response.status).toBe(200);
     expect(clickhouse.calls).toHaveLength(1);
     expect(clickhouse.calls[0]!.budget).toEqual({ maxMemoryBytes: 512 * 1024 * 1024, joinUseNulls: true });
 
     const payload = await response.json();
+    expect(payload.stage).toBe("calculation");
     expect(payload.rows.map((row: { omissionReason: string | null }) => row.omissionReason)).toEqual([
       null,
       "missing_input",
@@ -623,12 +619,83 @@ describe("POST /api/control/derived/preview", () => {
     expect(payload.rows[1].value).toBeNull();
   });
 
+  test("an alignment stage runs one bounded query with no compiled formula, unnamed and formula-free", async () => {
+    clickhouse.body = [
+      JSON.stringify({ bucket: "2026-01-01T00:00:00Z", labels: { region: "iad" }, input_1_value: 8, input_6_value: 2 }),
+      JSON.stringify({ bucket: "2026-01-01T00:01:30Z", labels: { region: "dub" }, input_1_value: null, input_6_value: 4 }),
+    ].join("\n");
+
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "alignment",
+      // Neither a name nor a usable formula exists yet — which is exactly when
+      // an operator wants to see whether their alignment works.
+      draft: draftBody({ name: "", formulaAst: { kind: "constant", value: 0 } }),
+      query: previewQuery,
+    }));
+    expect(response.status).toBe(200);
+    expect(clickhouse.calls).toHaveLength(1);
+    const projection = clickhouse.calls[0]!.sql.slice(
+      clickhouse.calls[0]!.sql.indexOf("\nSELECT\n"),
+      clickhouse.calls[0]!.sql.indexOf("\nFROM input_"),
+    );
+    expect(projection).toContain("input_1_value");
+    expect(projection).not.toContain("AS value");
+
+    const payload = await response.json();
+    expect(payload.stage).toBe("alignment");
+    expect(payload.rows).toEqual([
+      { bucket: "2026-01-01T00:00:00Z", labels: { region: "iad" }, inputs: [{ slot: 1, value: 8 }, { slot: 6, value: 2 }] },
+      { bucket: "2026-01-01T00:01:30Z", labels: { region: "dub" }, inputs: [{ slot: 1, value: null }, { slot: 6, value: 4 }] },
+    ]);
+    expect(payload.coverage).toEqual({
+      driverRows: 2,
+      byInput: { "1": { presentRows: 1, totalDriverRows: 2 }, "6": { presentRows: 2, totalDriverRows: 2 } },
+    });
+  });
+
+  test("a calculation stage previews an unnamed draft; only publishing needs the name", async () => {
+    clickhouse.body = JSON.stringify({ bucket: "a", labels: {}, input_1_value: 8, input_6_value: 2, value: 20, missing_input: 0 });
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "calculation",
+      draft: draftBody({ name: "" }),
+      query: previewQuery,
+    }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).rows[0].value).toBe(20);
+  });
+
+  test("an alignment stage still refuses an incomplete mapping, and never reaches ClickHouse", async () => {
+    const inputs = (draftBody().inputs as Record<string, unknown>[]).map((input, index) =>
+      index === 1 ? { ...input, labelMappings: [], confirmedBroadcastDimensionIds: [] } : input,
+    );
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "alignment",
+      draft: draftBody({ inputs }),
+      query: previewQuery,
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.fields.labelMappings).toBeDefined();
+    expect(clickhouse.calls).toEqual([]);
+  });
+
+  test.each([[undefined], ["calculate"], [7]])("an unknown stage %p is a field error before any execution", async (stage) => {
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage,
+      draft: draftBody(),
+      query: previewQuery,
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.fields.stage).toEqual(["must be alignment or calculation"]);
+    expect(clickhouse.calls).toEqual([]);
+  });
+
   test("the driver column has no alignment question and a broadcaster names every dimension", async () => {
     clickhouse.body = "";
     const inputs = (draftBody().inputs as Record<string, unknown>[]).map((input, index) =>
       index === 1 ? { ...input, labelMappings: [], confirmedBroadcastDimensionIds: [REGION] } : input,
     );
     const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "calculation",
       draft: draftBody({ inputs }),
       query: previewQuery,
     }));
@@ -644,7 +711,7 @@ describe("POST /api/control/derived/preview", () => {
       JSON.stringify({ bucket: "a", labels: {}, input_1_value: 8, input_6_value: 2, value: 20, missing_input: 0 }),
       JSON.stringify({ bucket: "b", labels: {}, input_1_value: null, input_6_value: 2, value: null, missing_input: 1 }),
     ].join("\n");
-    const response = await preview.POST(post("http://localhost/api/control/derived/preview", { draft: draftBody(), query: previewQuery }));
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", { stage: "calculation", draft: draftBody(), query: previewQuery }));
     expect((await response.json()).coverage).toEqual({
       driverRows: 2,
       outputRows: 1,
@@ -654,6 +721,7 @@ describe("POST /api/control/derived/preview", () => {
 
   test("a draft with diagnostics is rejected with the structured envelope and never reaches ClickHouse", async () => {
     const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "calculation",
       draft: draftBody({ driverSlot: 3 }),
       query: previewQuery,
     }));
@@ -664,10 +732,25 @@ describe("POST /api/control/derived/preview", () => {
 
   test("a malformed query is a 400 before any execution", async () => {
     const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "calculation",
       draft: draftBody(),
       query: { from: "2026-01-01", to: "2026-01-01T01:00:00Z" },
     }));
     expect(response.status).toBe(400);
+    expect(clickhouse.calls).toEqual([]);
+  });
+
+  test("an invalid pinned source is a field error and makes zero ClickHouse calls", async () => {
+    const inputs = (draftBody().inputs as Record<string, unknown>[]).map((input, index) =>
+      index === 1 ? { ...input, sourceMetricVersionId: "99999999-9999-4999-8999-999999999999" } : input,
+    );
+    const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "alignment",
+      draft: draftBody({ inputs }),
+      query: previewQuery,
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.fields.inputs).toBeDefined();
     expect(clickhouse.calls).toEqual([]);
   });
 
@@ -676,6 +759,7 @@ describe("POST /api/control/derived/preview", () => {
       JSON.stringify({ bucket: `b${index}`, labels: {}, input_1_value: 1, input_6_value: 1, value: 1, missing_input: 0 }),
     ).join("\n");
     const response = await preview.POST(post("http://localhost/api/control/derived/preview", {
+      stage: "calculation",
       draft: draftBody(),
       query: { ...previewQuery, pointLimit: 2 },
     }));
@@ -689,8 +773,8 @@ describe("POST /api/control/derived/preview", () => {
 // ---------------------------------------------------------------------------
 
 describe("POST /api/control/derived/[id]/review-source-update", () => {
-  test("re-pins only the changed input and invalidates exactly its answers", async () => {
-    // Slot 1's source is unchanged; slot 6's definition has moved on.
+  test("a re-pinned driver withdraws every input's alignment, not only its own", async () => {
+    // Slot 1's source is unchanged; slot 6 — the driver — has moved on.
     database.selects = [[
       { id: SOURCE_A_VERSION_2, definitionId: SOURCE_A_DEFINITION },
       { id: SOURCE_B_VERSION, definitionId: SOURCE_B_DEFINITION },
@@ -710,11 +794,41 @@ describe("POST /api/control/derived/[id]/review-source-update", () => {
     expect(errors.confirmedBroadcastDimensionIds).toEqual([]);
 
     const successes = draft.inputs.find((input: { slot: number }) => input.slot === 1);
+    // The pin itself is untouched, and its aggregate answer still stands…
     expect(successes.sourceMetricVersionId).toBe(SOURCE_B_VERSION);
     expect(successes.aggregationConfirmed).toBe(true);
-    expect(successes.labelMappings).toEqual([{ outputDimensionId: REGION, sourceLabelName: "region" }]);
-    // Broadcast was recorded by the absence of a mapping; the draft says it out loud.
-    expect(successes.confirmedBroadcastDimensionIds).toEqual([ZONE]);
+    // …but its alignment was answered against dimensions whose driver label is
+    // now unknown, so retaining it would assert something meaningless.
+    expect(successes.labelMappings).toEqual([]);
+    expect(successes.confirmedBroadcastDimensionIds).toEqual([]);
+  });
+
+  test("a re-pinned non-driver withdraws only its own answers", async () => {
+    // Slot 1 moved; the driver (slot 6) did not.
+    database.selects = [[
+      { id: SOURCE_A_VERSION, definitionId: SOURCE_A_DEFINITION },
+      { id: "bbbbbbbb-9999-4999-8999-999999999999", definitionId: SOURCE_B_DEFINITION },
+    ]];
+    const response = await reviewSourceUpdate.POST(post("http://localhost/api/control/derived/x/review", { revision: 7 }), params);
+    const { draft, changedSlots } = await response.json();
+    expect(changedSlots).toEqual([1]);
+
+    const successes = draft.inputs.find((input: { slot: number }) => input.slot === 1);
+    expect(successes.labelMappings).toEqual([]);
+    expect(successes.confirmedBroadcastDimensionIds).toEqual([]);
+    expect(successes.aggregationConfirmed).toBe(false);
+
+    const errors = draft.inputs.find((input: { slot: number }) => input.slot === 6);
+    expect(errors.aggregationConfirmed).toBe(true);
+    expect(errors.labelMappings).toEqual([
+      { outputDimensionId: REGION, sourceLabelName: "datacenter" },
+      { outputDimensionId: ZONE, sourceLabelName: "rack" },
+    ]);
+    // The result shape never changed, so the dimensions keep their driver labels.
+    expect(draft.outputDimensions).toEqual([
+      { id: REGION, name: "region", driverSourceLabelName: "datacenter", driverMappingConfirmed: true },
+      { id: ZONE, name: "zone", driverSourceLabelName: "rack", driverMappingConfirmed: true },
+    ]);
   });
 
   test("a changed driver invalidates every dimension's driver mapping", async () => {

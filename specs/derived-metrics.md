@@ -326,49 +326,53 @@ Possible SQL shapes such as repeated CTE scans versus one shared metric scan are
 
 ## 10. Authoring experience
 
-Derived-metric authoring is a compact guided flow, not a SQL editor or a page of text boxes.
+Derived-metric authoring is one compact guided workspace, not a SQL editor and not a page of text boxes. Every step shares the same layout: the step's own controls beside one preview panel, so an operator is never asked to remember what the last screen said.
 
 ### Step 1 — Inputs
 
-- Choose a first metric and scalar aggregate.
-- Add at least one more input; reusing the same metric is allowed.
-- Give each input a short unique alias, suggested from the metric name.
-- Configure optional source filters.
-- Choose which input shapes the result (the driver).
-
-Each picker shows metric name, value type, version, stored granularity, labels, and stale/deleted state. Unsupported aggregations are unavailable rather than rejected after selection.
+- Open as a blank workspace with a single `Add input` action. Nothing is pre-pinned and no empty row is presented.
+- Configuring an input is one transactional dialog: source metric version, alias, scalar aggregate, optional percentile level, optional source filters, and — for a non-driver — the missing-value policy. Cancel mutates nothing; Save applies the whole input atomically. Filters use compact exact-set `in` / `not in` rows, with observed-value suggestions for the current preview range and custom exact values.
+- **Saving the dialog is the aggregate confirmation.** There is no separate confirmation checkbox; the operator chose the aggregate in the dialog and pressing Save is that choice.
+- The searchable version picker shows metric name, `vN`, current/historical, value type, stored granularity, and labels. Current is the default. Reusing the same source in several slots is allowed.
+- Only the aggregates the pinned value type admits are offered. An unsupported aggregate is never presented and therefore never rejected afterwards.
+- Saved inputs render as one compact row/card: identity (alias and source/version), configuration (aggregate/grain, filter count, missing policy), and fixed trailing Primary, Edit, and Remove actions. No expanded per-input form remains on the page.
+- Exactly one input is the **Primary** — the input that shapes result rows, the driver. It is a single-selection control: the first input takes it automatically, and the current Primary cannot be unselected into an invalid state.
+- Two through eight inputs. The count is stated (`n of 8`) and Add is disabled at eight.
+- A change that would discard existing alignment or a referenced formula warns once, naming exactly what will be cleared. Ordinary draft removal is immediate.
 
 ### Step 2 — Align
 
-- Select result dimensions from the driver's labels and optionally rename their canonical output names.
-- For every other input, show one row per result dimension.
-- Suggest exact-name label mappings, but require confirmation.
-- Offer an explicit plain-language broadcast choice: “Use one value for every service.”
-- Show unmapped source labels as “rolled up.”
-- Prevent completion if mappings are ambiguous, duplicated, or would add a non-driver dimension.
-
-A compact preview table shows driver labels, each aligned input value, whether a value was matched or broadcast, and missing rows.
+- Alignment is a direct manipulation canvas, not a wall of buttons.
+- The first band holds the driver and its declared label chips. Clicking (or dragging) a driver label into the result-dimension lane declares a canonical dimension. **Selecting the label is the confirmation** — there is no separate dimension confirmation checkbox. Each dimension carries an inline unique-name edit and Remove.
+- A dimension preserved by source review with no driver label yet exposes an empty socket; connecting a driver label to it repairs that dimension in place, keeping its canonical ID and name.
+- A global (labelless) driver states the purposeful one-series-per-bucket outcome. A labelled driver with no selected dimensions states that all of its labels will be rolled up. Zero dimensions is a valid alignment.
+- The second band is a scrollable tablist of the non-driver inputs, labelled `{alias} · {answered}/{dimensions}`. Only the active input's connections are drawn, so a legal seven-input, thirty-two-dimension metric never becomes unreadable.
+- Each non-driver answers every dimension exactly once, by construction: connecting one of its source labels to a dimension is a **match**; connecting the reusable Broadcast chip is a **broadcast**. Connecting a source label that already answers another dimension *moves* that answer rather than duplicating it.
+- Drag and click/keyboard reach the same transitions. Escape cancels, Delete clears a connected target, and one polite live region announces select, move, connect, clear, and cancel.
+- Exact-name candidates are shown as dashed suggestions and are never applied on their own. A source label reads `Rolled up` only once every target is answered.
+- Align offers a **preview of its own**: the aggregated, aligned raw input values per driver row, with no formula compiled. Results are bounded and paginated while wizard navigation stays fixed; the raw-value table remains the Align view.
 
 ### Step 3 — Calculate
 
-- Build the formula from draggable/clickable input chips, constants, and arithmetic operators.
-- Do not expose SQL or require users to type identifiers.
-- Offer named templates for common ratios.
-- Show a readable expression and calculated preview side by side.
-- Surface divide-by-zero and missing-input outcomes as omitted preview points, not generic query failures.
+- The formula is handwritten as an expression over the operator's own aliases, with caret-aware autocomplete over those aliases. Aliases are user-facing names, not identifiers the operator has to learn.
+- Accepted syntax is aliases, decimal or exponent constants, `+ - * /` (ASCII or the display glyphs `× ÷ −`), unary minus, and parentheses. Implicit multiplication and unknown tokens are refused with the offending source range highlighted.
+- The visible text is compiled to the typed AST on every edit. **Only the typed AST crosses the API, persistence, and SQL boundary** — the text and its autocomplete state stay in the browser.
+- What is shown is what executes: while the visible text does not compile, neither preview nor publish may run, even though the last valid tree is retained so an incomplete edit does not destroy working work. Calculate preview is chart-first for meaningful time series and retains an exact-value table.
+- Templates are an ephemeral helper behind `Use a template`. Choosing one generates a candidate, but preview and publish always execute the visible Formula only after the operator explicitly applies the template; applying it over non-empty text says it will be replaced.
+- The node budget (`n/64`), per-input coverage, and the glyph-rendered parse of the current text are shown beside the field.
+- Divide-by-zero and missing-input outcomes are omitted preview points with a stated reason, never generic query failures.
 
 ### Step 4 — Review and publish
 
-Review states, in one compact summary:
+Review is sectioned, and each section links back to the step that owns it:
 
-- the formula;
-- the pinned source metric versions;
-- result dimensions and mappings;
-- which inputs broadcast;
-- missing-value choices;
+- name, description, and output unit;
+- the calculation in plain language;
+- the pinned source metric versions, aggregates, filters, missing-value choices, result dimensions, mappings, and which inputs broadcast;
 - minimum granularity;
-- output unit;
-- current sample coverage.
+- preview evidence and current sample coverage.
+
+A blank name blocks publishing only. It never blocks a preview: preview asks whether the calculation is right, and the metric's name is not part of that question. A successful preview is not a publish requirement.
 
 Publishing creates the logical definition and version atomically. Editing a value-bearing field clearly states that a new version will be created.
 

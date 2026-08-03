@@ -35,19 +35,9 @@ const REGION = "d0000000-0000-4000-8000-000000000001";
 /** `100 × errors ÷ (errors + successes)`, the shape every gate uses. */
 const ERROR_SHARE: DerivedFormulaNode = {
   kind: "binary",
-  op: "*",
-  left: { kind: "constant", value: 100 },
-  right: {
-    kind: "binary",
-    op: "/",
-    left: { kind: "input", slot: 6 },
-    right: {
-      kind: "binary",
-      op: "+",
-      left: { kind: "input", slot: 6 },
-      right: { kind: "input", slot: 1 },
-    },
-  },
+  op: "/",
+  left: { kind: "binary", op: "*", left: { kind: "constant", value: 100 }, right: { kind: "input", slot: 6 } },
+  right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
 };
 
 /**
@@ -260,50 +250,80 @@ test("a breaking base-metric edit leaves the pin intact and only flips computed 
 
 describe("validateDerivedDraftShape", () => {
   test("accepts the sparse, reordered reference draft", () => {
-    expect(validateDerivedDraftShape(normalizeDerivedDraft(draft()))).toEqual({});
+    expect(validateDerivedDraftShape(normalizeDerivedDraft(draft()), "publish")).toEqual({});
   });
 
   test("rejects fewer than two and more than eight inputs", () => {
     const one = draft({ inputs: [draft().inputs[0]!], formulaAst: { kind: "input", slot: 6 } });
-    expect(validateDerivedDraftShape(one).inputs?.[0]).toContain("between 2 and 8");
+    expect(validateDerivedDraftShape(one, "publish").inputs?.[0]).toContain("between 2 and 8");
   });
 
   test("rejects duplicate slots and duplicate aliases", () => {
     const inputs = draft().inputs;
     const duplicateSlot = draft({ inputs: [inputs[0]!, { ...inputs[1]!, slot: 6 }] });
-    expect(validateDerivedDraftShape(duplicateSlot).inputs?.join(" ")).toContain("used more than once");
+    expect(validateDerivedDraftShape(duplicateSlot, "publish").inputs?.join(" ")).toContain("used more than once");
     const duplicateAlias = draft({ inputs: [inputs[0]!, { ...inputs[1]!, alias: "errors" }] });
-    expect(validateDerivedDraftShape(duplicateAlias).inputs?.join(" ")).toContain("alias errors is used more than once");
+    expect(validateDerivedDraftShape(duplicateAlias, "publish").inputs?.join(" ")).toContain("alias errors is used more than once");
   });
 
   test("rejects a driver slot that is not configured", () => {
-    expect(validateDerivedDraftShape(draft({ driverSlot: 3 })).driverSlot).toBeDefined();
+    expect(validateDerivedDraftShape(draft({ driverSlot: 3 }), "publish").driverSlot).toBeDefined();
   });
 
   test("rejects a percentile without a level and a level without a percentile", () => {
     const inputs = draft().inputs;
     const missingLevel = draft({ inputs: [{ ...inputs[0]!, aggregation: "percentile", percentileLevel: null }, inputs[1]!] });
-    expect(validateDerivedDraftShape(missingLevel).inputs?.join(" ")).toContain("percentile level");
+    expect(validateDerivedDraftShape(missingLevel, "publish").inputs?.join(" ")).toContain("percentile level");
     const strayLevel = draft({ inputs: [{ ...inputs[0]!, percentileLevel: 0.9 }, inputs[1]!] });
     // `normalizeDerivedDraft` drops a stray level, so the raw draft is what
     // proves the check exists rather than the normalizer hiding it.
-    expect(validateDerivedDraftShape(strayLevel).inputs?.join(" ")).toContain("without the percentile aggregation");
-    expect(validateDerivedDraftShape(normalizeDerivedDraft(strayLevel))).toEqual({});
+    expect(validateDerivedDraftShape(strayLevel, "publish").inputs?.join(" ")).toContain("without the percentile aggregation");
+    expect(validateDerivedDraftShape(normalizeDerivedDraft(strayLevel), "publish")).toEqual({});
   });
 
   test("rejects an unconfirmed aggregate only when publishing", () => {
     const inputs = draft().inputs;
     const unconfirmed = draft({ inputs: [{ ...inputs[0]!, aggregationConfirmed: false }, inputs[1]!] });
-    expect(validateDerivedDraftShape(unconfirmed).inputs?.join(" ")).toContain("unconfirmed aggregate");
-    expect(validateDerivedDraftShape(unconfirmed, false).inputs).toBeUndefined();
+    expect(validateDerivedDraftShape(unconfirmed, "publish").inputs?.join(" ")).toContain("unconfirmed aggregate");
+    expect(validateDerivedDraftShape(unconfirmed, "calculation_preview").inputs).toBeUndefined();
   });
 
-  test("rejects an unmapped or unconfirmed driver dimension only when publishing", () => {
-    const unmapped = draft({
+  test("a dimension with no driver label is refused in every mode; an unconfirmed one only on publish", () => {
+    const unlabelled = draft({
       outputDimensions: [{ id: REGION, name: "region", driverSourceLabelName: null, driverMappingConfirmed: false }],
     });
-    expect(validateDerivedDraftShape(unmapped).outputDimensions?.join(" ")).toContain("confirmed driver label");
-    expect(validateDerivedDraftShape(unmapped, false).outputDimensions).toBeUndefined();
+    // Nothing can execute a dimension the driver reads no label for.
+    for (const mode of ["publish", "calculation_preview", "alignment_preview"] as const) {
+      expect(validateDerivedDraftShape(unlabelled, mode).outputDimensions?.join(" ")).toContain("needs a driver label");
+    }
+
+    const unconfirmed = draft({
+      outputDimensions: [{ id: REGION, name: "region", driverSourceLabelName: "datacenter", driverMappingConfirmed: false }],
+    });
+    expect(validateDerivedDraftShape(unconfirmed, "publish").outputDimensions?.join(" ")).toContain("confirmed driver label");
+    expect(validateDerivedDraftShape(unconfirmed, "calculation_preview").outputDimensions).toBeUndefined();
+    expect(validateDerivedDraftShape(unconfirmed, "alignment_preview").outputDimensions).toBeUndefined();
+  });
+
+  test("a blank name is preview-valid but never publishable", () => {
+    const unnamed = draft({ name: "" });
+    expect(validateDerivedDraftShape(unnamed, "publish").name).toEqual(["the derived metric needs a name before it can be published"]);
+    expect(validateDerivedDraftShape(unnamed, "calculation_preview").name).toBeUndefined();
+    expect(validateDerivedDraftShape(unnamed, "alignment_preview").name).toBeUndefined();
+  });
+
+  test("alignment preview ignores the formula entirely; calculation preview does not", () => {
+    // A zero formula uses no configured slot, which is fatal for a calculation
+    // and irrelevant to a join.
+    const noFormula = draft({ formulaAst: { kind: "constant", value: 0 } });
+    expect(validateDerivedDraftShape(noFormula, "calculation_preview").formulaAst?.join(" ")).toContain("does not use configured slot");
+    expect(validateDerivedDraftShape(noFormula, "alignment_preview").formulaAst).toBeUndefined();
+  });
+
+  test("an alias the formula field could not lex is rejected", () => {
+    const inputs = draft().inputs;
+    const shouty = draft({ inputs: [{ ...inputs[0]!, alias: "Errors" }, inputs[1]!] });
+    expect(validateDerivedDraftShape(shouty, "alignment_preview").inputs?.join(" ")).toContain("must start with a lowercase letter");
   });
 
   test("rejects duplicate dimension ids and names", () => {
@@ -314,19 +334,19 @@ describe("validateDerivedDraftShape", () => {
         { id: other, name: "region", driverSourceLabelName: "datacenter", driverMappingConfirmed: true },
       ],
     });
-    expect(validateDerivedDraftShape(duplicateName).outputDimensions?.join(" ")).toContain("is duplicated");
+    expect(validateDerivedDraftShape(duplicateName, "publish").outputDimensions?.join(" ")).toContain("is duplicated");
   });
 
   test("rejects a non-driver input that neither maps nor broadcasts a dimension", () => {
     const inputs = draft().inputs;
     const neither = draft({ inputs: [inputs[0]!, { ...inputs[1]!, labelMappings: [] }] });
-    expect(validateDerivedDraftShape(neither).labelMappings?.join(" ")).toContain("must either map or broadcast");
+    expect(validateDerivedDraftShape(neither, "publish").labelMappings?.join(" ")).toContain("must either map or broadcast");
   });
 
   test("rejects a non-driver input that both maps and broadcasts one dimension", () => {
     const inputs = draft().inputs;
     const both = draft({ inputs: [inputs[0]!, { ...inputs[1]!, confirmedBroadcastDimensionIds: [REGION] }] });
-    expect(validateDerivedDraftShape(both).labelMappings?.join(" ")).toContain("both maps and broadcasts");
+    expect(validateDerivedDraftShape(both, "publish").labelMappings?.join(" ")).toContain("both maps and broadcasts");
   });
 
   test("accepts a confirmed full broadcaster", () => {
@@ -334,7 +354,7 @@ describe("validateDerivedDraftShape", () => {
     const broadcasting = draft({
       inputs: [inputs[0]!, { ...inputs[1]!, labelMappings: [], confirmedBroadcastDimensionIds: [REGION] }],
     });
-    expect(validateDerivedDraftShape(broadcasting)).toEqual({});
+    expect(validateDerivedDraftShape(broadcasting, "publish")).toEqual({});
   });
 
   test("rejects a driver that broadcasts a dimension", () => {
@@ -342,7 +362,7 @@ describe("validateDerivedDraftShape", () => {
     const broadcastingDriver = draft({
       inputs: [{ ...inputs[0]!, labelMappings: [] }, inputs[1]!],
     });
-    expect(validateDerivedDraftShape(broadcastingDriver).labelMappings?.join(" ")).toContain("driver must map dimension");
+    expect(validateDerivedDraftShape(broadcastingDriver, "publish").labelMappings?.join(" ")).toContain("driver must map dimension");
   });
 
   test("rejects a foreign dimension and a source label mapped twice", () => {
@@ -350,7 +370,7 @@ describe("validateDerivedDraftShape", () => {
     const foreign = draft({
       inputs: [inputs[0]!, { ...inputs[1]!, labelMappings: [{ outputDimensionId: "nope", sourceLabelName: "region" }] }],
     });
-    expect(validateDerivedDraftShape(foreign).labelMappings?.join(" ")).toContain("undeclared dimension");
+    expect(validateDerivedDraftShape(foreign, "publish").labelMappings?.join(" ")).toContain("undeclared dimension");
 
     const second = "d0000000-0000-4000-8000-000000000002";
     const twice = draft({
@@ -369,7 +389,7 @@ describe("validateDerivedDraftShape", () => {
         { ...inputs[1]!, confirmedBroadcastDimensionIds: [second] },
       ],
     });
-    expect(validateDerivedDraftShape(twice).labelMappings?.join(" ")).toContain("more than one dimension");
+    expect(validateDerivedDraftShape(twice, "publish").labelMappings?.join(" ")).toContain("more than one dimension");
   });
 
   test("rejects a driver mapping that disagrees with the declared driver label", () => {
@@ -377,35 +397,35 @@ describe("validateDerivedDraftShape", () => {
     const disagreeing = draft({
       inputs: [{ ...inputs[0]!, labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "zone" }] }, inputs[1]!],
     });
-    expect(validateDerivedDraftShape(disagreeing).labelMappings?.join(" ")).toContain("disagrees with its declared source label");
+    expect(validateDerivedDraftShape(disagreeing, "publish").labelMappings?.join(" ")).toContain("disagrees with its declared source label");
   });
 
   test("rejects a formula that skips a configured input or names an unknown slot", () => {
     const unused = draft({ formulaAst: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "constant", value: 1 } } });
-    expect(validateDerivedDraftShape(unused).formulaAst?.join(" ")).toContain("does not use configured slot 1");
+    expect(validateDerivedDraftShape(unused, "publish").formulaAst?.join(" ")).toContain("does not use configured slot 1");
     const unknown = draft({
       formulaAst: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 4 } },
     });
-    expect(validateDerivedDraftShape(unknown).formulaAst?.join(" ")).toContain("references slot 4");
+    expect(validateDerivedDraftShape(unknown, "publish").formulaAst?.join(" ")).toContain("references slot 4");
   });
 
   test("rejects a non-finite constant and an oversized formula", () => {
     const infinite = draft({
       formulaAst: { kind: "binary", op: "*", left: { kind: "constant", value: Infinity }, right: ERROR_SHARE },
     });
-    expect(validateDerivedDraftShape(infinite).formulaAst?.join(" ")).toContain("finite");
+    expect(validateDerivedDraftShape(infinite, "publish").formulaAst?.join(" ")).toContain("finite");
 
     let big: DerivedFormulaNode = { kind: "input", slot: 6 };
     for (let index = 0; index < 40; index += 1) {
       big = { kind: "binary", op: "+", left: big, right: { kind: "input", slot: 1 } };
     }
-    expect(validateDerivedDraftShape(draft({ formulaAst: big })).formulaAst?.join(" ")).toContain("exceeds 64 nodes");
+    expect(validateDerivedDraftShape(draft({ formulaAst: big }), "publish").formulaAst?.join(" ")).toContain("exceeds 64 nodes");
   });
 
   test("rejects a cyclic formula instead of hanging", () => {
     const cyclic = { kind: "negate" } as unknown as { kind: "negate"; operand: DerivedFormulaNode };
     cyclic.operand = cyclic;
-    expect(validateDerivedDraftShape(draft({ formulaAst: cyclic })).formulaAst?.join(" ")).toContain("cycle");
+    expect(validateDerivedDraftShape(draft({ formulaAst: cyclic }), "publish").formulaAst?.join(" ")).toContain("cycle");
   });
 
   test("rejects more than twenty filters across every input and oversized value sets", () => {
@@ -416,10 +436,10 @@ describe("validateDerivedDraftShape", () => {
       values: ["x"],
     }));
     const overFiltered = draft({ inputs: [{ ...inputs[0]!, filters: many }, { ...inputs[1]!, filters: many }] });
-    expect(validateDerivedDraftShape(overFiltered).filters?.join(" ")).toContain("at most 20 filters");
+    expect(validateDerivedDraftShape(overFiltered, "publish").filters?.join(" ")).toContain("at most 20 filters");
 
     const empty = draft({ inputs: [{ ...inputs[0]!, filters: [{ label: "datacenter", op: "in", values: [] }] }, inputs[1]!] });
-    expect(validateDerivedDraftShape(empty).filters?.join(" ")).toContain("1 through 50 unique values");
+    expect(validateDerivedDraftShape(empty, "publish").filters?.join(" ")).toContain("1 through 50 unique values");
   });
 });
 
@@ -501,7 +521,7 @@ describe("validateDraftAgainstSources", () => {
         },
       ],
     });
-    expect(validateDerivedDraftShape(shared)).toEqual({});
+    expect(validateDerivedDraftShape(shared, "publish")).toEqual({});
     expect(validateDraftAgainstSources(shared, sources())).toEqual({});
   });
 });

@@ -98,7 +98,7 @@ describe("parseDerivedMetricDraft", () => {
   });
 
   test.each([
-    ["name", { name: "  " }, "name"],
+    ["name", { name: 7 }, "name"],
     ["description", { description: 7 }, "description"],
     ["enabled", { enabled: "yes" }, "enabled"],
     ["outputUnit", { outputUnit: 3 }, "outputUnit"],
@@ -154,12 +154,17 @@ describe("parseDerivedMetricDraft", () => {
 
   test("reports every field error in one envelope rather than the first", () => {
     const fields = fieldsOf(() => parseDerivedMetricDraft(body({
-      name: "",
+      name: 7,
       enabled: "yes",
       driverSlot: "six",
       formulaAst: { kind: "nope" },
     })));
     expect(Object.keys(fields).sort()).toEqual(["driverSlot", "enabled", "formulaAst", "name"]);
+  });
+
+  test("a blank name is a shape the transport accepts, because a preview precedes naming", () => {
+    expect(parseDerivedMetricDraft(body({ name: "" })).name).toBe("");
+    expect(parseDerivedMetricDraft(body({ name: "   " })).name).toBe("");
   });
 
   test("rejects a formula deeper than the node budget instead of overflowing the stack", () => {

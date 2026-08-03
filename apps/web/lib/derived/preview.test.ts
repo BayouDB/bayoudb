@@ -16,14 +16,9 @@ const REGION = "d0000000-0000-4000-8000-000000000001";
 /** `100 × errors ÷ (errors + successes)` over sparse slots `[6, 1]`. */
 const ERROR_SHARE: DerivedFormulaNode = {
   kind: "binary",
-  op: "*",
-  left: { kind: "constant", value: 100 },
-  right: {
-    kind: "binary",
-    op: "/",
-    left: { kind: "input", slot: 6 },
-    right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
-  },
+  op: "/",
+  left: { kind: "binary", op: "*", left: { kind: "constant", value: 100 }, right: { kind: "input", slot: 6 } },
+  right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
 };
 
 function draft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
@@ -100,7 +95,7 @@ function fakeDatabase(rows: unknown[]): Database {
 
 describe("validateDraftUsing", () => {
   test("a sound draft reports no diagnostics, a readable formula, and the LCM minimum", async () => {
-    const result = await validateDraftUsing(fakeDatabase(SOURCE_ROWS), draft());
+    const result = await validateDraftUsing(fakeDatabase(SOURCE_ROWS), draft(), "publish");
     expect(result.diagnostics).toEqual([]);
     expect(result.formulaSummary).toBe("100 × errors ÷ (errors + successes)");
     // 30s and 45s only align every 90s, so no shorter derived bucket is honest.
@@ -115,21 +110,45 @@ describe("validateDraftUsing", () => {
     );
     const edited = draft();
     edited.inputs[1]!.aggregationConfirmed = false;
-    const { diagnostics } = await validateDraftUsing(fakeDatabase(stringSource), edited);
+    const { diagnostics } = await validateDraftUsing(fakeDatabase(stringSource), edited, "publish");
 
     expect(diagnostics.some((entry) => entry.field === "inputs" && entry.message.includes("unconfirmed aggregate"))).toBe(true);
     expect(diagnostics.some((entry) => entry.field === "inputs" && entry.message.includes("approx_distinct only"))).toBe(true);
   });
 
+  test("the source-dependent half is identical in every mode; only the draft-local half moves", async () => {
+    const stringSource = SOURCE_ROWS.map((row) =>
+      row.metricVersionId === SOURCE_A_VERSION ? { ...row, valueType: "string" } : row,
+    );
+    const unnamed = draft({ name: "" });
+    unnamed.inputs[1]!.aggregationConfirmed = false;
+
+    for (const mode of ["alignment_preview", "calculation_preview"] as const) {
+      const { diagnostics } = await validateDraftUsing(fakeDatabase(stringSource), unnamed, mode);
+      // The pinned source still says a string metric has no arithmetic…
+      expect(diagnostics.some((entry) => entry.message.includes("approx_distinct only"))).toBe(true);
+      // …but a preview is asked before the metric is named or confirmed.
+      expect(diagnostics.some((entry) => entry.field === "name")).toBe(false);
+      expect(diagnostics.some((entry) => entry.message.includes("unconfirmed aggregate"))).toBe(false);
+    }
+  });
+
+  test("alignment preview accepts a draft with no usable formula; calculation preview does not", async () => {
+    const formulaless = draft({ name: "", formulaAst: { kind: "constant", value: 0 } });
+    expect((await validateDraftUsing(fakeDatabase(SOURCE_ROWS), formulaless, "alignment_preview")).diagnostics).toEqual([]);
+    expect((await validateDraftUsing(fakeDatabase(SOURCE_ROWS), formulaless, "calculation_preview")).diagnostics
+      .some((entry) => entry.field === "formulaAst")).toBe(true);
+  });
+
   test("an unusable draft returns diagnostics instead of throwing", async () => {
     const broken = draft({ inputs: [], driverSlot: 9, outputDimensions: [] });
-    const result = await validateDraftUsing(fakeDatabase([]), broken);
+    const result = await validateDraftUsing(fakeDatabase([]), broken, "publish");
     expect(result.diagnostics.length).toBeGreaterThan(0);
     expect(result.minimumGranularitySeconds).toBe(0);
   });
 
   test("a pin the catalog cannot resolve leaves the minimum at zero", async () => {
-    const result = await validateDraftUsing(fakeDatabase([SOURCE_ROWS[0]]), draft());
+    const result = await validateDraftUsing(fakeDatabase([SOURCE_ROWS[0]]), draft(), "publish");
     expect(result.minimumGranularitySeconds).toBe(0);
     expect(result.diagnostics.some((entry) => entry.message.includes("does not exist"))).toBe(true);
   });
@@ -189,7 +208,7 @@ function previewRow(overrides: Record<string, unknown> = {}): Record<string, unk
 
 describe("mapPreviewRows", () => {
   test("a produced value carries no omission reason and every raw input", () => {
-    const [row] = mapPreviewRows(VERSION, [previewRow()]);
+    const [row] = mapPreviewRows(VERSION, [previewRow()], "calculation");
     expect(row).toEqual({
       bucket: "2026-01-01T00:00:00Z",
       labels: { region: "iad" },
@@ -199,30 +218,41 @@ describe("mapPreviewRows", () => {
     });
   });
 
+  test("the alignment stage reports aligned inputs and nothing it did not compute", () => {
+    // The alignment projection emits no `value` column, so inventing one —
+    // even as null — would be indistinguishable from a real omission.
+    const [row] = mapPreviewRows(VERSION, [{ bucket: "b", labels: { region: "iad" }, input_6_value: 2, input_1_value: null }], "alignment");
+    expect(row).toEqual({
+      bucket: "b",
+      labels: { region: "iad" },
+      inputs: [{ slot: 1, value: null }, { slot: 6, value: 2 }],
+    });
+  });
+
   test("a missing input wins over a divide-by-zero reading of the same null", () => {
-    const [row] = mapPreviewRows(VERSION, [previewRow({ input_1_value: null, value: null, missing_input: 1 })]);
+    const [row] = mapPreviewRows(VERSION, [previewRow({ input_1_value: null, value: null, missing_input: 1 })], "calculation");
     expect(row!.omissionReason).toBe("missing_input");
   });
 
   test("a null value with no missing input reads as division by zero when the formula divides", () => {
-    const [row] = mapPreviewRows(VERSION, [previewRow({ input_6_value: 0, input_1_value: 0, value: null })]);
+    const [row] = mapPreviewRows(VERSION, [previewRow({ input_6_value: 0, input_1_value: 0, value: null })], "calculation");
     expect(row!.omissionReason).toBe("division_by_zero");
   });
 
   test("a null value stays a row rather than being dropped", () => {
-    const rows = mapPreviewRows(VERSION, [previewRow(), previewRow({ value: null, missing_input: 1 })]);
+    const rows = mapPreviewRows(VERSION, [previewRow(), previewRow({ value: null, missing_input: 1 })], "calculation");
     expect(rows).toHaveLength(2);
     expect(rows[1]!.value).toBeNull();
   });
 
   test("a division-free formula never invents a divide-by-zero reason", () => {
     const additive = { ...VERSION, formulaAst: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } } } as ResolvedDerivedMetricVersion;
-    const [row] = mapPreviewRows(additive, [previewRow({ value: null, missing_input: 0 })]);
+    const [row] = mapPreviewRows(additive, [previewRow({ value: null, missing_input: 0 })], "calculation");
     expect(row!.omissionReason).toBeNull();
   });
 
   test("non-finite upstream values become null rather than Infinity or NaN", () => {
-    const [row] = mapPreviewRows(VERSION, [previewRow({ value: "inf", input_6_value: "nan" })]);
+    const [row] = mapPreviewRows(VERSION, [previewRow({ value: "inf", input_6_value: "nan" })], "calculation");
     expect(row!.value).toBeNull();
     expect(row!.inputs.find((input) => input.slot === 6)!.value).toBeNull();
   });

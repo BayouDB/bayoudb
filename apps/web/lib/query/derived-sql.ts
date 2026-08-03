@@ -193,10 +193,23 @@ function compileFormula(
   }
 }
 
+/**
+ * What the statement projects.
+ *
+ * - `result` — the published contract: one finite `value` per row.
+ * - `preview` — `result` plus every raw input value and the missing-input flag,
+ *   retaining rows whose value is NULL because the omission is the answer.
+ * - `alignment_preview` — the same CTEs, filters, bucket alignment, driver row
+ *   set, and nullable joins, but *only* bucket, labels, and the raw input
+ *   values. The formula is not compiled at all, which is what lets an operator
+ *   check their alignment before they have written one.
+ */
+export type DerivedQueryProjection = "result" | "preview" | "alignment_preview";
+
 export function buildDerivedQuery(
   version: ResolvedDerivedMetricVersion,
   request: DerivedQueryExecutionRequest,
-  projection: "result" | "preview" = "result",
+  projection: DerivedQueryProjection = "result",
 ): BuiltDerivedQuery {
   // Slot-keyed, never positional: a draft that survived edits has sparse and
   // reordered slots, and array position would address the wrong input.
@@ -300,25 +313,35 @@ export function buildDerivedQuery(
   const driverPositions = mappedPositions(driver);
   const labelPairs = driverPositions.map((position) => `${bag.bind("String", active[position]!.name)}, driver.d_${position}`);
   const labelsColumn = labelPairs.length ? `map(${labelPairs.join(", ")})` : "map()";
-  const value = compileFormula(version.formulaAst, bag, valueRef);
+  // Compiled lazily: `alignment_preview` exists precisely so an operator can
+  // check their alignment before a formula exists, so touching the AST here
+  // would defeat the whole projection.
+  const value = () => compileFormula(version.formulaAst, bag, valueRef);
   const inProgress = request.excludeInProgress
     ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= ${to}`
     : "";
+  const rawInputColumns = slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);
 
   const projectionColumns =
     projection === "result"
-      ? `  ${value} AS value`
-      : // Preview keeps every driver row and every raw input value nullable, so
-        // the authoring UI can explain matched, broadcast, missing, and
-        // divide-by-zero outcomes without joining or calculating in Node.
-        [
-          ...slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`),
-          `  ${value} AS value`,
-          `  ${slots
-            .filter((slot) => slot !== version.driverSlot && bySlot.get(slot)!.missingPolicy === "omit")
-            .map((slot) => `input_${slot}.value IS NULL`)
-            .join(" OR ") || "0"} AS missing_input`,
-        ].join(",\n");
+      ? `  ${value()} AS value`
+      : projection === "alignment_preview"
+        ? // Alignment answers "did these inputs line up?", which is a question
+          // about the join and nothing else. No formula is compiled, so a
+          // draft with no usable expression still produces real rows.
+          rawInputColumns.join(",\n")
+        : // Calculation preview keeps every driver row and every raw input
+          // value nullable, so the authoring UI can explain matched, broadcast,
+          // missing, and divide-by-zero outcomes without joining or
+          // calculating in Node.
+          [
+            ...rawInputColumns,
+            `  ${value()} AS value`,
+            `  ${slots
+              .filter((slot) => slot !== version.driverSlot && bySlot.get(slot)!.missingPolicy === "omit")
+              .map((slot) => `input_${slot}.value IS NULL`)
+              .join(" OR ") || "0"} AS missing_input`,
+          ].join(",\n");
 
   const sql =
     `WITH\n${ctes.join(",\n")}\n` +

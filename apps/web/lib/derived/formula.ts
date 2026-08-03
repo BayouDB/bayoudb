@@ -114,13 +114,25 @@ export function renderConstant(value: number): string {
 }
 
 /**
- * The human-readable formula retained beside a published version. Aliases —
- * not slots — appear here, which is why an alias edit mints a new version even
- * though the compiled SQL only ever addresses slots.
+ * One grouping implementation, two symbol sets.
+ *
+ * The parenthesisation has to be *exactly* recoverable, because
+ * `compileFormulaExpression(renderFormulaText(ast))` is what guarantees that
+ * reopening a saved formula, editing one alias, and saving again preserves the
+ * tree rather than quietly re-associating it. That is stricter than "readable":
+ *
+ * - a binary right child is parenthesised whenever its precedence is less than
+ *   *or equal to* its parent's, so `a - (b - c)` and `a + (b - c)` survive
+ *   instead of flattening into a left-associative parse that means something
+ *   else for `-` and `/` and merely differs in shape for `+` and `*`;
+ * - a negate node parenthesises anything that is not a bare input, so
+ *   `negate(constant 2)` renders `-(2)` and stays distinct from the *negative
+ *   constant* `-2`. The two are different trees and must not collapse.
  */
-export function renderFormulaSummary(
+function renderFormula(
   root: DerivedFormulaNode,
   aliasBySlot: ReadonlyMap<number, string>,
+  symbols: Readonly<Record<"*" | "/", string>>,
 ): string {
   const render = (node: DerivedFormulaNode): string => {
     switch (node.kind) {
@@ -133,18 +145,13 @@ export function renderFormulaSummary(
         return renderConstant(node.value);
       case "negate": {
         const operand = render(node.operand);
-        return precedenceOf(node.operand) < 3 ? `-(${operand})` : `-${operand}`;
+        return node.operand.kind === "input" ? `-${operand}` : `-(${operand})`;
       }
       case "binary": {
         const parent = precedenceOf(node);
         const left = precedenceOf(node.left) < parent ? `(${render(node.left)})` : render(node.left);
-        // A same-precedence right operand still needs parentheses under `-`
-        // and `/`, which are not associative: `a - (b - c)` is not `a - b - c`.
-        const rightNeedsParentheses =
-          precedenceOf(node.right) < parent ||
-          (precedenceOf(node.right) === parent && (node.op === "-" || node.op === "/"));
-        const right = rightNeedsParentheses ? `(${render(node.right)})` : render(node.right);
-        const symbol = node.op === "*" ? "×" : node.op === "/" ? "÷" : node.op;
+        const right = precedenceOf(node.right) <= parent ? `(${render(node.right)})` : render(node.right);
+        const symbol = node.op === "*" || node.op === "/" ? symbols[node.op] : node.op;
         return `${left} ${symbol} ${right}`;
       }
     }
@@ -153,4 +160,28 @@ export function renderFormulaSummary(
   // of overflowing the renderer's own recursion.
   walkFormula(root, () => {});
   return render(root);
+}
+
+/**
+ * The human-readable formula retained beside a published version. Aliases —
+ * not slots — appear here, which is why an alias edit mints a new version even
+ * though the compiled SQL only ever addresses slots.
+ */
+export function renderFormulaSummary(
+  root: DerivedFormulaNode,
+  aliasBySlot: ReadonlyMap<number, string>,
+): string {
+  return renderFormula(root, aliasBySlot, { "*": "×", "/": "÷" });
+}
+
+/**
+ * The same expression as *editable source text*: ASCII operators only, so what
+ * the wizard puts in the formula field is something the operator can retype.
+ * `compileFormulaExpression` accepts both this and the display glyphs.
+ */
+export function renderFormulaText(
+  root: DerivedFormulaNode,
+  aliasBySlot: ReadonlyMap<number, string>,
+): string {
+  return renderFormula(root, aliasBySlot, { "*": "*", "/": "/" });
 }

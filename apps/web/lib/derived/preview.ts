@@ -22,7 +22,7 @@ import {
 import type { DerivedFormulaNode, DerivedOutputDimension } from "../db/metadata-types";
 import { metricDefinitions, metricDefinitionVersions } from "../db/schema";
 import { validationError, type FieldErrors } from "../errors/application-error";
-import { validateDerivedDraftShape, type DerivedMetricDraft } from "./draft";
+import { validateDerivedDraftShape, type DerivedDraftValidationMode, type DerivedMetricDraft } from "./draft";
 import { minimumBucketSeconds, renderFormulaSummary, walkFormula } from "./formula";
 
 /**
@@ -34,10 +34,17 @@ const UNPERSISTED_ID = "00000000-0000-0000-0000-000000000000";
 
 export type PreviewDiagnostic = { field: string; message: string };
 
-export type DerivedPreviewRow = {
+/** The two questions a preview can ask. Alignment compiles no formula. */
+export type DerivedPreviewStage = "alignment" | "calculation";
+
+/** What alignment can honestly report: the driver's rows and each aligned input. */
+export type DerivedAlignmentPreviewRow = {
   bucket: string;
   labels: Record<string, string>;
   inputs: { slot: number; value: number | null }[];
+};
+
+export type DerivedCalculationPreviewRow = DerivedAlignmentPreviewRow & {
   value: number | null;
   omissionReason: "missing_input" | "division_by_zero" | null;
 };
@@ -69,13 +76,18 @@ async function loadDraftSources(
  * that need the pinned sources — flattened into one list. Never throws on a bad
  * draft: the wizard asks this question *about* drafts it knows are incomplete,
  * so an unusable draft is an answer, not an error.
+ *
+ * `mode` is required. The source-dependent half is identical in every mode;
+ * only the draft-local half changes, and a caller that could silently fall
+ * through to a preview mode would let an unconfirmed draft publish.
  */
 export async function validateDraftUsing(
   database: Database,
   draft: DerivedMetricDraft,
+  mode: DerivedDraftValidationMode,
 ): Promise<{ diagnostics: PreviewDiagnostic[]; formulaSummary: string; minimumGranularitySeconds: number }> {
   const sources = await loadDraftSources(database, draft);
-  const merged: FieldErrors = { ...validateDerivedDraftShape(draft) };
+  const merged: FieldErrors = { ...validateDerivedDraftShape(draft, mode) };
   for (const [field, messages] of Object.entries(validateDraftAgainstSources(draft, sources))) {
     merged[field] = [...(merged[field] ?? []), ...messages];
   }
@@ -168,15 +180,44 @@ function finiteOrNull(value: unknown): number | null {
 }
 
 /**
- * Map the `preview` projection onto the wire rows. A null final value stays a
- * ROW: the omission itself is what the operator came to see, and dropping it
- * would turn "this bucket produced nothing" into "this bucket never existed".
+ * Map a preview projection onto the wire rows.
+ *
+ * A null final value stays a ROW: the omission itself is what the operator came
+ * to see, and dropping it would turn "this bucket produced nothing" into "this
+ * bucket never existed".
+ *
+ * The alignment stage's SQL never emitted a `value` column, so it never invents
+ * one — reporting `value: null` there would be indistinguishable from a real
+ * omission and would quietly claim the formula ran.
  */
 export function mapPreviewRows(
   version: ResolvedDerivedMetricVersion,
   rows: readonly Record<string, unknown>[],
-): DerivedPreviewRow[] {
+  stage: "alignment",
+): DerivedAlignmentPreviewRow[];
+export function mapPreviewRows(
+  version: ResolvedDerivedMetricVersion,
+  rows: readonly Record<string, unknown>[],
+  stage: "calculation",
+): DerivedCalculationPreviewRow[];
+export function mapPreviewRows(
+  version: ResolvedDerivedMetricVersion,
+  rows: readonly Record<string, unknown>[],
+  stage: DerivedPreviewStage,
+): DerivedAlignmentPreviewRow[] | DerivedCalculationPreviewRow[];
+export function mapPreviewRows(
+  version: ResolvedDerivedMetricVersion,
+  rows: readonly Record<string, unknown>[],
+  stage: DerivedPreviewStage,
+): DerivedAlignmentPreviewRow[] | DerivedCalculationPreviewRow[] {
   const slots = version.inputs.map((input) => input.slot).sort((a, b) => a - b);
+  const base = (row: Record<string, unknown>): DerivedAlignmentPreviewRow => ({
+    bucket: typeof row.bucket === "string" ? row.bucket : "",
+    labels: (row.labels ?? {}) as Record<string, string>,
+    inputs: slots.map((slot) => ({ slot, value: finiteOrNull(row[`input_${slot}_value`]) })),
+  });
+  if (stage === "alignment") return rows.map(base);
+
   let divides = false;
   walkFormula(version.formulaAst, (node: DerivedFormulaNode) => {
     if (node.kind === "binary" && node.op === "/") divides = true;
@@ -186,9 +227,7 @@ export function mapPreviewRows(
     const value = finiteOrNull(row.value);
     const missing = row.missing_input !== undefined && row.missing_input !== null && Number(row.missing_input) !== 0;
     return {
-      bucket: typeof row.bucket === "string" ? row.bucket : "",
-      labels: (row.labels ?? {}) as Record<string, string>,
-      inputs: slots.map((slot) => ({ slot, value: finiteOrNull(row[`input_${slot}_value`]) })),
+      ...base(row),
       value,
       // Precedence, not recomputation: a missing input explains the omission
       // even when the formula also divides, and `/ nullIf(x, 0)` is the only

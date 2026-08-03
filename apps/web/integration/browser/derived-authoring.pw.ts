@@ -1,7 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
-import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
 
@@ -10,8 +9,8 @@ test.skip(!mode, "Derived authoring acceptance runs only in BAYOU_ACCEPTANCE_PHA
 
 /**
  * The derived-metric authoring journey: two numeric sources exist, and an
- * operator publishes an error share over them without typing SQL, a formula
- * string, or any identifier.
+ * operator publishes an error share over them without typing SQL, and without
+ * naming the metric until the arithmetic is already proven against real rows.
  */
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();
@@ -45,6 +44,56 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => { await fixture?.stop(); });
 
+/** The `datetime-local` string this browser's own timezone would produce. */
+async function localInput(page: Page, iso: string): Promise<string> {
+  return page.evaluate((value) => {
+    const date = new Date(value);
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+    return local.toISOString().slice(0, 16);
+  }, iso);
+}
+
+/**
+ * The preview panel is mounted twice — a disclosure below the breakpoint and a
+ * column above it — so every preview control has to be narrowed to the copy
+ * this viewport is actually showing.
+ */
+function onScreen(locator: Locator): Locator {
+  return locator.filter({ visible: true });
+}
+
+/** A real pointer drag: press, cross the canvas's movement threshold, drop. */
+async function dragOnto(page: Page, source: Locator, target: Locator): Promise<void> {
+  await source.scrollIntoViewIfNeeded();
+  const from = await source.boundingBox();
+  const to = await target.boundingBox();
+  if (!from || !to) throw new Error("A drag endpoint has not been laid out");
+  const startX = from.x + from.width / 2;
+  const startY = from.y + from.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  // A press that never moves is a click, which is the other supported path.
+  await page.mouse.move(startX + 12, startY + 12, { steps: 4 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** Add one input through the transactional dialog: nothing lands until Save. */
+async function addInput(page: Page, metric: string, alias: string): Promise<void> {
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Add input" })).toBeVisible();
+  const source = dialog.getByLabel("Metric version");
+  await source.click();
+  // Real keystrokes: the searchable list opens on typing, and the option text
+  // carries metric, version, current/historical, type, grain, and labels —
+  // metric plus version is enough to identify it unambiguously.
+  await source.pressSequentially(metric);
+  await page.getByRole("option", { name: new RegExp(`^${metric} v1\\b`) }).click();
+  await expect(dialog.getByLabel("Name in the formula")).toHaveValue(alias);
+  await dialog.getByRole("button", { name: "Add input" }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
 test("an administrator publishes an error share without writing SQL or an identifier", async ({ page }) => {
   await page.goto(`${fixture.controlOrigin}/login`);
   await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
@@ -57,40 +106,112 @@ test("an administrator publishes an error share without writing SQL or an identi
   await page.getByRole("button", { name: "New derived metric" }).first().click();
   await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
 
-  // Step 1 — inputs. Both pins are chosen from the catalog; the driver is named.
-  await chooseSelectOption(page, page.getByLabel("Metric", { exact: true }), "Acceptance errors");
-  await page.getByRole("button", { name: "Add input" }).click();
-  await chooseSelectOption(page, page.getByLabel("Metric", { exact: true }), "Acceptance successes");
-  await page.getByRole("button", { name: "Add input" }).click();
+  // Step 1 — inputs. The workspace starts blank and each input is one dialog
+  // transaction; there is no confirmation checkbox anywhere.
+  await expect(page.getByText("No inputs yet")).toBeVisible();
+  await page.getByRole("button", { name: "Add input" }).first().click();
+  await addInput(page, "Acceptance errors", "acceptance_errors");
+  await page.getByRole("button", { name: "Add input" }).first().click();
+  await addInput(page, "Acceptance successes", "acceptance_successes");
 
-  await expect(page.getByLabel("Input 1 name")).toHaveValue("acceptance_errors");
-  await expect(page.getByLabel("Input 2 name")).toHaveValue("acceptance_successes");
-  await page.getByRole("checkbox", { name: /^Confirm the acceptance_errors aggregate/ }).click();
-  await page.getByRole("checkbox", { name: /^Confirm the acceptance_successes aggregate/ }).click();
-  await page.getByRole("group", { name: "acceptance_errors missing value policy" }).getByRole("button", { name: "Treat as zero" }).click();
+  // The first input drives, so it always supplies a value and has no missing
+  // policy at all. The question only exists for the other input.
+  await page.getByRole("button", { name: "Edit input acceptance_successes" }).click();
+  const editDialog = page.getByRole("dialog");
+  await editDialog.getByRole("group", { name: "Missing value policy" }).getByRole("button", { name: "Use zero" }).click();
+  await editDialog.getByRole("button", { name: "Save input" }).click();
+  await expect(editDialog).toHaveCount(0);
+  await expect(page.getByText("missing → zero")).toBeVisible();
+
+  const primaries = page.getByRole("radiogroup", { name: "Input that shapes result rows" }).getByRole("radio");
+  await expect(primaries).toHaveCount(2);
+  await expect(page.getByRole("radio", { name: "acceptance_errors shapes result rows" })).toBeChecked();
+  await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Step 2 — align. Every dimension and every alignment is confirmed by hand.
-  await page.getByRole("button", { name: "Add dimension region" }).click();
-  await page.getByRole("checkbox", { name: /^Confirm dimension region/ }).click();
-  await expect(page.getByRole("button", { name: "Use one value for every region" })).toBeVisible();
-  await page.getByRole("button", { name: "Match acceptance_successes region to region" }).click();
+  // Step 2 — align. Choosing a driver label *is* the dimension confirmation,
+  // and every other input is connected on the canvas.
+  await page.getByRole("button", { name: "region", exact: true }).click();
+  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
+  await page.getByRole("tab", { name: /^acceptance_successes/ }).click();
+  await dragOnto(
+    page,
+    page.getByRole("button", { name: "region", exact: true }),
+    page.getByRole("button", { name: "region: unanswered" }),
+  );
+  await expect(page.getByText("region: matched on region")).toBeVisible();
+
+  // Step 2 — evidence. Alignment previews raw aggregated inputs before any
+  // formula or name exists, which is the whole point of the stage split.
+  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
+  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
+  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
+
+  const aligned = onScreen(page.getByRole("table", { name: "Aligned inputs" }));
+  await expect(aligned).toBeVisible();
+  const alignedRow = (region: string) =>
+    aligned.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
+  await expect(alignedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8"]);
+  await expect(alignedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16"]);
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Step 3 — calculate. The formula is a template over named operands.
-  await chooseSelectOption(page, page.getByLabel("Template"), "Error share — 100 × errors ÷ (errors + successes)");
-  await chooseSelectOption(page, page.getByLabel("Errors"), "acceptance_errors");
-  await chooseSelectOption(page, page.getByLabel("Successes"), "acceptance_successes");
-  await page.getByRole("button", { name: "Apply Error share" }).click();
+  // Step 3 — calculate. Free text over the operator's own aliases, completed
+  // from the caret; templates stay behind their disclosure, untouched.
+  const formula = page.getByLabel("Formula", { exact: true });
+  await formula.click();
+  await formula.pressSequentially("100 * acceptance_err");
+  await formula.press("Tab");
+  await expect(formula).toHaveValue("100 * acceptance_errors");
+  await formula.pressSequentially(" / (acceptance_errors + acceptance_succ");
+  await formula.press("Tab");
+  await formula.pressSequentially(")");
+  await expect(formula).toHaveValue("100 * acceptance_errors / (acceptance_errors + acceptance_successes)");
   await expect(page.getByText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)")).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
+
+  // The name is still blank: publish metadata must never gate a preview.
+  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
+  const calculated = onScreen(page.getByRole("table", { name: "Derived preview" }));
+  await expect(calculated).toBeVisible();
+  const calculatedRow = (region: string) =>
+    calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
+  await expect(calculatedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "20"]);
+  await expect(calculatedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16", "20"]);
+  await expect(page.getByText("Request validation failed")).toHaveCount(0);
+
+  // A phone has to be able to author the same alignment, through the
+  // select-then-target path, without the page acquiring horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Align" }).click();
+  await page.getByRole("button", { name: "Clear region" }).click();
+  await expect(page.getByText("region: unanswered")).toBeVisible();
+  await page.getByRole("button", { name: "region", exact: true }).click();
+  await page.getByRole("button", { name: "region: unanswered" }).click();
+  const reconnected = page.getByRole("button", { name: "region: matched on region" });
+  await expect(reconnected).toBeFocused();
+  await expect(reconnected).toBeInViewport();
+
+  // Any overflow the canvas produces is its own to scroll, not the document's.
+  const scrolling = await reconnected.evaluate((element) => {
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowX;
+      if (overflow === "auto" || overflow === "scroll") return true;
+    }
+    return false;
+  });
+  expect(scrolling).toBe(true);
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(onScreen(page.getByLabel("From (local time)"))).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   // Step 4 — review and publish.
-  await page.getByLabel("Name").fill("Acceptance error share");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Acceptance error share");
   await page.getByLabel("Output unit").fill("percent");
   const pinned = page.getByRole("table", { name: "Pinned source versions" });
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("Acceptance errors v1");
-  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("treated as zero");
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("treated as zero");
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("matched on region");
   await expect(page.getByText("30 seconds")).toBeVisible();
   // Nothing in the journey exposed the compiled statement.

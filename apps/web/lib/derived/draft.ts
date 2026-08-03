@@ -150,21 +150,47 @@ function push(fields: FieldErrors, key: string, message: string): void {
 }
 
 /**
+ * The user-facing alias a formula names an input by. It has to be a plain
+ * lowercase identifier because the wizard's formula field lexes it out of free
+ * text; anything else could not be written back unambiguously.
+ */
+export const DERIVED_ALIAS = /^[a-z_][a-z0-9_]*$/;
+
+/**
+ * The four distinct questions a draft is asked. A boolean cannot express them:
+ * a preview is deliberately run *against* an incomplete draft, and answering
+ * it with publish-grade rules is what makes an authorable draft come back as
+ * `Request validation failed`.
+ *
+ * - `alignment_preview` executes aggregation, alignment, and the join, but no
+ *   formula, so it ignores the name, the draft-only confirmations, and the
+ *   formula entirely.
+ * - `calculation_preview` also compiles the formula, so it adds every AST rule
+ *   but still ignores the name and the confirmations.
+ * - `publish` adds the non-empty name and the confirmations, which are the
+ *   assertions a published row is not allowed to be missing.
+ *
+ * There is no default: a write caller that silently fell through to a preview
+ * mode would publish a draft nobody confirmed.
+ */
+export type DerivedDraftValidationMode = "publish" | "alignment_preview" | "calculation_preview";
+
+/**
  * Every §12 rejection that can be decided without reading the pinned sources.
  * Returns field errors rather than throwing so a caller can merge these with
  * the source-dependent diagnostics and report both in one response.
- *
- * `publishing` distinguishes the two legitimate states of a draft: a draft
- * returned for source review may still carry an unmapped driver dimension, but
- * nothing in that state may reach a published row.
  */
 export function validateDerivedDraftShape(
   draft: DerivedMetricDraft,
-  publishing = true,
+  mode: DerivedDraftValidationMode,
 ): FieldErrors {
+  const publishing = mode === "publish";
+  const checksFormula = mode !== "alignment_preview";
   const fields: FieldErrors = {};
 
-  if (!draft.name) push(fields, "name", "must not be empty");
+  // Self-describing, because this string is rendered in a flat list of
+  // blocking reasons where "must not be empty" names nothing.
+  if (publishing && !draft.name) push(fields, "name", "the derived metric needs a name before it can be published");
 
   const { inputs } = draft;
   if (inputs.length < MIN_DERIVED_INPUTS || inputs.length > MAX_DERIVED_INPUTS) {
@@ -185,7 +211,9 @@ export function validateDerivedDraftShape(
     }
     bySlot.set(input.slot, input);
     if (!input.alias) push(fields, "inputs", `slot ${input.slot} needs an alias`);
-    else if (aliases.has(input.alias)) push(fields, "inputs", `alias ${input.alias} is used more than once`);
+    else if (!DERIVED_ALIAS.test(input.alias)) {
+      push(fields, "inputs", `alias ${input.alias} must start with a lowercase letter or underscore and use only lowercase letters, digits, and underscores`);
+    } else if (aliases.has(input.alias)) push(fields, "inputs", `alias ${input.alias} is used more than once`);
     else aliases.add(input.alias);
 
     if (!SCALAR_AGGREGATIONS[input.aggregation]) {
@@ -232,7 +260,12 @@ export function validateDerivedDraftShape(
     if (!dimension.name) push(fields, "outputDimensions", "every dimension needs a name");
     else if (dimensionNames.has(dimension.name)) push(fields, "outputDimensions", `dimension name ${dimension.name} is duplicated`);
     else dimensionNames.add(dimension.name);
-    if (publishing && (dimension.driverSourceLabelName === null || !dimension.driverMappingConfirmed)) {
+    // A dimension with no driver label cannot be executed at all — the driver
+    // has nothing to read its values from — so every mode rejects it. Only
+    // publish additionally demands that the operator confirmed it.
+    if (dimension.driverSourceLabelName === null) {
+      push(fields, "outputDimensions", `dimension ${dimension.name || dimension.id} needs a driver label`);
+    } else if (publishing && !dimension.driverMappingConfirmed) {
       push(fields, "outputDimensions", `dimension ${dimension.name || dimension.id} needs a confirmed driver label`);
     }
   }
@@ -287,30 +320,35 @@ export function validateDerivedDraftShape(
     }
   }
 
-  try {
-    walkFormula(draft.formulaAst, (node) => {
-      switch (node.kind) {
-        case "input":
-          if (!bySlot.has(node.slot)) push(fields, "formulaAst", `references slot ${node.slot}, which is not configured`);
-          return;
-        case "constant":
-          if (!Number.isFinite(node.value)) push(fields, "formulaAst", "constants must be finite");
-          return;
-        case "binary":
-          if (!BINARY_OPERATORS[node.op]) push(fields, "formulaAst", "uses an unsupported operator");
-          return;
-        case "negate":
-          return;
-        default:
-          push(fields, "formulaAst", "contains an unsupported node");
+  // Alignment preview projects raw aligned input values and never compiles the
+  // formula, so a draft that has no usable formula yet is a perfectly valid
+  // alignment question.
+  if (checksFormula) {
+    try {
+      walkFormula(draft.formulaAst, (node) => {
+        switch (node.kind) {
+          case "input":
+            if (!bySlot.has(node.slot)) push(fields, "formulaAst", `references slot ${node.slot}, which is not configured`);
+            return;
+          case "constant":
+            if (!Number.isFinite(node.value)) push(fields, "formulaAst", "constants must be finite");
+            return;
+          case "binary":
+            if (!BINARY_OPERATORS[node.op]) push(fields, "formulaAst", "uses an unsupported operator");
+            return;
+          case "negate":
+            return;
+          default:
+            push(fields, "formulaAst", "contains an unsupported node");
+        }
+      });
+      const referenced = new Set(formulaSlots(draft.formulaAst));
+      for (const slot of bySlot.keys()) {
+        if (!referenced.has(slot)) push(fields, "formulaAst", `does not use configured slot ${slot}`);
       }
-    });
-    const referenced = new Set(formulaSlots(draft.formulaAst));
-    for (const slot of bySlot.keys()) {
-      if (!referenced.has(slot)) push(fields, "formulaAst", `does not use configured slot ${slot}`);
+    } catch (error) {
+      push(fields, "formulaAst", error instanceof FormulaShapeError ? error.message : "is not a valid formula");
     }
-  } catch (error) {
-    push(fields, "formulaAst", error instanceof FormulaShapeError ? error.message : "is not a valid formula");
   }
 
   return fields;
@@ -323,6 +361,34 @@ export function nextAvailableSlot(usedSlots: readonly number[]): number {
     if (!used.has(slot)) return slot;
   }
   throw new Error(`a derived metric holds at most ${MAX_DERIVED_INPUTS} inputs`);
+}
+
+/**
+ * Withdraw every alignment answer that a driver change could have invalidated.
+ *
+ * One rule, shared by the browser's driver transitions and the server's
+ * `review-source-update` route, because two implementations of "what does a
+ * driver change invalidate" would eventually disagree and leave a draft
+ * asserting an alignment against a dimension whose driver label is unknown.
+ *
+ * Canonical dimension IDs and names survive: the operator's result shape is
+ * still what they meant, so the canvas offers those dimensions back as empty
+ * sockets rather than making them rebuild it.
+ */
+export function invalidateDriverAlignment(draft: DerivedMetricDraft): DerivedMetricDraft {
+  return {
+    ...draft,
+    inputs: draft.inputs.map((input) => ({
+      ...input,
+      labelMappings: [],
+      confirmedBroadcastDimensionIds: [],
+    })),
+    outputDimensions: draft.outputDimensions.map((dimension) => ({
+      ...dimension,
+      driverSourceLabelName: null,
+      driverMappingConfirmed: false,
+    })),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +580,10 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
   if (!body) throw validationError({ body: ["must be a JSON object"] });
   const fields: FieldErrors = {};
 
-  if (typeof body.name !== "string" || !body.name.trim()) push(fields, "name", "must be a non-empty string");
+  // Structural only: a blank name is a *shape* the transport accepts, because
+  // a preview is legitimately run before the metric has been named. Publish
+  // mode is what refuses it.
+  if (typeof body.name !== "string") push(fields, "name", "must be a string");
   if (body.description !== undefined && body.description !== null && typeof body.description !== "string") {
     push(fields, "description", "must be a string or null");
   }

@@ -4,7 +4,7 @@ import { authorizeControlRequest } from "@/lib/auth/request";
 import { getDb } from "@/lib/db/client";
 import { getDerivedMetric } from "@/lib/db/derived";
 import { metricDefinitionVersions } from "@/lib/db/schema";
-import { normalizeDerivedDraft, type DerivedMetricDraft } from "@/lib/derived/draft";
+import { invalidateDriverAlignment, normalizeDerivedDraft, type DerivedMetricDraft } from "@/lib/derived/draft";
 import { conflict } from "@/lib/errors/application-error";
 import { controlHandler } from "@/lib/errors/http";
 import { parseJsonObject, requiredRevision } from "@/lib/validation/request";
@@ -70,23 +70,29 @@ export async function POST(request: Request, context: Context): Promise<Response
     });
 
     const driverChanged = changedSlots.includes(view.currentVersion.driverSlot);
-    const draft: DerivedMetricDraft = normalizeDerivedDraft({
+    const reconstructed = {
       name: view.name,
       description: view.description,
       enabled: view.enabled,
       outputUnit: view.currentVersion.outputUnit,
       inputs,
       driverSlot: view.currentVersion.driverSlot,
-      // Dimensions are named by the driver's own labels, so a new driver
-      // version invalidates every one of them at once.
       outputDimensions: view.currentVersion.outputDimensions.map((dimension) => ({
         id: dimension.id,
         name: dimension.name,
-        driverSourceLabelName: driverChanged ? null : dimension.driverSourceLabelName,
-        driverMappingConfirmed: !driverChanged,
+        driverSourceLabelName: dimension.driverSourceLabelName,
+        driverMappingConfirmed: true,
       })),
       formulaAst: view.currentVersion.formulaAst,
-    });
+    };
+    // Dimensions are named by the driver's own labels, so a re-pinned driver
+    // invalidates the *whole* alignment — including every non-driver's answers,
+    // which were given against dimensions whose driver label is now unknown.
+    // One shared helper, so the browser's own driver transitions cannot
+    // disagree with this route about what a driver change withdraws.
+    const draft: DerivedMetricDraft = normalizeDerivedDraft(
+      driverChanged ? invalidateDriverAlignment(reconstructed) : reconstructed,
+    );
 
     return { draft, changedSlots };
   });

@@ -3,7 +3,8 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 
 import type { Definition } from "@/components/console/api";
-import type { DerivedPreviewResponse, DerivedView } from "@/components/console/derived-wizard";
+import type { DerivedPreviewColumn, DerivedPreviewResponse, DerivedView } from "@/components/console/derived-wizard";
+import type { DerivedMetricDraft } from "@/lib/derived/draft";
 
 mock.module("next/navigation", () => ({ useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 
@@ -78,7 +79,7 @@ const published: DerivedView = {
         },
       },
     },
-    formulaSummary: "100 × errors ÷ (errors + successes)",
+    formulaSummary: "100 × (errors ÷ (errors + successes))",
     outputUnit: "percent",
     minimumGranularitySeconds: 30,
     inputs: [
@@ -108,11 +109,26 @@ const published: DerivedView = {
   },
 };
 
-const preview: DerivedPreviewResponse = {
-  columns: [
-    { slot: 0, alias: "errors", alignmentByDimension: {} },
-    { slot: 1, alias: "successes", alignmentByDimension: { region: "match" } },
+const columns: DerivedPreviewColumn[] = [
+  { slot: 0, alias: "errors", alignmentByDimension: {} },
+  { slot: 1, alias: "successes", alignmentByDimension: { region: "match" } },
+];
+
+/** The alignment answer: raw per-input values, with no `value` column at all. */
+const alignmentPreview: DerivedPreviewResponse = {
+  stage: "alignment",
+  columns,
+  rows: [
+    { bucket: "2026-03-01T11:00:00Z", labels: { region: "us" }, inputs: [{ slot: 0, value: 2 }, { slot: 1, value: 8 }] },
+    { bucket: "2026-03-01T11:00:30Z", labels: { region: "eu" }, inputs: [{ slot: 0, value: 4 }, { slot: 1, value: 16 }] },
   ],
+  coverage: { driverRows: 2, byInput: { "0": { presentRows: 2, totalDriverRows: 2 }, "1": { presentRows: 2, totalDriverRows: 2 } } },
+};
+
+/** The calculation answer, carrying one row of each outcome. */
+const calculationPreview: DerivedPreviewResponse = {
+  stage: "calculation",
+  columns,
   rows: [
     {
       bucket: "2026-03-01T11:00:00Z",
@@ -136,188 +152,229 @@ const preview: DerivedPreviewResponse = {
       omissionReason: "division_by_zero",
     },
   ],
-  coverage: { driverRows: 3, outputRows: 1, byInput: { "0": { presentRows: 3, totalDriverRows: 3 }, "1": { presentRows: 2, totalDriverRows: 3 } } },
+  coverage: {
+    driverRows: 3,
+    outputRows: 1,
+    byInput: { "0": { presentRows: 3, totalDriverRows: 3 }, "1": { presentRows: 2, totalDriverRows: 3 } },
+  },
 };
 
-/** One console world: the base catalog, a clean validation, and one preview. */
-function serve(options: { preview?: DerivedPreviewResponse; diagnostics?: { field: string; message: string }[] } = {}) {
-  const calls: { url: string; body: unknown }[] = [];
+type Call = { url: string; body: Record<string, unknown> | undefined };
+
+/**
+ * One console world: the base catalog, a clean validation, and a preview that
+ * answers the stage it was actually asked for.
+ *
+ * Every request body is recorded, because the contract these tests defend is
+ * mostly about *what the wizard sends* — a stage-less or formula-bearing
+ * request is the failure mode, and it is invisible from the rendered output.
+ */
+function serve(options: {
+  definitions?: Definition[];
+  diagnostics?: { field: string; message: string }[];
+  previewResponse?: (body: Record<string, unknown> | undefined) => Response;
+  reviewed?: { draft: DerivedMetricDraft; changedSlots: number[] };
+} = {}): Call[] {
+  const calls: Call[] = [];
   globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (url.includes("/api/control/definitions")) return Response.json({ definitions: catalog });
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, body });
+    if (url.includes("/api/control/definitions")) {
+      return Response.json({ definitions: options.definitions ?? catalog });
+    }
+    if (url.includes("review-source-update")) {
+      return Response.json(options.reviewed ?? { draft: {}, changedSlots: [] });
+    }
     if (url.includes("/derived/validate")) {
       return Response.json({ diagnostics: options.diagnostics ?? [], formulaSummary: "", minimumGranularitySeconds: 30 });
     }
-    if (url.includes("/derived/preview")) return Response.json(options.preview ?? preview);
+    if (url.includes("/derived/preview")) {
+      if (options.previewResponse) return options.previewResponse(body);
+      return Response.json(body?.stage === "alignment" ? alignmentPreview : calculationPreview);
+    }
     return Response.json({ definitionId: "derived-1", sourceVersionId: "v", version: 4, revision: 5, versionCreated: true });
   }) as unknown as typeof fetch;
   return calls;
 }
 
+const previewCalls = (calls: Call[]) => calls.filter(({ url }) => url.includes("/derived/preview"));
+
 async function step(user: UserEvent, label: RegExp) {
   await user.click(within(screen.getByRole("navigation", { name: "Wizard steps" })).getByRole("button", { name: label }));
 }
 
-test("the inputs step pins two sources, names them, and gives one the row set", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard onClose={() => {}} />);
-
-  await user.click(await screen.findByLabelText("Metric"));
-  await user.click(await screen.findByRole("option", { name: "Checkout errors" }));
-  await user.click(screen.getByRole("button", { name: "Add input" }));
-
-  await user.click(screen.getByLabelText("Metric"));
-  await user.click(await screen.findByRole("option", { name: "Checkout successes" }));
-  await user.click(screen.getByRole("button", { name: "Add input" }));
-
-  expect((screen.getByLabelText("Input 1 name") as HTMLInputElement).value).toBe("checkout_errors");
-  expect((screen.getByLabelText("Input 2 name") as HTMLInputElement).value).toBe("checkout_successes");
-  // The first pin drives; the second is offered as an alternative driver.
-  expect(screen.getByText("Driver")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Use checkout_successes as driver" })).toBeTruthy();
-  // Nothing asked the operator for an identifier: the pinned version UUID is
-  // carried by the draft and never rendered.
-  expect(screen.queryByText(/ver-errors-1/)).toBeNull();
-  expect(screen.queryByText(/ver-successes-1/)).toBeNull();
-});
-
-test("a string source offers only its one admissible aggregate", async () => {
-  serve();
-  globalThis.fetch = mock(async (input: RequestInfo | URL) => {
-    if (String(input).includes("/api/control/definitions")) {
-      return Response.json({
-        definitions: [metric({ id: "def-plan", name: "Plan", metricId: "ver-plan-1", version: 1, valueType: "string" })],
-      });
-    }
-    return Response.json({});
-  }) as unknown as typeof fetch;
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard onClose={() => {}} />);
-
-  await user.click(await screen.findByLabelText("Metric"));
-  await user.click(await screen.findByRole("option", { name: "Plan" }));
-  await user.click(screen.getByRole("button", { name: "Add input" }));
-
-  await user.click(screen.getByLabelText("plan aggregate"));
-  const options = await screen.findAllByRole("option");
-  expect(options.map((option) => option.textContent)).toEqual(["Distinct values"]);
-});
-
-test("the align step confirms broadcast in the operator's words, never as a default", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /align/i);
-
-  // Exact copy: the choice has to read as a decision, not as a fallback.
-  const broadcast = screen.getByRole("button", { name: "Use one value for every region" });
-  expect(broadcast).toBeTruthy();
-  expect(screen.getByText("matched on region")).toBeTruthy();
-
-  await user.click(broadcast);
-  expect(screen.getByText("broadcast")).toBeTruthy();
-  // Every source label the dimensions do not consume is named as rolled up.
-  expect(screen.getByText(/successes: region — rolled up/)).toBeTruthy();
-});
-
-test("an unconfirmed driver dimension blocks the align step by name", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /align/i);
-
-  await user.click(screen.getByRole("checkbox", { name: /^Confirm dimension region/ }));
-  expect(await screen.findByText("dimension region needs a confirmed driver label")).toBeTruthy();
-});
-
-test("the calculate step builds an expression from chips and reads it back in aliases", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /calculate/i);
-
-  expect(screen.getByText("100 × errors ÷ (errors + successes)")).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: "Clear formula" }));
-  await user.click(screen.getByRole("button", { name: "Insert errors" }));
-  await user.click(screen.getByRole("button", { name: "Divide" }));
-  await user.click(screen.getByRole("button", { name: "Insert successes" }));
-  expect(screen.getByText("errors ÷ successes")).toBeTruthy();
-
-  // A half-built expression explains itself instead of silently doing nothing.
-  await user.click(screen.getByRole("button", { name: "Subtract" }));
-  expect(screen.getAllByText("the formula ends where a value was expected").length).toBeGreaterThan(0);
-});
-
-test("a template is applied from named operands, not typed", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /calculate/i);
-
-  await user.click(screen.getByLabelText("Template"));
-  await user.click(await screen.findByRole("option", { name: /Difference/ }));
-  await user.click(screen.getByLabelText("Starting value"));
-  await user.click(await screen.findByRole("option", { name: "errors" }));
-  await user.click(screen.getByLabelText("Subtracted value"));
-  await user.click(await screen.findByRole("option", { name: "successes" }));
-  await user.click(screen.getByRole("button", { name: "Apply Difference" }));
-
-  expect(screen.getByText("errors - successes")).toBeTruthy();
-});
-
-test("a preview shows each omission as its own explained outcome", async () => {
-  serve();
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /calculate/i);
+async function runPreview(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Run preview" }));
+}
+
+test("a new derived metric opens on an empty inputs workspace with one way forward", async () => {
+  serve();
+  renderWithClient(<DerivedWizard onClose={() => {}} />);
+
+  expect(screen.getByRole("heading", { name: "New derived metric" })).toBeTruthy();
+  expect(screen.getByText("No inputs yet")).toBeTruthy();
+  // Exactly one action, and no preview: there is nothing yet to preview.
+  expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Run preview" })).toBeNull();
+  expect(await screen.findByRole("navigation", { name: "Wizard steps" })).toBeTruthy();
+});
+
+test("each step previews the question it is actually asking", async () => {
+  const calls = serve();
+  const user = userEvent.setup();
+  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+
+  await step(user, /^Align$/);
+  await runPreview(user);
+  await waitFor(() => expect(previewCalls(calls)).toHaveLength(1));
+  expect(previewCalls(calls)[0]!.body!.stage).toBe("alignment");
+
+  await step(user, /^Calculate$/);
+  await runPreview(user);
+  await waitFor(() => expect(previewCalls(calls)).toHaveLength(2));
+  expect(previewCalls(calls)[1]!.body!.stage).toBe("calculation");
+
+  await step(user, /^Review & publish$/);
+  await runPreview(user);
+  await waitFor(() => expect(previewCalls(calls)).toHaveLength(3));
+  expect(previewCalls(calls)[2]!.body!.stage).toBe("calculation");
+});
+
+test("alignment previews a nameless draft that has no usable formula yet", async () => {
+  const calls = serve();
+  const user = userEvent.setup();
+  renderWithClient(
+    <DerivedWizard
+      definition={{
+        ...published,
+        name: "",
+        currentVersion: { ...published.currentVersion, formulaAst: { kind: "constant", value: 0 }, formulaSummary: "0" },
+      }}
+      onClose={() => {}}
+    />,
+  );
+
+  await step(user, /^Align$/);
+  await runPreview(user);
+
+  const table = await screen.findByRole("table", { name: "Aligned inputs" });
+  expect(previewCalls(calls)[0]!.body!.stage).toBe("alignment");
+  expect(within(table).getByText("8")).toBeTruthy();
+  // Alignment compiles no formula, so there is no calculated column to show.
+  expect(within(table).queryByRole("columnheader", { name: "Value" })).toBeNull();
+});
+
+test("a formula that does not compile is never previewed or published behind the operator's back", async () => {
+  const calls = serve();
+  const user = userEvent.setup();
+  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  await step(user, /^Calculate$/);
+
+  await user.type(screen.getByLabelText("Formula"), " +");
+  // The alias popup renders as a modal layer that hides the rest of the page,
+  // so it has to be dismissed before the preview control is reachable at all.
+  await user.keyboard("{Escape}");
+  await runPreview(user);
+
+  expect(await screen.findByText(/cannot run yet/)).toBeTruthy();
+  // The last valid tree is still in the draft; showing numbers for it would be
+  // numbers for an expression nobody can see.
+  expect(previewCalls(calls)).toHaveLength(0);
+
+  const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
+  expect((nav.getByRole("button", { name: /^Review & publish$/ }) as HTMLButtonElement).disabled).toBeTrue();
+  expect(calls.some(({ url }) => url === "/api/control/derived/derived-1")).toBeFalse();
+});
+
+test("a rejected preview names the field that is wrong, not just that something is", async () => {
+  serve({
+    previewResponse: () => Response.json(
+      {
+        error: {
+          code: "validation",
+          message: "Request validation failed",
+          fields: { labelMappings: ["slot 1 must either map or broadcast dimension region"] },
+        },
+      },
+      { status: 400 },
+    ),
+  });
+  const user = userEvent.setup();
+  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  await step(user, /^Align$/);
+  await runPreview(user);
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("labelMappings");
+  expect(alert.textContent).toContain("slot 1 must either map or broadcast dimension region");
+  // The generic sentence is what made this unfixable; it must not stand alone.
+  expect(alert.textContent).not.toContain("Request validation failed");
+});
+
+test("an edit keeps the last real table on screen but stops calling it current", async () => {
+  serve();
+  const user = userEvent.setup();
+  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  await step(user, /^Review & publish$/);
+  await runPreview(user);
 
   const table = await screen.findByRole("table", { name: "Derived preview" });
-  await waitFor(() => expect(within(table).getByText("omitted (missing input)")).toBeTruthy());
-  expect(within(table).getByText("omitted (division by zero)")).toBeTruthy();
-  // A missing input is a value the row is missing, not a failed query.
-  expect(screen.queryByText(/query failed/i)).toBeNull();
+  expect(within(table).getByText("20")).toBeTruthy();
+  expect(screen.queryByText("Out of date")).toBeNull();
+
+  await user.type(screen.getByLabelText("Output unit"), "s");
+
+  expect(await screen.findByText("Out of date")).toBeTruthy();
+  expect(screen.getByText("Showing previous preview")).toBeTruthy();
+  // The rows survive the edit — comparing before and after is the point.
+  expect(within(screen.getByRole("table", { name: "Derived preview" })).getByText("20")).toBeTruthy();
 });
 
-test("the review step states coverage and warns that a version-bearing edit mints a version", async () => {
+test("a blank name blocks publishing and nothing else", async () => {
+  const calls = serve();
+  const user = userEvent.setup();
+  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  await step(user, /^Review & publish$/);
+
+  await user.clear(screen.getByLabelText("Name"));
+
+  expect((screen.getByRole("button", { name: "Save derived metric" }) as HTMLButtonElement).disabled).toBeTrue();
+  expect(screen.getByText("Needed to publish, not to preview.")).toBeTruthy();
+  expect(screen.getByText("Publishing is blocked:")).toBeTruthy();
+
+  // "Is this calculation right" is a different question from "is it named".
+  await runPreview(user);
+  expect(await screen.findByRole("table", { name: "Derived preview" })).toBeTruthy();
+  expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
+});
+
+test("review states coverage, the pinned versions, and the cost of a version-bearing edit", async () => {
   serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /review/i);
+  await step(user, /^Review & publish$/);
 
   expect(screen.queryByText(/Publishing mints a new version/)).toBeNull();
-  const summary = within(screen.getByRole("table", { name: "Pinned source versions" }));
-  expect(summary.getByText("errors (driver)")).toBeTruthy();
-  expect(summary.getByText("Checkout errors v1")).toBeTruthy();
-  expect(summary.getByText("treated as zero")).toBeTruthy();
-  expect(screen.getByText("100 × errors ÷ (errors + successes)")).toBeTruthy();
-  expect(screen.getByText("30 seconds")).toBeTruthy();
+  const pinned = within(screen.getByRole("table", { name: "Pinned source versions" }));
+  expect(pinned.getByText("errors (driver)")).toBeTruthy();
+  expect(pinned.getByText("Checkout errors v1")).toBeTruthy();
+  expect(pinned.getByText("shapes rows")).toBeTruthy();
+  expect(pinned.getByText("row omitted")).toBeTruthy();
+  expect(screen.getByText("100 × (errors ÷ (errors + successes))")).toBeTruthy();
 
-  await user.click(screen.getByRole("button", { name: "Run preview" }));
-  await waitFor(() => expect(screen.getByText(/1 of 3 driver rows produced a value/)).toBeTruthy());
-  expect(screen.getByText(/errors 3\/3 · successes 2\/3/)).toBeTruthy();
+  const evidence = within(screen.getByRole("region", { name: "Preview evidence" }));
+  expect(evidence.getByText(/No preview has been run/)).toBeTruthy();
+  await runPreview(user);
+  await waitFor(() => expect(evidence.getByText(/1 of 3 driver rows produced a value/)).toBeTruthy());
+  expect(evidence.getByText(/errors 3\/3 · successes 2\/3/)).toBeTruthy();
 
   await user.clear(screen.getByLabelText("Output unit"));
   await user.type(screen.getByLabelText("Output unit"), "ratio");
   expect(await screen.findByText(/Publishing mints a new version/)).toBeTruthy();
 });
 
-test("publishing refuses to write while the server reports a diagnostic", async () => {
-  const calls = serve({ diagnostics: [{ field: "inputs", message: "slot 1 has an unconfirmed aggregate" }] });
-  const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
-  await step(user, /review/i);
-  await user.click(screen.getByRole("button", { name: "Save derived metric" }));
-
-  expect(await screen.findByText("inputs: slot 1 has an unconfirmed aggregate")).toBeTruthy();
-  // The authoritative check runs first; nothing reached the mutation route.
-  expect(calls.some(({ url }) => url === "/api/control/derived/derived-1")).toBeFalse();
-});
-
-test("a needs_review definition offers the source review that re-opens the same steps", async () => {
+test("reviewing a source update re-opens on inputs and retires the stale preview", async () => {
   const reviewed = {
     draft: {
       ...published.currentVersion,
@@ -327,20 +384,15 @@ test("a needs_review definition offers the source review that re-opens the same 
       inputs: published.currentVersion.inputs.map((input, index) => ({
         ...input,
         aggregationConfirmed: index !== 0,
-        labelMappings: index === 0 ? [] : input.labelMappings,
+        labelMappings: [],
         confirmedBroadcastDimensionIds: [],
         sourceMetricVersionId: index === 0 ? "ver-errors-2" : input.sourceMetricVersionId,
       })),
       outputDimensions: [{ id: "dimension-1", name: "region", driverSourceLabelName: null, driverMappingConfirmed: false }],
-    },
+    } as unknown as DerivedMetricDraft,
     changedSlots: [0],
   };
-  globalThis.fetch = mock(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/api/control/definitions")) return Response.json({ definitions: catalog });
-    if (url.includes("review-source-update")) return Response.json(reviewed);
-    return Response.json({});
-  }) as unknown as typeof fetch;
+  serve({ reviewed });
 
   const user = userEvent.setup();
   renderWithClient(
@@ -353,20 +405,32 @@ test("a needs_review definition offers the source review that re-opens the same 
       onClose={() => {}}
     />,
   );
-  await step(user, /review/i);
+  await step(user, /^Review & publish$/);
+  await runPreview(user);
+  await screen.findByRole("table", { name: "Derived preview" });
+
   await user.click(screen.getByRole("button", { name: "Review source update" }));
 
-  // The invalidated draft comes back through the first step, unconfirmed.
-  expect((await screen.findByRole("status")).textContent).toContain("Re-pinned 1 input");
-  expect(screen.getByRole("checkbox", { name: /^Confirm the errors aggregate/ }).getAttribute("aria-checked")).toBe("false");
+  const announcement = await screen.findByRole("status");
+  expect(announcement.textContent).toContain("Re-pinned 1 input");
+  expect(announcement.textContent).toContain("Review the affected inputs and reconnect alignment");
+  // Back on the first step with the re-pinned input flagged, and the preview
+  // that described the old pin gone rather than left standing.
+  expect(screen.getByRole("radiogroup", { name: "Input that shapes result rows" })).toBeTruthy();
+  expect(screen.getByText("Needs review")).toBeTruthy();
+  expect(screen.queryByRole("table", { name: "Derived preview" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Run preview" })).toBeNull();
 });
 
 test("the wizard chrome is navigable and the step body is the only scrolling region", () => {
   serve();
   renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
 
-  expect(screen.getByRole("navigation", { name: "Wizard steps" })).toBeTruthy();
+  const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
+  expect(nav.getByRole("button", { name: /^Inputs$/ })).toBeTruthy();
+  expect(nav.getByRole("button", { name: /^Review & publish$/ })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Edit Checkout error share" })).toBeTruthy();
-  // One labelled scrolling surface holds the wizard; the prose above it does not scroll.
+  // Scroll containment has no accessible counterpart to assert on; the labelled
+  // surface is the one place it may live, so it is checked where it is set.
   expect(screen.getByLabelText("Derived metric authoring wizard").className).toContain("overflow-auto");
 });

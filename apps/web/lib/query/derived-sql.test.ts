@@ -17,14 +17,9 @@ const TIER = "dim00000-0000-4000-8000-000000000002";
 /** `100 × errors ÷ (errors + successes)` over slots 6 and 1. */
 const ERROR_SHARE: DerivedFormulaNode = {
   kind: "binary",
-  op: "*",
-  left: { kind: "constant", value: 100 },
-  right: {
-    kind: "binary",
-    op: "/",
-    left: { kind: "input", slot: 6 },
-    right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
-  },
+  op: "/",
+  left: { kind: "binary", op: "*", left: { kind: "constant", value: 100 }, right: { kind: "input", slot: 6 } },
+  right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
 };
 
 function input(overrides: Partial<ResolvedDerivedInput> & Pick<ResolvedDerivedInput, "slot">): ResolvedDerivedInput {
@@ -136,7 +131,7 @@ input_6 AS (
 SELECT
   formatDateTime(driver.output_bucket, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS bucket,
   map({p7:String}, driver.d_0) AS labels,
-  ((CAST({p8:Float64}, 'Float64')) * (((driver.value) / nullIf((((driver.value) + (input_1.value))), 0)))) AS value
+  ((((CAST({p8:Float64}, 'Float64')) * (driver.value))) / nullIf((((driver.value) + (input_1.value))), 0)) AS value
 FROM input_6 AS driver
 LEFT JOIN input_1 ON driver.output_bucket = input_1.output_bucket AND driver.d_0 = input_1.d_0
 WHERE isFinite(value)
@@ -369,5 +364,39 @@ FORMAT JSONEachRow`,
     expect(built.sql).toContain("AS missing_input");
     expect(built.sql).toContain("WHERE 1");
     expect(built.sql).not.toContain("WHERE isFinite(value)");
+  });
+
+  test("the alignment projection emits raw inputs and never compiles the formula", () => {
+    const built = buildDerivedQuery(version(), request(), "alignment_preview");
+    // The per-input CTEs still project their own `value`; what matters is the
+    // final SELECT list, which is where a compiled formula would appear.
+    const projection = built.sql.slice(built.sql.indexOf("\nSELECT\n"), built.sql.indexOf("\nFROM input_"));
+    expect(projection).toContain("toNullable(driver.value) AS input_6_value");
+    expect(projection).toContain("toNullable(input_1.value) AS input_1_value");
+    expect(projection).not.toContain("AS value");
+    expect(projection).not.toContain("AS missing_input");
+    expect(built.sql).not.toContain("nullIf");
+    expect(built.sql).toContain("WHERE 1");
+  });
+
+  test("alignment reuses the calculated preview's CTEs, joins, and bounds exactly", () => {
+    const alignment = buildDerivedQuery(version(), request(), "alignment_preview");
+    const calculation = buildDerivedQuery(version(), request(), "preview");
+    const ctesOf = (sql: string) => sql.slice(0, sql.indexOf("\nSELECT\n"));
+    const fromOf = (sql: string) => sql.slice(sql.indexOf("\nFROM input_"));
+    // Alignment answers a question about the join, so the join has to be the
+    // same one the calculation would have run.
+    expect(ctesOf(alignment.sql)).toBe(ctesOf(calculation.sql));
+    expect(fromOf(alignment.sql)).toBe(fromOf(calculation.sql));
+    expect(alignment.bucketSeconds).toBe(calculation.bucketSeconds);
+    expect(alignment.physicalScans).toBe(calculation.physicalScans);
+  });
+
+  test("alignment executes a draft whose formula names no configured slot", () => {
+    // The whole point: an operator checks their alignment before writing one.
+    const formulaless = { ...version(), formulaAst: { kind: "constant" as const, value: 0 } };
+    const built = buildDerivedQuery(formulaless, request(), "alignment_preview");
+    expect(built.sql).toContain("FORMAT JSONEachRow");
+    expect(built.physicalScans).toBe(2);
   });
 });

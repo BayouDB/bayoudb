@@ -706,7 +706,9 @@ async function assertPublishable(
   tx: DatabaseTransaction,
   draft: DerivedMetricDraft,
 ): Promise<void> {
-  const shape = validateDerivedDraftShape(draft);
+  // Hard-coded: this is the write path, and no argument may downgrade it to a
+  // preview-grade check.
+  const shape = validateDerivedDraftShape(draft, "publish");
   const sources = validateDraftAgainstSources(draft, await loadSources(tx, draft));
   const merged: FieldErrors = { ...shape };
   for (const [key, messages] of Object.entries(sources)) {
