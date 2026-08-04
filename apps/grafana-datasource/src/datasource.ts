@@ -26,6 +26,16 @@ import type {
 /** Grafana renders `error` beside whatever frames the batch did produce. */
 export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string } };
 
+function queryFailureMessage(cause: unknown): string {
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (cause && typeof cause === "object") {
+    const response = cause as { message?: unknown; data?: { message?: unknown } };
+    if (typeof response.data?.message === "string") return response.data.message;
+    if (typeof response.message === "string") return response.message;
+  }
+  return "BayouDB query failed.";
+}
+
 export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   private readonly uid: string;
   private readonly backend: BackendSrv;
@@ -53,21 +63,26 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     const stale = active.filter((target) => !live.has(target.namespaceId!));
     const valid = active.filter((target) => live.has(target.namespaceId!));
 
-    const frames = await Promise.all(valid.flatMap((target) => {
-      // One request for a derived target; one per selected function for a base
-      // metric, because the API accepts exactly one aggregation per request.
-      const bodies = isDerivedTarget(target)
-        ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress)]
-        : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress));
-      return bodies.map(async (data) => {
-        const response = await this.backend.datasourceRequest<BayouApiResponse>({
-          url: queryProxyPath(this.uid),
-          method: "POST",
-          data,
+    let frames: GrafanaFrame[][];
+    try {
+      frames = await Promise.all(valid.flatMap((target) => {
+        // One request for a derived target; one per selected function for a base
+        // metric, because the API accepts exactly one aggregation per request.
+        const bodies = isDerivedTarget(target)
+          ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress)]
+          : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress));
+        return bodies.map(async (data) => {
+          const response = await this.backend.datasourceRequest<BayouApiResponse>({
+            url: queryProxyPath(this.uid),
+            method: "POST",
+            data,
+          });
+          return responseToFrames(response.data, target.refId);
         });
-        return responseToFrames(response.data, target.refId);
-      });
-    }));
+      }));
+    } catch (cause) {
+      return { data: [], error: { message: queryFailureMessage(cause) } };
+    }
 
     if (stale.length === 0) return { data: frames.flat() };
     const refIds = Array.from(new Set(stale.map(({ refId }) => refId))).sort((left, right) => left.localeCompare(right));

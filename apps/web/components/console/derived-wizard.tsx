@@ -157,7 +157,7 @@ export function DerivedWizard({
     if (nextNamespaceId === namespaceId) return;
     if (state.draft.inputs.length) {
       const confirmed = window.confirm(
-        "Changing namespace clears the pinned inputs, alignment, and formula, because a derived metric may only read metrics in its own namespace. Continue?",
+        "Changing namespace clears the pinned inputs, alignment, and formula, because an equation may only read metrics in its own namespace. Continue?",
       );
       if (!confirmed) return;
     }
@@ -337,7 +337,7 @@ export function DerivedWizard({
         selected: result.definitionId,
       }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not publish this derived metric.");
+      setError(cause instanceof Error ? cause.message : "Could not publish this equation.");
     }
   }
 
@@ -432,7 +432,7 @@ export function DerivedWizard({
   );
 
   const lede: Record<DerivedStepId, string> = {
-    inputs: "Pin the published metric versions this derived metric reads, and choose which one shapes the result rows.",
+    inputs: "Pin the published metric versions this equation reads, and choose which one shapes the result rows.",
     align: "Connect the driver's labels to result dimensions, then connect every other input to them.",
     calculate: "Write the calculation using the names you gave the inputs.",
     review: "Everything this version will retain, exactly as it will be published.",
@@ -441,11 +441,11 @@ export function DerivedWizard({
   return (
     <View>
       <ViewHeader
-        title={definition ? `Edit ${definition.name}` : "New derived metric"}
+        title={definition ? `Edit ${definition.name}` : "New equation"}
         caption={definition
           ? `current v${definition.currentVersion.version} · revision ${definition.revision}`
           : "Combine published metrics with arithmetic"}
-        actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to derived metrics</Button>}
+        actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to equations</Button>}
       />
       <Toolbar>
         <Label htmlFor="derived-namespace">Namespace</Label>
@@ -460,7 +460,7 @@ export function DerivedWizard({
           <SelectTrigger
             id="derived-namespace"
             size="sm"
-            title={definition ? "Published derived metrics cannot move between namespaces" : undefined}
+            title={definition ? "Published equations cannot move between namespaces" : undefined}
           >
             <SelectValue />
           </SelectTrigger>
@@ -471,7 +471,7 @@ export function DerivedWizard({
           </SelectContent>
         </Select>
         {definition ? (
-          <span className="text-muted-foreground">Published derived metrics cannot move between namespaces</span>
+          <span className="text-muted-foreground">Published equations cannot move between namespaces</span>
         ) : null}
         {definition ? <Badge variant={STATUS_TONE[definition.status]}>{definition.status.replace("_", " ")}</Badge> : null}
         {willMint ? <Badge variant="warn">New version required</Badge> : null}
@@ -479,7 +479,7 @@ export function DerivedWizard({
         <span className="ml-auto" />
         {message ? <span role="status">{message}</span> : <span className="text-muted-foreground">Preview and publishing run against the same server rules.</span>}
       </Toolbar>
-      <Surface label="Derived metric authoring wizard">
+      <Surface label="Equation authoring wizard">
         <Wizard
           steps={steps}
           current={current}
@@ -503,7 +503,7 @@ export function DerivedWizard({
           commit={current === "review"
             ? (
               <Button size="sm" type="button" disabled={pending || Boolean(steps[3]?.blocked)} onClick={() => void publish()}>
-                {publishMutation.isPending ? "Publishing…" : definition ? "Save derived metric" : "Publish derived metric"}
+                {publishMutation.isPending ? "Publishing…" : definition ? "Save equation" : "Publish equation"}
               </Button>
             )
             : undefined}

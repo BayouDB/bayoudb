@@ -71,9 +71,20 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
   explorer: { open: false, search: "" },
 };
 
-/** Every field a target holds about a source it no longer has. */
+/**
+ * Clear source-owned fields without dropping Grafana's untyped datasource
+ * binding, which remains on Explore targets at runtime.
+ */
 function clearedTarget(query: BayouQuery, namespaceId: string): BayouQuery {
-  return { refId: query.refId, ...query.hide === undefined ? {} : { hide: query.hide }, namespaceId };
+  const target = { ...query, namespaceId };
+  delete target.definitionId;
+  delete target.sourceKind;
+  delete target.version;
+  delete target.bucketSeconds;
+  delete target.aggregations;
+  delete target.groupBy;
+  delete target.filters;
+  return target;
 }
 
 /** Whether a target still carries anything the namespace it names cannot own. */
@@ -86,6 +97,7 @@ function carriesSource(query: BayouQuery): boolean {
     || query.groupBy !== undefined
     || query.filters !== undefined;
 }
+
 
 /**
  * The first definition of a catalog, as a whole target. A derived entry seeds
@@ -130,14 +142,15 @@ export class EditorSession {
   private state: EditorSessionState = INITIAL_SESSION_STATE;
   private generation = 0;
   private currentTarget: BayouQuery;
-  private lastObservedPropTarget: BayouQuery;
-  private readonly committedTargets = new WeakSet<BayouQuery>();
+  /**
+   * A namespace transition is atomic: no target naming the namespace just left
+   * may replace it before Grafana echoes the commit.
+   */
+  private pendingNamespaceId: string | undefined;
 
   constructor(host: EditorSessionHost) {
     this.host = host;
-    const target = host.query();
-    this.currentTarget = target;
-    this.lastObservedPropTarget = target;
+    this.currentTarget = host.query();
   }
 
   /** The target this session has most recently observed or committed. */
@@ -146,15 +159,16 @@ export class EditorSession {
   }
 
   /**
-   * Accept a target delivered by Grafana unless it is the same stale prop object
-   * the session already observed before committing its newer shadow target.
+   * Grafana may render stale query props after `onChange`. During a namespace
+   * transition, only an echoed target for the selected namespace may win.
+   * Comparing serialized objects is incorrect because Grafana may reorder or
+   * normalize their fields while retaining the stale namespace.
    */
   synchronizeQuery(query: BayouQuery): void {
-    if (query === this.lastObservedPropTarget) return;
-    this.lastObservedPropTarget = query;
-    // Grafana can deliver a previously committed prop after a later session
-    // commit. That object is evidence of an old render, not an external edit.
-    if (query !== this.currentTarget && this.committedTargets.has(query)) return;
+    if (this.pendingNamespaceId !== undefined) {
+      if (query.namespaceId !== this.pendingNamespaceId) return;
+      this.pendingNamespaceId = undefined;
+    }
     this.currentTarget = query;
   }
 
@@ -174,7 +188,6 @@ export class EditorSession {
 
   private commit(next: BayouQuery, run: boolean): void {
     this.currentTarget = next;
-    this.committedTargets.add(next);
     this.host.commit(next, run);
   }
 
@@ -232,6 +245,7 @@ export class EditorSession {
     if (query.namespaceId === namespaceId) return;
     const generation = ++this.generation;
     this.set({ labelValues: new Map(), loadingLabels: new Set(), error: null, editing: null, explorer: { open: false, search: "" } });
+    this.pendingNamespaceId = namespaceId;
     this.commit(clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
   }

@@ -106,8 +106,8 @@ test("an administrator publishes an error share without writing SQL or an identi
 
   await page.getByRole("link", { name: "Metrics" }).click();
   await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
-  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New derived metric" }).click();
-  await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
+  await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
 
   // Step 1 — inputs. The workspace starts blank and each input is one dialog
   // transaction; there is no confirmation checkbox anywhere.
@@ -174,7 +174,7 @@ test("an administrator publishes an error share without writing SQL or an identi
 
   // The name is still blank: publish metadata must never gate a preview.
   await onScreen(page.getByRole("button", { name: "Run preview" })).click();
-  const calculated = onScreen(page.getByRole("table", { name: "Derived preview" }));
+  const calculated = onScreen(page.getByRole("table", { name: "Equation preview" }));
   await expect(calculated).toBeVisible();
   const calculatedRow = (region: string) =>
     calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
@@ -219,19 +219,19 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByText("30 seconds")).toBeVisible();
   // Nothing in the journey exposed the compiled statement.
   await expect(page.getByText("SELECT", { exact: false })).toHaveCount(0);
-  await page.getByRole("button", { name: "Publish derived metric" }).click();
+  await page.getByRole("button", { name: "Publish equation" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
   await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
   await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
   await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Metrics", exact: true })).toHaveAttribute("aria-pressed", "true");
-  const derivedToggle = page.getByRole("button", { name: "Derived", exact: true });
+  const derivedToggle = page.getByRole("button", { name: "Equations", exact: true });
   await expect(derivedToggle).toHaveAttribute("aria-pressed", "true");
   await expect(metricsPane.getByRole("link", { name: "New metric", exact: true })).toBeVisible();
-  await expect(metricsPane.getByRole("link", { name: "New derived metric", exact: true })).toBeVisible();
+  await expect(metricsPane.getByRole("link", { name: "New equation", exact: true })).toBeVisible();
   await expect(page.locator("header").getByRole("link", { name: "New metric", exact: true })).toHaveCount(0);
-  await expect(page.locator("header").getByRole("link", { name: "New derived metric", exact: true })).toHaveCount(0);
+  await expect(page.locator("header").getByRole("link", { name: "New equation", exact: true })).toHaveCount(0);
 
   await derivedToggle.click();
   await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toHaveCount(0);
@@ -265,8 +265,8 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
   await page.getByRole("link", { name: "Metrics" }).click();
-  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New derived metric" }).click();
-  await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
+  await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
 
   // Step 1 — one input, which is the driver by construction.
   await page.getByRole("button", { name: "Add input" }).first().click();
@@ -314,7 +314,7 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await expect(page.getByText("acceptance_errors × 2")).toBeVisible();
 
   await onScreen(page.getByRole("button", { name: "Run preview" })).click();
-  const calculated = onScreen(page.getByRole("table", { name: "Derived preview" }));
+  const calculated = onScreen(page.getByRole("table", { name: "Equation preview" }));
   await expect(calculated).toBeVisible();
   for (const [region, input, result] of [["us", "2", "4"], ["eu", "4", "8"]] as const) {
     const row = calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
@@ -329,7 +329,7 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   const pinned = page.getByRole("table", { name: "Pinned source versions" });
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("Acceptance errors v1");
   await expect(pinned.getByRole("row")).toHaveCount(2);
-  await page.getByRole("button", { name: "Publish derived metric" }).click();
+  await page.getByRole("button", { name: "Publish equation" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
   await expect(metricsPane.getByText("Acceptance doubled errors", { exact: true })).toBeVisible();

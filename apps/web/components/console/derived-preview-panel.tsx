@@ -90,7 +90,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
           className="h-64 w-full rounded-lg border bg-muted/20 p-2"
           config={Object.fromEntries(chartRows.series.map(([key, label], index) => [key, { label, color: `var(--chart-${(index % 5) + 1})` }])) as ChartConfig}
           role="img"
-          aria-label="Derived metric preview chart"
+          aria-label="Equation preview chart"
           aria-describedby="derived-preview-chart-description"
         >
           <LineChart accessibilityLayer data={chartRows.points}><CartesianGrid vertical={false} /><XAxis dataKey="bucket" /><YAxis /><ChartTooltip content={<ChartTooltipContent />} />
@@ -106,7 +106,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
         </Alert>
       ) : null}
       <div className="max-h-80 max-w-full overflow-auto">
-        <Table aria-label={result.stage === "alignment" ? "Aligned inputs" : "Derived preview"} className="text-xs">
+        <Table aria-label={result.stage === "alignment" ? "Aligned inputs" : "Equation preview"} className="text-xs">
           <TableHeader className="sticky top-0 bg-background">
             <TableRow>
               <StageColumns draft={draft} />

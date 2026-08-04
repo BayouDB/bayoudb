@@ -52,7 +52,7 @@ import {
 import { DataTable } from "./data-table";
 import type { DerivedView } from "./derived-types";
 import { NamespaceManager } from "./namespace-manager";
-import { Pane, Split, StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
+import { Pane, StatusDot, Surface, Toolbar, type Tone, View, ViewHeader } from "./primitives";
 
 type RowKind = "metric" | "derived_metric";
 
@@ -61,6 +61,23 @@ const STATUS_TONE: Record<DerivedMetricStatus, "ok" | "warn" | "off"> = {
   needs_review: "warn",
   disabled: "off",
 };
+
+function metricStatusText(status: Definition["schedulingStatus"]): string {
+  if (status === "scheduled") return "enabled";
+  if (status === "unscheduled") return "enabled · no active descriptor";
+  return "disabled";
+}
+
+function catalogStatus(row: Row): { tone: Tone; label: string } {
+  if (row.metric) {
+    if (row.metric.schedulingStatus === "scheduled") return { tone: "ok", label: "Online" };
+    if (row.metric.schedulingStatus === "unscheduled") return { tone: "warn", label: "Awaiting active descriptor" };
+    return { tone: "off", label: "Offline" };
+  }
+  if (row.derived?.status === "current") return { tone: "ok", label: "Online" };
+  if (row.derived?.status === "needs_review") return { tone: "warn", label: "Needs review" };
+  return { tone: "off", label: "Offline" };
+}
 
 const DEPENDENCY_TEXT: Record<string, string> = {
   missing_version: "Pinned version is missing",
@@ -133,6 +150,7 @@ type Row = {
   definitionId: string;
   kind: RowKind;
   name: string;
+  description: string | null;
   /** Everything search matches beyond the name. */
   haystack: string;
   currentVersion: number;
@@ -145,6 +163,7 @@ function metricRows(definitions: Definition[]): Row[] {
     definitionId: definition.id,
     kind: "metric",
     name: definition.name,
+    description: definition.description,
     haystack: definition.description ?? "",
     currentVersion: definition.version,
     metric: definition,
@@ -157,6 +176,7 @@ function derivedRows(definitions: DerivedView[]): Row[] {
     definitionId: view.definitionId,
     kind: "derived_metric",
     name: view.name,
+    description: view.description,
     haystack: `${view.description ?? ""} ${view.currentVersion.formulaSummary}`,
     currentVersion: view.currentVersion.version,
     metric: null,
@@ -414,7 +434,7 @@ export function MetricBrowser({
   const listActions = canWrite ? (
     <>
       <Link ref={emptyActionRef} className={buttonVariants({ size: "xs" })} href={newMetricHref}>New metric</Link>
-      <Link className={buttonVariants({ size: "xs", variant: "outline" })} href={newDerivedHref}>New derived metric</Link>
+      <Link className={buttonVariants({ size: "xs", variant: "equation" })} href={newDerivedHref}>New equation</Link>
     </>
   ) : undefined;
   const list = (
@@ -437,7 +457,7 @@ export function MetricBrowser({
   const preview = { enabled: previewEnabled, loading: previewQuery.isFetching, error: errorText(previewQuery.error, "Could not load a preview."), rows: previewRows, chart: previewChart, chartConfig: previewChartConfig, mode: resultMode, onMode: setResultMode, onRefresh: () => setPreviewGeneration((generation) => generation + 1) };
   return (
     <View>
-      <ViewHeader title="Metrics" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} derived` : "Namespace-scoped catalog"} />
+      <ViewHeader title="Metrics" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} equations` : "Namespace-scoped catalog"} />
       <Toolbar>
         <Label htmlFor="browser-namespace">Namespace</Label>
         <Select
@@ -502,7 +522,7 @@ export function MetricBrowser({
           spacing={0}
         >
           <ToggleGroupItem value="metrics">Metrics</ToggleGroupItem>
-          <ToggleGroupItem value="derived">Derived</ToggleGroupItem>
+          <ToggleGroupItem value="derived">Equations</ToggleGroupItem>
         </ToggleGroup>
         <Label htmlFor="browser-search">Search</Label>
         <Input
@@ -529,10 +549,10 @@ export function MetricBrowser({
           {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
           {failure ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{failure}</AlertDescription></Alert> : null}
           {twoPane ? (
-            <Split weight="wide-right">
+            <div className="grid min-h-0 grid-cols-[clamp(18rem,20vw,20rem)_minmax(0,1fr)] [&>*+*]:border-l">
               {list}
               <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
-            </Split>
+            </div>
           ) : showDetail ? (
             <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={metricBrowserUrl({ namespaceId, kind, q, selected: null })} />
           ) : list}
@@ -564,8 +584,8 @@ function MetricList({
   if (error) return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{`The ${namespaceName} catalog could not be loaded`}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" type="button" onClick={onRetry}>Retry</Button></EmptyContent></Empty></Pane>;
   if (!rows.length) {
     const searching = Boolean(q.trim()) && filteredRows > 0;
-    const emptyTitle = searching ? "No metrics match this search" : kind === "derived" ? `No derived metrics in ${namespaceName}` : `No metrics in ${namespaceName}`;
-    const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create either a metric or derived metric in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
+    const emptyTitle = searching ? "No metrics match this search" : kind === "derived" ? `No equations in ${namespaceName}` : `No metrics in ${namespaceName}`;
+    const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create either a metric or equation in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
     return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty></Pane>;
   }
   return (
@@ -573,10 +593,10 @@ function MetricList({
       <ul ref={listRef} className="grid" aria-label={title}>
         {rows.map((row) => {
           const active = row.definitionId === selectedId;
-          return <li key={`${row.kind}:${row.definitionId}`}><Link href={hrefFor(row)} data-definition-id={row.definitionId} aria-current={active ? "true" : undefined} className="focus-visible:ring-ring grid gap-0.5 border-b px-3 py-2 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent hover:bg-accent/50">
-            <span className="flex items-baseline gap-2"><Badge variant="off">{row.kind === "metric" ? "metric" : "derived"}</Badge><strong className="min-w-0 truncate">{row.name}</strong><span className="text-muted-foreground ml-auto font-mono tabular-nums">v{row.currentVersion}</span></span>
-            {row.metric ? <span className="text-muted-foreground flex items-center gap-2"><Badge variant={row.metric.schedulingStatus === "scheduled" ? "ok" : row.metric.schedulingStatus === "unscheduled" ? "warn" : "off"}>{row.metric.schedulingStatus}</Badge><code>{row.metric.valueType}</code><span>{row.metric.granularitySeconds}s</span></span>
-              : row.derived ? <span className="text-muted-foreground flex min-w-0 items-center gap-2"><Badge variant={STATUS_TONE[row.derived.status]}>{row.derived.status.replace("_", " ")}</Badge><code className="min-w-0 truncate">{row.derived.currentVersion.formulaSummary}</code><span className="ml-auto whitespace-nowrap">{row.derived.currentVersion.minimumGranularitySeconds}s</span></span> : null}
+          const status = catalogStatus(row);
+          return <li key={`${row.kind}:${row.definitionId}`}><Link href={hrefFor(row)} data-definition-id={row.definitionId} aria-current={active ? "true" : undefined} className="focus-visible:ring-ring grid gap-1 border-b px-3 py-2 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent hover:bg-accent/50">
+            <span className="flex min-w-0 items-center gap-1.5"><Badge variant="off" className="h-4 shrink-0 px-1.5 py-0 text-[10px] leading-none">{row.kind === "metric" ? "metric" : "equation"}</Badge><strong className="min-w-0 truncate">{row.name}</strong><span className="shrink-0 text-muted-foreground font-mono tabular-nums">v{row.currentVersion}</span><StatusDot tone={status.tone} label={status.label} /></span>
+            <span className="truncate text-muted-foreground">{row.description?.trim() || "No description"}</span>
           </Link></li>;
         })}
       </ul>
@@ -588,7 +608,7 @@ function CollectionActivity({ metricId }: { metricId: string }) {
   const activityQuery = useQuery({
     queryKey: ["control", "definition-activity", metricId],
     queryFn: ({ signal }) => api<DefinitionActivity>(`/api/control/definitions/${metricId}/activity`, { signal }),
-    refetchInterval: () => document.visibilityState === "visible" ? 1_000 : false,
+    refetchInterval: () => typeof document === "undefined" || document.visibilityState !== "visible" ? false : 1_000,
   });
 
   // A failed activity probe is not evidence that nothing arrived, so it must
@@ -844,7 +864,7 @@ function MetricDetail({
                 <code>{row.metric.valueType}</code>
               </Fact>
               <Fact label="Native bucket">{row.metric.granularitySeconds} seconds</Fact>
-              <Fact label="Scheduling">{row.metric.schedulingStatus}</Fact>
+              <Fact label="Status">{metricStatusText(row.metric.schedulingStatus)}</Fact>
               <Fact label="Value">
                 <code className="break-all">{row.metric.valueExpression}</code>
               </Fact>
@@ -884,7 +904,7 @@ function MetricDetail({
                   ))}
                 </ul>
               ) : (
-                <p className="text-muted-foreground">Not scheduled through any descriptor.</p>
+                <p className="text-muted-foreground">No active descriptor.</p>
               )}
             </section>
             <section aria-label="Collection activity" className="grid gap-1 text-xs">

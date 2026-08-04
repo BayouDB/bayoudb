@@ -27,7 +27,7 @@ export async function POST(request: Request, context: Context): Promise<Response
 
     const view = await getDerivedMetric(id);
     if (view.revision !== revision) {
-      throw conflict(`Derived metric was modified: expected revision ${revision}, found ${view.revision}`);
+      throw conflict(`Equation was modified: expected revision ${revision}, found ${view.revision}`);
     }
 
     const definitionIds = [...new Set(view.currentVersion.inputs.map((input) => input.sourceDefinitionId))];

@@ -225,11 +225,11 @@ async function runPreview(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Run preview" }));
 }
 
-test("a new derived metric opens on an empty inputs workspace with one way forward", async () => {
+test("a new equation opens on an empty inputs workspace with one way forward", async () => {
   serve();
   renderWithClient(<DerivedWizard namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
-  expect(screen.getByRole("heading", { name: "New derived metric" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "New equation" })).toBeTruthy();
   expect(screen.getByText("No inputs yet")).toBeTruthy();
   // Exactly one action, and no preview: there is nothing yet to preview.
   expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);
@@ -333,7 +333,7 @@ test("an edit keeps the last real table on screen but stops calling it current",
   await step(user, /^Review & publish$/);
   await runPreview(user);
 
-  const table = await screen.findByRole("table", { name: "Derived preview" });
+  const table = await screen.findByRole("table", { name: "Equation preview" });
   expect(within(table).getByText("20")).toBeTruthy();
   expect(screen.queryByText("Out of date")).toBeNull();
 
@@ -342,7 +342,7 @@ test("an edit keeps the last real table on screen but stops calling it current",
   expect(await screen.findByText("Out of date")).toBeTruthy();
   expect(screen.getByText("Showing previous preview")).toBeTruthy();
   // The rows survive the edit — comparing before and after is the point.
-  expect(within(screen.getByRole("table", { name: "Derived preview" })).getByText("20")).toBeTruthy();
+  expect(within(screen.getByRole("table", { name: "Equation preview" })).getByText("20")).toBeTruthy();
 });
 
 test("a blank name blocks publishing and nothing else", async () => {
@@ -353,13 +353,13 @@ test("a blank name blocks publishing and nothing else", async () => {
 
   await user.clear(screen.getByLabelText("Name"));
 
-  expect((screen.getByRole("button", { name: "Save derived metric" }) as HTMLButtonElement).disabled).toBeTrue();
+  expect((screen.getByRole("button", { name: "Save equation" }) as HTMLButtonElement).disabled).toBeTrue();
   expect(screen.getByText("Needed to publish, not to preview.")).toBeTruthy();
   expect(screen.getByText("Publishing is blocked:")).toBeTruthy();
 
   // "Is this calculation right" is a different question from "is it named".
   await runPreview(user);
-  expect(await screen.findByRole("table", { name: "Derived preview" })).toBeTruthy();
+  expect(await screen.findByRole("table", { name: "Equation preview" })).toBeTruthy();
   expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
 });
 
@@ -418,7 +418,7 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
   );
   await step(user, /^Review & publish$/);
   await runPreview(user);
-  await screen.findByRole("table", { name: "Derived preview" });
+  await screen.findByRole("table", { name: "Equation preview" });
 
   await user.click(screen.getByRole("button", { name: "Review source update" }));
 
@@ -429,7 +429,7 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
   // that described the old pin gone rather than left standing.
   expect(screen.getByRole("radiogroup", { name: "Input that shapes result rows" })).toBeTruthy();
   expect(screen.getByText("Needs review")).toBeTruthy();
-  expect(screen.queryByRole("table", { name: "Derived preview" })).toBeNull();
+  expect(screen.queryByRole("table", { name: "Equation preview" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Run preview" })).toBeNull();
 });
 
@@ -443,5 +443,5 @@ test("the wizard chrome is navigable and the step body is the only scrolling reg
   expect(screen.getByRole("heading", { name: "Edit Checkout error share" })).toBeTruthy();
   // Scroll containment has no accessible counterpart to assert on; the labelled
   // surface is the one place it may live, so it is checked where it is set.
-  expect(screen.getByLabelText("Derived metric authoring wizard").className).toContain("overflow-auto");
+  expect(screen.getByLabelText("Equation authoring wizard").className).toContain("overflow-auto");
 });

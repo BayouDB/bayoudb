@@ -812,10 +812,6 @@ export function MetricWizard({
       setMessage("Resolve structural and Zen expression errors before saving.");
       return;
     }
-    if (!shownPreview || shownPreview.failure || shownPreview.filter.outcome === "error") {
-      setMessage("Run a successful extraction preview against the selected event before saving.");
-      return;
-    }
     const breaking = definition ? isBreakingDefinitionEdit(definition, draft, descriptors) : false;
     if (breaking && !window.confirm("This edit changes metric identity. Save it as a new metric version and preserve the old history?")) return;
 
@@ -865,12 +861,7 @@ export function MetricWizard({
         ? "Resolve the Zen expression errors."
         : null);
   const reviewBlocked = structuralErrors.name
-    ?? structuralErrors.descriptors
-    ?? (!shownPreview
-      ? "Run extraction preview before saving."
-      : shownPreview.failure || shownPreview.filter.outcome === "error"
-        ? "Resolve the preview failure before saving."
-        : null);
+    ?? structuralErrors.descriptors;
   const steps: WizardStep[] = [
     { id: "event", label: "Event", blocked: eventBlocked },
     { id: "extraction", label: "Extraction", blocked: extractionBlocked },
@@ -1175,7 +1166,7 @@ export function MetricWizard({
           ) : null}
 
           {current === "review" ? (
-            <WizardStepBody full lede="Now that the extraction is understood, name the metric, confirm its type, preview, and save.">
+            <WizardStepBody full lede="Name the metric, confirm its type, and save. Extraction preview is optional.">
               {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
               <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
                 <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
@@ -1251,7 +1242,7 @@ export function MetricWizard({
                         {shownPreview.failure ? <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert> : null}
                       </AlertDescription>
                     </Alert>
-                  ) : <Alert variant="warn"><AlertDescription>Run extraction preview to unlock save.</AlertDescription></Alert>}
+                  ) : <Alert role="status"><AlertDescription>Extraction preview is optional. Run it to inspect the selected event before saving.</AlertDescription></Alert>}
                   <CollapsibleSection label="Definition wire contract">
                     <KeyValueList>
                       <dt>Name</dt><dd>{draft.name}</dd>

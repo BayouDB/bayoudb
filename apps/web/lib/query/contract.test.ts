@@ -71,7 +71,7 @@ describe("query v1 contract", () => {
     } catch (error) {
       fields = (error as QueryValidationError).fields;
     }
-    expect(fields.aggregation?.[0]).toContain("chosen by the derived metric");
+    expect(fields.aggregation?.[0]).toContain("chosen by the equation");
   });
 
   test("rejects all-version history on a derived source", () => {

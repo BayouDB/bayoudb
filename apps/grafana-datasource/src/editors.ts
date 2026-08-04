@@ -151,15 +151,11 @@ function formatDuration(seconds: number): string {
 }
 
 /**
- * Which catalog a definition came from, read before its name. Two namespaces
- * may hold the same name and so may the two catalogs inside one namespace, so
- * the kind is the only thing that always tells one entry from another in a menu
- * that lists both.
+ * The selected control must lead with the full name; type belongs on the
+ * option's muted second line so it never consumes truncation budget.
  */
-const KIND_LABEL: Record<BayouDefinitionMetadata["kind"], string> = { metric: "metric", derived_metric: "derived" };
-
 function definitionLabel(definition: BayouDefinitionMetadata): string {
-  return `${KIND_LABEL[definition.kind]} · ${definition.name}`;
+  return definition.name;
 }
 
 /** Name first, then kind, then UUID: a stable order the operator can predict. */
@@ -213,12 +209,14 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
 }
 
 /**
- * The dropdown option leads with the shape, because that always reads, and
- * trails the prose description, which the menu ellipsizes at whatever width the
- * longest metric name bought. The drawer is where the prose reads in full.
+ * The dropdown option gives type a compact text badge on its description line.
+ * Its shape follows because it distinguishes otherwise similar definitions;
+ * prose trails the technical detail and may ellipsize with the menu.
  */
 function describeDefinition(definition: BayouDefinitionMetadata): string {
-  return definition.description ? `${definitionShape(definition)} — ${definition.description}` : definitionShape(definition);
+  const kind = definition.kind === "metric" ? "metric" : "equation";
+  const shape = definitionShape(definition);
+  return `[${kind}] · ${definition.description ? `${shape} — ${definition.description}` : shape}`;
 }
 
 function rollupOptions(granularitySeconds: number): Option[] {

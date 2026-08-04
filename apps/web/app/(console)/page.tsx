@@ -57,7 +57,7 @@ export default async function Overview() {
 
   const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
   const retaining = descriptors.filter(({ samplingEnabled }) => samplingEnabled).length;
-  const scheduled = catalog.scheduledMetricCount;
+  const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
   const unscheduled = catalog.unscheduledMetrics;
   const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
   const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
@@ -108,7 +108,7 @@ export default async function Overview() {
               }
             >
               <CardHeader>
-                <CardTitle className={tileLabel}>Metrics scheduled</CardTitle>
+                <CardTitle className={tileLabel}>Metrics enabled</CardTitle>
               </CardHeader>
               <CardContent className="grid gap-1">
                 <p
@@ -116,11 +116,11 @@ export default async function Overview() {
                     unscheduled.length ? `${tileValue} text-status-warn` : tileValue
                   }
                 >
-                  {scheduled}
+                  {enabledMetricCount}
                 </p>
                 <p className={tileFoot}>
                   {unscheduled.length ? (
-                    <Badge variant="warn">{unscheduled.length} unscheduled</Badge>
+                    <Badge variant="warn">{unscheduled.length} not receiving events</Badge>
                   ) : (
                     <>{catalog.metricCount} total</>
                   )}
@@ -159,10 +159,10 @@ export default async function Overview() {
             <Alert variant="warn" role="alert">
               <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
                 <strong className="font-semibold">
-                  {unscheduled.length} enabled metric definitions cannot receive events.
+                  {unscheduled.length} enabled metric definitions are not receiving events.
                 </strong>
                 <span>
-                  They have no active descriptor, so nothing schedules them:{" "}
+                  They have no active descriptor:{" "}
                   {unscheduled.map(({ name }) => name).join(", ")}.
                 </span>
                 <Link className="text-primary ml-auto hover:underline" href="/metrics">
@@ -187,7 +187,7 @@ export default async function Overview() {
                     </CollapsibleTrigger>
                     <CollapsibleContent className="text-muted-foreground grid gap-2 text-xs">
                       <p>
-                        Descriptors resolve the event to an identity, definitions scheduled against those
+                        Descriptors resolve the event to an identity, definitions associated with those
                         descriptors extract a value, and the value lands in one aggregate row. Producers
                         are never redeployed to add a metric.
                       </p>
@@ -216,7 +216,7 @@ export default async function Overview() {
                     detail="Retention is opt-in per descriptor. Without it there is no payload to build a definition from."
                   />
                   <NextStep
-                    done={scheduled > 0}
+                    done={enabledMetricCount > 0}
                     href="/metrics/new"
                     title="Extract a metric"
                     detail="Pick the event, pick the instance, then say what to pull out of it."

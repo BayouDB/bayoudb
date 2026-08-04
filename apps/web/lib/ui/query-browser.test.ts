@@ -133,7 +133,7 @@ describe("data browser model", () => {
       ["derived_metric", "Latency", DERIVED_ID],
       ["metric", "Latency", METRIC_ID],
     ]);
-    expect(ordered.map(sourceOptionLabel)).toEqual(["derived · Latency", "metric · Latency"]);
+    expect(ordered.map(sourceOptionLabel)).toEqual(["equation · Latency", "metric · Latency"]);
     // A history selection is only meaningful against versions from the active
     // namespace's catalog; a namespace reset removes it before submission.
     expect(seedSource(selectNamespace(initialBrowserQuery(namespaces, [metricSource]), TEAM_NAMESPACE_ID), [sameNameDerived]))
@@ -212,7 +212,7 @@ describe("data browser model", () => {
   });
 
   test("names each measurement the way an operator reads it", () => {
-    expect(measurementLabel({ kind: "derived" })).toBe("derived");
+    expect(measurementLabel({ kind: "derived" })).toBe("equation");
     expect(measurementLabel({ kind: "aggregate", aggregation: "approx_distinct" })).toBe("approx distinct");
     expect(measurementLabel({ kind: "percentile", level: 0.999 })).toBe("p99.9");
   });
@@ -252,7 +252,7 @@ describe("data browser model", () => {
       version: 3,
       labels: "region=us",
       bucket: "2027-01-15T08:00:00Z",
-      measurement: "derived",
+      measurement: "equation",
       value: 12.5,
     }]);
   });

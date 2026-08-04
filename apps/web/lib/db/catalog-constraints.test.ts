@@ -25,7 +25,7 @@ describe("catalogConflictFrom", () => {
     });
 
     expect(result?.code).toBe("conflict");
-    expect(result?.message).toBe("A derived metric with this name already exists in the selected namespace");
+    expect(result?.message).toBe("An equation with this name already exists in the selected namespace");
   });
 
   test("does not misclassify unrelated nested failures", () => {

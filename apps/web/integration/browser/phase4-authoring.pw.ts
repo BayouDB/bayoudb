@@ -27,6 +27,13 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
+  const pageErrors: string[] = [];
+  let previewRequests = 0;
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    if (request.url().includes("/api/control/definitions/preview")) previewRequests += 1;
+  });
+
   await page.getByRole("link", { name: "Descriptors" }).click();
   await expect(page.getByRole("heading", { name: "Descriptors" })).toBeVisible();
   await page.getByRole("link", { name: "New descriptor" }).click();
@@ -123,7 +130,7 @@ test("an administrator authors a metric and visibly observes collection", async 
     await expect(page.getByText("Retained samples are quota-capped and are never presented as a traffic rate", { exact: false })).toBeVisible();
   }
 
-  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  await page.goto(`${fixture.controlOrigin}/metrics`);
   await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
@@ -155,21 +162,20 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Continue" }).click();
 
   await page.getByLabel("Metric name").fill("Browser amount");
+  await page.getByLabel("Description").fill("Browser-created numeric metric");
   await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
   await expect(page.getByLabel("Enabled")).toBeChecked();
-  await page.getByRole("button", { name: "Run preview" }).click();
-  const preview = page.getByRole("status").filter({ hasText: "49.5 (numeric)" });
-  await expect(preview).toContainText("passed");
-  await expect(preview).toContainText("region=us");
-  await expect(preview).toContainText("1800000000 via field");
-  await expect(preview).toContainText("1800000000 (30s)");
+  await expect(page.getByRole("button", { name: "Create definition" })).toBeEnabled();
+  expect(previewRequests).toBe(0);
   await page.getByRole("button", { name: "Create definition" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
-  let metricRow = metricsPane.getByText("Browser amount", { exact: true });
+  let metricRow = metricsPane.getByRole("link").filter({ hasText: "Browser amount" });
   await expect(metricRow).toBeVisible();
-  await expect(metricsPane.getByText("scheduled", { exact: true })).toBeVisible();
-  await expect(metricsPane.getByText("v1", { exact: true })).toBeVisible();
+  await expect(metricRow).toContainText("metric");
+  await expect(metricRow).toContainText("Browser-created numeric metric");
+  await expect(metricRow).toContainText("enabled");
+  await expect(metricRow).toContainText("v1");
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
   await expect(page.getByRole("heading", { name: "Ingestion keys" })).toBeVisible();
@@ -198,6 +204,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
   await metricRow.click();
+  await expect(pageErrors).toEqual([]);
   await page.getByRole("link", { name: "Edit Browser amount" }).click();
   await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
   let catalogRequests = 0;

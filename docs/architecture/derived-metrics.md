@@ -1,5 +1,7 @@
 # Derived metrics: driver-shaped alignment and query-time evaluation
 
+**Equation** is the operator-facing name for a derived metric. The internal `derived_metric` discriminant, `/metrics/derived` routes, database tables, TypeScript domain symbols, and Query API wire values remain derived-metric contracts.
+
 A **derived metric** is a named, versioned, query-time calculation over one through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
 
 ## 1. Semantic boundary

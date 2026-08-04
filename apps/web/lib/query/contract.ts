@@ -118,7 +118,7 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
   }
   const source = object(body.source);
   if (!source) {
-    fields.source = ["must be an object naming a metric or derived_metric source"];
+    fields.source = ["must be an object naming a metric or equation source"];
     return { kind: "metric", definitionId: "", version: { mode: "current" }, aggregation: { kind: "count" } };
   }
   const kind = source.kind === "metric" || source.kind === "derived_metric" ? source.kind : null;
@@ -132,7 +132,7 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
     const candidate = object(source.version);
     if (candidate?.mode === "current") version = { mode: "current" };
     else if (candidate?.mode === "all") {
-      if (kind === "derived_metric") fields.version = ["a derived metric cannot be queried across all versions"];
+      if (kind === "derived_metric") fields.version = ["an equation cannot be queried across all versions"];
       else version = { mode: "all" };
     } else if (candidate?.mode === "number" && Number.isSafeInteger(candidate.number) && Number(candidate.number) > 0) {
       version = { mode: "number", number: Number(candidate.number) };
@@ -142,7 +142,7 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
   if (kind === "derived_metric") {
     // A derived metric's aggregates belong to its published version. Accepting
     // one here would let a caller silently change what the number means.
-    if (source.aggregation !== undefined) fields.aggregation = ["is chosen by the derived metric, not the caller"];
+    if (source.aggregation !== undefined) fields.aggregation = ["is chosen by the equation, not the caller"];
     return { kind, definitionId, version: version as DerivedVersionSelection };
   }
 

@@ -20,3 +20,18 @@ bugs:
     scope: console metric list
     summary: Button-rendered metric navigation links emit a Base UI native-button warning.
     file: specs/bugs/BUG-2026-07-31T120024-metric-list-link-button-warning.md
+  - bug_id: BUG-2026-08-04T014239
+    date: 2026-08-04
+    severity: medium
+    priority: high
+    scope: Grafana query editor
+    summary: A stale, normalized query prop replaced a selected namespace and issued a cross-namespace metric query.
+    file: specs/bugs/BUG-2026-08-04T014239-grafana-namespace-selection-crash.md
+    status: fixed
+    files_changed:
+      - apps/grafana-datasource/src/session.ts
+      - apps/grafana-datasource/tests/session.test.ts
+      - justfile
+    approach: Hold namespace transitions until Grafana echoes the selected namespace.
+    risk_level: medium
+    commit_message: "fix(grafana): preserve namespace transition"

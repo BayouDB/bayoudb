@@ -9,6 +9,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active",
+        equation: "bg-equation-action text-equation-action-foreground hover:bg-equation-action-hover active:bg-equation-action-active",
         outline: "border-input bg-control hover:border-input-hover hover:bg-control-hover active:bg-control-active aria-expanded:bg-control-active",
         secondary: "bg-secondary text-secondary-foreground hover:bg-secondary-hover active:bg-secondary-active aria-expanded:bg-secondary-active",
         ghost: "bg-transparent hover:bg-accent hover:text-accent-foreground active:bg-accent-hover aria-expanded:bg-accent",

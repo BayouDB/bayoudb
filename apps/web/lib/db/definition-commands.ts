@@ -439,7 +439,7 @@ async function assertNotPinnedByDerivedMetric(
     .where(eq(derivedMetricInputs.sourceDefinitionId, definitionId))
     .orderBy(asc(derivedMetricDefinitions.name), asc(derivedMetricDefinitions.id));
   if (!dependents.length) return;
-  throw lifecycleConflict("Cannot move a metric that is pinned by a derived metric", {
+  throw lifecycleConflict("Cannot move a metric that is pinned by an equation", {
     dependents: dependents.map((dependent) => ({
       definitionId: dependent.definitionId,
       name: dependent.name,

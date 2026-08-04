@@ -43,7 +43,7 @@ function blockedDetail(details: Record<string, unknown> | undefined): string | n
   const derivedMetricCount = Number(details?.derivedMetricCount);
   if (!Number.isFinite(metricCount) || !Number.isFinite(derivedMetricCount)) return null;
   if (metricCount < 0 || derivedMetricCount < 0) return null;
-  return `${metricCount} metric(s) and ${derivedMetricCount} derived metric(s) still live here.`;
+  return `${metricCount} metric(s) and ${derivedMetricCount} equation(s) still live here.`;
 }
 
 export function NamespaceManager({
@@ -186,7 +186,7 @@ export function NamespaceManager({
         <DialogHeader>
           <DialogTitle>Namespaces</DialogTitle>
           <DialogDescription>
-            A namespace scopes metric and derived-metric names. Renaming one never changes a saved link.
+            A namespace scopes metric and equation names. Renaming one never changes a saved link.
           </DialogDescription>
         </DialogHeader>
 
@@ -281,7 +281,7 @@ export function NamespaceManager({
         {draft.kind === "delete" ? (
           <div className="grid gap-2" role="group" aria-label={`Delete ${draft.namespace.name}`}>
             <p>
-              {`Delete “${draft.namespace.name}”? It holds ${draft.namespace.metricCount} metric(s) and ${draft.namespace.derivedMetricCount} derived metric(s); it can only be deleted while empty.`}
+              {`Delete “${draft.namespace.name}”? It holds ${draft.namespace.metricCount} metric(s) and ${draft.namespace.derivedMetricCount} equation(s); it can only be deleted while empty.`}
             </p>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setDraft({ kind: "idle" })}>

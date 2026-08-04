@@ -419,16 +419,15 @@ test("a filter row is disabled for a metric without labels and never charts an e
   expect(exhaustedPicker.props.disabled).toBe(true);
 });
 
-test("the metric dropdown leads with the shape that survives an ellipsized menu line", async () => {
+test("the metric dropdown preserves names and places a compact kind badge in descriptions", async () => {
   const { tree, patches } = await render({ query: baseQuery });
   const metric = dropdown(tree, "bayou-metric");
 
-  // A Combobox menu is only as wide as its longest label and ellipsizes each
-  // description, so the shape — which tells two similarly named definitions
-  // apart — comes first and the prose trails it.
+  // Name is the full, unprefixed value in the selected field. Its type remains
+  // scannable as a compact marker on the muted description line.
   expect(metric.props.options).toEqual([
-    { value: definitions[1]!.definitionId, label: "metric · Checkout revenue", description: "v1 · numeric · 1m · no labels — Order totals per checkout" },
-    { value: definitions[0]!.definitionId, label: "metric · Login latency", description: "v3 · numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "Checkout revenue", description: "[metric] · v1 · numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "Login latency", description: "[metric] · v3 · numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
 
@@ -527,12 +526,12 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   const { tree } = await render({ definitions: mixedDefinitions, query: derivedQuery });
   const rendered = text(tree);
 
-  // The picker lists both kinds, and a derived option's shape is the direct
-  // analogue of a metric's: health, version, resolution, unit, dimensions.
+  // The picker lists both kinds without spending the label's leading space on
+  // type. The compact description badge keeps that distinction scannable.
   expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "derived · Checkout error share",
-    description: "current · v2 · 1m · % · region platform — Share of checkouts that failed",
+    label: "Checkout error share",
+    description: "[equation] · current · v2 · 1m · % · region platform — Share of checkouts that failed",
   });
 
   // Nothing offers an aggregation: the published version owns them, and the API
@@ -586,7 +585,7 @@ test("a needs-review derived source names every pin that wants attention", async
   expect(rendered).toContain("minimum granularity 1m");
   expect(rendered).not.toContain("unit");
   expect(dropdown(tree, "bayou-metric").props.options[0]!.description)
-    .toBe("needs review · v2 · 1m · region platform — Share of checkouts that failed");
+    .toBe("[equation] · needs review · v2 · 1m · region platform — Share of checkouts that failed");
 });
 
 test("derived grouping and filtering are driven by canonical dimension names", async () => {

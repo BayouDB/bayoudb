@@ -348,7 +348,7 @@ describe("validateDerivedDraftShape", () => {
 
   test("a blank name is preview-valid but never publishable", () => {
     const unnamed = draft({ name: "" });
-    expect(validateDerivedDraftShape(unnamed, "publish").name).toEqual(["the derived metric needs a name before it can be published"]);
+    expect(validateDerivedDraftShape(unnamed, "publish").name).toEqual(["the equation needs a name before it can be published"]);
     expect(validateDerivedDraftShape(unnamed, "calculation_preview").name).toBeUndefined();
     expect(validateDerivedDraftShape(unnamed, "alignment_preview").name).toBeUndefined();
   });
@@ -865,7 +865,7 @@ describe("updateDerivedMetricUsing", () => {
     expect(recorded.tables).toEqual([]);
   });
 
-  test("a namespace move on a published derived metric is a lifecycle conflict", async () => {
+  test("a namespace move on a published equation is a lifecycle conflict", async () => {
     // Its retained versions pin base versions in the old namespace, and the
     // accepted policy neither rewrites pins nor cascades, so there is no legal
     // one-object move to perform.
@@ -875,7 +875,7 @@ describe("updateDerivedMetricUsing", () => {
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({
       code: "lifecycle_conflict",
-      message: "Published derived metrics cannot move between namespaces",
+      message: "Published equations cannot move between namespaces",
     });
     expect(recorded.tables).toEqual([]);
     expect(recorded.committed).toBe(false);

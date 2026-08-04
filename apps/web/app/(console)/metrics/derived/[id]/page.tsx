@@ -29,12 +29,12 @@ export default async function EditDerivedMetricPage({
   if (missing.length) {
     return (
       <View>
-        <ViewHeader title="Edit derived metric" />
+        <ViewHeader title="Edit equation" />
         <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
-        <Surface center label="Derived editing unavailable">
+        <Surface center label="Equation editing unavailable">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>Derived editing unavailable</EmptyTitle>
+              <EmptyTitle>Equation editing unavailable</EmptyTitle>
               <EmptyDescription>This session is missing {missing.join(", ")}.</EmptyDescription>
             </EmptyHeader>
           </Empty>

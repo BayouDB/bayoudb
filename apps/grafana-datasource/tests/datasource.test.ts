@@ -35,7 +35,7 @@ type Recorded = { url: string; method: string; data?: unknown };
  * A backend that answers metadata with the namespace list and every POST with
  * an empty envelope, so a test can assert exactly which requests a batch made.
  */
-function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; namespacesFail?: boolean } = {}) {
+function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; namespacesFail?: boolean; queryFailure?: unknown } = {}) {
   const requests: Recorded[] = [];
   return {
     requests,
@@ -46,6 +46,7 @@ function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; names
           if (options.namespacesFail) throw new Error("metadata unreachable");
           return { data: { namespaces: options.namespaces ?? namespaces } as T };
         }
+        if (options.queryFailure !== undefined) throw options.queryFailure;
         return { data: envelope([]) as T };
       },
     },
@@ -397,6 +398,22 @@ describe("BayouDB Grafana datasource", () => {
     expect(result.error).toEqual({ message: "Saved namespace is unavailable for target(s): B, Z" });
     // The valid target still charts: one stale namespace does not blank a panel.
     expect(result.data).toHaveLength(0);
+  });
+
+  test("surfaces an upstream query failure as a Grafana-safe message", async () => {
+    const { backend } = recordingBackend({
+      queryFailure: { code: "not_found", message: "Definition does not belong to this namespace" },
+    });
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+
+    await expect(datasource.query({
+      targets: [{ refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+      range: { from: { toDate: () => from }, to: { toDate: () => to } },
+    })).resolves.toEqual({
+      data: [],
+      error: { message: "Definition does not belong to this namespace" },
+    });
   });
 
   test("a namespace-list failure fails the batch before any query POST", async () => {

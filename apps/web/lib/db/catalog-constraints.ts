@@ -13,7 +13,7 @@ const CONFLICT_BY_CONSTRAINT: Record<string, string> = {
   namespaces_live_name_key: "A namespace with this name already exists",
   metric_definitions_namespace_live_name_key: "A metric with this name already exists in the selected namespace",
   derived_metric_definitions_namespace_live_name_key:
-    "A derived metric with this name already exists in the selected namespace",
+    "An equation with this name already exists in the selected namespace",
 };
 
 /** PostgreSQL `unique_violation`. */

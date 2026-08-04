@@ -38,6 +38,10 @@
     --color-background: var(--background);
     --color-primary-hover: var(--primary-hover);
     --color-primary-active: var(--primary-active);
+    --color-equation-action: var(--equation-action);
+    --color-equation-action-hover: var(--equation-action-hover);
+    --color-equation-action-active: var(--equation-action-active);
+    --color-equation-action-foreground: var(--equation-action-foreground);
     --color-secondary-hover: var(--secondary-hover);
     --color-secondary-active: var(--secondary-active);
     --color-accent-hover: var(--accent-hover);
@@ -84,6 +88,10 @@
     --primary-hover: oklch(0.780 0.170 55);
     --primary-active: oklch(0.690 0.160 48);
     --primary-foreground: oklch(0.160 0.025 292);
+    --equation-action: oklch(0.730 0.155 305);
+    --equation-action-hover: oklch(0.770 0.155 305);
+    --equation-action-active: oklch(0.680 0.145 305);
+    --equation-action-foreground: oklch(0.160 0.025 292);
     --secondary: oklch(0.225 0.035 292);
     --secondary-hover: oklch(0.260 0.045 294);
     --secondary-active: oklch(0.290 0.055 296);

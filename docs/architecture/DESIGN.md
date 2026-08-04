@@ -2,7 +2,7 @@
 
 ## Product character
 
-BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Orange is scarce emphasis for primary action, focus, and the active navigation marker; it never fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Orange is scarce emphasis for metric creation, focus, and the active navigation marker; purple is reserved for Equation creation. Neither fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
 
 ## Namespace scope
 
@@ -20,7 +20,7 @@ Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When sha
 
 ## Color roles
 
-Aubergine surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is scarce orange emphasis; `secondary`, `accent`, and `control` are neutral-violet interaction surfaces. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
+Aubergine surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is scarce orange emphasis for metric creation; `equation-action` is the only purple action role, reserved for Equation creation. `secondary`, `accent`, and `control` are neutral-violet interaction surfaces. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
 
 ## Interaction states
 

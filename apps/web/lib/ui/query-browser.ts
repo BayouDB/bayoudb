@@ -201,7 +201,7 @@ export function defaultNamespaceId(namespaces: readonly BrowserNamespace[]): str
  * a reader has to be able to tell them apart before reading the name.
  */
 export function sourceOptionLabel(source: BrowserSource): string {
-  return `${source.kind === "derived_metric" ? "derived" : "metric"} · ${source.name}`;
+  return `${source.kind === "derived_metric" ? "equation" : "metric"} · ${source.name}`;
 }
 
 /**
@@ -360,7 +360,7 @@ export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
 
 /** The operator-facing name of one measurement. */
 export function measurementLabel(measurement: Measurement): string {
-  if (measurement.kind === "derived") return "derived";
+  if (measurement.kind === "derived") return "equation";
   if (measurement.kind === "percentile") return `p${measurement.level * 100}`;
   return measurement.aggregation.replace("_", " ");
 }

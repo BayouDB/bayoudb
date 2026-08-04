@@ -613,7 +613,7 @@ export function DerivedInputsStep({
         <Empty>
           <EmptyHeader>
             <EmptyTitle>No inputs yet</EmptyTitle>
-            <EmptyDescription>A derived metric reads one to eight pinned metric versions.</EmptyDescription>
+            <EmptyDescription>An equation reads one to eight pinned metric versions.</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button type="button" onClick={() => setEditing({ mode: "add" })}>Add input</Button>
@@ -624,7 +624,7 @@ export function DerivedInputsStep({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" disabled={atCapacity} onClick={() => setEditing({ mode: "add" })}>Add input</Button>
             <span className="text-muted-foreground text-xs">{draft.inputs.length} of {MAX_DERIVED_INPUTS}</span>
-            {atCapacity ? <span className="text-muted-foreground text-xs">A derived metric holds at most {MAX_DERIVED_INPUTS} inputs.</span> : null}
+            {atCapacity ? <span className="text-muted-foreground text-xs">An equation holds at most {MAX_DERIVED_INPUTS} inputs.</span> : null}
           </div>
 
           <div role="radiogroup" aria-label="Input that shapes result rows" className="grid gap-1.5">

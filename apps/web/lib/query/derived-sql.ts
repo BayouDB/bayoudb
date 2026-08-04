@@ -157,10 +157,10 @@ export function resolveDerivedBucketSeconds(
   }
   if (requested === undefined) return minimum;
   if (requested < minimum) {
-    throw validationError({ bucketSeconds: [`must be at least the ${minimum}s minimum derived granularity`] });
+    throw validationError({ bucketSeconds: [`must be at least the ${minimum}s minimum equation granularity`] });
   }
   if (requested % minimum !== 0) {
-    throw validationError({ bucketSeconds: [`must be an exact multiple of the ${minimum}s minimum derived granularity`] });
+    throw validationError({ bucketSeconds: [`must be an exact multiple of the ${minimum}s minimum equation granularity`] });
   }
   return requested;
 }
@@ -217,7 +217,7 @@ export function buildDerivedQuery(
   // reordered slots, and array position would address the wrong input.
   const bySlot = new Map(version.inputs.map((input) => [input.slot, input]));
   const driver = bySlot.get(version.driverSlot);
-  if (!driver) throw new Error(`derived version ${version.sourceVersionId} has no driver input`);
+  if (!driver) throw new Error(`equation version ${version.sourceVersionId} has no driver input`);
 
   const bucketSeconds = resolveDerivedBucketSeconds(version, request.bucketSeconds);
   const bag = new ParameterBag();
@@ -235,12 +235,12 @@ export function buildDerivedQuery(
   const filterByDimensionId = new Map<string, LabelFilter[]>();
   for (const filter of request.filters) {
     const dimension = version.outputDimensions.find((candidate) => candidate.name === filter.label);
-    if (!dimension) throw validationError({ filters: [`${filter.label} is not a dimension of this derived metric`] });
+    if (!dimension) throw validationError({ filters: [`${filter.label} is not a dimension of this equation`] });
     filterByDimensionId.set(dimension.id, [...(filterByDimensionId.get(dimension.id) ?? []), filter]);
   }
   for (const name of request.groupBy) {
     if (!version.outputDimensions.some((dimension) => dimension.name === name)) {
-      throw validationError({ groupBy: [`${name} is not a dimension of this derived metric`] });
+      throw validationError({ groupBy: [`${name} is not a dimension of this equation`] });
     }
   }
 

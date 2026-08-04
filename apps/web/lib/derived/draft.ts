@@ -197,7 +197,7 @@ export function validateDerivedDraftShape(
 
   // Self-describing, because this string is rendered in a flat list of
   // blocking reasons where "must not be empty" names nothing.
-  if (publishing && !draft.name) push(fields, "name", "the derived metric needs a name before it can be published");
+  if (publishing && !draft.name) push(fields, "name", "the equation needs a name before it can be published");
 
   const { inputs } = draft;
   if (inputs.length < MIN_DERIVED_INPUTS || inputs.length > MAX_DERIVED_INPUTS) {
@@ -367,7 +367,7 @@ export function nextAvailableSlot(usedSlots: readonly number[]): number {
   for (let slot = 0; slot <= MAX_DERIVED_SLOT; slot += 1) {
     if (!used.has(slot)) return slot;
   }
-  throw new Error(`a derived metric holds at most ${MAX_DERIVED_INPUTS} inputs`);
+  throw new Error(`an equation holds at most ${MAX_DERIVED_INPUTS} inputs`);
 }
 
 /**

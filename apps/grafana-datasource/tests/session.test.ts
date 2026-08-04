@@ -37,12 +37,13 @@ test("session keeps a committed namespace target while Grafana's prop is stale",
     [defaultNamespace.id, [defaultMetric]],
     [alternateNamespace.id, []],
   ]);
-  const initialTarget: BayouQuery = {
+  const initialTarget = {
     refId: "A",
+    datasource: { type: "bayoudb-datasource", uid: "bayoudb-demo" },
     namespaceId: defaultNamespace.id,
     definitionId: defaultMetric.definitionId,
-    version: { mode: "current" },
-    aggregations: [{ kind: "sum" }],
+    version: { mode: "current" as const },
+    aggregations: [{ kind: "sum" as const }],
     filters: [],
   };
   const commits: BayouQuery[] = [];
@@ -64,10 +65,27 @@ test("session keeps a committed namespace target while Grafana's prop is stale",
   await session.start();
   session.selectNamespace(alternateNamespace.id);
   await settle();
-  expect(commits.at(-1)).toEqual({ refId: "A", namespaceId: alternateNamespace.id });
+  expect(commits.at(-1)).toMatchObject({
+    refId: "A",
+    datasource: initialTarget.datasource,
+    namespaceId: alternateNamespace.id,
+  });
 
-  // A rerender carrying the exact stale prop must not replace the namespace-only
-  // target that the session just committed.
+  // Grafana commonly materializes a fresh object for the stale target. Its
+  // identity differs, but it must not overwrite the namespace change.
+  session.synchronizeQuery({
+    filters: [],
+    aggregations: [{ kind: "sum" }],
+    version: { mode: "current" },
+    definitionId: defaultMetric.definitionId,
+    namespaceId: defaultNamespace.id,
+    refId: "A",
+  });
+  expect(session.query()).toMatchObject({
+    refId: "A",
+    datasource: initialTarget.datasource,
+    namespaceId: alternateNamespace.id,
+  });
   session.synchronizeQuery(initialTarget);
   session.selectNamespace(defaultNamespace.id);
   await settle();
@@ -80,6 +98,20 @@ test("session keeps a committed namespace target while Grafana's prop is stale",
   session.selectNamespace(alternateNamespace.id);
   await settle();
   expect(commits.at(-1)).toMatchObject({
+    namespaceId: alternateNamespace.id,
+    definitionId: alternateMetric.definitionId,
+  });
+  // A catalog may finish before Grafana acknowledges the namespace commit. The
+  // stale default target must not replace the selected metric it just seeded.
+  session.synchronizeQuery({
+    filters: [],
+    aggregations: [{ kind: "sum" }],
+    version: { mode: "current" },
+    definitionId: defaultMetric.definitionId,
+    namespaceId: defaultNamespace.id,
+    refId: "A",
+  });
+  expect(session.query()).toMatchObject({
     namespaceId: alternateNamespace.id,
     definitionId: alternateMetric.definitionId,
   });

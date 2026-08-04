@@ -24,12 +24,12 @@ export default async function NewDerivedMetricPage({
   if (missing.length) {
     return (
       <View>
-        <ViewHeader title="New derived metric" />
+        <ViewHeader title="New equation" />
         <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
-        <Surface center label="Derived authoring unavailable">
+        <Surface center label="Equation authoring unavailable">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>Derived authoring unavailable</EmptyTitle>
+              <EmptyTitle>Equation authoring unavailable</EmptyTitle>
               <EmptyDescription>This session is missing {missing.join(", ")}.</EmptyDescription>
             </EmptyHeader>
           </Empty>

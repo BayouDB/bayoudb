@@ -580,7 +580,7 @@ describe("diagnostics and publication", () => {
 
   test("a blank name blocks publishing only", () => {
     const unnamed = setName(errorShare(), "");
-    expect(blockedReason(stepDiagnostics(unnamed, catalog, "publish"), "review")).toBe("the derived metric needs a name before it can be published");
+    expect(blockedReason(stepDiagnostics(unnamed, catalog, "publish"), "review")).toBe("the equation needs a name before it can be published");
     expect(stepDiagnostics(unnamed, catalog, "calculation_preview").review).toEqual([]);
     expect(stepDiagnostics(unnamed, catalog, "alignment_preview").review).toEqual([]);
     // It is still a previewable draft.

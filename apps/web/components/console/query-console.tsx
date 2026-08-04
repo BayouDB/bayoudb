@@ -65,7 +65,7 @@ const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
 /** Two catalogs share one picker, so the option has to say which it is. */
 function sourceLabel(source: BrowserSource): string {
-  return source.kind === "derived_metric" ? `${source.name} · derived` : source.name;
+  return source.kind === "derived_metric" ? `${source.name} · equation` : source.name;
 }
 
 function QueryEmpty({ title, detail }: { title: string; detail?: string }) {
@@ -327,7 +327,7 @@ export function QueryConsole() {
             </Pane>
             <Pane
               title="Builder"
-              aside={queryShape ? <Badge variant="info">{queryShape.kind === "metric" ? queryShape.valueType : "derived"}</Badge> : undefined}
+              aside={queryShape ? <Badge variant="info">{queryShape.kind === "metric" ? queryShape.valueType : "equation"}</Badge> : undefined}
               pad
             >
               <form id="query-builder" className="grid gap-3" onSubmit={(event) => { event.preventDefault(); runQuery(); }}>
@@ -343,7 +343,7 @@ export function QueryConsole() {
                 </Field>
                 {derived ? (
                   <Field data-derived-detail>
-                    <FieldLabel>Derived metric</FieldLabel>
+                    <FieldLabel>Equation</FieldLabel>
                     <div className="grid gap-1 text-xs">
                       <Badge variant={derived.status === "current" ? "ok" : derived.status === "disabled" ? "off" : "warn"}>{derived.status.replace("_", " ")}</Badge>
                       <code className="font-mono" data-derived-formula>{derived.formulaSummary}</code>
