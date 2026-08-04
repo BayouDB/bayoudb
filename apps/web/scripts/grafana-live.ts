@@ -30,6 +30,9 @@ async function main(): Promise<void> {
   try {
     const cookie = await fixture.login();
     const namespaceId = await fixture.defaultNamespaceId(cookie);
+    const alternateNamespace = await fixture.mutate<{ id: string; name: string }>(cookie, "/api/control/namespaces", {
+      name: "Grafana alternate",
+    });
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Grafana runtime fixture",
       selectors: [{ path: "grafana", expected: { type: "boolean", value: true } }],
@@ -53,7 +56,7 @@ async function main(): Promise<void> {
 
     const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       namespaceId,
-      name: "Grafana runtime errors",
+      name: "Z Grafana runtime errors",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: "errors",
@@ -72,7 +75,7 @@ async function main(): Promise<void> {
     const REGION = "eeeeeeee-0000-4000-8000-00000000e001";
     const derived = await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
       namespaceId,
-      name: "Grafana runtime error share",
+      name: "Z Grafana error share",
       description: null,
       enabled: true,
       outputUnit: "percent",
@@ -153,11 +156,14 @@ async function main(): Promise<void> {
     const namespaceCatalog = await grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1/metadata");
     const namespaceCatalogText = await namespaceCatalog.text();
     if (!namespaceCatalog.ok) throw new Error(`Grafana namespace discovery failed (${namespaceCatalog.status}): ${namespaceCatalogText}`);
-    const namespaceEnvelope = JSON.parse(namespaceCatalogText) as { namespaces: Array<{ id: string; isDefault: boolean }> };
-    const queryNamespaceId = namespaceEnvelope.namespaces.find(({ isDefault }) => isDefault)?.id;
+    const namespaceEnvelope = JSON.parse(namespaceCatalogText) as { namespaces: Array<{ id: string; name: string; isDefault: boolean }> };
+    const defaultNamespace = namespaceEnvelope.namespaces.find(({ isDefault }) => isDefault);
+    const queryNamespaceId = defaultNamespace?.id;
     if (queryNamespaceId !== namespaceId) {
       throw new Error(`Grafana namespace discovery returned ${queryNamespaceId}, expected the seeded default ${namespaceId}`);
     }
+    const defaultNamespaceName = defaultNamespace?.name;
+    if (!defaultNamespaceName) throw new Error("Grafana namespace discovery did not name the default namespace");
     const query = async (source: Record<string, unknown>) => grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1", {
       method: "POST",
       body: JSON.stringify({
@@ -233,6 +239,7 @@ async function main(): Promise<void> {
     if (!dashboard.ok) throw new Error(`Grafana dashboard provisioning failed (${dashboard.status}): ${await dashboard.text()}`);
 
     const { chromium } = await import("@playwright/test");
+    const proxyPostStatuses: number[] = [];
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
@@ -245,9 +252,16 @@ async function main(): Promise<void> {
       await page.getByRole("button", { name: /save & test/i }).click();
       await page.getByText(/Query API is reachable and the machine credential is authorized/i).waitFor({ timeout: 30_000 });
 
-      const proxyResponses: number[] = [];
+      proxyPostStatuses.length = 0;
+      const pageErrors: Error[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error));
       page.on("response", (response) => {
-        if (response.url().includes("/api/datasources/proxy/uid/bayou-runtime-acceptance/")) proxyResponses.push(response.status());
+        if (
+          response.request().method() === "POST"
+          && response.url().includes("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1")
+        ) {
+          proxyPostStatuses.push(response.status());
+        }
       });
       await page.goto(`${grafanaOrigin}/d/bayou-runtime-acceptance/bayoudb-runtime-acceptance?orgId=1&refresh=5s`);
       await page.getByText("Bayou scalar frame", { exact: true }).waitFor({ timeout: 30_000 });
@@ -258,7 +272,55 @@ async function main(): Promise<void> {
       await page.getByText(/p50 v1 region=us/).waitFor({ timeout: 30_000 });
       await page.getByText(/p99 v1 region=us/).waitFor({ timeout: 30_000 });
       // Two panels, three selected functions: sum + max fan out on panel 1, percentiles on panel 2.
-      if (proxyResponses.filter((status) => status === 200).length < 3) throw new Error(`Grafana panels produced ${proxyResponses.length} proxy responses`);
+      if (proxyPostStatuses.filter((status) => status === 200).length < 3) throw new Error(`Grafana panels produced ${proxyPostStatuses.length} proxy POST responses`);
+
+      // The editor must clear an empty namespace synchronously, then restore
+      // the default target even before Grafana delivers a fresh query prop.
+      await page.goto(`${grafanaOrigin}/d/bayou-runtime-acceptance/bayoudb-runtime-acceptance?orgId=1&editPanel=1`);
+      await page.locator("#bayou-namespace").waitFor({ timeout: 30_000 });
+      const namespaceControl = page.locator("#bayou-namespace");
+      await namespaceControl.click();
+      await page.getByText(alternateNamespace.name, { exact: true }).click();
+      await page.waitForFunction(
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.placeholder === "This namespace holds no definitions",
+        undefined,
+        { timeout: 30_000 },
+      );
+      await namespaceControl.click();
+      await page.getByText(defaultNamespaceName, { exact: true }).click();
+      await page.waitForFunction(
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "metric · Grafana runtime numeric",
+        undefined,
+        { timeout: 30_000 },
+      );
+
+      const alternateDefinition = await fixture.mutate<{ value: { definitionId: string } }>(cookie, "/api/control/definitions", {
+        namespaceId: alternateNamespace.id,
+        name: "Grafana alternate metric",
+        enabled: true,
+        descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+        valueExpression: "value",
+        filterExpression: null,
+        valueType: "numeric",
+        granularitySeconds: 30,
+        labels: [{ name: "region", path: "region" }],
+        timestampSource: { kind: "wallClock" },
+      });
+      await namespaceControl.click();
+      await page.getByText(alternateNamespace.name, { exact: true }).click();
+      await page.waitForFunction(
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "metric · Grafana alternate metric",
+        undefined,
+        { timeout: 30_000 },
+      );
+      if (pageErrors.length > 0) throw new Error(`Grafana browser pageerror: ${pageErrors.map((error) => error.message).join("; ")}`);
+      if (proxyPostStatuses.includes(404)) throw new Error(`Grafana editor namespace round trip produced a Query API 404: ${proxyPostStatuses.join(", ")}`);
+      if (!proxyPostStatuses.includes(200)) throw new Error(`Grafana editor namespace round trip produced no successful Query API POST: ${proxyPostStatuses.join(", ")}`);
+      // The metric control's displayed selection is the end-to-end proof that
+      // session seeding paired the alternate namespace with its own definition.
+      if (await page.locator("#bayou-metric").inputValue() !== "metric · Grafana alternate metric") {
+        throw new Error("Grafana editor did not select the alternate namespace metric");
+      }
     } finally {
       await browser.close();
     }
@@ -295,6 +357,8 @@ async function main(): Promise<void> {
       scalarPanelFrameRenderedInBrowser: true,
       percentilePanelFramesRenderedInBrowser: true,
       revokedKeyRejectedAfterControlPlaneRestart: true,
+      grafanaNamespaceRoundTripSucceeded: true,
+      queryApiProxyPostStatuses: proxyPostStatuses,
     };
     const output = path.join(root, "target/benchmark-results/grafana-runtime-local.json");
     await mkdir(path.dirname(output), { recursive: true });

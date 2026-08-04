@@ -1,16 +1,35 @@
 import { describe, expect, test } from "bun:test";
 
+import { metricBrowserUrl } from "./api";
 import { previewRequest } from "./metric-browser";
 
 const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09700";
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df09701";
 const NOW = Date.parse("2026-08-03T12:00:00.000Z");
 
+describe("metric browser URL", () => {
+  test("omits kind for the combined catalog and preserves optional state", () => {
+    expect(metricBrowserUrl({
+      namespaceId: NAMESPACE_ID,
+      kind: "all",
+      q: "error rate",
+      selected: DEFINITION_ID,
+    })).toBe(`/metrics?namespace=${NAMESPACE_ID}&q=error+rate&selected=${DEFINITION_ID}`);
+  });
+
+  test.each([
+    ["metrics", `/metrics?namespace=${NAMESPACE_ID}&kind=metrics`],
+    ["derived", `/metrics?namespace=${NAMESPACE_ID}&kind=derived`],
+  ] as const)("serializes the %s filter exactly once", (kind, expected) => {
+    expect(metricBrowserUrl({ namespaceId: NAMESPACE_ID, kind })).toBe(expected);
+  });
+});
+
 describe("metric browser preview request", () => {
   test("scopes a numeric base preview to the selected namespace", () => {
     expect(previewRequest({
       namespaceId: NAMESPACE_ID,
-      tab: "metrics",
+      sourceKind: "metric",
       definitionId: DEFINITION_ID,
       bucketSeconds: 30,
       valueType: "numeric",
@@ -34,10 +53,10 @@ describe("metric browser preview request", () => {
     });
   });
 
-  test("uses the only legal aggregate for string metrics and derived sources", () => {
+  test("uses the only legal aggregate for string metrics and preserves derived sources", () => {
     expect(previewRequest({
       namespaceId: NAMESPACE_ID,
-      tab: "metrics",
+      sourceKind: "metric",
       definitionId: DEFINITION_ID,
       bucketSeconds: 60,
       valueType: "string",
@@ -46,7 +65,7 @@ describe("metric browser preview request", () => {
 
     expect(previewRequest({
       namespaceId: NAMESPACE_ID,
-      tab: "derived",
+      sourceKind: "derived_metric",
       definitionId: DEFINITION_ID,
       bucketSeconds: 60,
       valueType: "numeric",

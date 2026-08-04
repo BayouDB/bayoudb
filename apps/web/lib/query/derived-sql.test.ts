@@ -28,6 +28,8 @@ function input(overrides: Partial<ResolvedDerivedInput> & Pick<ResolvedDerivedIn
     alias: `slot${overrides.slot}`,
     sourceDefinitionId: SOURCE_A_DEFINITION,
     sourceMetricVersionId: SOURCE_A_VERSION,
+    sourceDefinitionName: null,
+    sourceMetricVersion: null,
     aggregation: "sum",
     percentileLevel: null,
     filters: [],

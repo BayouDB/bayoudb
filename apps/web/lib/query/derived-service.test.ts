@@ -23,6 +23,8 @@ function input(slot: number, overrides: Partial<ResolvedDerivedInput> = {}): Res
     alias: `slot${slot}`,
     sourceDefinitionId: "11111111-1111-4111-8111-111111111111",
     sourceMetricVersionId: slot === 6 ? SOURCE_A_VERSION : SOURCE_B_VERSION,
+    sourceDefinitionName: null,
+    sourceMetricVersion: null,
     aggregation: "sum",
     percentileLevel: null,
     filters: [],

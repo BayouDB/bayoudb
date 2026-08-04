@@ -251,6 +251,8 @@ const authoringView: DerivedMetricAuthoringView = {
         alias: "errors",
         sourceDefinitionId: SOURCE_A_DEFINITION,
         sourceMetricVersionId: SOURCE_A_VERSION,
+        sourceDefinitionName: "Requests with errors",
+        sourceMetricVersion: 1,
         aggregation: "sum",
         percentileLevel: null,
         filters: [],
@@ -265,6 +267,8 @@ const authoringView: DerivedMetricAuthoringView = {
         alias: "successes",
         sourceDefinitionId: SOURCE_B_DEFINITION,
         sourceMetricVersionId: SOURCE_B_VERSION,
+        sourceDefinitionName: "Successful requests",
+        sourceMetricVersion: 1,
         aggregation: "sum",
         percentileLevel: null,
         filters: [],
@@ -441,10 +445,23 @@ describe("POST /api/control/derived", () => {
 });
 
 describe("GET /api/control/derived/[id]", () => {
-  test("returns the authorized authoring view", async () => {
+  test("returns the authorized authoring view with source display metadata", async () => {
     const response = await item.GET(new Request("http://localhost/api/control/derived/x?history=true"), params);
     expect(response.status).toBe(200);
-    expect((await response.json()).definitionId).toBe(DERIVED_ID);
+    const definition = await response.json();
+    expect(definition.definitionId).toBe(DERIVED_ID);
+    expect(definition.currentVersion.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        sourceDefinitionName: "Requests with errors",
+        sourceMetricVersion: 1,
+      }),
+      expect.objectContaining({
+        sourceDefinitionName: "Successful requests",
+        sourceMetricVersion: 1,
+      }),
+    ]));
+    expect(definition).not.toHaveProperty("sql");
+    expect(definition).not.toHaveProperty("credentials");
     expect(repository.calls).toEqual([{ name: "get", args: [DERIVED_ID, true] }]);
   });
 });

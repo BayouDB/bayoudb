@@ -17,9 +17,10 @@ Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the i
 **Derived metrics are a second catalog the control plane owns outright.** A derived metric is a named,
 versioned calculation over two through eight base metric aggregates, stored in Postgres and evaluated
 only when queried. It is never sent to the engine and must not bump `snapshot_version`, because it has
-no ingestion behavior. Navigation gains a distinct *Derived metrics* catalog and authoring route;
-base-metric authoring stays event- and extraction-focused. Full model:
-[Derived metrics](derived-metrics.md).
+no ingestion behavior. `/metrics` is the single namespace-scoped browser for both base and derived
+definitions. Both kinds are visible by default; its `Metrics` and `Derived` controls are inclusive
+filters, and at least one must remain active. Base-metric authoring stays event- and extraction-focused.
+Full model: [Derived metrics](derived-metrics.md).
 
 Two consequences for this layer:
 
@@ -58,7 +59,7 @@ Conflict messages are fixed text, because operators and clients both read them: 
 
 **UI authentication (Phase 4).** A deployment provisions one administrator credential and a separate session-signing secret. The Node-hosted Next.js app verifies that credential, then issues a short-lived, `HttpOnly`, `Secure` (outside development), `SameSite=Lax` signed cookie. Human APIs consume a capability-bearing `Principal`, not a username directly, so later permissions can refine capabilities without replacing the session boundary. Cookie-authenticated mutations additionally require a same-origin request; engine bearer credentials and browser sessions are intentionally non-interchangeable. Login attempts are serialized through a deployment-wide Postgres singleton shared by every Next.js replica. Repeated failures trigger a progressive temporary administrator lockout with `429` and `Retry-After`; a successful login after the lockout resets the failure state. Logout expires the cookie and invalid or expired sessions fail closed.
 
-**Product visual language.** The control plane is an operator console for a data system, not a website. Chrome is minimal and permanent: a fixed left rail owns navigation, each view's header owns its title, state, and primary action, and the body is a single scroll-contained work surface. Tabular data lives in real tables, monospace covers anything the machine also reads (identifiers, paths, expressions, values), and hierarchy comes from spacing, borders, and one accent rather than oversized display type. The marketing hero, page-length prose, and single-page stack of panels do not carry over.
+**Product visual language.** The control plane is an operator console for a data system, not a website. Chrome is minimal and permanent: a fixed left rail owns navigation, each view's header owns its title and state, and the body is a single scroll-contained work surface. Route-wide actions remain in `ViewHeader`; actions that add catalog rows belong immediately after that `Pane`'s label and before its right-aligned count. Tabular data lives in real tables, monospace covers anything the machine also reads (identifiers, paths, expressions, values), and hierarchy comes from spacing, borders, and one accent rather than oversized display type. The marketing hero, page-length prose, and single-page stack of panels do not carry over.
 
 The console uses a dark-only aubergine operator-console system defined by [the visual-system contract](DESIGN.md). Tailwind CSS v4 tokens in `apps/web/app/globals.css` are canonical; `<html className="dark">` remains for Base UI/shadcn/Recharts compatibility, not theme selection. Orange is scarce primary and focus emphasis. Monospace remains `font-mono` for anything the machine also reads. Component-level appearance is owned by `apps/web/components/ui/*` — local shadcn/Base UI wrappers we own and edit — rather than by a global stylesheet.
 

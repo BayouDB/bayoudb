@@ -129,9 +129,38 @@ export class EditorSession {
   private readonly host: EditorSessionHost;
   private state: EditorSessionState = INITIAL_SESSION_STATE;
   private generation = 0;
+  private currentTarget: BayouQuery;
+  private lastObservedPropTarget: BayouQuery;
+  private readonly committedTargets = new WeakSet<BayouQuery>();
 
   constructor(host: EditorSessionHost) {
     this.host = host;
+    const target = host.query();
+    this.currentTarget = target;
+    this.lastObservedPropTarget = target;
+  }
+
+  /** The target this session has most recently observed or committed. */
+  query(): BayouQuery {
+    return this.currentTarget;
+  }
+
+  /**
+   * Accept a target delivered by Grafana unless it is the same stale prop object
+   * the session already observed before committing its newer shadow target.
+   */
+  synchronizeQuery(query: BayouQuery): void {
+    if (query === this.lastObservedPropTarget) return;
+    this.lastObservedPropTarget = query;
+    // Grafana can deliver a previously committed prop after a later session
+    // commit. That object is evidence of an old render, not an external edit.
+    if (query !== this.currentTarget && this.committedTargets.has(query)) return;
+    this.currentTarget = query;
+  }
+
+  /** Merge an editor change into the synchronous shadow before committing it. */
+  patchTarget(changes: Partial<BayouQuery>, run = true): void {
+    this.commit({ ...this.query(), ...changes }, run);
   }
 
   snapshot(): EditorSessionState {
@@ -141,6 +170,12 @@ export class EditorSession {
   private set(changes: Partial<EditorSessionState>): void {
     this.state = { ...this.state, ...changes };
     this.host.changed(this.state);
+  }
+
+  private commit(next: BayouQuery, run: boolean): void {
+    this.currentTarget = next;
+    this.committedTargets.add(next);
+    this.host.commit(next, run);
   }
 
   /** Loads namespaces once, then settles the target against them. */
@@ -155,7 +190,7 @@ export class EditorSession {
     }
     this.set({ namespaces, namespacesLoading: false, namespacesError: null });
 
-    const query = this.host.query();
+    const query = this.query();
     if (query.namespaceId === undefined) {
       // A target that already names a definition but no namespace cannot be
       // repaired by inference: which namespace owns that UUID is exactly the
@@ -163,7 +198,7 @@ export class EditorSession {
       if (query.definitionId !== undefined) return;
       const preferred = namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0];
       if (!preferred) return;
-      this.host.commit({ ...query, namespaceId: preferred.id }, false);
+      this.commit({ ...query, namespaceId: preferred.id }, false);
       await this.loadCatalog(preferred.id, ++this.generation);
       return;
     }
@@ -171,7 +206,7 @@ export class EditorSession {
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
       // target is reset in place and issues nothing until the operator picks.
-      if (carriesSource(query)) this.host.commit(clearedTarget(query, query.namespaceId), false);
+      if (carriesSource(query)) this.commit(clearedTarget(query, query.namespaceId), false);
       return;
     }
     await this.loadCatalog(query.namespaceId, ++this.generation);
@@ -182,7 +217,7 @@ export class EditorSession {
   }
 
   retryDefinitions(): void {
-    const { namespaceId } = this.host.query();
+    const { namespaceId } = this.query();
     if (namespaceId === undefined) return;
     void this.loadCatalog(namespaceId, ++this.generation);
   }
@@ -193,11 +228,11 @@ export class EditorSession {
    * namespace it just left rather than holding its frames until a seed arrives.
    */
   selectNamespace(namespaceId: string): void {
-    const query = this.host.query();
+    const query = this.query();
     if (query.namespaceId === namespaceId) return;
     const generation = ++this.generation;
     this.set({ labelValues: new Map(), loadingLabels: new Set(), error: null, editing: null, explorer: { open: false, search: "" } });
-    this.host.commit(clearedTarget(query, namespaceId), true);
+    this.commit(clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
   }
 
@@ -214,12 +249,12 @@ export class EditorSession {
     if (generation !== this.generation) return;
     this.set({ definitions, definitionsLoading: false, definitionsError: null });
 
-    const query = this.host.query();
+    const query = this.query();
     if (query.namespaceId !== namespaceId || query.definitionId !== undefined) return;
     // An empty namespace seeds nothing and stays unconfigured; it is a state to
     // read, not a failure to retry.
     const seeded = seedTarget(query, namespaceId, definitions);
-    if (seeded) this.host.commit(seeded, true);
+    if (seeded) this.commit(seeded, true);
   }
 
   /** Choosing a definition or a version invalidates the values discovered under the old one. */
@@ -236,7 +271,7 @@ export class EditorSession {
   }
 
   loadLabelValues(label: string): void {
-    const query = this.host.query();
+    const query = this.query();
     if (!isConfiguredTarget(query) || this.state.loadingLabels.has(label)) return;
     const definition = this.state.definitions.find((item) => item.definitionId === query.definitionId);
     if (!definition) return;

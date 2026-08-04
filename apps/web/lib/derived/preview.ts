@@ -135,6 +135,8 @@ export async function resolveDraftForPreviewUsing(
       alias: input.alias,
       sourceDefinitionId: input.sourceDefinitionId,
       sourceMetricVersionId: input.sourceMetricVersionId,
+      sourceDefinitionName: null,
+      sourceMetricVersion: null,
       aggregation: input.aggregation,
       percentileLevel: input.percentileLevel,
       filters: input.filters,

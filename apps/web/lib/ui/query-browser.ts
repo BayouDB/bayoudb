@@ -209,7 +209,9 @@ export function sourceOptionLabel(source: BrowserSource): string {
  * longer unique across kinds within a namespace, so the last two keys are what
  * make the list stable rather than decorative.
  */
-export function sortBrowserSources(sources: readonly BrowserSource[]): BrowserSource[] {
+export function sortBrowserSources<
+  T extends Pick<BrowserSource, "definitionId" | "kind" | "name">,
+>(sources: readonly T[]): T[] {
   return [...sources].sort((left, right) =>
     left.name.toLowerCase().localeCompare(right.name.toLowerCase()) ||
     left.kind.localeCompare(right.kind) ||

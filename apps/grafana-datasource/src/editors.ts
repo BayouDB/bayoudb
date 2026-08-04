@@ -898,9 +898,9 @@ export function QueryEditorForm({
 
 export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: QueryEditorProps) {
   const [state, setState] = React.useState<EditorSessionState>(INITIAL_SESSION_STATE);
-  // The session outlives every render, so it reads the target through this
-  // holder rather than through a captured prop: a catalog that resolves after
-  // the operator has moved on must see where they moved to.
+  // Grafana delivers query props asynchronously after `onChange`; the session
+  // owns the current target between those deliveries while this holder exposes
+  // the latest prop identity for synchronization.
   const live = React.useRef({ query, range, onChange, onRunQuery });
   live.current = { query, range, onChange, onRunQuery };
   const [session] = React.useState(() => new EditorSession({
@@ -917,25 +917,27 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     changed: setState,
   }));
 
+  session.synchronizeQuery(query);
+  const target = session.query();
+
   React.useEffect(() => { void session.start(); }, [datasource]);
 
   // A value dropdown must arrive populated: a filter row restored from a saved
   // dashboard never receives the focus or click that used to trigger discovery.
-  const filterLabels = Array.from(new Set((query.filters ?? []).map((filter) => filter.label))).sort();
+  const filterLabels = Array.from(new Set((target.filters ?? []).map((filter) => filter.label))).sort();
   React.useEffect(() => {
     for (const label of filterLabels) {
       if (!state.labelValues.has(label)) session.loadLabelValues(label);
     }
-  }, [filterLabels.join("\u0000"), query.namespaceId, query.definitionId, JSON.stringify(query.version ?? {}), state.definitions.length]);
+  }, [filterLabels.join("\u0000"), target.namespaceId, target.definitionId, JSON.stringify(target.version ?? {}), state.definitions.length]);
 
   function patch(changes: Partial<BayouQuery>) {
     if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
-    onChange({ ...query, ...changes });
-    onRunQuery();
+    session.patchTarget(changes);
   }
 
   return h(QueryEditorForm, {
-    query,
+    query: target,
     namespaces: state.namespaces,
     namespacesLoading: state.namespacesLoading,
     namespacesError: state.namespacesError,

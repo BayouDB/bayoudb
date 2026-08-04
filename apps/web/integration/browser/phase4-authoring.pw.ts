@@ -125,7 +125,7 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
-  await page.locator("header").getByRole("link", { name: "New metric" }).click();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
   await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
@@ -165,11 +165,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(preview).toContainText("1800000000 (30s)");
   await page.getByRole("button", { name: "Create definition" }).click();
 
-  const metricsTable = page.getByRole("table", { name: "Metric definitions" });
-  let metricRow = metricsTable.getByRole("row").filter({ hasText: "Browser amount" });
-  await expect(metricRow).toContainText("scheduled");
-  await expect(metricRow).toContainText("v1");
-  await expect(metricRow.getByText("Awaiting data", { exact: true })).toBeVisible();
+  const metricsPane = page.locator('section[aria-label="Metrics"]');
+  let metricRow = metricsPane.getByText("Browser amount", { exact: true });
+  await expect(metricRow).toBeVisible();
+  await expect(metricsPane.getByText("scheduled", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("v1", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
   await expect(page.getByRole("heading", { name: "Ingestion keys" })).toBeVisible();
@@ -182,11 +182,9 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await fixture.ingestWhenReady(apiKey!);
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page
-    .getByRole("table", { name: "Metric definitions" })
-    .getByRole("row")
-    .filter({ hasText: "Browser amount" });
-  await expect(metricRow.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  await expect(metricRow).toBeVisible();
+  await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
   const keyRow = page
@@ -198,11 +196,9 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(keyRow).toContainText("Revoked");
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page
-    .getByRole("table", { name: "Metric definitions" })
-    .getByRole("row")
-    .filter({ hasText: "Browser amount" });
-  await metricRow.getByRole("link", { name: "Edit Browser amount" }).click();
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  await metricRow.click();
+  await page.getByRole("link", { name: "Edit Browser amount" }).click();
   await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
   let catalogRequests = 0;
   let releaseCatalogRefresh: (() => void) | undefined;
@@ -253,15 +249,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("status").filter({ hasText: "49.5 (numeric)" })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Save definition" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Saved as metric version v2" })).toBeVisible();
-
-  metricRow = page
-    .getByRole("table", { name: "Metric definitions" })
-    .getByRole("row")
-    .filter({ hasText: "Browser amount" });
-  await expect(metricRow).toContainText("v2");
-  await metricRow.getByRole("button", { name: "Disable Browser amount" }).click();
-  await expect(metricRow).toContainText("disabled");
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  await expect(metricRow).toBeVisible();
+  await expect(page.locator('section[aria-label="Metrics"]').getByText("v2", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Disable Browser amount" }).click();
+  await expect(page.getByRole("button", { name: "Enable Browser amount" })).toBeVisible();
 
   await page.getByRole("link", { name: "Descriptors" }).click();
   descriptorRow = page
@@ -273,14 +265,12 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(descriptorRow.getByRole("img", { name: "Disabled descriptor" })).toBeVisible();
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page
-    .getByRole("table", { name: "Metric definitions" })
-    .getByRole("row")
-    .filter({ hasText: "Browser amount" });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  await metricRow.click();
   page.once("dialog", (dialog) => dialog.accept());
-  await metricRow.getByRole("button", { name: "Soft-delete Browser amount" }).click();
+  await page.getByRole("button", { name: "Soft-delete Browser amount" }).click();
   await expect(metricRow).toHaveCount(0);
-  await expect(page.getByRole("status").filter({ hasText: "Definition soft-deleted" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Browser amount soft-deleted" })).toBeVisible();
 
   // The metric is disabled and soft-deleted, so nothing would be unscheduled:
   // the descriptor deletes and its history is explicitly preserved.

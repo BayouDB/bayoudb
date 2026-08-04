@@ -822,7 +822,7 @@ export function MetricWizard({
     setMessage(null);
     try {
       const result = await saveMutation.mutateAsync(draft);
-      await queryClient.invalidateQueries({ queryKey: ["control", "metrics", draft.namespaceId], exact: true });
+      await queryClient.invalidateQueries({ queryKey: ["control", "catalog", draft.namespaceId], exact: true });
       await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
       if (suggestionId) {
         await queryClient.invalidateQueries({ queryKey: ["control", "suggestions"], exact: true });
@@ -838,10 +838,9 @@ export function MetricWizard({
       // just wrote, selected, in the namespace it landed in.
       router.replace(metricBrowserUrl({
         namespaceId: draft.namespaceId,
-        tab: "metrics",
+        kind: "all",
         selected: result.value.definitionId,
       }));
-      router.refresh();
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : "Could not save definition.");
     }
@@ -898,7 +897,7 @@ export function MetricWizard({
             size="sm"
             type="button"
             onClick={() => {
-              router.push(returnTo ?? metricBrowserUrl({ namespaceId: draft.namespaceId, tab: "metrics" }));
+              router.push(returnTo ?? metricBrowserUrl({ namespaceId: draft.namespaceId, kind: "all" }));
             }}
           >
             Back to metrics

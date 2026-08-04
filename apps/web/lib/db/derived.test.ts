@@ -590,7 +590,7 @@ const PERSISTED = {
   inputs: draft().inputs.map(({ aggregationConfirmed, confirmedBroadcastDimensionIds, ...input }) => {
     void aggregationConfirmed;
     void confirmedBroadcastDimensionIds;
-    return input;
+    return { ...input, sourceDefinitionName: null, sourceMetricVersion: null };
   }),
 };
 

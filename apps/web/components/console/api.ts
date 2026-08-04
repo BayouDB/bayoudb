@@ -261,13 +261,16 @@ export function deleteNamespaceRequest(
  * The canonical browser URL. Every navigation goes through this so `q` and the
  * selection can never drift out of the shape the server page parses back.
  */
+export type MetricBrowserKindFilter = "all" | "metrics" | "derived";
+
 export function metricBrowserUrl(state: {
   namespaceId: string;
-  tab: "metrics" | "derived";
+  kind: MetricBrowserKindFilter;
   q?: string | null;
   selected?: string | null;
 }): string {
-  const parameters = new URLSearchParams({ namespace: state.namespaceId, tab: state.tab });
+  const parameters = new URLSearchParams({ namespace: state.namespaceId });
+  if (state.kind !== "all") parameters.set("kind", state.kind);
   if (state.q) parameters.set("q", state.q);
   if (state.selected) parameters.set("selected", state.selected);
   return `/metrics?${parameters.toString()}`;

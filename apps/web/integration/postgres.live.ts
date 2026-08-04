@@ -1661,6 +1661,11 @@ describe("live Postgres metadata boundary", () => {
         cookie, "/api/control/derived", derivedDraft("zero", "error share (zero)"),
       );
       expect(zeroPolicy).toMatchObject({ version: 1, revision: 1, versionCreated: true });
+      const [listedZeroPolicy] = await listDerivedMetricsUsing(fixtureDb, { namespaceId });
+      expect(listedZeroPolicy?.currentVersion.inputs).toEqual([
+        expect.objectContaining({ sourceDefinitionName: "derived successes", sourceMetricVersion: 1 }),
+        expect.objectContaining({ sourceDefinitionName: "derived errors", sourceMetricVersion: 1 }),
+      ]);
       const omitPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string }>(
         cookie, "/api/control/derived", derivedDraft("omit", "error share (omit)"),
       );

@@ -6,6 +6,9 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 
 - `apps/web/lib/db/schema.ts` declares the `namespaces` table plus required `namespace_id` foreign keys on `metric_definitions` and `derived_metric_definitions` with `ON DELETE RESTRICT`, and the four partial unique indexes (`namespaces_live_name_key`, `namespaces_one_default_key`, `metric_definitions_namespace_live_name_key`, `derived_metric_definitions_namespace_live_name_key`).
 - `migrations/postgres/0014_metric_namespaces.sql`, `migrations/postgres/meta/0014_snapshot.json`, and the `_journal.json` entry exist. The migration is verified against three scratch Postgres databases: a valid fixture — including a base and a derived definition sharing one normalized name — migrates with every row assigned to the single seeded `default` namespace; a fixture with two case/whitespace-colliding live base definitions and a fixture with two colliding live derived definitions each fail on the first preflight statement with message `metric namespace migration blocked by duplicate live names`, the kind/normalized-name/live-count `DETAIL`, and the hint `Rename or soft-delete duplicates, then rerun the migration`, leaving no `namespaces` table and no `namespace_id` columns behind.
+- `/metrics` is verified as the single namespace-scoped browser: base and derived definitions share one deterministically ordered list, both kinds are visible by default, inclusive filters preserve at least one kind, and list-local creation actions remain available in every state.
+- Derived detail inputs expose their source metric names and pinned versions before Edit, with dependency fallback metadata kept in the control-plane authoring view only.
+- Grafana’s editor session owns a synchronous target shadow. The empty-namespace → default → populated-alternate round trip is verified through unit coverage and Grafana 12.4.6.
 
 ## Remaining work
 
@@ -15,8 +18,7 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 - [ ] Same-namespace derived dependency invariant plus the `namespace_mismatch` `DerivedDependencyReason` across publish, review, probing, and resolution.
 - [ ] Namespace-explicit Query API v1 request/response and the three `GET /api/query/v1/metadata` envelopes.
 - [ ] Cutover of every caller, script, provisioning harness, and fixture to runtime namespace discovery.
-- [ ] Consolidated metric browser at `/metrics`, removal of `/derived`, and namespace selection in both authoring wizards.
-- [ ] Grafana per-target namespace scoping in types, datasource, and editors.
+- [ ] Other namespace-scoped caller cutovers not covered above.
 - [ ] Verification suites: unit, route, integration/live, browser journey, Grafana contract and live, Rust regression.
 
 ## Decisions and constraints
@@ -45,7 +47,7 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 
 ## Validation status
 
-Migration behavior — valid upgrade and both duplicate-name preflight failures — is proven against scratch Postgres databases. No other suite has been run for this initiative.
+Focused web and Grafana unit/type checks, both control-plane browser journeys, and the real Grafana 12.4.6 namespace round trip are green. Migration behavior — valid upgrade and both duplicate-name preflight failures — remains proven against scratch Postgres databases.
 
 ## Blockers
 

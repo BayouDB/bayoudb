@@ -1172,6 +1172,8 @@ function shippingVersion(proof: ProofFixture, inputCount: number): ResolvedDeriv
       // never reads this field; the pinned version id keeps it a valid UUID.
       sourceDefinitionId: source.metricVersionId,
       sourceMetricVersionId: source.metricVersionId,
+      sourceDefinitionName: null,
+      sourceMetricVersion: null,
       aggregation,
       percentileLevel: typeof slot.aggregation === "object" ? slot.aggregation.level : null,
       filters: slot.filters.map((filter) => ({ label: filter.label, op: filter.op, values: [...filter.values] })),

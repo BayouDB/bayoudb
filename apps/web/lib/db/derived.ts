@@ -53,6 +53,8 @@ export type DerivedInputView = {
   alias: string;
   sourceDefinitionId: string;
   sourceMetricVersionId: string;
+  sourceDefinitionName: string | null;
+  sourceMetricVersion: number | null;
   aggregation: DerivedAggregation;
   percentileLevel: number | null;
   filters: DerivedStoredFilter[];
@@ -332,6 +334,9 @@ type InputRow = {
   alias: string;
   sourceDefinitionId: string;
   sourceMetricVersionId: string;
+  /** Display-only metadata is present for authoring reads, absent on writes. */
+  sourceDefinitionName?: string | null;
+  sourceMetricVersion?: number | null;
   aggregation: DerivedAggregation;
   percentileLevel: number | null;
   filters: DerivedStoredFilter[];
@@ -370,6 +375,8 @@ function inputView(row: InputRow): DerivedInputView {
     alias: row.alias,
     sourceDefinitionId: row.sourceDefinitionId,
     sourceMetricVersionId: row.sourceMetricVersionId,
+    sourceDefinitionName: row.sourceDefinitionName ?? null,
+    sourceMetricVersion: row.sourceMetricVersion ?? null,
     aggregation: row.aggregation,
     percentileLevel: row.percentileLevel,
     filters: row.filters,
@@ -420,9 +427,15 @@ async function loadVersionBundle(
 
   const ids = versions.map((version) => version.id);
   const rows = await database
-    .select({ ...INPUT_COLUMNS, granularitySeconds: metricDefinitionVersions.granularitySeconds })
+    .select({
+      ...INPUT_COLUMNS,
+      sourceDefinitionName: metricDefinitions.name,
+      sourceMetricVersion: metricDefinitionVersions.version,
+      granularitySeconds: metricDefinitionVersions.granularitySeconds,
+    })
     .from(derivedMetricInputs)
     .leftJoin(metricDefinitionVersions, eq(metricDefinitionVersions.id, derivedMetricInputs.sourceMetricVersionId))
+    .leftJoin(metricDefinitions, eq(metricDefinitions.id, derivedMetricInputs.sourceDefinitionId))
     .where(inArray(derivedMetricInputs.derivedVersionId, ids))
     .orderBy(asc(derivedMetricInputs.derivedVersionId), asc(derivedMetricInputs.slot));
 

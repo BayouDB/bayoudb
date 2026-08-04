@@ -105,11 +105,13 @@ export function Split({
 
 export function Pane({
   title,
+  actions,
   aside,
   children,
   pad = false,
 }: {
   title: string;
+  actions?: ReactNode;
   aside?: ReactNode;
   children: ReactNode;
   pad?: boolean;
@@ -121,6 +123,7 @@ export function Pane({
     >
       <div className="text-muted-foreground flex items-center gap-2 border-b px-3 py-1.5 text-xs font-medium">
         <span>{title}</span>
+        {actions}
         {aside ? <div className="ml-auto flex items-center gap-2">{aside}</div> : null}
       </div>
       <div className={cn("min-h-0 overflow-auto", pad && "p-3.5")}>{children}</div>

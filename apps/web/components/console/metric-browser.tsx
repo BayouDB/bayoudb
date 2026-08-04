@@ -38,7 +38,7 @@ import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 import { keyBindingLines } from "@/lib/ui/authoring-model";
-import { queryChartData, queryTableRows, type BrowserTableRow } from "@/lib/ui/query-browser";
+import { queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
 
 import {
   api,
@@ -46,6 +46,7 @@ import {
   metricBrowserUrl,
   type Definition,
   type DefinitionActivity,
+  type MetricBrowserKindFilter,
   type Namespace,
 } from "./api";
 import { DataTable } from "./data-table";
@@ -53,7 +54,7 @@ import type { DerivedView } from "./derived-types";
 import { NamespaceManager } from "./namespace-manager";
 import { Pane, Split, StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
 
-export type BrowserTab = "metrics" | "derived";
+type RowKind = "metric" | "derived_metric";
 
 const STATUS_TONE: Record<DerivedMetricStatus, "ok" | "warn" | "off"> = {
   current: "ok",
@@ -92,7 +93,7 @@ function subscribeToViewport(onChange: () => void): () => void {
  */
 export function previewRequest(input: {
   namespaceId: string;
-  tab: BrowserTab;
+  sourceKind: RowKind;
   definitionId: string;
   bucketSeconds: number;
   valueType: "numeric" | "string";
@@ -109,11 +110,9 @@ export function previewRequest(input: {
     filters: [],
     seriesLimit: 5,
     pointLimit: 1000,
-    // A half-filled trailing bucket reads as a trough, which is exactly the
-    // wrong first impression of a metric an operator just opened.
     excludeInProgress: true,
   };
-  if (input.tab === "derived") {
+  if (input.sourceKind === "derived_metric") {
     return {
       ...shared,
       source: { kind: "derived_metric", definitionId: input.definitionId, version: { mode: "current" } },
@@ -125,8 +124,6 @@ export function previewRequest(input: {
       kind: "metric",
       definitionId: input.definitionId,
       version: { mode: "current" },
-      // A string metric stores only a distinct-count sketch, so it supports
-      // exactly one aggregate and `sum` would be rejected.
       aggregation: { kind: input.valueType === "string" ? "approx_distinct" : "sum" },
     },
   };
@@ -134,6 +131,7 @@ export function previewRequest(input: {
 
 type Row = {
   definitionId: string;
+  kind: RowKind;
   name: string;
   /** Everything search matches beyond the name. */
   haystack: string;
@@ -145,6 +143,7 @@ type Row = {
 function metricRows(definitions: Definition[]): Row[] {
   return definitions.map((definition) => ({
     definitionId: definition.id,
+    kind: "metric",
     name: definition.name,
     haystack: definition.description ?? "",
     currentVersion: definition.version,
@@ -156,6 +155,7 @@ function metricRows(definitions: Definition[]): Row[] {
 function derivedRows(definitions: DerivedView[]): Row[] {
   return definitions.map((view) => ({
     definitionId: view.definitionId,
+    kind: "derived_metric",
     name: view.name,
     haystack: `${view.description ?? ""} ${view.currentVersion.formulaSummary}`,
     currentVersion: view.currentVersion.version,
@@ -164,19 +164,11 @@ function derivedRows(definitions: DerivedView[]): Row[] {
   }));
 }
 
-/**
- * Client-side substring search over the already fetched list. There is no server
- * search and no pagination: a namespace is a human-sized scope, so the whole
- * active catalog is in memory and filtering it locally keeps typing instant.
- */
-function filterRows(rows: Row[], q: string): Row[] {
+function filterRows(rows: readonly Row[], q: string): Row[] {
   const needle = q.trim().toLowerCase();
-  const matched = needle
+  return needle
     ? rows.filter((row) => `${row.name} ${row.haystack}`.toLowerCase().includes(needle))
-    : rows;
-  return [...matched].sort(
-    (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.definitionId.localeCompare(b.definitionId),
-  );
+    : [...rows];
 }
 
 function errorText(cause: unknown, fallback: string): string | null {
@@ -187,7 +179,6 @@ function errorText(cause: unknown, fallback: string): string | null {
 export function MetricBrowser({
   initialNamespaces,
   initialNamespaceId,
-  initialTab,
   initialMetrics,
   initialDerived,
   canWrite,
@@ -195,10 +186,8 @@ export function MetricBrowser({
 }: {
   initialNamespaces: Namespace[];
   initialNamespaceId: string;
-  initialTab: BrowserTab;
-  /** Server-rendered initial data for the active namespace and catalog only. */
-  initialMetrics: Definition[] | null;
-  initialDerived: DerivedView[] | null;
+  initialMetrics: Definition[];
+  initialDerived: DerivedView[];
   canWrite: boolean;
   canQuery: boolean;
 }) {
@@ -208,11 +197,8 @@ export function MetricBrowser({
   const twoPane = useSyncExternalStore(
     subscribeToViewport,
     () => window.matchMedia(TWO_PANE_QUERY).matches,
-    // The server has no viewport. Rendering the two-pane layout first keeps the
-    // desktop path free of a layout flash, and the narrow path corrects on mount.
     () => true,
   );
-
   const namespacesQuery = useQuery({
     queryKey: ["control", "namespaces"],
     queryFn: ({ signal }) => listNamespacesRequest(signal),
@@ -220,109 +206,72 @@ export function MetricBrowser({
   });
   const namespaces = namespacesQuery.data?.namespaces ?? [];
   const namespaceError = errorText(namespacesQuery.error, "Could not load namespaces.");
-
   const defaultNamespace = namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0] ?? null;
   const requestedNamespaceId = searchParams.get("namespace");
-  const namespace =
-    namespaces.find(({ id }) => id === requestedNamespaceId) ?? defaultNamespace;
+  const namespace = namespaces.find(({ id }) => id === requestedNamespaceId) ?? defaultNamespace;
   const namespaceId = namespace?.id ?? initialNamespaceId;
-
-  const requestedTab = searchParams.get("tab");
-  const tab: BrowserTab = requestedTab === "derived" ? "derived" : "metrics";
+  const kindParameters = searchParams.getAll("kind");
+  const kind: MetricBrowserKindFilter =
+    kindParameters.length === 1 && (kindParameters[0] === "metrics" || kindParameters[0] === "derived")
+      ? kindParameters[0]
+      : "all";
   const q = searchParams.get("q") ?? "";
   const requestedSelected = searchParams.get("selected");
-
   const [searchDraft, setSearchDraft] = useState(q);
   const [searchOwned, setSearchOwned] = useState(false);
-  // The URL is authority for `q`; the input mirrors it until the operator starts
-  // typing, so a Back navigation restores the box as well as the results.
   if (!searchOwned && searchDraft !== q) setSearchDraft(q);
-
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [resultMode, setResultMode] = useState<"chart" | "table">("chart");
-
   const listRef = useRef<HTMLUListElement>(null);
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const emptyActionRef = useRef<HTMLAnchorElement>(null);
   const restoreFocusTo = useRef<string | null>(null);
-
   const canonicalUrl = useMemo(
-    () => metricBrowserUrl({ namespaceId, tab, q, selected: requestedSelected }),
-    [namespaceId, tab, q, requestedSelected],
+    () => metricBrowserUrl({ namespaceId, kind, q, selected: requestedSelected }),
+    [kind, namespaceId, q, requestedSelected],
   );
-
   const navigate = useCallback(
-    (next: { tab?: BrowserTab; namespaceId?: string; q?: string | null; selected?: string | null }, mode: "push" | "replace") => {
+    (next: { kind?: MetricBrowserKindFilter; namespaceId?: string; q?: string | null; selected?: string | null }, mode: "push" | "replace") => {
       const url = metricBrowserUrl({
         namespaceId: next.namespaceId ?? namespaceId,
-        tab: next.tab ?? tab,
+        kind: next.kind ?? kind,
         q: next.q === undefined ? q : next.q,
         selected: next.selected === undefined ? requestedSelected : next.selected,
       });
       if (mode === "push") router.push(url);
       else router.replace(url);
     },
-    [namespaceId, q, requestedSelected, router, tab],
+    [kind, namespaceId, q, requestedSelected, router],
   );
-
   const catalogQuery = useQuery({
-    queryKey: ["control", tab, namespaceId],
+    queryKey: ["control", "catalog", namespaceId],
     queryFn: ({ signal }) =>
-      tab === "metrics"
-        ? api<{ definitions: Definition[] }>(`/api/control/definitions?namespaceId=${namespaceId}`, { signal })
-        : api<{ definitions: DerivedView[] }>(`/api/control/derived?namespaceId=${namespaceId}`, { signal }),
-    // Only the namespace and catalog the server actually rendered may seed the
-    // cache; any other combination has to be fetched.
-    initialData:
-      namespaceId === initialNamespaceId && tab === initialTab
-        ? tab === "metrics"
-          ? initialMetrics
-            ? { definitions: initialMetrics }
-            : undefined
-          : initialDerived
-            ? { definitions: initialDerived }
-            : undefined
-        : undefined,
-    // A namespace list we could not load names no namespace worth fetching a
-    // catalog for.
+      Promise.all([
+        api<{ definitions: Definition[] }>(`/api/control/definitions?namespaceId=${namespaceId}`, { signal }),
+        api<{ definitions: DerivedView[] }>(`/api/control/derived?namespaceId=${namespaceId}`, { signal }),
+      ]).then(([metrics, derived]) => ({ metrics: metrics.definitions, derived: derived.definitions })),
+    initialData: namespaceId === initialNamespaceId ? { metrics: initialMetrics, derived: initialDerived } : undefined,
     enabled: !namespaceError && Boolean(namespaceId),
   });
   const catalogError = errorText(catalogQuery.error, "Could not load this namespace's catalog.");
-
-  const rows = useMemo(() => {
-    if (catalogError && !catalogQuery.data) return [];
-    const definitions = catalogQuery.data?.definitions ?? [];
-    return tab === "metrics" ? metricRows(definitions as Definition[]) : derivedRows(definitions as DerivedView[]);
-  }, [catalogError, catalogQuery.data, tab]);
-  const visible = useMemo(() => filterRows(rows, q), [rows, q]);
-
-  const chosen = requestedSelected
-    ? visible.find((row) => row.definitionId === requestedSelected) ?? null
-    : null;
-  // Two panes always show something on the right, so the first filtered row is
-  // adopted by canonicalization. One pane shows the list until the operator
-  // follows a row link, which is what makes Back meaningful there.
+  const rows = useMemo(
+    () => sortBrowserSources([...metricRows(catalogQuery.data?.metrics ?? []), ...derivedRows(catalogQuery.data?.derived ?? [])]),
+    [catalogQuery.data],
+  );
+  const filteredRows = useMemo(
+    () => rows.filter((row) => kind === "all" || (kind === "metrics" ? row.kind === "metric" : row.kind === "derived_metric")),
+    [kind, rows],
+  );
+  const visible = useMemo(() => filterRows(filteredRows, q), [filteredRows, q]);
+  const chosen = requestedSelected ? visible.find((row) => row.definitionId === requestedSelected) ?? null : null;
   const selected = chosen ?? (twoPane ? visible[0] ?? null : null);
-
-  // Canonicalize the URL once the data needed to judge it has arrived: an
-  // unknown namespace, an invalid tab, a repeated parameter, or a selection that
-  // is not in the active filtered list all collapse to the shape above. This is
-  // `replace` so it never adds a history entry the operator did not create.
   useEffect(() => {
     if (namespacesQuery.isPending || catalogQuery.isPending) return;
-    const target = metricBrowserUrl({
-      namespaceId,
-      tab,
-      q,
-      selected: selected?.definitionId ?? null,
-    });
+    const target = metricBrowserUrl({ namespaceId, kind, q, selected: selected?.definitionId ?? null });
     if (target !== `/metrics?${new URLSearchParams(searchParams).toString()}`) router.replace(target);
-  }, [catalogQuery.isPending, namespaceId, namespacesQuery.isPending, q, router, searchParams, selected, tab]);
-
-  // Search is debounced into the URL rather than held in component state, so a
-  // deep link, a refresh, and Back all restore the same filtered view.
+  }, [catalogQuery.isPending, kind, namespaceId, namespacesQuery.isPending, q, router, searchParams, selected]);
   useEffect(() => {
     if (!searchOwned || searchDraft === q) return;
     const timer = setTimeout(() => {
@@ -331,10 +280,6 @@ export function MetricBrowser({
     }, 200);
     return () => clearTimeout(timer);
   }, [navigate, q, searchDraft, searchOwned]);
-
-  // The request captures wall-clock time in the query function, never during
-  // render. The initial value is deliberately unreachable while the query is
-  // disabled or before its function assigns the captured timestamp.
   const previewNow = useRef(0);
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const previewBucket = selected?.metric
@@ -342,28 +287,24 @@ export function MetricBrowser({
     : selected?.derived?.currentVersion.minimumGranularitySeconds ?? 0;
   const previewSourceVersionId = selected?.metric?.metricId ?? selected?.derived?.currentVersion.sourceVersionId ?? null;
   const previewEnabled = canQuery && Boolean(selected) && previewBucket > 0;
-
   const previewQuery = useQuery({
-    queryKey: ["metric-preview", namespaceId, tab, selected?.definitionId ?? null, previewSourceVersionId, previewGeneration],
+    queryKey: ["metric-preview", namespaceId, selected?.kind ?? null, selected?.definitionId ?? null, previewSourceVersionId, previewGeneration],
     queryFn: ({ signal }) => {
       previewNow.current = Date.now();
       return api<QueryResponse>("/api/query/v1", {
         method: "POST",
         signal,
-        body: JSON.stringify(
-          previewRequest({
-            namespaceId,
-            tab,
-            definitionId: selected!.definitionId,
-            bucketSeconds: previewBucket,
-            valueType: selected!.metric?.valueType ?? "numeric",
-            now: previewNow.current,
-          }),
-        ),
+        body: JSON.stringify(previewRequest({
+          namespaceId,
+          sourceKind: selected!.kind,
+          definitionId: selected!.definitionId,
+          bucketSeconds: previewBucket,
+          valueType: selected!.metric?.valueType ?? "numeric",
+          now: previewNow.current,
+        })),
       });
     },
     enabled: previewEnabled,
-    // A preview is a snapshot an operator asked for, never a live feed.
     refetchOnWindowFocus: false,
     staleTime: Infinity,
   });
@@ -373,20 +314,18 @@ export function MetricBrowser({
   );
   const previewChart = useMemo(() => queryChartData(previewRows), [previewRows]);
   const previewChartConfig = useMemo<ChartConfig>(
-    () =>
-      Object.fromEntries(
-        previewChart.series.map((key, index) => [key, { label: key, color: `var(--chart-${(index % 5) + 1})` }]),
-      ),
+    () => Object.fromEntries(
+      previewChart.series.map((key, index) => [key, { label: key, color: `var(--chart-${(index % 5) + 1})` }]),
+    ),
     [previewChart.series],
   );
-
   const refreshCatalog = useCallback(async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["control", tab, namespaceId], exact: true }),
+      queryClient.invalidateQueries({ queryKey: ["control", "catalog", namespaceId], exact: true }),
       queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true }),
     ]);
     router.refresh();
-  }, [namespaceId, queryClient, router, tab]);
+  }, [namespaceId, queryClient, router]);
 
   const toggleMutation = useMutation({
     mutationFn: (row: Row) =>
@@ -472,30 +411,33 @@ export function MetricBrowser({
       : `/metrics/derived/${selected.definitionId}${authoringSuffix}`
     : null;
 
+  const listActions = canWrite ? (
+    <>
+      <Link ref={emptyActionRef} className={buttonVariants({ size: "xs" })} href={newMetricHref}>New metric</Link>
+      <Link className={buttonVariants({ size: "xs", variant: "outline" })} href={newDerivedHref}>New derived metric</Link>
+    </>
+  ) : undefined;
+  const list = (
+    <MetricList
+      listRef={listRef}
+      rows={visible}
+      catalogRows={rows.length}
+      filteredRows={filteredRows.length}
+      selectedId={selected?.definitionId ?? null}
+      namespaceName={namespace?.name ?? ""}
+      kind={kind}
+      q={q}
+      loading={catalogQuery.isPending}
+      error={catalogError}
+      onRetry={() => void catalogQuery.refetch()}
+      hrefFor={(row) => metricBrowserUrl({ namespaceId, kind, q, selected: row.definitionId })}
+      actions={listActions}
+    />
+  );
+  const preview = { enabled: previewEnabled, loading: previewQuery.isFetching, error: errorText(previewQuery.error, "Could not load a preview."), rows: previewRows, chart: previewChart, chartConfig: previewChartConfig, mode: resultMode, onMode: setResultMode, onRefresh: () => setPreviewGeneration((generation) => generation + 1) };
   return (
     <View>
-      <ViewHeader
-        title="Metrics"
-        caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} derived` : "Namespace-scoped catalog"}
-        actions={
-          canWrite ? (
-            <>
-              <Link
-                className={buttonVariants({ size: "sm", variant: tab === "metrics" ? "default" : "outline" })}
-                href={newMetricHref}
-              >
-                New metric
-              </Link>
-              <Link
-                className={buttonVariants({ size: "sm", variant: tab === "derived" ? "default" : "outline" })}
-                href={newDerivedHref}
-              >
-                New derived metric
-              </Link>
-            </>
-          ) : undefined
-        }
-      />
+      <ViewHeader title="Metrics" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} derived` : "Namespace-scoped catalog"} />
       <Toolbar>
         <Label htmlFor="browser-namespace">Namespace</Label>
         <Select
@@ -546,10 +488,14 @@ export function MetricBrowser({
         />
         <ToggleGroup
           aria-label="Metric catalog type"
-          value={[tab]}
-          onValueChange={([next]) => {
-            if (!next || next === tab) return;
-            navigate({ tab: next as BrowserTab, selected: null }, "push");
+          multiple
+          value={kind === "all" ? ["metrics", "derived"] : [kind]}
+          onValueChange={(values) => {
+            const hasMetrics = values.includes("metrics");
+            const hasDerived = values.includes("derived");
+            if (!hasMetrics && !hasDerived) return;
+            const next: MetricBrowserKindFilter = hasMetrics && hasDerived ? "all" : hasMetrics ? "metrics" : "derived";
+            if (next !== kind) navigate({ kind: next, selected: null }, "push");
           }}
           size="sm"
           variant="outline"
@@ -571,22 +517,12 @@ export function MetricBrowser({
         />
         <span className="ml-auto" />
         <span className="font-mono tabular-nums">{visible.length}</span>
-        <span className="text-muted-foreground">of {rows.length}</span>
+        <span className="text-muted-foreground">of {filteredRows.length}</span>
       </Toolbar>
 
       {namespaceError ? (
         <Surface center label="Namespaces unavailable">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>Namespaces could not be loaded</EmptyTitle>
-              <EmptyDescription>{namespaceError}</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button size="sm" type="button" onClick={() => void namespacesQuery.refetch()}>
-                Retry
-              </Button>
-            </EmptyContent>
-          </Empty>
+          <Empty><EmptyHeader><EmptyTitle>Namespaces could not be loaded</EmptyTitle><EmptyDescription>{namespaceError}</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" type="button" onClick={() => void namespacesQuery.refetch()}>Retry</Button></EmptyContent></Empty>
         </Surface>
       ) : (
         <Surface label="Metric browser">
@@ -594,90 +530,12 @@ export function MetricBrowser({
           {failure ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{failure}</AlertDescription></Alert> : null}
           {twoPane ? (
             <Split weight="wide-right">
-              <MetricList
-                heading={tab === "metrics" ? "Metrics" : "Derived metrics"}
-                listRef={listRef}
-                rows={visible}
-                totalRows={rows.length}
-                selectedId={selected?.definitionId ?? null}
-                namespaceName={namespace?.name ?? ""}
-                tab={tab}
-                q={q}
-                loading={catalogQuery.isPending}
-                error={catalogError}
-                onRetry={() => void catalogQuery.refetch()}
-                hrefFor={(row) => metricBrowserUrl({ namespaceId, tab, q, selected: row.definitionId })}
-                canWrite={canWrite}
-                createHref={tab === "metrics" ? newMetricHref : newDerivedHref}
-                emptyActionRef={emptyActionRef}
-              />
-              <MetricDetail
-                headingRef={detailHeadingRef}
-                row={selected}
-                tab={tab}
-                editHref={editHref}
-                canWrite={canWrite}
-                canQuery={canQuery}
-                pending={pendingId === selected?.definitionId}
-                onToggle={() => selected && void toggle(selected)}
-                onRemove={() => selected && void remove(selected)}
-                preview={{
-                  enabled: previewEnabled,
-                  loading: previewQuery.isFetching,
-                  error: errorText(previewQuery.error, "Could not load a preview."),
-                  rows: previewRows,
-                  chart: previewChart,
-                  chartConfig: previewChartConfig,
-                  mode: resultMode,
-                  onMode: setResultMode,
-                  onRefresh: () => setPreviewGeneration((generation) => generation + 1),
-                }}
-                backHref={null}
-              />
+              {list}
+              <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
             </Split>
           ) : showDetail ? (
-            <MetricDetail
-              headingRef={detailHeadingRef}
-              row={selected}
-              tab={tab}
-              editHref={editHref}
-              canWrite={canWrite}
-              canQuery={canQuery}
-              pending={pendingId === selected?.definitionId}
-              onToggle={() => selected && void toggle(selected)}
-              onRemove={() => selected && void remove(selected)}
-              preview={{
-                enabled: previewEnabled,
-                loading: previewQuery.isFetching,
-                error: errorText(previewQuery.error, "Could not load a preview."),
-                rows: previewRows,
-                chart: previewChart,
-                chartConfig: previewChartConfig,
-                mode: resultMode,
-                onMode: setResultMode,
-                onRefresh: () => setPreviewGeneration((generation) => generation + 1),
-              }}
-              backHref={metricBrowserUrl({ namespaceId, tab, q, selected: null })}
-            />
-          ) : (
-            <MetricList
-              heading={tab === "metrics" ? "Metrics" : "Derived metrics"}
-              listRef={listRef}
-              rows={visible}
-              totalRows={rows.length}
-              selectedId={null}
-              namespaceName={namespace?.name ?? ""}
-              tab={tab}
-              q={q}
-              loading={catalogQuery.isPending}
-              error={catalogError}
-              onRetry={() => void catalogQuery.refetch()}
-              hrefFor={(row) => metricBrowserUrl({ namespaceId, tab, q, selected: row.definitionId })}
-              canWrite={canWrite}
-              createHref={tab === "metrics" ? newMetricHref : newDerivedHref}
-              emptyActionRef={emptyActionRef}
-            />
-          )}
+            <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={metricBrowserUrl({ namespaceId, kind, q, selected: null })} />
+          ) : list}
         </Surface>
       )}
     </View>
@@ -685,142 +543,41 @@ export function MetricBrowser({
 }
 
 function MetricList({
-  heading,
-  listRef,
-  rows,
-  totalRows,
-  selectedId,
-  namespaceName,
-  tab,
-  q,
-  loading,
-  error,
-  onRetry,
-  hrefFor,
-  canWrite,
-  createHref,
-  emptyActionRef,
+  listRef, rows, catalogRows, filteredRows, selectedId, namespaceName, kind, q, loading, error, onRetry, hrefFor, actions,
 }: {
-  heading: string;
   listRef: React.RefObject<HTMLUListElement | null>;
   rows: Row[];
-  totalRows: number;
+  catalogRows: number;
+  filteredRows: number;
   selectedId: string | null;
   namespaceName: string;
-  tab: BrowserTab;
+  kind: MetricBrowserKindFilter;
   q: string;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
   hrefFor: (row: Row) => string;
-  canWrite: boolean;
-  createHref: string;
-  emptyActionRef: React.RefObject<HTMLAnchorElement | null>;
+  actions?: React.ReactNode;
 }) {
-  if (loading) {
-    return (
-      <Pane title={heading} pad>
-        <Spinner aria-label={`Loading ${namespaceName} catalog`} />
-      </Pane>
-    );
-  }
-  if (error) {
-    return (
-      <Pane title={heading} pad>
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>{`The ${namespaceName} catalog could not be loaded`}</EmptyTitle>
-            <EmptyDescription>{error}</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button size="sm" type="button" onClick={onRetry}>
-              Retry
-            </Button>
-          </EmptyContent>
-        </Empty>
-      </Pane>
-    );
-  }
+  const title = "Metrics";
+  if (loading) return <Pane title={title} actions={actions} pad><Spinner aria-label={`Loading ${namespaceName} catalog`} /></Pane>;
+  if (error) return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{`The ${namespaceName} catalog could not be loaded`}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" type="button" onClick={onRetry}>Retry</Button></EmptyContent></Empty></Pane>;
   if (!rows.length) {
-    // An empty namespace and a search that matched nothing are different
-    // problems with different fixes, so they never share one message.
-    const searching = Boolean(q.trim()) && totalRows > 0;
-    return (
-      <Pane title={heading} pad>
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>
-              {searching
-                ? "No metrics match this search"
-                : tab === "metrics"
-                  ? `No metrics in ${namespaceName}`
-                  : `No derived metrics in ${namespaceName}`}
-            </EmptyTitle>
-            <EmptyDescription>
-              {searching
-                ? "Clear the search to see everything in this namespace."
-                : tab === "metrics"
-                  ? "Author a metric over a retained event to start collecting."
-                  : "Transform one published metric or combine several into a reusable calculation."}
-            </EmptyDescription>
-          </EmptyHeader>
-          {!searching && canWrite ? (
-            <EmptyContent>
-              <Link ref={emptyActionRef} className={buttonVariants({ size: "sm" })} href={createHref}>
-                {tab === "metrics" ? "New metric" : "New derived metric"}
-              </Link>
-            </EmptyContent>
-          ) : null}
-        </Empty>
-      </Pane>
-    );
+    const searching = Boolean(q.trim()) && filteredRows > 0;
+    const emptyTitle = searching ? "No metrics match this search" : kind === "derived" ? `No derived metrics in ${namespaceName}` : `No metrics in ${namespaceName}`;
+    const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create either a metric or derived metric in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
+    return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty></Pane>;
   }
-
   return (
-    <Pane title={heading} aside={<span className="font-mono tabular-nums">{rows.length}</span>}>
-      <ul ref={listRef} className="grid" aria-label={heading}>
+    <Pane title={title} actions={actions} aside={<span className="font-mono tabular-nums">{rows.length}</span>}>
+      <ul ref={listRef} className="grid" aria-label={title}>
         {rows.map((row) => {
           const active = row.definitionId === selectedId;
-          return (
-            <li key={row.definitionId}>
-              <Link
-                href={hrefFor(row)}
-                data-definition-id={row.definitionId}
-                aria-current={active ? "true" : undefined}
-                className="focus-visible:ring-ring grid gap-0.5 border-b px-3 py-2 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent hover:bg-accent/50"
-              >
-                <span className="flex items-baseline gap-2">
-                  <strong className="min-w-0 truncate">{row.name}</strong>
-                  <span className="text-muted-foreground ml-auto font-mono tabular-nums">v{row.currentVersion}</span>
-                </span>
-                {row.metric ? (
-                  <span className="text-muted-foreground flex items-center gap-2">
-                    <Badge
-                      variant={
-                        row.metric.schedulingStatus === "scheduled"
-                          ? "ok"
-                          : row.metric.schedulingStatus === "unscheduled"
-                            ? "warn"
-                            : "off"
-                      }
-                    >
-                      {row.metric.schedulingStatus}
-                    </Badge>
-                    <code>{row.metric.valueType}</code>
-                    <span>{row.metric.granularitySeconds}s</span>
-                  </span>
-                ) : row.derived ? (
-                  <span className="text-muted-foreground flex min-w-0 items-center gap-2">
-                    <Badge variant={STATUS_TONE[row.derived.status]}>{row.derived.status.replace("_", " ")}</Badge>
-                    <code className="min-w-0 truncate">{row.derived.currentVersion.formulaSummary}</code>
-                    <span className="ml-auto whitespace-nowrap">
-                      {row.derived.currentVersion.minimumGranularitySeconds}s
-                    </span>
-                  </span>
-                ) : null}
-              </Link>
-            </li>
-          );
+          return <li key={`${row.kind}:${row.definitionId}`}><Link href={hrefFor(row)} data-definition-id={row.definitionId} aria-current={active ? "true" : undefined} className="focus-visible:ring-ring grid gap-0.5 border-b px-3 py-2 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent hover:bg-accent/50">
+            <span className="flex items-baseline gap-2"><Badge variant="off">{row.kind === "metric" ? "metric" : "derived"}</Badge><strong className="min-w-0 truncate">{row.name}</strong><span className="text-muted-foreground ml-auto font-mono tabular-nums">v{row.currentVersion}</span></span>
+            {row.metric ? <span className="text-muted-foreground flex items-center gap-2"><Badge variant={row.metric.schedulingStatus === "scheduled" ? "ok" : row.metric.schedulingStatus === "unscheduled" ? "warn" : "off"}>{row.metric.schedulingStatus}</Badge><code>{row.metric.valueType}</code><span>{row.metric.granularitySeconds}s</span></span>
+              : row.derived ? <span className="text-muted-foreground flex min-w-0 items-center gap-2"><Badge variant={STATUS_TONE[row.derived.status]}>{row.derived.status.replace("_", " ")}</Badge><code className="min-w-0 truncate">{row.derived.currentVersion.formulaSummary}</code><span className="ml-auto whitespace-nowrap">{row.derived.currentVersion.minimumGranularitySeconds}s</span></span> : null}
+          </Link></li>;
         })}
       </ul>
     </Pane>
@@ -831,7 +588,7 @@ function CollectionActivity({ metricId }: { metricId: string }) {
   const activityQuery = useQuery({
     queryKey: ["control", "definition-activity", metricId],
     queryFn: ({ signal }) => api<DefinitionActivity>(`/api/control/definitions/${metricId}/activity`, { signal }),
-    refetchInterval: false,
+    refetchInterval: () => document.visibilityState === "visible" ? 1_000 : false,
   });
 
   // A failed activity probe is not evidence that nothing arrived, so it must
@@ -989,7 +746,6 @@ function MetricPreview({ preview }: { preview: PreviewProps }) {
 function MetricDetail({
   headingRef,
   row,
-  tab,
   editHref,
   canWrite,
   canQuery,
@@ -1001,7 +757,6 @@ function MetricDetail({
 }: {
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   row: Row | null;
-  tab: BrowserTab;
   editHref: string | null;
   canWrite: boolean;
   canQuery: boolean;
@@ -1032,7 +787,7 @@ function MetricDetail({
       aside={
         backHref ? (
           <Link className={buttonVariants({ variant: "outline", size: "xs" })} href={backHref}>
-            {tab === "metrics" ? "Back to metrics" : "Back to derived metrics"}
+            Back to metrics
           </Link>
         ) : undefined
       }
@@ -1168,12 +923,22 @@ function MetricDetail({
             </section>
             <section aria-label="Input dependencies" className="grid gap-1 text-xs">
               <h3 className="font-medium">Inputs</h3>
-              <ul>
-                {row.derived.currentVersion.inputs.map((input) => (
-                  <li key={input.slot}>
-                    <strong>{input.alias}</strong> <code className="text-muted-foreground">{input.aggregation}</code>
-                  </li>
-                ))}
+              <ul className="grid gap-1.5">
+                {row.derived.currentVersion.inputs.map((input) => {
+                  const sourceName = input.sourceDefinitionName ?? `Unavailable metric ${input.sourceDefinitionId.slice(0, 8)}`;
+                  const sourceVersion = input.sourceMetricVersion === null ? "pinned version unavailable" : `v${input.sourceMetricVersion}`;
+                  const formula = input.aggregation === "percentile"
+                    ? `percentile(${input.percentileLevel ?? "?"}, ${sourceName} · ${sourceVersion})`
+                    : `${input.aggregation}(${sourceName} · ${sourceVersion})`;
+                  return (
+                    <li key={input.slot} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-xs">
+                      <code className="break-words">{input.alias} = {formula}</code>
+                      {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">driver</Badge> : null}
+                      {input.filters.length ? <span className="text-muted-foreground">{input.filters.length} {input.filters.length === 1 ? "filter" : "filters"}</span> : null}
+                      {input.slot !== row.derived!.currentVersion.driverSlot ? <span className="text-muted-foreground">missing → {input.missingPolicy}</span> : null}
+                    </li>
+                  );
+                })}
               </ul>
             </section>
             {row.derived.dependencyIssues.length ? (

@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-import { MetricBrowser, type BrowserTab } from "@/components/console/metric-browser";
+import { MetricBrowser } from "@/components/console/metric-browser";
 import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import {
   Empty,
@@ -12,25 +12,21 @@ import { getSession } from "@/lib/auth/session";
 
 import {
   derivedMetrics,
-  firstParameter,
   metricDefinitions,
   metricNamespaces,
   resolveNamespace,
 } from "./data";
 
 /**
- * The consolidated metric browser.
- *
- * Only the active namespace and the active catalog are loaded here, as React
- * Query initial data. Seeding both catalogs would double the work of every first
- * paint to populate a list the operator may never switch to.
+ * The consolidated metric browser seeds both catalogs in the resolved namespace
+ * so its first paint shows the complete namespace-scoped catalog.
  */
 export default async function MetricsPage({
   searchParams,
 }: {
   searchParams: Promise<{
     namespace?: string | string[];
-    tab?: string | string[];
+    kind?: string | string[];
     q?: string | string[];
     selected?: string | string[];
   }>;
@@ -56,16 +52,15 @@ export default async function MetricsPage({
 
   const [query, namespaces] = await Promise.all([searchParams, metricNamespaces()]);
   const namespace = resolveNamespace(namespaces, query.namespace);
-  const tab: BrowserTab = firstParameter(query.tab) === "derived" ? "derived" : "metrics";
   const namespaceId = namespace?.id ?? "";
-  const metrics = namespaceId && tab === "metrics" ? await metricDefinitions(namespaceId) : null;
-  const derived = namespaceId && tab === "derived" ? await derivedMetrics(namespaceId) : null;
+  const [metrics, derived] = namespaceId
+    ? await Promise.all([metricDefinitions(namespaceId), derivedMetrics(namespaceId)])
+    : [[], []];
 
   return (
     <MetricBrowser
       initialNamespaces={namespaces}
       initialNamespaceId={namespaceId}
-      initialTab={tab}
       initialMetrics={metrics}
       initialDerived={derived}
       canWrite={session.capabilities.includes("definitions:write")}

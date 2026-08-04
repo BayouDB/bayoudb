@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
@@ -102,6 +102,7 @@ export function DerivedWizard({
   definition?: DerivedView | null;
 }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [state, setState] = useState<DerivedAuthoringState>(() =>
     (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
   const [current, setCurrent] = useState<DerivedStepId>("inputs");
@@ -142,7 +143,7 @@ export function DerivedWizard({
    * and kind, so Back never strands them on an empty scope.
    */
   const close = (savedNamespaceId?: string) => {
-    const fallback = metricBrowserUrl({ namespaceId: savedNamespaceId ?? namespaceId, tab: "derived" });
+    const fallback = metricBrowserUrl({ namespaceId: savedNamespaceId ?? namespaceId, kind: "all" });
     router.push(savedNamespaceId ? fallback : returnTo ?? fallback);
     router.refresh();
   };
@@ -328,12 +329,13 @@ export function DerivedWizard({
         : "Saved; no new version was needed.");
       // A successful save ignores `returnTo`: the operator wants the row they
       // just wrote, selected, in the namespace it landed in.
+      await queryClient.invalidateQueries({ queryKey: ["control", "catalog", candidate.namespaceId], exact: true });
+      await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
       router.replace(metricBrowserUrl({
         namespaceId: candidate.namespaceId,
-        tab: "derived",
+        kind: "all",
         selected: result.definitionId,
       }));
-      router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not publish this derived metric.");
     }

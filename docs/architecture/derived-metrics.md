@@ -63,6 +63,15 @@ Every pinned input yields zero or one issue. Issue precedence, highest first:
 - An `unavailable` issue additionally makes **query resolution fail explicitly**. It does not return partial data, does not substitute the current source version, and does not drop the affected input from the formula. Every other issue class remains fully queryable.
 
 `superseded`, `disabled`, and soft-deleted-but-intact pinned versions therefore remain available to both current and explicit-historical queries. The pinned data is still correct; only its provenance has changed, and that is a review signal rather than a read failure.
+### Overview inputs
+
+Every current-version input is readable without entering Edit as
+`alias = aggregate(source metric · pinned version)`. Percentile inputs render their level in the
+same compact formula. The overview keeps driver state, filter count, and non-driver missing policy
+beside each input. Source display metadata is control-plane-only; it does not enter Query API
+discovery. A missing source renders an explicit unavailable fallback while the Issues section retains
+the dependency reason.
+
 
 ### Review source update
 

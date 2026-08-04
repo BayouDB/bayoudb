@@ -112,6 +112,20 @@ describe("data browser model", () => {
     expect(selectNamespace(changed, TEAM_NAMESPACE_ID)).toBe(changed);
   });
 
+  test("sorts structural catalog rows without requiring a query-browser source shape", () => {
+    const ordered = sortBrowserSources([
+      { definitionId: "z", kind: "metric" as const, name: "alpha", localOnly: true },
+      { definitionId: "b", kind: "metric" as const, name: "Alpha", localOnly: false },
+      { definitionId: "a", kind: "derived_metric" as const, name: "Alpha", localOnly: true },
+    ]);
+
+    expect(ordered.map(({ definitionId, kind, name }) => ({ definitionId, kind, name }))).toEqual([
+      { definitionId: "a", kind: "derived_metric", name: "Alpha" },
+      { definitionId: "b", kind: "metric", name: "Alpha" },
+      { definitionId: "z", kind: "metric", name: "alpha" },
+    ]);
+  });
+
   test("sorts same-name cross-kind sources deterministically and labels kind first", () => {
     const sameNameDerived: BrowserDerivedSource = { ...derivedSource, name: "Latency" };
     const ordered = sortBrowserSources([metricSource, sameNameDerived]);

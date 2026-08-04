@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
 
 let fixture: FullStackFixture;
+let defaultNamespaceId: string;
 
 const mode = process.env.BAYOU_ACCEPTANCE_PHASE === "derived-authoring";
 test.skip(!mode, "Derived authoring acceptance runs only in BAYOU_ACCEPTANCE_PHASE=derived-authoring mode");
@@ -15,6 +16,7 @@ test.skip(!mode, "Derived authoring acceptance runs only in BAYOU_ACCEPTANCE_PHA
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();
   const cookie = await fixture.login();
+  defaultNamespaceId = await fixture.defaultNamespaceId(cookie);
   const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
     name: "Derived acceptance events",
     selectors: [{ path: "derivedAcceptance", expected: { type: "boolean", value: true } }],
@@ -24,6 +26,7 @@ test.beforeAll(async () => {
   for (const name of ["Acceptance errors", "Acceptance successes"]) {
     const definition = await fixture.mutate<{ value: { metricId: string } }>(cookie, "/api/control/definitions", {
       name,
+      namespaceId: defaultNamespaceId,
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: "amount",
@@ -101,9 +104,9 @@ test("an administrator publishes an error share without writing SQL or an identi
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
-  await page.getByRole("link", { name: "Derived metrics" }).click();
-  await expect(page.getByRole("heading", { name: "Derived metrics", level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "New derived metric" }).first().click();
+  await page.getByRole("link", { name: "Metrics" }).click();
+  await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New derived metric" }).click();
   await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
 
   // Step 1 — inputs. The workspace starts blank and each input is one dialog
@@ -218,11 +221,35 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByText("SELECT", { exact: false })).toHaveCount(0);
   await page.getByRole("button", { name: "Publish derived metric" }).click();
 
-  const row = page.getByRole("table", { name: "Derived metrics" }).getByRole("row").filter({ hasText: "Acceptance error share" });
-  await expect(row).toContainText("current");
-  await expect(row).toContainText("v1");
-  await expect(row).toContainText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)");
-  await expect(row).toContainText("30 seconds");
+  const metricsPane = page.locator('section[aria-label="Metrics"]');
+  await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Metrics", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const derivedToggle = page.getByRole("button", { name: "Derived", exact: true });
+  await expect(derivedToggle).toHaveAttribute("aria-pressed", "true");
+  await expect(metricsPane.getByRole("link", { name: "New metric", exact: true })).toBeVisible();
+  await expect(metricsPane.getByRole("link", { name: "New derived metric", exact: true })).toBeVisible();
+  await expect(page.locator("header").getByRole("link", { name: "New metric", exact: true })).toHaveCount(0);
+  await expect(page.locator("header").getByRole("link", { name: "New derived metric", exact: true })).toHaveCount(0);
+
+  await derivedToggle.click();
+  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toHaveCount(0);
+  await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+&kind=metrics$`));
+
+  await derivedToggle.click();
+  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+$`));
+
+  await metricsPane.getByText("Acceptance error share", { exact: true }).click();
+  const inputs = page.locator('section[aria-label="Input dependencies"]');
+  await expect(inputs.getByRole("heading", { name: "Inputs" })).toBeVisible();
+  await expect(inputs.getByText("acceptance_errors = sum(Acceptance errors · v1)", { exact: true })).toBeVisible();
+  await expect(inputs.getByText("acceptance_successes = sum(Acceptance successes · v1)", { exact: true })).toBeVisible();
+  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_errors" }).getByText("driver", { exact: true })).toBeVisible();
+  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_successes" }).getByText("driver", { exact: true })).toHaveCount(0);
 });
 
 /**
@@ -237,8 +264,8 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
-  await page.getByRole("link", { name: "Derived metrics" }).click();
-  await page.getByRole("button", { name: "New derived metric" }).first().click();
+  await page.getByRole("link", { name: "Metrics" }).click();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New derived metric" }).click();
   await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
 
   // Step 1 — one input, which is the driver by construction.
@@ -304,9 +331,6 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await expect(pinned.getByRole("row")).toHaveCount(2);
   await page.getByRole("button", { name: "Publish derived metric" }).click();
 
-  const row = page.getByRole("table", { name: "Derived metrics" }).getByRole("row").filter({ hasText: "Acceptance doubled errors" });
-  await expect(row).toContainText("current");
-  await expect(row).toContainText("v1");
-  await expect(row).toContainText("acceptance_errors × 2");
-  await expect(row).toContainText("30 seconds");
+  const metricsPane = page.locator('section[aria-label="Metrics"]');
+  await expect(metricsPane.getByText("Acceptance doubled errors", { exact: true })).toBeVisible();
 });
