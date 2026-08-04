@@ -18,6 +18,7 @@ afterEach(cleanup);
 
 const CATALOG: SourceCatalog = [
   {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
     definitionId: "def-errors",
     definitionName: "checkout errors",
     sourceMetricVersionId: "ver-errors-1",
@@ -28,6 +29,7 @@ const CATALOG: SourceCatalog = [
     isCurrent: true,
   },
   {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
     definitionId: "def-successes",
     definitionName: "checkout successes",
     sourceMetricVersionId: "ver-successes-1",
@@ -51,7 +53,7 @@ function seededState(): DerivedAuthoringState {
         filters: [],
         missingPolicy: "omit",
       }),
-    blankDerivedState(),
+    blankDerivedState("00000000-0000-4000-8000-000000000001"),
   );
 }
 
@@ -76,6 +78,23 @@ function Editor({ initial = "" }: { initial?: string }) {
 
 function Calculate({ initial = "" }: { initial?: string }) {
   const [state, setState] = useState(() => setFormulaText(seededState(), initial));
+  return <DerivedCalculateStep state={state} catalog={CATALOG} onChange={setState} />;
+}
+
+/** A single pinned input, which the input dialog makes the driver by itself. */
+function singleInputState(): DerivedAuthoringState {
+  return addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), {
+    alias: "requests",
+    source: CATALOG[0]!,
+    aggregation: "sum",
+    percentileLevel: null,
+    filters: [],
+    missingPolicy: "omit",
+  });
+}
+
+function CalculateSingle() {
+  const [state, setState] = useState(singleInputState);
   return <DerivedCalculateStep state={state} catalog={CATALOG} onChange={setState} />;
 }
 
@@ -219,4 +238,18 @@ test("the formula is written, not assembled from term buttons", async () => {
   expect(screen.queryByRole("button", { name: /^Insert / })).toBeNull();
   expect(screen.queryByRole("button", { name: /Undo last term/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Clear formula/ })).toBeNull();
+});
+
+test("one pinned input is enough to write the calculation", async () => {
+  const user = userEvent.setup();
+  render(<CalculateSingle />);
+
+  expect(screen.queryByText("Pin an input before writing the calculation.")).toBeNull();
+  expect(screen.getByText("Inputs you can name")).toBeTruthy();
+  expect(screen.getByText("requests")).toBeTruthy();
+
+  await user.type(formulaField(), "requests * 100");
+
+  expect(screen.getByText("requests × 100")).toBeTruthy();
+  expect(screen.queryByText("requests unused")).toBeNull();
 });

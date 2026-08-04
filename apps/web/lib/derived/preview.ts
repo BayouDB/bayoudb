@@ -59,6 +59,7 @@ async function loadDraftSources(
     .select({
       metricVersionId: metricDefinitionVersions.id,
       definitionId: metricDefinitionVersions.definitionId,
+      namespaceId: metricDefinitions.namespaceId,
       version: metricDefinitionVersions.version,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
@@ -153,6 +154,7 @@ export async function resolveDraftForPreviewUsing(
   });
 
   return {
+    namespaceId: draft.namespaceId,
     definitionId: UNPERSISTED_ID,
     sourceVersionId: UNPERSISTED_ID,
     version: 0,

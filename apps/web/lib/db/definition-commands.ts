@@ -1,9 +1,11 @@
 import "server-only";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { conflict, lifecycleConflict, notFound, validationError } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
+import { withCatalogConstraints } from "./catalog-constraints";
+import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
 import type { Database, DatabaseTransaction } from "./client";
 import { isTaggedScalar } from "./descriptors";
 import {
@@ -16,11 +18,16 @@ import {
   type TaggedScalar,
   type TimestampSource,
 } from "./metadata-types";
+import { assertLiveNamespaceUsing } from "./namespaces";
 import {
+  derivedMetricDefinitions,
+  derivedMetricInputs,
+  derivedMetricVersions,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitions,
   metricDefinitionVersions,
+  namespaces,
 } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
 import { withSnapshotMutationUsing, type SnapshotMutationResult } from "./snapshot-transaction";
@@ -33,6 +40,12 @@ import {
 } from "./timestamps";
 
 export type DefinitionDraft = {
+  /**
+   * The namespace this logical definition belongs to. Changing it on an edit is
+   * a catalog-only move: it does not change what a stored point means, so it
+   * never mints a metric version.
+   */
+  namespaceId: string;
   name: string;
   description?: string | null;
   enabled: boolean;
@@ -400,6 +413,43 @@ async function currentAssociationDefaults(
   });
 }
 
+/**
+ * Refuse a namespace move for a base definition any derived version has ever
+ * pinned. The accepted policy is guarded and non-cascading: moving this row
+ * alone would leave a retained derived version pinning a source in another
+ * namespace, and the alternatives — rewriting immutable pins or dragging every
+ * dependent along — are both worse than saying no. A soft-deleted derived owner
+ * still counts, because its retained versions remain resolvable by number.
+ */
+async function assertNotPinnedByDerivedMetric(
+  tx: DatabaseTransaction,
+  definitionId: string,
+): Promise<void> {
+  const dependents = await tx
+    .selectDistinct({
+      definitionId: derivedMetricDefinitions.id,
+      name: derivedMetricDefinitions.name,
+      namespaceId: derivedMetricDefinitions.namespaceId,
+      namespaceName: namespaces.name,
+    })
+    .from(derivedMetricInputs)
+    .innerJoin(derivedMetricVersions, eq(derivedMetricVersions.id, derivedMetricInputs.derivedVersionId))
+    .innerJoin(derivedMetricDefinitions, eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId))
+    .innerJoin(namespaces, eq(namespaces.id, derivedMetricDefinitions.namespaceId))
+    .where(eq(derivedMetricInputs.sourceDefinitionId, definitionId))
+    .orderBy(asc(derivedMetricDefinitions.name), asc(derivedMetricDefinitions.id));
+  if (!dependents.length) return;
+  throw lifecycleConflict("Cannot move a metric that is pinned by a derived metric", {
+    dependents: dependents.map((dependent) => ({
+      definitionId: dependent.definitionId,
+      name: dependent.name,
+      namespaceId: dependent.namespaceId,
+      namespaceName: dependent.namespaceName,
+      qualifiedName: `${dependent.namespaceName}/${dependent.name}`,
+    })),
+  });
+}
+
 export async function createDefinitionAggregateUsing(
   database: Database,
   input: DefinitionDraft,
@@ -408,10 +458,16 @@ export async function createDefinitionAggregateUsing(
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
-  return withSnapshotMutationUsing(database, async (tx) => {
+  return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
+    await lockNamespaceMutationScopeUsing(tx, {
+      nameLocks: [{ kind: "metric", namespaceId: draft.namespaceId, name: draft.name }],
+      namespaceIds: [draft.namespaceId],
+    });
+    await assertLiveNamespaceUsing(tx, draft.namespaceId);
     await assertScheduling(tx, draft);
     const [definition] = await tx.insert(metricDefinitions).values({
+      namespaceId: draft.namespaceId,
       name: draft.name,
       description: draft.description ?? null,
       enabled: draft.enabled,
@@ -432,7 +488,7 @@ export async function createDefinitionAggregateUsing(
     const result = { definitionId: definition.id, metricId: version.id, version: 1, revision: definition.revision, breaking: false };
     await afterCreate?.(tx, draft, result);
     return result;
-  });
+  }));
 }
 
 export async function editDefinitionAggregateUsing(
@@ -444,8 +500,28 @@ export async function editDefinitionAggregateUsing(
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
-  return withSnapshotMutationUsing(database, async (tx) => {
+  return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
+    // The persisted namespace decides which name locks matter and whether this
+    // edit is also a move, so it is read before anything else is decided.
+    const [owner] = await tx
+      .select({ namespaceId: metricDefinitions.namespaceId, name: metricDefinitions.name })
+      .from(metricDefinitions)
+      .where(and(eq(metricDefinitions.id, definitionId), isNull(metricDefinitions.deletedAt)));
+    if (!owner) throw notFound("Metric definition");
+    const moving = draft.namespaceId !== owner.namespaceId;
+    await lockNamespaceMutationScopeUsing(tx, {
+      nameLocks: [
+        { kind: "metric", namespaceId: draft.namespaceId, name: draft.name },
+        { kind: "metric", namespaceId: owner.namespaceId, name: owner.name },
+      ],
+      namespaceIds: moving ? [owner.namespaceId, draft.namespaceId] : [owner.namespaceId],
+      mutation: { kind: "metric", definitionId },
+    });
+    if (moving) {
+      await assertLiveNamespaceUsing(tx, draft.namespaceId);
+      await assertNotPinnedByDerivedMetric(tx, definitionId);
+    }
     const proposed = await assertScheduling(tx, draft);
     const [current] = await tx.select({
       id: metricDefinitionVersions.id,
@@ -487,6 +563,10 @@ export async function editDefinitionAggregateUsing(
       proposed.map(({ timestampDefault }) => timestampDefault),
     );
     const [definition] = await tx.update(metricDefinitions).set({
+      // A move is catalog-only. It is set here, alongside the name, precisely
+      // because it does not participate in `identityChanged`: relabelling where a
+      // metric is filed cannot change what one of its stored points means.
+      namespaceId: draft.namespaceId,
       name: draft.name,
       description: draft.description ?? null,
       enabled: draft.enabled,
@@ -524,7 +604,7 @@ export async function editDefinitionAggregateUsing(
     }
     await replaceAssociations(tx, definitionId, draft.descriptors);
     return { definitionId, metricId, version, revision: definition.revision, breaking };
-  });
+  }));
 }
 
 export async function softDeleteDefinitionUsing(

@@ -1,6 +1,7 @@
 import type { DefinitionDraft } from "../db/definition-commands";
 import type { DefinitionDescriptor, KeyBindingEntry } from "../db/metadata-types";
 import { validationError } from "../errors/application-error";
+import { requiredUuid } from "../validation/request";
 import { parseTimestampSource } from "../validation/timestamp-source";
 
 function string(value: unknown, field: string, optional = false): string {
@@ -53,6 +54,7 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
   // parser keeps these field-error keys identical to the descriptor routes'.
   const timestampSource = parseTimestampSource(body.timestampSource, { nullable: true });
   return {
+    namespaceId: requiredUuid(body.namespaceId, "namespaceId"),
     name: string(body.name, "name"),
     description: body.description == null ? null : string(body.description, "description", true),
     enabled: body.enabled,

@@ -56,7 +56,10 @@ export function descriptorDraftFromSuggestion(suggestion: SuggestionView): Descr
   };
 }
 
-export function definitionDraftFromSuggestion(suggestion: SuggestionView): DefinitionSuggestionDraft | null {
+export function definitionDraftFromSuggestion(
+  suggestion: SuggestionView,
+  namespaceId: string,
+): DefinitionSuggestionDraft | null {
   if (suggestion.status !== "suggested" || suggestion.proposal.kind !== "definition" || !suggestion.descriptorId) return null;
   const timestamp = suggestion.proposal.timestamp;
   // The association is deliberately unbound. A definition suggestion is scoped
@@ -68,6 +71,7 @@ export function definitionDraftFromSuggestion(suggestion: SuggestionView): Defin
   return {
     suggestionId: suggestion.id,
     draft: {
+      namespaceId,
       name: suggestion.proposal.name,
       description: "",
       enabled: true,

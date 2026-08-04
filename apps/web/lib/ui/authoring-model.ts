@@ -22,6 +22,8 @@ export type DescriptorDraft = {
   timestampSource: TimestampSource;
 };
 export type DefinitionDraftModel = {
+  /** Where the metric is filed. Changing it on an edit is a catalog-only move. */
+  namespaceId: string;
   name: string;
   description: string;
   enabled: boolean;
@@ -243,6 +245,7 @@ export const descriptorFormSchema = descriptorDraftShape
 
 export const definitionDraftSchema = z
   .object({
+    namespaceId: z.string().min(1, "Choose a namespace"),
     name: z.string(),
     description: z.string(),
     enabled: z.boolean(),

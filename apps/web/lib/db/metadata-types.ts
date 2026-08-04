@@ -142,7 +142,8 @@ export type DerivedLabelMapping = {
   sourceLabelName: string;
 };
 
-export const MIN_DERIVED_INPUTS = 2;
+/** One input is legal: the sole input is the driver and needs no join. */
+export const MIN_DERIVED_INPUTS = 1;
 export const MAX_DERIVED_INPUTS = 8;
 /** Slots are stable identifiers in this range, never array indexes. */
 export const MAX_DERIVED_SLOT = MAX_DERIVED_INPUTS - 1;

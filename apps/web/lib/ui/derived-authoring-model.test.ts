@@ -49,6 +49,8 @@ import {
 
 function definition(overrides: Partial<Definition> & Pick<Definition, "id" | "name" | "metricId" | "version">): Definition {
   return {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
+    namespaceName: "default",
     description: null,
     enabled: true,
     revision: 1,
@@ -127,7 +129,7 @@ function ids(): () => string {
  */
 function errorShare(): DerivedAuthoringState {
   const newId = ids();
-  let state = addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "errors" }));
+  let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "errors" }));
   state = addConfiguredInput(state, editorValue("ver-successes-1", { alias: "successes" }));
   state = addDimension(state, "region", "region", newId);
   state = connectInputDimension(state, 1, "dimension-1", { kind: "match", sourceLabelName: "region" });
@@ -153,7 +155,7 @@ describe("source catalog", () => {
 describe("input lifecycle", () => {
   test("the first configured input shapes rows, and later ones take the lowest free slot", () => {
     const state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1")),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1")),
       editorValue("ver-successes-1"),
     );
     expect(state.draft.inputs.map(({ slot }) => slot)).toEqual([0, 1]);
@@ -161,14 +163,14 @@ describe("input lifecycle", () => {
   });
 
   test("a configured input is confirmed by the act of saving it", () => {
-    const state = addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1"));
+    const state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1"));
     expect(state.draft.inputs[0]!.aggregationConfirmed).toBeTrue();
   });
 
   test("removing an input never renumbers a peer", () => {
     let state = addConfiguredInput(
       addConfiguredInput(
-        addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "a" })),
+        addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "a" })),
         editorValue("ver-successes-1", { alias: "b" }),
       ),
       editorValue("ver-errors-2", { alias: "c" }),
@@ -182,7 +184,7 @@ describe("input lifecycle", () => {
 
   test("one source version may be pinned into several slots", () => {
     const state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "raw" })),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "raw" })),
       editorValue("ver-errors-1", { alias: "filtered" }),
     );
     expect(state.draft.inputs.map(({ sourceMetricVersionId }) => sourceMetricVersionId))
@@ -253,7 +255,7 @@ describe("input lifecycle", () => {
   });
 
   test("a string source is diagnosed when it carries an aggregate it cannot produce", () => {
-    let state = addConfiguredInput(blankDerivedState(), editorValue("ver-platform-1", { alias: "platform", aggregation: "approx_distinct" }));
+    let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-platform-1", { alias: "platform", aggregation: "approx_distinct" }));
     state = addConfiguredInput(state, editorValue("ver-errors-1", { alias: "errors" }));
     state = updateConfiguredInput(state, 0, { ...inputEditorValue(state.draft.inputs[0]!, source("ver-platform-1")), aggregation: "sum" });
     expect(stepDiagnostics(state, catalog, "publish").inputs)
@@ -265,7 +267,7 @@ describe("alignment", () => {
   test("connecting a driver label declares the dimension and confirms it in one act", () => {
     const newId = ids();
     let state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "errors" })),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "errors" })),
       editorValue("ver-successes-1", { alias: "successes" }),
     );
     state = addDimension(state, "region", "region", newId);
@@ -285,7 +287,7 @@ describe("alignment", () => {
   test("connecting a driver label a second dimension already uses is a move, not a duplicate", () => {
     const newId = ids();
     let state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-successes-1", { alias: "successes" })),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-successes-1", { alias: "successes" })),
       editorValue("ver-errors-1", { alias: "errors" }),
     );
     state = addDimension(state, "region", "region", newId);
@@ -320,7 +322,7 @@ describe("alignment", () => {
   test("a non-driver answers match or broadcast exactly once, and answering again replaces", () => {
     const newId = ids();
     let state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "errors" })),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "errors" })),
       editorValue("ver-successes-1", { alias: "successes" }),
     );
     state = addDimension(state, "region", "region", newId);
@@ -340,7 +342,7 @@ describe("alignment", () => {
   test("a non-driver source label cannot end up supplying two dimensions", () => {
     const newId = ids();
     let state = addConfiguredInput(
-      addConfiguredInput(blankDerivedState(), editorValue("ver-successes-1", { alias: "successes" })),
+      addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-successes-1", { alias: "successes" })),
       editorValue("ver-successes-1", { alias: "other" }),
     );
     state = addDimension(state, "region", "region", newId);
@@ -392,7 +394,7 @@ describe("alignment", () => {
   });
 
   test("zero dimensions is a valid alignment", () => {
-    let state = addConfiguredInput(blankDerivedState(), editorValue("ver-platform-1", { alias: "platform", aggregation: "approx_distinct" }));
+    let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-platform-1", { alias: "platform", aggregation: "approx_distinct" }));
     state = addConfiguredInput(state, editorValue("ver-errors-1", { alias: "errors" }));
     state = setFormulaText(state, "platform + errors");
     expect(validateDerivedDraftShape(state.draft, "alignment_preview").labelMappings).toBeUndefined();
@@ -523,7 +525,7 @@ describe("formula text", () => {
   });
 
   test("renaming never touches an identifier that merely shares a prefix", () => {
-    let state = addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1", { alias: "errors" }));
+    let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "errors" }));
     state = addConfiguredInput(state, editorValue("ver-successes-1", { alias: "errors_total" }));
     state = setFormulaText(state, "errors_total - errors");
     const renamed = updateConfiguredInput(state, 0, {
@@ -591,9 +593,15 @@ describe("diagnostics and publication", () => {
       .toBe("slot 1 must either map or broadcast dimension region");
   });
 
-  test("a single input is not a derived metric", () => {
-    const state = addConfiguredInput(blankDerivedState(), editorValue("ver-errors-1"));
-    expect(stepDiagnostics(state, catalog, "publish").inputs).toContain("must contain between 2 and 8 inputs");
+  test("one pinned input scaled by a constant blocks no step", () => {
+    let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "requests" }));
+    state = setFormulaText(state, "requests * 100");
+    state = setName(state, "Requests per hundred");
+    expect(stepDiagnostics(state, catalog, "publish")).toEqual({ inputs: [], align: [], calculate: [], review: [] });
+  });
+
+  test("no inputs at all is not a derived metric", () => {
+    expect(stepDiagnostics(blankDerivedState("00000000-0000-4000-8000-000000000001"), catalog, "publish").inputs).toContain("must contain between 1 and 8 inputs");
   });
 
   test("the minimum bucket is the least common multiple of every pin", () => {
@@ -610,6 +618,8 @@ describe("diagnostics and publication", () => {
 });
 
 const publishedView: DerivedMetricAuthoringView = {
+  namespaceId: "00000000-0000-4000-8000-000000000001",
+  namespaceName: "default",
   definitionId: "derived-1",
   name: "Checkout error share",
   description: null,
@@ -766,7 +776,7 @@ describe("preview query", () => {
     expect(query.bucketSeconds).toBe(3_600);
     expect(labelValuesFromQueryResponse({
       apiVersion: "v1",
-      source: { kind: "metric", definitionId: source.definitionId },
+      source: { namespaceId: source.namespaceId, kind: "metric", definitionId: source.definitionId },
       from: query.from,
       to: query.to,
       series: [

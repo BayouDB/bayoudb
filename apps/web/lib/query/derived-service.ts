@@ -73,7 +73,7 @@ export async function executeDerivedQueryUsing(
 ): Promise<DerivedQueryExecutionResult> {
   const now = dependencies.now ?? Date.now;
   const startedAt = now();
-  const version = await dependencies.resolve(request.definitionId, request.version);
+  const version = await dependencies.resolve(request.namespaceId, request.definitionId, request.version);
   if (!version.inputs.length) throw notFound("Derived metric version");
   assertQueryable(version);
 

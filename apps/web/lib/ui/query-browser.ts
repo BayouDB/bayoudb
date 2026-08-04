@@ -10,7 +10,20 @@ import type { QueryResponse, Measurement } from "@/lib/query/types";
  */
 export type BrowserFilterDraft = { label: string; op: LabelFilter["op"]; values: string };
 
+/**
+ * One namespace as the query surface publishes it. Discovery is ordered
+ * default-first by the server; the browser never re-sorts and never hard-codes
+ * an identifier, because "default" is whichever row carries the marker.
+ */
+export type BrowserNamespace = { id: string; name: string; isDefault: boolean };
+
 export type BrowserQueryState = {
+  /**
+   * The scope every request in this state is answered from. Changing it
+   * invalidates the source, its versions, its labels, and any result already
+   * on screen, so `selectNamespace` is the only sanctioned way to move.
+   */
+  namespaceId: string;
   sourceKind: "metric" | "derived_metric";
   definitionId: string;
   versionMode: "current" | "number" | "all";
@@ -173,8 +186,48 @@ export function defaultsForSource(source: BrowserSource): Partial<BrowserQuerySt
   };
 }
 
-export function initialBrowserQuery(sources: BrowserSource[], now = new Date()): BrowserQueryState {
+/**
+ * The namespace a new query starts in: the row the server marked default, or
+ * the first one it returned. Never a literal UUID — the marker is the only
+ * thing that survives a redeploy or a differently seeded database.
+ */
+export function defaultNamespaceId(namespaces: readonly BrowserNamespace[]): string {
+  return (namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0])?.id ?? "";
+}
+
+/**
+ * One picker offers both catalogs, so an entry names its kind before its name:
+ * two namespaced catalogs make same-name collisions across kinds ordinary, and
+ * a reader has to be able to tell them apart before reading the name.
+ */
+export function sourceOptionLabel(source: BrowserSource): string {
+  return `${source.kind === "derived_metric" ? "derived" : "metric"} · ${source.name}`;
+}
+
+/**
+ * Total order over a combined catalog: name, then kind, then UUID. Names are no
+ * longer unique across kinds within a namespace, so the last two keys are what
+ * make the list stable rather than decorative.
+ */
+export function sortBrowserSources(sources: readonly BrowserSource[]): BrowserSource[] {
+  return [...sources].sort((left, right) =>
+    left.name.toLowerCase().localeCompare(right.name.toLowerCase()) ||
+    left.kind.localeCompare(right.kind) ||
+    left.definitionId.localeCompare(right.definitionId));
+}
+
+/**
+ * A blank query in one namespace. Sources are usually empty here: the catalog
+ * is fetched *after* the namespace is known, and `seedSource` fills the
+ * selection in once it arrives.
+ */
+export function initialBrowserQuery(
+  namespaces: readonly BrowserNamespace[],
+  sources: readonly BrowserSource[] = [],
+  now = new Date(),
+): BrowserQueryState {
   const base: BrowserQueryState = {
+    namespaceId: defaultNamespaceId(namespaces),
     sourceKind: "metric",
     definitionId: "",
     versionMode: "current",
@@ -187,8 +240,44 @@ export function initialBrowserQuery(sources: BrowserSource[], now = new Date()):
     groupBy: [],
     filters: [],
   };
-  const selected = sources[0];
-  return selected ? { ...base, ...defaultsForSource(selected) } : base;
+  return seedSource(base, sources);
+}
+
+/**
+ * Adopt the first source of a freshly loaded catalog, leaving an already valid
+ * selection alone. A selection that the active namespace does not offer is
+ * dropped rather than carried: it belongs to a scope this state has left.
+ */
+export function seedSource(state: BrowserQueryState, sources: readonly BrowserSource[]): BrowserQueryState {
+  const ordered = sortBrowserSources(sources);
+  if (ordered.some(({ definitionId }) => definitionId === state.definitionId)) return state;
+  const selected = ordered[0];
+  return selected ? { ...state, ...defaultsForSource(selected) } : { ...state, definitionId: "" };
+}
+
+/**
+ * Move to another namespace. Everything downstream of the scope goes: the
+ * source, its version, its labels, and its filters were all named inside the
+ * namespace being left. The resulting state has no `definitionId`, which is
+ * also the caller's cue to discard any result still on screen — a chart from
+ * the old scope under the new scope's name is the one outcome worth preventing.
+ * The time window survives, because a wall-clock range means the same thing
+ * everywhere.
+ */
+export function selectNamespace(state: BrowserQueryState, namespaceId: string): BrowserQueryState {
+  if (namespaceId === state.namespaceId) return state;
+  return {
+    ...state,
+    namespaceId,
+    sourceKind: "metric",
+    definitionId: "",
+    versionMode: "current",
+    versionNumber: "1",
+    bucketSeconds: "30",
+    aggregation: "sum",
+    groupBy: [],
+    filters: [],
+  };
 }
 
 /**
@@ -238,6 +327,7 @@ function versionSelection(state: BrowserQueryState): VersionSelection {
 
 export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
   const shared = {
+    namespaceId: state.namespaceId,
     from: new Date(state.fromLocal).toISOString(),
     to: new Date(state.toLocal).toISOString(),
     bucketSeconds: Number(state.bucketSeconds),

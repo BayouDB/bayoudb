@@ -11,9 +11,12 @@ import {
   minimumBucketSeconds,
   renderFormulaSummary,
 } from "../derived/formula";
-import { conflict, notFound, validationError, type FieldErrors } from "../errors/application-error";
+import { conflict, lifecycleConflict, notFound, validationError, type FieldErrors } from "../errors/application-error";
 import { MAX_QUERY_RANGE_MS } from "../query/contract";
+import { withCatalogConstraints } from "./catalog-constraints";
+import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
+import { assertLiveNamespaceUsing } from "./namespaces";
 import {
   type DerivedAggregation,
   type DerivedFormulaNode,
@@ -29,6 +32,7 @@ import {
   derivedMetricVersions,
   metricDefinitions,
   metricDefinitionVersions,
+  namespaces,
 } from "./schema";
 
 // ---------------------------------------------------------------------------
@@ -74,6 +78,13 @@ export type DerivedDependencyReason =
   | "missing_definition"
   | "missing_current_version"
   | "ownership_mismatch"
+  /**
+   * The pinned base definition lives in a different namespace than the derived
+   * metric. The write path refuses to create this, so seeing it means the row
+   * predates the invariant or was corrupted — either way the query is refused
+   * rather than silently reaching across a scope.
+   */
+  | "namespace_mismatch"
   | "non_queryable";
 
 /**
@@ -99,6 +110,8 @@ export type DerivedDependencyStatus = {
 
 export type DerivedMetricAuthoringView = {
   definitionId: string;
+  namespaceId: string;
+  namespaceName: string;
   name: string;
   description: string | null;
   enabled: boolean;
@@ -120,6 +133,8 @@ export type ResolvedDerivedInput = DerivedInputView & {
 };
 
 export type ResolvedDerivedMetricVersion = {
+  /** Owning catalog scope, needed to construct a namespace-explicit query. */
+  namespaceId: string;
   definitionId: string;
   sourceVersionId: string;
   version: number;
@@ -141,12 +156,14 @@ export type DependencyProbe = {
   slot: number;
   alias: string;
   aggregation: DerivedAggregation;
+  /** The namespace of the derived metric that owns this pin. */
+  derivedNamespaceId: string;
   sourceDefinitionId: string;
   sourceMetricVersionId: string;
   /** Null when the pinned version row is gone. */
   pinnedVersion: { definitionId: string; version: number; valueType: "numeric" | "string" } | null;
   /** Null when the recorded logical source is gone. */
-  definition: { enabled: boolean; deletedAt: Date | null } | null;
+  definition: { namespaceId: string; enabled: boolean; deletedAt: Date | null } | null;
   /** Null when the logical source has no current version at all. */
   currentVersionNumber: number | null;
 };
@@ -173,6 +190,10 @@ export function classifyDependency(probe: DependencyProbe): DerivedDependencyIss
   if (!probe.pinnedVersion) return unavailable("missing_version");
   if (!probe.definition) return unavailable("missing_definition");
   if (probe.pinnedVersion.definitionId !== probe.sourceDefinitionId) return unavailable("ownership_mismatch");
+  // Ranked above `non_queryable` deliberately: a source in another namespace is
+  // out of scope whether or not its value type happens to suit the aggregate,
+  // and naming the aggregate would send an operator to fix the wrong thing.
+  if (probe.definition.namespaceId !== probe.derivedNamespaceId) return unavailable("namespace_mismatch");
   if (!aggregationSuitsValueType(probe.aggregation, probe.pinnedVersion.valueType)) return unavailable("non_queryable");
   if (probe.currentVersionNumber === null) return unavailable("missing_current_version");
 
@@ -228,14 +249,21 @@ async function probeDependencies(
       aggregation: derivedMetricInputs.aggregation,
       sourceDefinitionId: derivedMetricInputs.sourceDefinitionId,
       sourceMetricVersionId: derivedMetricInputs.sourceMetricVersionId,
+      // The owner's namespace comes from the derived logical definition, not
+      // from the version or the input row: namespace lives at the logical
+      // identity layer only, so a move (where one is legal) never rewrites pins.
+      derivedNamespaceId: derivedMetricDefinitions.namespaceId,
       pinnedDefinitionId: metricDefinitionVersions.definitionId,
       pinnedVersion: metricDefinitionVersions.version,
       pinnedValueType: metricDefinitionVersions.valueType,
+      definitionNamespaceId: metricDefinitions.namespaceId,
       definitionEnabled: metricDefinitions.enabled,
       definitionDeletedAt: metricDefinitions.deletedAt,
       currentVersionNumber: currentVersion.version,
     })
     .from(derivedMetricInputs)
+    .innerJoin(derivedMetricVersions, eq(derivedMetricVersions.id, derivedMetricInputs.derivedVersionId))
+    .innerJoin(derivedMetricDefinitions, eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId))
     .leftJoin(metricDefinitionVersions, eq(metricDefinitionVersions.id, derivedMetricInputs.sourceMetricVersionId))
     .leftJoin(metricDefinitions, eq(metricDefinitions.id, derivedMetricInputs.sourceDefinitionId))
     .leftJoin(currentVersion, eq(currentVersion.definitionId, derivedMetricInputs.sourceDefinitionId))
@@ -249,6 +277,7 @@ async function probeDependencies(
       slot: row.slot,
       alias: row.alias,
       aggregation: row.aggregation,
+      derivedNamespaceId: row.derivedNamespaceId,
       sourceDefinitionId: row.sourceDefinitionId,
       sourceMetricVersionId: row.sourceMetricVersionId,
       pinnedVersion:
@@ -256,8 +285,8 @@ async function probeDependencies(
           ? { definitionId: row.pinnedDefinitionId, version: row.pinnedVersion, valueType: row.pinnedValueType }
           : null,
       definition:
-        row.definitionEnabled !== null
-          ? { enabled: row.definitionEnabled, deletedAt: row.definitionDeletedAt }
+        row.definitionEnabled !== null && row.definitionNamespaceId !== null
+          ? { namespaceId: row.definitionNamespaceId, enabled: row.definitionEnabled, deletedAt: row.definitionDeletedAt }
           : null,
       currentVersionNumber: row.currentVersionNumber,
     });
@@ -420,14 +449,17 @@ async function loadVersionBundle(
 
 async function authoringViews(
   database: Database,
-  definitionIds: readonly string[] | null,
+  scope: { namespaceId: string } | { definitionIds: readonly string[] },
   includeHistory: boolean,
 ): Promise<DerivedMetricAuthoringView[]> {
   const conditions = [isNull(derivedMetricDefinitions.deletedAt)];
-  if (definitionIds) conditions.push(inArray(derivedMetricDefinitions.id, [...definitionIds]));
+  if ("definitionIds" in scope) conditions.push(inArray(derivedMetricDefinitions.id, [...scope.definitionIds]));
+  else conditions.push(eq(derivedMetricDefinitions.namespaceId, scope.namespaceId));
   const definitions = await database
     .select({
       definitionId: derivedMetricDefinitions.id,
+      namespaceId: derivedMetricDefinitions.namespaceId,
+      namespaceName: namespaces.name,
       name: derivedMetricDefinitions.name,
       description: derivedMetricDefinitions.description,
       enabled: derivedMetricDefinitions.enabled,
@@ -437,8 +469,9 @@ async function authoringViews(
       updatedAt: derivedMetricDefinitions.updatedAt,
     })
     .from(derivedMetricDefinitions)
+    .innerJoin(namespaces, eq(namespaces.id, derivedMetricDefinitions.namespaceId))
     .where(and(...conditions))
-    .orderBy(asc(derivedMetricDefinitions.name));
+    .orderBy(asc(derivedMetricDefinitions.name), asc(derivedMetricDefinitions.id));
   if (!definitions.length) return [];
 
   const versionConditions = [inArray(derivedMetricVersions.definitionId, definitions.map((row) => row.definitionId))];
@@ -483,25 +516,31 @@ async function authoringViews(
 
 export async function listDerivedMetricsUsing(
   database: Database,
-  includeHistory = false,
+  options: { namespaceId: string; includeHistory?: boolean },
 ): Promise<DerivedMetricAuthoringView[]> {
-  return authoringViews(database, null, includeHistory);
+  return authoringViews(database, { namespaceId: options.namespaceId }, options.includeHistory ?? false);
 }
 
 /**
- * Every retained version of one derived definition, soft-deleted or not.
- * Discovery of explicit history has to reach a deleted definition — a saved
- * dashboard link pins a version, and hiding it would turn a working link into
- * a not-found rather than a clearly retired series.
+ * Every retained version of one derived definition, soft-deleted or not, within
+ * one namespace. Discovery of explicit history has to reach a deleted definition
+ * — a saved dashboard link pins a version, and hiding it would turn a working
+ * link into a not-found rather than a clearly retired series — but it may never
+ * reach across namespaces, so a definition owned by another scope reads exactly
+ * like one that does not exist.
  */
 export async function listDerivedVersionsUsing(
   database: Database,
+  namespaceId: string,
   definitionId: string,
 ): Promise<{ view: DerivedMetricVersionView; enabled: boolean; probes: DependencyProbe[] }[]> {
   const [definition] = await database
     .select({ enabled: derivedMetricDefinitions.enabled })
     .from(derivedMetricDefinitions)
-    .where(eq(derivedMetricDefinitions.id, definitionId));
+    .where(and(
+      eq(derivedMetricDefinitions.id, definitionId),
+      eq(derivedMetricDefinitions.namespaceId, namespaceId),
+    ));
   if (!definition) throw notFound("Derived metric");
   const versions = await database
     .select(VERSION_COLUMNS)
@@ -525,24 +564,35 @@ export async function getDerivedMetricUsing(
   definitionId: string,
   includeHistory = false,
 ): Promise<DerivedMetricAuthoringView> {
-  const [view] = await authoringViews(database, [definitionId], includeHistory);
+  const [view] = await authoringViews(database, { definitionIds: [definitionId] }, includeHistory);
   if (!view) throw notFound("Derived metric");
   return view;
 }
 
 /**
- * Resolve exactly one version for execution. `{mode:"current"}` refuses a
- * soft-deleted logical definition; an explicit version number may still reach
- * one, because retained history is what a saved dashboard link points at.
+ * Resolve exactly one version for execution inside one namespace.
+ * `{mode:"current"}` refuses a soft-deleted definition or namespace; an explicit
+ * version number may still reach either, because retained history is what a
+ * saved dashboard link points at. Membership is always required: pairing a real
+ * definition UUID with the wrong namespace is a not-found, never a signal that
+ * the object exists somewhere else.
  */
 export async function resolveDerivedMetricVersionUsing(
   database: Database,
+  namespaceId: string,
   definitionId: string,
   selection: { mode: "current" } | { mode: "number"; number: number },
 ): Promise<ResolvedDerivedMetricVersion> {
-  const conditions = [eq(derivedMetricVersions.definitionId, definitionId)];
+  const conditions = [
+    eq(derivedMetricVersions.definitionId, definitionId),
+    eq(derivedMetricDefinitions.namespaceId, namespaceId),
+  ];
   if (selection.mode === "current") {
-    conditions.push(eq(derivedMetricVersions.isCurrent, true), isNull(derivedMetricDefinitions.deletedAt));
+    conditions.push(
+      eq(derivedMetricVersions.isCurrent, true),
+      isNull(derivedMetricDefinitions.deletedAt),
+      isNull(namespaces.deletedAt),
+    );
   } else {
     conditions.push(eq(derivedMetricVersions.version, selection.number));
   }
@@ -550,6 +600,7 @@ export async function resolveDerivedMetricVersionUsing(
     .select(VERSION_COLUMNS)
     .from(derivedMetricVersions)
     .innerJoin(derivedMetricDefinitions, eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId))
+    .innerJoin(namespaces, eq(namespaces.id, derivedMetricDefinitions.namespaceId))
     .where(and(...conditions));
   if (!version) throw notFound("Derived metric version");
 
@@ -568,7 +619,10 @@ export async function resolveDerivedMetricVersionUsing(
   const [definition] = await database
     .select({ enabled: derivedMetricDefinitions.enabled })
     .from(derivedMetricDefinitions)
-    .where(eq(derivedMetricDefinitions.id, definitionId));
+    .where(and(
+      eq(derivedMetricDefinitions.id, definitionId),
+      eq(derivedMetricDefinitions.namespaceId, namespaceId),
+    ));
   if (!definition) throw notFound("Derived metric");
 
   const probes = (await probeDependencies(database, [version.id])).get(version.id) ?? [];
@@ -592,6 +646,7 @@ export async function resolveDerivedMetricVersionUsing(
     .filter((seconds): seconds is number => seconds !== null);
 
   return {
+    namespaceId,
     definitionId,
     sourceVersionId: version.id,
     version: version.version,
@@ -612,6 +667,7 @@ export async function resolveDerivedMetricVersionUsing(
 export type SourceMetadata = {
   metricVersionId: string;
   definitionId: string;
+  namespaceId: string;
   version: number;
   valueType: "numeric" | "string";
   granularitySeconds: number;
@@ -629,6 +685,7 @@ async function loadSources(
     .select({
       metricVersionId: metricDefinitionVersions.id,
       definitionId: metricDefinitionVersions.definitionId,
+      namespaceId: metricDefinitions.namespaceId,
       version: metricDefinitionVersions.version,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
@@ -664,6 +721,13 @@ export function validateDraftAgainstSources(
     }
     if (source.definitionId !== input.sourceDefinitionId) {
       push("inputs", `slot ${input.slot} pins a version owned by a different metric definition`);
+      continue;
+    }
+    // The invariant that makes a namespace a real boundary: a pin is a UUID, so
+    // without this check a draft could quietly reach into another scope and only
+    // fail much later, at query resolution, as a corrupted-looking row.
+    if (source.namespaceId !== draft.namespaceId) {
+      push("inputs", `slot ${input.slot} pins a metric in a different namespace`);
       continue;
     }
     if (!aggregationSuitsValueType(input.aggregation, source.valueType)) {
@@ -780,33 +844,52 @@ export async function createDerivedMetricUsing(
   // Derived metadata is not engine snapshot state: nothing here changes what
   // ingest extracts, so this deliberately does not go through
   // `withSnapshotMutationUsing` and never bumps the snapshot version.
-  return database.transaction(async (tx) => {
-    await assertPublishable(tx, draft);
-    const [definition] = await tx
-      .insert(derivedMetricDefinitions)
-      .values({ name: draft.name, description: draft.description, enabled: draft.enabled })
-      .returning({ id: derivedMetricDefinitions.id, revision: derivedMetricDefinitions.revision });
-    if (!definition) throw new Error("failed to create derived metric definition");
-    const sourceVersionId = await insertVersion(tx, definition.id, 1, draft);
-    return {
-      definitionId: definition.id,
-      sourceVersionId,
-      version: 1,
-      revision: definition.revision,
-      versionCreated: true,
-    };
-  });
+  return withCatalogConstraints(() =>
+    database.transaction(async (tx) => {
+      // Name, namespace, and every pinned source are locked before anything is
+      // read, so a namespace cannot be soft-deleted and a source cannot be moved
+      // out from under the same-namespace check between validating and writing.
+      await lockNamespaceMutationScopeUsing(tx, {
+        nameLocks: [{ kind: "derived_metric", namespaceId: draft.namespaceId, name: draft.name }],
+        namespaceIds: [draft.namespaceId],
+        sourceDefinitionIds: draft.inputs.map((input) => input.sourceDefinitionId),
+      });
+      await assertLiveNamespaceUsing(tx, draft.namespaceId);
+      await assertPublishable(tx, draft);
+      const [definition] = await tx
+        .insert(derivedMetricDefinitions)
+        .values({
+          namespaceId: draft.namespaceId,
+          name: draft.name,
+          description: draft.description,
+          enabled: draft.enabled,
+        })
+        .returning({ id: derivedMetricDefinitions.id, revision: derivedMetricDefinitions.revision });
+      if (!definition) throw new Error("failed to create derived metric definition");
+      const sourceVersionId = await insertVersion(tx, definition.id, 1, draft);
+      return {
+        definitionId: definition.id,
+        sourceVersionId,
+        version: 1,
+        revision: definition.revision,
+        versionCreated: true,
+      };
+    }),
+  );
 }
 
 /**
- * Every field whose change alters what a stored point *means*. Name,
+ * Every field whose change alters what a stored point *means*. Namespace, name,
  * description, and enabled are deliberately absent: they are labels on the
- * logical metric, not part of the computation. An alias change *is* here —
- * SQL only ever addresses slots, but the retained version's readable formula
- * and history are written in aliases, so an alias edit rewrites history unless
- * it mints.
+ * logical metric, not part of the computation, so filing a metric elsewhere
+ * cannot rewrite what one of its retained points meant. An alias change *is*
+ * here — SQL only ever addresses slots, but the retained version's readable
+ * formula and history are written in aliases, so an alias edit rewrites history
+ * unless it mints.
  */
-export function derivedVersionSignature(draft: DerivedMetricDraft): string {
+export function derivedVersionSignature(
+  draft: Pick<DerivedMetricDraft, "outputUnit" | "driverSlot" | "formulaAst" | "outputDimensions" | "inputs">,
+): string {
   return JSON.stringify({
     outputUnit: draft.outputUnit,
     driverSlot: draft.driverSlot,
@@ -841,9 +924,6 @@ export function persistedVersionSignature(
   version: Pick<DerivedMetricVersionView, "driverSlot" | "outputDimensions" | "formulaAst" | "outputUnit" | "inputs">,
 ): string {
   return derivedVersionSignature({
-    name: "",
-    description: null,
-    enabled: true,
     outputUnit: version.outputUnit,
     driverSlot: version.driverSlot,
     formulaAst: version.formulaAst,
@@ -863,82 +943,108 @@ export async function updateDerivedMetricUsing(
   input: DerivedMetricDraft,
 ): Promise<DerivedMetricMutationResult> {
   const draft = normalizeDerivedDraft(input);
-  return database.transaction(async (tx) => {
-    await assertPublishable(tx, draft);
-    const [current] = await tx
-      .select(VERSION_COLUMNS)
-      .from(derivedMetricVersions)
-      .innerJoin(
-        derivedMetricDefinitions,
-        and(
-          eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId),
-          eq(derivedMetricDefinitions.revision, expectedRevision),
-          isNull(derivedMetricDefinitions.deletedAt),
-        ),
-      )
-      .where(and(eq(derivedMetricVersions.definitionId, definitionId), eq(derivedMetricVersions.isCurrent, true)))
-      .for("update");
-    if (!current) {
-      const [exists] = await tx
-        .select({ id: derivedMetricDefinitions.id })
+  return withCatalogConstraints(() =>
+    database.transaction(async (tx) => {
+      // The persisted namespace is read first because it, not the draft, decides
+      // which name lock is the right one to take.
+      const [owner] = await tx
+        .select({ namespaceId: derivedMetricDefinitions.namespaceId, name: derivedMetricDefinitions.name })
         .from(derivedMetricDefinitions)
         .where(and(eq(derivedMetricDefinitions.id, definitionId), isNull(derivedMetricDefinitions.deletedAt)));
-      if (!exists) throw notFound("Derived metric");
-      throw conflict("Derived metric was changed by another request");
-    }
+      if (!owner) throw notFound("Derived metric");
+      // A published derived metric cannot move. Its retained versions pin base
+      // versions in the old namespace, and the accepted policy neither rewrites
+      // those pins nor cascades the move, so there is no legal one-object move to
+      // perform — the request is refused rather than silently ignored.
+      if (draft.namespaceId !== owner.namespaceId) {
+        throw lifecycleConflict("Published derived metrics cannot move between namespaces");
+      }
+      await lockNamespaceMutationScopeUsing(tx, {
+        nameLocks: [
+          { kind: "derived_metric", namespaceId: owner.namespaceId, name: draft.name },
+          { kind: "derived_metric", namespaceId: owner.namespaceId, name: owner.name },
+        ],
+        namespaceIds: [owner.namespaceId],
+        sourceDefinitionIds: draft.inputs.map((source) => source.sourceDefinitionId),
+        mutation: { kind: "derived_metric", definitionId },
+      });
+      await assertLiveNamespaceUsing(tx, owner.namespaceId);
+      await assertPublishable(tx, draft);
+      const [current] = await tx
+        .select(VERSION_COLUMNS)
+        .from(derivedMetricVersions)
+        .innerJoin(
+          derivedMetricDefinitions,
+          and(
+            eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId),
+            eq(derivedMetricDefinitions.revision, expectedRevision),
+            isNull(derivedMetricDefinitions.deletedAt),
+          ),
+        )
+        .where(and(eq(derivedMetricVersions.definitionId, definitionId), eq(derivedMetricVersions.isCurrent, true)))
+        .for("update");
+      if (!current) {
+        const [exists] = await tx
+          .select({ id: derivedMetricDefinitions.id })
+          .from(derivedMetricDefinitions)
+          .where(and(eq(derivedMetricDefinitions.id, definitionId), isNull(derivedMetricDefinitions.deletedAt)));
+        if (!exists) throw notFound("Derived metric");
+        throw conflict("Derived metric was changed by another request");
+      }
 
-    const currentInputs = await tx
-      .select(INPUT_COLUMNS)
-      .from(derivedMetricInputs)
-      .where(eq(derivedMetricInputs.derivedVersionId, current.id))
-      .orderBy(asc(derivedMetricInputs.slot));
-    const driver = currentInputs.find((row) => row.id === current.driverInputId);
-    if (!driver) throw new Error(`derived version ${current.id} has no driver input row`);
+      const currentInputs = await tx
+        .select(INPUT_COLUMNS)
+        .from(derivedMetricInputs)
+        .where(eq(derivedMetricInputs.derivedVersionId, current.id))
+        .orderBy(asc(derivedMetricInputs.slot));
+      const driver = currentInputs.find((row) => row.id === current.driverInputId);
+      if (!driver) throw new Error(`derived version ${current.id} has no driver input row`);
 
-    const versionCreated =
-      persistedVersionSignature({
-        driverSlot: driver.slot,
-        outputDimensions: current.outputDimensions,
-        formulaAst: current.formulaAst,
-        outputUnit: current.outputUnit,
-        inputs: currentInputs.map(inputView),
-      }) !== derivedVersionSignature(draft);
+      const versionCreated =
+        persistedVersionSignature({
+          driverSlot: driver.slot,
+          outputDimensions: current.outputDimensions,
+          formulaAst: current.formulaAst,
+          outputUnit: current.outputUnit,
+          inputs: currentInputs.map(inputView),
+        }) !== derivedVersionSignature(draft);
 
-    const [definition] = await tx
-      .update(derivedMetricDefinitions)
-      .set({
-        name: draft.name,
-        description: draft.description,
-        enabled: draft.enabled,
-        revision: sql`${derivedMetricDefinitions.revision} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(derivedMetricDefinitions.id, definitionId), eq(derivedMetricDefinitions.revision, expectedRevision)))
-      .returning({ revision: derivedMetricDefinitions.revision });
-    if (!definition) throw conflict("Derived metric was changed by another request");
+      const [definition] = await tx
+        .update(derivedMetricDefinitions)
+        .set({
+          name: draft.name,
+          description: draft.description,
+          enabled: draft.enabled,
+          revision: sql`${derivedMetricDefinitions.revision} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(derivedMetricDefinitions.id, definitionId), eq(derivedMetricDefinitions.revision, expectedRevision)))
+        .returning({ revision: derivedMetricDefinitions.revision });
+      if (!definition) throw conflict("Derived metric was changed by another request");
 
-    if (!versionCreated) {
+      if (!versionCreated) {
+        return {
+          definitionId,
+          sourceVersionId: current.id,
+          version: current.version,
+          revision: definition.revision,
+          versionCreated: false,
+        };
+      }
+      await tx
+        .update(derivedMetricVersions)
+        .set({ isCurrent: false })
+        .where(eq(derivedMetricVersions.id, current.id));
+      const sourceVersionId = await insertVersion(tx, definitionId, current.version + 1, draft);
       return {
         definitionId,
-        sourceVersionId: current.id,
-        version: current.version,
+        sourceVersionId,
+        version: current.version + 1,
         revision: definition.revision,
-        versionCreated: false,
+        versionCreated: true,
       };
-    }
-    await tx
-      .update(derivedMetricVersions)
-      .set({ isCurrent: false })
-      .where(eq(derivedMetricVersions.id, current.id));
-    const sourceVersionId = await insertVersion(tx, definitionId, current.version + 1, draft);
-    return {
-      definitionId,
-      sourceVersionId,
-      version: current.version + 1,
-      revision: definition.revision,
-      versionCreated: true,
-    };
-  });
+    }),
+  );
 }
 
 async function updateMetadataUsing(
@@ -996,8 +1102,8 @@ export function softDeleteDerivedMetricUsing(
 // Ambient-connection wrappers
 // ---------------------------------------------------------------------------
 
-export function listDerivedMetrics(includeHistory = false) {
-  return listDerivedMetricsUsing(getDb(), includeHistory);
+export function listDerivedMetrics(options: { namespaceId: string; includeHistory?: boolean }) {
+  return listDerivedMetricsUsing(getDb(), options);
 }
 
 export function getDerivedMetric(definitionId: string, includeHistory = false) {
@@ -1005,10 +1111,11 @@ export function getDerivedMetric(definitionId: string, includeHistory = false) {
 }
 
 export function resolveDerivedMetricVersion(
+  namespaceId: string,
   definitionId: string,
   selection: { mode: "current" } | { mode: "number"; number: number },
 ) {
-  return resolveDerivedMetricVersionUsing(getDb(), definitionId, selection);
+  return resolveDerivedMetricVersionUsing(getDb(), namespaceId, definitionId, selection);
 }
 
 export function createDerivedMetric(draft: DerivedMetricDraft) {

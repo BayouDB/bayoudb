@@ -5,8 +5,14 @@ import { describe, expect, test } from "bun:test";
 import { previewDefinition, type ResolvedDefinitionDraft } from "./preview";
 
 const draft: ResolvedDefinitionDraft = {
-  name: "checkout", enabled: false, descriptors: [], valueExpression: "payload.amount",
-  filterExpression: "payload.accepted == true", valueType: "numeric", granularitySeconds: 30,
+  namespaceId: "00000000-0000-4000-8000-000000000001",
+  name: "checkout",
+  enabled: false,
+  descriptors: [],
+  valueExpression: "payload.amount",
+  filterExpression: "payload.accepted == true",
+  valueType: "numeric",
+  granularitySeconds: 30,
   labels: [{ name: "region", path: "payload.region" }],
   timestampSource: { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "rejectOutput" },
 };

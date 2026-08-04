@@ -6,7 +6,7 @@ import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import postgres, { type Sql } from "postgres";
 import { z } from "zod";
 
 import * as schema from "../lib/db/schema";
@@ -24,7 +24,22 @@ import {
   softDeleteDefinitionUsing,
 } from "../lib/db/definition-commands";
 import { setDefinitionEnabledUsing } from "../lib/db/definition-lifecycle";
-import { listDescriptorsUsing, listIngestionApiKeysUsing } from "../lib/db/control-queries";
+import { listDefinitionsUsing, listDescriptorsUsing, listIngestionApiKeysUsing } from "../lib/db/control-queries";
+import {
+  createNamespaceUsing,
+  getDefaultNamespaceUsing,
+  listNamespacesUsing,
+  renameNamespaceUsing,
+  softDeleteNamespaceUsing,
+} from "../lib/db/namespaces";
+import {
+  createDerivedMetricUsing,
+  listDerivedMetricsUsing,
+  resolveDerivedMetricVersionUsing,
+  updateDerivedMetricUsing,
+} from "../lib/db/derived";
+import { listQueryDefinitionsUsing, listVersionMetadataUsing, resolveMetricVersionsUsing } from "../lib/query/metadata";
+import type { DerivedMetricDraft } from "../lib/derived/draft";
 import {
   addIngestionApiKeyUsing,
   revokeIngestionApiKeyUsing,
@@ -37,10 +52,12 @@ import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
   adminLoginThrottle,
   aiRecommendationSettings,
+  derivedMetricDefinitions,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitionVersions,
   metricDefinitions,
+  namespaces,
   recommendationJobs,
   snapshotState,
   unmatchedSamplingConfig,
@@ -95,20 +112,32 @@ async function waitForValue(read: () => Promise<number>, expected: number, timeo
   expect(await read()).toBe(expected);
 }
 
-async function applyMigrations() {
-  const directory = path.resolve(import.meta.dir, "../../../migrations/postgres");
-  const files = (await readdir(directory)).filter((file) => file.endsWith(".sql")).sort();
-  for (const file of files) {
-    const migration = await readFile(path.join(directory, file), "utf8");
+const migrationsDirectory = path.resolve(import.meta.dir, "../../../migrations/postgres");
+const NAMESPACE_MIGRATION = "0014_metric_namespaces.sql";
+
+/**
+ * Apply the migration files the caller accepts, in registered order, statement
+ * by statement. The predicate exists because the namespace cutover has to be
+ * observable as an upgrade: a scratch database is taken to 0013, given fixture
+ * rows, and only then handed 0014.
+ */
+async function applyMigrationFiles(client: Sql, accept: (file: string) => boolean = () => true) {
+  const files = (await readdir(migrationsDirectory)).filter((file) => file.endsWith(".sql")).sort();
+  for (const file of files.filter(accept)) {
+    const migration = await readFile(path.join(migrationsDirectory, file), "utf8");
     for (const statement of migration.split("--> statement-breakpoint")) {
-      if (statement.trim()) await sql.unsafe(statement);
+      if (statement.trim()) await client.unsafe(statement);
     }
   }
 }
 
+/** The seeded `default` of this suite's database, read once rather than pinned. */
+let defaultNamespaceId = "";
+
 beforeAll(async () => {
   await admin.unsafe(`CREATE DATABASE "${databaseName}"`);
-  await applyMigrations();
+  await applyMigrationFiles(sql);
+  defaultNamespaceId = (await getDefaultNamespaceUsing(database)).id;
   process.env.DATABASE_URL = databaseUrl.toString();
   process.env.BAYOU_ENGINE_SYNC_TOKEN = "live-test-sync-token";
 });
@@ -197,6 +226,7 @@ describe("live Postgres metadata boundary", () => {
     // active descriptor, and the descriptor this one ends up on is created by
     // the next test.
     const created = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "checkout amount",
       enabled: false,
       descriptors: [],
@@ -210,6 +240,7 @@ describe("live Postgres metadata boundary", () => {
     expect(created.snapshotVersion).toBe("2");
 
     const nonBreaking = await editDefinitionAggregateUsing(database, created.value.definitionId, created.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "checkout amount",
       enabled: false,
       descriptors: [],
@@ -226,6 +257,7 @@ describe("live Postgres metadata boundary", () => {
     // Value, labels, and gaining an explicit timestamp override are each an
     // identity change; together they must still mint exactly one new version.
     const breaking = await editDefinitionAggregateUsing(database, created.value.definitionId, nonBreaking.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "checkout amount",
       enabled: false,
       descriptors: [],
@@ -248,6 +280,7 @@ describe("live Postgres metadata boundary", () => {
     // Failure policy decides what happens to an unreadable timestamp, not what
     // a stored point means, so the series continues under the same identity.
     const policyOnly = await editDefinitionAggregateUsing(database, created.value.definitionId, breaking.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "checkout amount",
       enabled: false,
       descriptors: [],
@@ -465,6 +498,7 @@ describe("live Postgres metadata boundary", () => {
     const fixture = await FullStackFixture.start();
     try {
       const cookie = await fixture.login();
+      const namespaceId = await fixture.defaultNamespaceId(cookie);
 
       // Reproduce the deployment order: a part exists before ADD INDEX, then
       // the historical materialization changes EXPLAIN from scanning all eight
@@ -495,6 +529,7 @@ describe("live Postgres metadata boundary", () => {
         timestampSource: { kind: "field", path: "payload.timestamp", encoding: "epochMillis", onFailure: "rejectOutput" },
       });
       const definitionDraft = {
+        namespaceId,
         name: "route-authored amount",
         enabled: true,
         descriptors: [{
@@ -726,14 +761,16 @@ describe("live Postgres metadata boundary", () => {
         ('${definition.value.metricId}', '2027-01-15 08:05:00', '2027-01-15 08:05:10', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
 
       /**
-       * Call sites still name `definitionId`, `version`, and `aggregation` as
-       * flat overrides because that is how a case reads; the helper lifts them
-       * into the discriminated `source` the API now requires. Query metadata
-       * resolves the stable logical definition, not the ClickHouse metric UUID.
+       * Call sites still name `namespaceId`, `definitionId`, `version`, and
+       * `aggregation` as flat overrides because that is how a case reads; the
+       * helper lifts them into the top-level scope and the discriminated
+       * `source` the API now requires. Query metadata resolves the stable
+       * logical definition, not the ClickHouse metric UUID.
        */
       const query = async (authorization: { cookie?: string; bearer?: string }, overrides: Record<string, unknown> = {}) => {
-        const { definitionId, version, aggregation, sourceKind, ...shared } = overrides;
+        const { namespaceId: scope, definitionId, version, aggregation, sourceKind, ...shared } = overrides;
         const body = {
+          namespaceId: typeof scope === "string" ? scope : namespaceId,
           source: {
             kind: sourceKind ?? "metric",
             definitionId: typeof definitionId === "string" ? definitionId : definition.value.definitionId,
@@ -978,7 +1015,15 @@ describe("live Postgres metadata boundary", () => {
       });
       expect(deleted.status).toBe(200);
       expect((await query({ cookie }, { version: { mode: "current" } })).status).toBe(404);
-      expect((await query({ cookie }, { version: { mode: "all" } })).status).toBe(404);
+      // `all` is explicit history: deletion does not hide retained versions, and
+      // their deliberately incompatible schemas still fail as a validation
+      // error before ClickHouse is touched.
+      const retainedHistory = await query({ cookie }, { version: { mode: "all" } });
+      expect(retainedHistory.status).toBe(400);
+      expect(await retainedHistory.json()).toHaveProperty(
+        "error.fields.version",
+        ["selected versions have incompatible value types"],
+      );
       expect((await query({ cookie }, { version: { mode: "number", number: 1 } })).status).toBe(200);
 
       const assertPrivateError = async (response: Response, status: number) => {
@@ -991,6 +1036,26 @@ describe("live Postgres metadata boundary", () => {
       await assertPrivateError(await query({}), 401);
       await assertPrivateError(await query({ cookie: await fixture.restrictedSessionCookie(["definitions:read"]) }), 403);
       await assertPrivateError(await query({ cookie }, { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df09999" }), 404);
+      // A namespace-less or malformed scope is a caller bug, never a silent
+      // fallback to the default.
+      const unscoped = await fetch(`${fixture.controlOrigin}/api/query/v1`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          source: { kind: "metric", definitionId: definition.value.definitionId, version: { mode: "number", number: 1 }, aggregation: { kind: "sum" } },
+          from: "2027-01-15T08:00:00Z",
+          to: "2027-01-15T08:05:00Z",
+          groupBy: [],
+          filters: [],
+        }),
+      });
+      expect(unscoped.status).toBe(400);
+      expect(await unscoped.json()).toHaveProperty("error.fields.namespaceId");
+      await assertPrivateError(await query({ cookie }, { namespaceId: "definitely-not-a-uuid" }), 400);
+      const elsewhere = await fixture.mutate<{ id: string; name: string }>(cookie, "/api/control/namespaces", { name: "elsewhere" });
+      // A real definition UUID paired with the wrong namespace reads exactly
+      // like one that does not exist: 404, and no hint that it lives elsewhere.
+      await assertPrivateError(await query({ cookie }, { namespaceId: elsewhere.id, version: { mode: "number", number: 1 } }), 404);
       await assertPrivateError(await fetch(`${fixture.controlOrigin}/api/query/v1`, {
         method: "POST",
         headers: { cookie, "content-type": "application/json" },
@@ -998,6 +1063,9 @@ describe("live Postgres metadata boundary", () => {
       }), 400);
       await fixture.restartControlPlane({ CLICKHOUSE_URL: "http://127.0.0.1:1" });
       await assertPrivateError(await query({ cookie }, { version: { mode: "number", number: 1 } }), 502);
+      // Membership is proved in Postgres, so the same request the right scope
+      // answers with a storage failure is refused outright in the wrong one.
+      await assertPrivateError(await query({ cookie }, { namespaceId: elsewhere.id, version: { mode: "number", number: 1 } }), 404);
     } finally {
       await fixture.stop();
       if (previousQueryKeys === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
@@ -1012,6 +1080,7 @@ describe("live Postgres metadata boundary", () => {
     const before = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     const validator = () => {};
     const created = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
@@ -1024,6 +1093,7 @@ describe("live Postgres metadata boundary", () => {
     expect(BigInt(created.snapshotVersion)).toBe(before + BigInt(1));
 
     const coarsened = await editDefinitionAggregateUsing(database, created.value.definitionId, 1, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
@@ -1049,6 +1119,7 @@ describe("live Postgres metadata boundary", () => {
     );
 
     const refined = await editDefinitionAggregateUsing(database, created.value.definitionId, 2, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
@@ -1063,6 +1134,7 @@ describe("live Postgres metadata boundary", () => {
     expect(refined.value.version).toBe(2);
 
     const relabeled = await editDefinitionAggregateUsing(database, created.value.definitionId, refined.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }], timestampSource: { kind: "wallClock" },
     }, validator);
@@ -1070,6 +1142,7 @@ describe("live Postgres metadata boundary", () => {
     expect(relabeled.value.metricId).not.toBe(refined.value.metricId);
 
     const retimestamped = await editDefinitionAggregateUsing(database, created.value.definitionId, relabeled.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
@@ -1078,6 +1151,7 @@ describe("live Postgres metadata boundary", () => {
     expect(retimestamped.value.metricId).not.toBe(relabeled.value.metricId);
 
     const retyped = await editDefinitionAggregateUsing(database, created.value.definitionId, retimestamped.value.revision, {
+      namespaceId: defaultNamespaceId,
       name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.region",
       valueType: "string", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
@@ -1100,6 +1174,7 @@ describe("live Postgres metadata boundary", () => {
 
     const versionBeforeFailedDraft = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     await expect(createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "invalid scheduled draft",
       enabled: true,
       descriptors: [],
@@ -1112,6 +1187,7 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
 
     await expect(createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "invalid Zen draft", enabled: false, descriptors: [], valueExpression: "payload.",
       valueType: "numeric", granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" },
     }, assertValidZenExpressions)).rejects.toThrow("Request validation failed");
@@ -1135,6 +1211,7 @@ describe("live Postgres metadata boundary", () => {
     // A null override is stored as null and resolves through the descriptor, so
     // the snapshot must show the descriptor's field policy, not wall clock.
     const inheriting = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "inherits descriptor timestamp",
       enabled: true,
       descriptors: [{ descriptorId: primary.value.descriptorId }],
@@ -1151,6 +1228,7 @@ describe("live Postgres metadata boundary", () => {
     expect(storedInheriting?.timestampSource).toBeNull();
 
     const overriding = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "overrides descriptor timestamp",
       enabled: true,
       descriptors: [{ descriptorId: primary.value.descriptorId }],
@@ -1176,6 +1254,7 @@ describe("live Postgres metadata boundary", () => {
       timestampSource: { kind: "wallClock" },
     });
     const ambiguousDraft = {
+      namespaceId: defaultNamespaceId,
       name: "inherits descriptor timestamp",
       enabled: true,
       descriptors: [
@@ -1304,6 +1383,7 @@ describe("live Postgres metadata boundary", () => {
       timestampSource: { kind: "wallClock" },
     });
     const directDefinition = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "direct invariant",
       enabled: true,
       descriptors: [{ descriptorId: onlyDescriptor.value.descriptorId }],
@@ -1328,6 +1408,7 @@ describe("live Postgres metadata boundary", () => {
       timestampSource: { kind: "wallClock" },
     });
     const raceDefinition = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "race invariant",
       enabled: false,
       descriptors: [{ descriptorId: raceDescriptor.value.descriptorId }],
@@ -1375,6 +1456,7 @@ describe("live Postgres metadata boundary", () => {
     });
     const descriptorId = sole.value.descriptorId;
     const definition = await createDefinitionAggregateUsing(database, {
+      namespaceId: defaultNamespaceId,
       name: "soft delete metric",
       enabled: true,
       descriptors: [{ descriptorId }],
@@ -1453,12 +1535,14 @@ describe("live Postgres metadata boundary", () => {
     const fixtureDb = drizzle(fixtureSql, { schema });
     try {
       const cookie = await fixture.login();
+      const namespaceId = await fixture.defaultNamespaceId(cookie);
       const descriptor = await fixture.mutate<{ value: { descriptorId: string; revision: number } }>(cookie, "/api/control/descriptors", {
         name: "derived acceptance",
         selectors: [{ path: "derived", expected: { type: "boolean", value: true } }],
         timestampSource: { kind: "wallClock" },
       });
       const baseDraft = {
+        namespaceId,
         enabled: true,
         descriptors: [{ descriptorId: descriptor.value.descriptorId }],
         filterExpression: null,
@@ -1483,22 +1567,24 @@ describe("live Postgres metadata boundary", () => {
       });
 
       // --- commit-time invariants -------------------------------------------
-      // A one-input version is only illegal at COMMIT: the constraint trigger
-      // is deferred so a transaction may legitimately pass through an
+      // The input-count bound is only enforced at COMMIT: the constraint
+      // trigger is deferred so a transaction may legitimately pass through an
       // incomplete state while it inserts the version before its inputs.
       const derivedDefinitionId = "cccccccc-1111-4111-8111-111111111111";
       const derivedVersionId = "cccccccc-2222-4222-8222-222222222222";
-      await expect(fixtureDb.transaction(async (tx) => {
-        await tx.insert(schema.derivedMetricDefinitions).values({ id: derivedDefinitionId, name: "one input" });
+      const soleInputId = "cccccccc-3333-4333-8333-333333333333";
+      // One input is a whole derived metric: the sole input is the driver.
+      await fixtureDb.transaction(async (tx) => {
+        await tx.insert(schema.derivedMetricDefinitions).values({ id: derivedDefinitionId, namespaceId, name: "one input" });
         await tx.insert(schema.derivedMetricVersions).values({
           id: derivedVersionId,
           definitionId: derivedDefinitionId,
           version: 1,
-          driverInputId: "cccccccc-3333-4333-8333-333333333333",
-          formulaAst: { kind: "input", slot: 0 },
+          driverInputId: soleInputId,
+          formulaAst: { kind: "binary", op: "*", left: { kind: "input", slot: 0 }, right: { kind: "constant", value: 100 } },
         });
         await tx.insert(schema.derivedMetricInputs).values({
-          id: "cccccccc-3333-4333-8333-333333333333",
+          id: soleInputId,
           derivedVersionId,
           slot: 0,
           alias: "only",
@@ -1506,14 +1592,20 @@ describe("live Postgres metadata boundary", () => {
           sourceMetricVersionId: successes.value.metricId,
           aggregation: "sum",
         });
-      })).rejects.toThrow(/between 2 and 8 are required/);
-      expect((await fixtureDb.select().from(schema.derivedMetricDefinitions)).length).toBe(0);
+      });
+      const soleInputs = await fixtureDb.select().from(schema.derivedMetricInputs)
+        .where(eq(schema.derivedMetricInputs.derivedVersionId, derivedVersionId));
+      expect(soleInputs.map((row) => row.slot)).toEqual([0]);
+      const [committed] = await fixtureDb.select().from(schema.derivedMetricVersions)
+        .where(eq(schema.derivedMetricVersions.id, derivedVersionId));
+      expect(committed?.driverInputId).toBe(soleInputId);
 
       const snapshotBefore = (await fixtureDb.select().from(snapshotState))[0]!.snapshotVersion;
 
       // --- a real published version ----------------------------------------
       const REGION = "dddddddd-0000-4000-8000-000000000001";
       const derivedDraft = (missingPolicy: "omit" | "zero", name: string) => ({
+        namespaceId,
         name,
         description: null,
         enabled: true,
@@ -1636,6 +1728,7 @@ describe("live Postgres metadata boundary", () => {
         method: "POST",
         headers: { cookie, "content-type": "application/json" },
         body: JSON.stringify({
+          namespaceId,
           source: { kind: "derived_metric", definitionId, version: { mode: "current" } },
           from: "2027-03-01T08:00:00Z",
           to: "2027-03-01T08:03:00Z",
@@ -1653,10 +1746,14 @@ describe("live Postgres metadata boundary", () => {
       const aligned = await derivedQuery(zeroPolicy.definitionId, { bucketSeconds: 60 });
       if (!aligned.ok) throw new Error(`derived query failed (${aligned.status}): ${await aligned.text()}\n${fixture.logs()}`);
       const alignedBody = await aligned.json() as {
-        source: { kind: string };
+        source: { namespaceId: string; kind: string; definitionId: string };
         series: Array<{ version: number; measurement: { kind: string }; labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }>;
       };
-      expect(alignedBody.source.kind).toBe("derived_metric");
+      expect(alignedBody.source).toEqual({
+        namespaceId,
+        kind: "derived_metric",
+        definitionId: zeroPolicy.definitionId,
+      });
       expect(alignedBody.series).toHaveLength(1);
       expect(alignedBody.series[0]).toMatchObject({ version: 1, measurement: { kind: "derived" }, labels: { region: "us" } });
       // 08:00 → 100 × 10 ÷ (90 + 10) = 10. 08:01 has no errors row, and the
@@ -1711,4 +1808,205 @@ describe("live Postgres metadata boundary", () => {
       await fixture.stop();
     }
   }, 210_000);
+  test("namespace migration rejects preflight collisions and backfills valid legacy catalogs", async () => {
+    const runUpgrade = async (
+      suffix: string,
+      seed: (legacy: Sql) => Promise<void>,
+      verify: (legacy: Sql) => Promise<void>,
+    ) => {
+      const name = `${databaseName}_namespace_${suffix}`;
+      const url = new URL(maintenanceUrl);
+      url.pathname = `/${name}`;
+      await admin.unsafe(`CREATE DATABASE "${name}"`);
+      const legacy = postgres(url.toString(), { max: 1 });
+      try {
+        await applyMigrationFiles(legacy, (file) => file < NAMESPACE_MIGRATION);
+        await seed(legacy);
+        await applyMigrationFiles(legacy, (file) => file === NAMESPACE_MIGRATION);
+        await verify(legacy);
+      } finally {
+        await legacy.end();
+        await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      }
+    };
+
+    await runUpgrade(
+      "valid",
+      async (legacy) => {
+        await legacy`INSERT INTO metric_definitions (name) VALUES ('Requests')`;
+        await legacy`INSERT INTO derived_metric_definitions (name) VALUES (' requests ')`;
+      },
+      async (legacy) => {
+        const namespacesAfter = await legacy<{ id: string; name: string; is_default: boolean }[]>`
+          SELECT id::text, name, is_default FROM namespaces`;
+        expect(namespacesAfter).toHaveLength(1);
+        expect(namespacesAfter[0]).toMatchObject({ name: "default", is_default: true });
+        const defaultId = namespacesAfter[0]!.id;
+        expect(Array.from(await legacy`
+          SELECT count(*)::text FROM metric_definitions WHERE namespace_id = CAST(${defaultId} AS uuid)`)).toEqual([{ count: "1" }]);
+        expect(Array.from(await legacy`
+          SELECT count(*)::text FROM derived_metric_definitions WHERE namespace_id = CAST(${defaultId} AS uuid)`)).toEqual([{ count: "1" }]);
+      },
+    );
+
+    for (const [kind, seed] of [
+      ["metric", async (legacy: Sql) => {
+        await legacy`INSERT INTO metric_definitions (name) VALUES (' Requests '), ('requests')`;
+      }],
+      ["derived_metric", async (legacy: Sql) => {
+        await legacy`INSERT INTO derived_metric_definitions (name) VALUES (' Requests '), ('requests')`;
+      }],
+    ] as const) {
+      const name = `${databaseName}_namespace_${kind}`;
+      const url = new URL(maintenanceUrl);
+      url.pathname = `/${name}`;
+      await admin.unsafe(`CREATE DATABASE "${name}"`);
+      const legacy = postgres(url.toString(), { max: 1 });
+      try {
+        await applyMigrationFiles(legacy, (file) => file < NAMESPACE_MIGRATION);
+        await seed(legacy);
+        const error = await applyMigrationFiles(legacy, (file) => file === NAMESPACE_MIGRATION).catch((failure: unknown) => failure);
+        expect(error).toBeInstanceOf(Error);
+        expect(String(error)).toContain("metric namespace migration blocked by duplicate live names");
+        expect(error).toMatchObject({
+          detail: `kind=${kind} normalized_name='requests' live_count=2`,
+          hint: "Rename or soft-delete duplicates, then rerun the migration",
+        });
+        expect(Array.from(await legacy`
+          SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'namespaces') AS exists`)).toEqual([{ exists: false }]);
+        expect(Array.from(await legacy`
+          SELECT count(*)::text FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name IN ('metric_definitions', 'derived_metric_definitions')
+            AND column_name = 'namespace_id'`)).toEqual([{ count: "0" }]);
+      } finally {
+        await legacy.end();
+        await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      }
+    }
+  });
+
+  test("namespace-scoped catalogs enforce membership, history, and lifecycle moves", async () => {
+    const teamA = await createNamespaceUsing(database, `team-a-${Date.now()}`);
+    const teamB = await createNamespaceUsing(database, `team-b-${Date.now()}`);
+    const draft = (namespaceId: string, name: string) => ({
+      namespaceId,
+      name,
+      enabled: false,
+      descriptors: [],
+      valueExpression: "payload.value",
+      valueType: "numeric" as const,
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: null,
+    });
+    const requestsA = await createDefinitionAggregateUsing(database, draft(teamA.id, "Requests"), () => {});
+    const requestsB = await createDefinitionAggregateUsing(database, draft(teamB.id, "Requests"), () => {});
+    await expect(createDefinitionAggregateUsing(database, draft(teamA.id, " requests "), () => {}))
+      .rejects.toThrow("A metric with this name already exists in the selected namespace");
+    expect(await listDefinitionsUsing(database, { namespaceId: teamA.id })).toHaveLength(1);
+    expect(await listDefinitionsUsing(database, { namespaceId: teamB.id })).toHaveLength(1);
+    expect(await resolveMetricVersionsUsing(database, teamB.id, {
+      definitionId: requestsA.value.definitionId,
+      version: { mode: "current" },
+    })).toEqual([]);
+
+    const derived: DerivedMetricDraft = {
+      namespaceId: teamA.id,
+      name: "Requests",
+      description: null,
+      enabled: false,
+      outputUnit: null,
+      driverSlot: 0,
+      outputDimensions: [],
+      inputs: [{
+        slot: 0,
+        alias: "requests",
+        sourceDefinitionId: requestsA.value.definitionId,
+        sourceMetricVersionId: requestsA.value.metricId,
+        aggregation: "sum",
+        percentileLevel: null,
+        aggregationConfirmed: true,
+        filters: [],
+        labelMappings: [],
+        confirmedBroadcastDimensionIds: [],
+        missingPolicy: "omit",
+      }],
+      formulaAst: { kind: "input", slot: 0 },
+    };
+    const published = await createDerivedMetricUsing(database, derived);
+    expect(await listDerivedMetricsUsing(database, { namespaceId: teamA.id })).toHaveLength(1);
+    const crossNamespacePin = await createDerivedMetricUsing(database, {
+      ...derived,
+      name: "cross-namespace",
+      inputs: [{ ...derived.inputs[0]!, sourceDefinitionId: requestsB.value.definitionId, sourceMetricVersionId: requestsB.value.metricId }],
+    }).catch((error: unknown) => error);
+    expect(crossNamespacePin).toMatchObject({
+      message: "Request validation failed",
+      fieldErrors: { inputs: ["slot 0 pins a metric in a different namespace"] },
+    });
+    await expect(editDefinitionAggregateUsing(
+      database,
+      requestsA.value.definitionId,
+      requestsA.value.revision,
+      draft(teamB.id, "Requests moved"),
+      () => {},
+    )).rejects.toThrow("Cannot move a metric that is pinned by a derived metric");
+    await expect(updateDerivedMetricUsing(database, published.definitionId, published.revision, {
+      ...derived,
+      namespaceId: teamB.id,
+    })).rejects.toThrow("Published derived metrics cannot move between namespaces");
+    await expect(softDeleteNamespaceUsing(database, teamA.id, teamA.revision))
+      .rejects.toMatchObject({ message: "Namespace must be empty before it can be deleted", details: { metricCount: 1, derivedMetricCount: 1 } });
+
+    const catalog = await listQueryDefinitionsUsing(database, teamA.id);
+    expect(catalog.map(({ namespaceId, name }) => [namespaceId, name])).toEqual([[teamA.id, "Requests"], [teamA.id, "Requests"]]);
+    const versions = await listVersionMetadataUsing(database, teamA.id, { kind: "metric", definitionId: requestsA.value.definitionId });
+    expect(versions).toHaveLength(1);
+    await expect(resolveDerivedMetricVersionUsing(database, teamB.id, published.definitionId, { mode: "current" }))
+      .rejects.toThrow("Derived metric version");
+  });
+  test("namespace name and catalog destination races settle without deadlocks", async () => {
+    const stamp = Date.now();
+    const left = await createNamespaceUsing(database, `race-left-${stamp}`);
+    const right = await createNamespaceUsing(database, `race-right-${stamp}`);
+    const draft = (namespaceId: string, name: string) => ({
+      namespaceId,
+      name,
+      enabled: false,
+      descriptors: [],
+      valueExpression: "payload.value",
+      valueType: "numeric" as const,
+      granularitySeconds: 30,
+      labels: [],
+      timestampSource: null,
+    });
+    const sameDestination = await Promise.allSettled([
+      createDefinitionAggregateUsing(database, draft(left.id, "same destination"), () => {}),
+      createDefinitionAggregateUsing(database, draft(left.id, " same destination "), () => {}),
+    ]);
+    expect(sameDestination.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const duplicate = sameDestination.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    expect(duplicate?.reason).toMatchObject({ message: "A metric with this name already exists in the selected namespace" });
+
+    // Both destination names are occupied, so neither half of a swap can win.
+    const swaps = await Promise.allSettled([
+      renameNamespaceUsing(database, left.id, left.revision, right.name),
+      renameNamespaceUsing(database, right.id, right.revision, left.name),
+    ]);
+    expect(swaps.every((result) => result.status === "rejected")).toBeTrue();
+    for (const result of swaps) {
+      if (result.status === "rejected") expect(result.reason).toMatchObject({ message: "A namespace with this name already exists" });
+    }
+
+    const sourceLeft = await createDefinitionAggregateUsing(database, draft(left.id, "moves left"), () => {});
+    const sourceRight = await createDefinitionAggregateUsing(database, draft(right.id, "moves right"), () => {});
+    const moves = await Promise.allSettled([
+      editDefinitionAggregateUsing(database, sourceLeft.value.definitionId, sourceLeft.value.revision, draft(right.id, "moves left"), () => {}),
+      editDefinitionAggregateUsing(database, sourceRight.value.definitionId, sourceRight.value.revision, draft(left.id, "moves right"), () => {}),
+    ]);
+    expect(moves.every((result) => result.status === "fulfilled")).toBeTrue();
+    for (const result of moves) {
+      if (result.status === "rejected") expect(String(result.reason)).not.toContain("40P01");
+    }
+  });
 });

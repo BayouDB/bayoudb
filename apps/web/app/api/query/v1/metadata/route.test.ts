@@ -6,42 +6,103 @@ import type { ResolvedMetricVersion } from "@/lib/query/types";
 import { GETUsing } from "./route";
 
 const principal = { subject: "query-test", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) };
+const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09800";
+const OTHER_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09801";
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
 const VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987b";
+const namespace = { id: NAMESPACE_ID, name: "default", isDefault: true };
 
-test("metadata authenticates and validates the source before Postgres access", async () => {
-  let resolutions = 0;
-  const listVersions = async () => { resolutions += 1; return []; };
-  const list = async () => [];
+function dependencies(overrides: Partial<Parameters<typeof GETUsing>[1]> = {}) {
+  return {
+    authorize: async () => principal,
+    listNamespaces: async () => [namespace],
+    getNamespace: async () => namespace,
+    list: async () => [],
+    listVersions: async () => [],
+    ...overrides,
+  };
+}
 
-  const denied = await GETUsing(new Request("http://localhost/api/query/v1/metadata?kind=metric&definitionId=nope"), {
+test("metadata authenticates and rejects unknown or partial parameters before Postgres access", async () => {
+  let storageCalls = 0;
+  const storage = () => { storageCalls += 1; return Promise.resolve([]); };
+  const denied = await GETUsing(new Request("http://localhost/api/query/v1/metadata?namespaceId=nope"), dependencies({
     authorize: async () => { throw new ApplicationError("forbidden", "Capability required"); },
-    list,
-    listVersions,
-  });
+    listNamespaces: storage,
+    list: storage,
+    listVersions: storage,
+  }));
   expect(denied.status).toBe(403);
-  expect(resolutions).toBe(0);
 
   for (const search of [
-    "?kind=metric&definitionId=nope",
-    // Both parameters are required together: a UUID alone cannot say which
-    // catalog it belongs to, so it is a caller mistake rather than a guess.
-    `?definitionId=${DEFINITION_ID}`,
+    "?unknown=value",
     "?kind=metric",
-    `?kind=table&definitionId=${DEFINITION_ID}`,
+    `?definitionId=${DEFINITION_ID}`,
+    `?namespaceId=${NAMESPACE_ID}&kind=metric`,
+    `?namespaceId=${NAMESPACE_ID}&definitionId=${DEFINITION_ID}`,
+    `?namespaceId=${NAMESPACE_ID}&kind=table&definitionId=${DEFINITION_ID}`,
+    `?namespaceId=${NAMESPACE_ID}&kind=metric&definitionId=nope`,
+    "?namespaceId=nope",
   ]) {
-    const malformed = await GETUsing(new Request(`http://localhost/api/query/v1/metadata${search}`), {
-      authorize: async () => principal,
-      list,
-      listVersions,
-    });
+    const malformed = await GETUsing(new Request(`http://localhost/api/query/v1/metadata${search}`), dependencies({
+      listNamespaces: storage,
+      list: storage,
+      listVersions: storage,
+    }));
     expect(malformed.status).toBe(400);
     expect(malformed.headers.get("cache-control")).toBe("private, no-store");
   }
-  expect(resolutions).toBe(0);
+  expect(storageCalls).toBe(0);
 });
 
-test("explicit metric history returns safe version metadata under sourceVersionId", async () => {
+test("the no-parameter envelope returns live namespace summaries only", async () => {
+  const namespaces = [
+    namespace,
+    { id: OTHER_NAMESPACE_ID, name: "Team A", isDefault: false },
+  ];
+  const response = await GETUsing(new Request("http://localhost/api/query/v1/metadata"), dependencies({
+    listNamespaces: async () => namespaces,
+    list: async () => { throw new Error("catalog must wait for namespace selection"); },
+  }));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.json()).toEqual({ namespaces });
+});
+
+test("the namespace envelope returns that live namespace and its scoped catalog", async () => {
+  const definitions: QueryCatalogItem[] = [{
+    kind: "metric",
+    namespaceId: NAMESPACE_ID,
+    definitionId: DEFINITION_ID,
+    name: "Login latency",
+    description: "Observed login duration",
+    currentVersion: 2,
+    versions: [{
+      definitionId: DEFINITION_ID,
+      sourceVersionId: VERSION_ID,
+      version: 2,
+      valueType: "numeric",
+      granularitySeconds: 30,
+      labels: [{ name: "region", path: "context.region" }],
+    }],
+  }];
+  const seen: unknown[] = [];
+  const response = await GETUsing(new Request(`http://localhost/api/query/v1/metadata?namespaceId=${NAMESPACE_ID}`), dependencies({
+    getNamespace: async (id, options) => {
+      seen.push([id, options]);
+      return namespace;
+    },
+    list: async (id) => {
+      seen.push(id);
+      return definitions;
+    },
+  }));
+  expect(response.status).toBe(200);
+  expect(seen).toEqual([[NAMESPACE_ID, { requireLive: true }], NAMESPACE_ID]);
+  expect(await response.json()).toEqual({ namespace, definitions });
+});
+
+test("the explicit metric version envelope permits matching retired history", async () => {
   const versions: ResolvedMetricVersion[] = [{
     definitionId: DEFINITION_ID,
     sourceVersionId: VERSION_ID,
@@ -50,20 +111,25 @@ test("explicit metric history returns safe version metadata under sourceVersionI
     granularitySeconds: 30,
     labels: [],
   }];
-  const response = await GETUsing(new Request(`http://localhost/api/query/v1/metadata?kind=metric&definitionId=${DEFINITION_ID}`), {
-    authorize: async () => principal,
-    list: async () => [],
-    listVersions: async (source) => {
+  const retired = { ...namespace, isDefault: false };
+  const response = await GETUsing(new Request(
+    `http://localhost/api/query/v1/metadata?namespaceId=${NAMESPACE_ID}&kind=metric&definitionId=${DEFINITION_ID}`,
+  ), dependencies({
+    getNamespace: async (_id, options) => {
+      expect(options).toEqual({ requireLive: false });
+      return retired;
+    },
+    listVersions: async (id, source) => {
+      expect(id).toBe(NAMESPACE_ID);
       expect(source).toEqual({ kind: "metric", definitionId: DEFINITION_ID });
       return versions;
     },
-  });
+  }));
   expect(response.status).toBe(200);
-  expect(response.headers.get("cache-control")).toBe("private, no-store");
-  expect(await response.json()).toEqual({ kind: "metric", definitionId: DEFINITION_ID, versions });
+  expect(await response.json()).toEqual({ namespace: retired, kind: "metric", definitionId: DEFINITION_ID, versions });
 });
 
-test("explicit derived history exposes discovery fields and no authoring internals", async () => {
+test("the explicit derived version envelope exposes discovery fields, not authoring internals", async () => {
   const versions: QueryDerivedVersionMetadata[] = [{
     sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987c",
     version: 2,
@@ -74,61 +140,27 @@ test("explicit derived history exposes discovery fields and no authoring interna
     formulaSummary: "100 × errors ÷ (errors + successes)",
     dependencyIssues: [{ slot: 1, alias: "successes", issue: "superseded" }],
   }];
-  const response = await GETUsing(new Request(`http://localhost/api/query/v1/metadata?kind=derived_metric&definitionId=${DEFINITION_ID}`), {
-    authorize: async () => principal,
-    list: async () => [],
-    listVersions: async (source) => {
-      expect(source).toEqual({ kind: "derived_metric", definitionId: DEFINITION_ID });
-      return versions;
-    },
-  });
+  const response = await GETUsing(new Request(
+    `http://localhost/api/query/v1/metadata?namespaceId=${NAMESPACE_ID}&kind=derived_metric&definitionId=${DEFINITION_ID}`,
+  ), dependencies({ listVersions: async () => versions }));
   const body = await response.text();
   expect(response.status).toBe(200);
-  expect(JSON.parse(body)).toEqual({ kind: "derived_metric", definitionId: DEFINITION_ID, versions });
+  expect(JSON.parse(body)).toEqual({ namespace, kind: "derived_metric", definitionId: DEFINITION_ID, versions });
   expect(body).not.toContain("formulaAst");
   expect(body).not.toContain("sourceMetricVersionId");
 });
 
-test("authenticated metadata lists both catalogs without a source", async () => {
-  const definitions: QueryCatalogItem[] = [
-    {
-      kind: "metric",
-      definitionId: DEFINITION_ID,
-      name: "Login latency",
-      description: "Observed login duration",
-      currentVersion: 2,
-      versions: [{
-        definitionId: DEFINITION_ID,
-        sourceVersionId: VERSION_ID,
-        version: 2,
-        valueType: "numeric",
-        granularitySeconds: 30,
-        labels: [{ name: "region", path: "context.region" }],
-      }],
+test("a definition paired with the wrong namespace is not found", async () => {
+  const response = await GETUsing(new Request(
+    `http://localhost/api/query/v1/metadata?namespaceId=${OTHER_NAMESPACE_ID}&kind=metric&definitionId=${DEFINITION_ID}`,
+  ), dependencies({
+    getNamespace: async () => ({ id: OTHER_NAMESPACE_ID, name: "Team A", isDefault: false }),
+    listVersions: async () => {
+      // Repository membership proof deliberately says nothing about where the
+      // valid definition actually is; the route preserves that 404 boundary.
+      throw new ApplicationError("not_found", "Metric not found");
     },
-    {
-      kind: "derived_metric",
-      definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987e",
-      name: "Error share",
-      description: null,
-      currentVersion: 1,
-      status: "current",
-      minimumGranularitySeconds: 90,
-      dimensions: [{ id: "dim-1", name: "region" }],
-      outputUnit: "percent",
-      formulaSummary: "100 × errors ÷ (errors + successes)",
-      dependencyIssues: [],
-    },
-  ];
-  let resolutions = 0;
-  const response = await GETUsing(new Request("http://localhost/api/query/v1/metadata"), {
-    authorize: async () => principal,
-    list: async () => definitions,
-    listVersions: async () => { resolutions += 1; return []; },
-  });
-
-  expect(response.status).toBe(200);
-  expect(response.headers.get("cache-control")).toBe("private, no-store");
-  expect(await response.json()).toEqual({ definitions });
-  expect(resolutions).toBe(0);
+  }));
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ error: { code: "not_found", message: "Metric not found" } });
 });

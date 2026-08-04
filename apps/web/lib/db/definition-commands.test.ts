@@ -4,11 +4,14 @@ import { ApplicationError } from "../errors/application-error";
 import type { Database, DatabaseTransaction } from "./client";
 import { createDefinitionAggregateUsing, type DefinitionDraft } from "./definition-commands";
 import type { DefinitionDescriptor, DescriptorSelector } from "./metadata-types";
+import { namespaces } from "./schema";
 
 const DESCRIPTOR_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const NAMESPACE_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 function draft(overrides: Partial<DefinitionDraft> = {}): DefinitionDraft {
   return {
+    namespaceId: NAMESPACE_ID,
     name: "Checkout latency",
     enabled: false,
     descriptors: [{ descriptorId: DESCRIPTOR_ID }],
@@ -32,7 +35,10 @@ const unusedDatabase = {
   },
 } as unknown as Database;
 
-type Recorded = { associations?: Array<Record<string, unknown>> };
+type Recorded = {
+  definition?: Record<string, unknown>;
+  associations?: Array<Record<string, unknown>>;
+};
 
 /**
  * Enough of the Drizzle builder surface to walk one create through to its
@@ -42,6 +48,7 @@ type Recorded = { associations?: Array<Record<string, unknown>> };
 function fakeDatabase(
   descriptorRows: Array<{ id: string; selectors: DescriptorSelector[]; enabled: boolean }>,
   recorded: Recorded,
+  options: { namespaceLive?: boolean } = {},
 ): Database {
   // Descriptors now carry a required default. These cases are about binding and
   // scheduling, so every fixture descriptor defaults to arrival time and the
@@ -53,23 +60,30 @@ function fakeDatabase(
     timestampEncoding: null,
     timestampFailurePolicy: null,
   }));
+  const namespaceRows = options.namespaceLive === false ? [] : [{ id: NAMESPACE_ID }];
   const rows = (value: unknown[]) => {
     const builder = {
-      from: () => builder,
+      // The lock protocol reads namespace and definition rows `FOR UPDATE`
+      // before anything is written, so the fake has to offer those links.
+      from: (table: unknown) => rows(table === namespaces ? namespaceRows : value),
       where: () => builder,
+      orderBy: () => builder,
+      for: () => builder,
       then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(value).then(resolve),
     };
     return builder;
   };
   let inserts = 0;
   const tx = {
-    execute: async () => undefined,
+    // The advisory-lock IDs Postgres computes; nothing here depends on them.
+    execute: async () => [],
     select: () => rows(withDefaults),
     insert: () => {
       inserts += 1;
       const table = inserts;
       return {
         values: (value: unknown) => {
+          if (table === 1) recorded.definition = value as Record<string, unknown>;
           if (table === 3) recorded.associations = value as Array<Record<string, unknown>>;
           return {
             returning: async () => [table === 1
@@ -101,6 +115,26 @@ async function reject(input: DefinitionDraft, database: Database = unusedDatabas
   }
   throw new Error("expected the draft to be rejected");
 }
+
+describe("namespace scope on create", () => {
+  const descriptor = [{ id: DESCRIPTOR_ID, selectors: [{ path: "eventName" }], enabled: true }];
+
+  test("persists the draft namespace on the logical definition and not on its version", async () => {
+    const recorded: Recorded = {};
+    await createDefinitionAggregateUsing(fakeDatabase(descriptor, recorded), draft(), () => undefined);
+    // Namespace is catalog identity, not measurement identity: a version row
+    // carrying it would make a move look like a change in what a point means.
+    expect(recorded.definition).toMatchObject({ namespaceId: NAMESPACE_ID, name: "Checkout latency" });
+  });
+
+  test("a namespace that is gone by write time is a not-found, not a silent default", async () => {
+    const recorded: Recorded = {};
+    const error = await reject(draft(), fakeDatabase(descriptor, recorded, { namespaceLive: false }));
+    expect(error.code).toBe("not_found");
+    expect(error.message).toBe("Namespace not found");
+    expect(recorded.definition).toBeUndefined();
+  });
+});
 
 describe("index binding validation", () => {
   test("rejects a repeated descriptor association", async () => {

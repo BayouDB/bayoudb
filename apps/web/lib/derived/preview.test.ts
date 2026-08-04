@@ -12,6 +12,7 @@ const SOURCE_A_VERSION = "aaaaaaaa-1111-4111-8111-111111111111";
 const SOURCE_B_DEFINITION = "22222222-2222-4222-8222-222222222222";
 const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const REGION = "d0000000-0000-4000-8000-000000000001";
+const NAMESPACE_ID = "e0000000-0000-4000-8000-000000000001";
 
 /** `100 × errors ÷ (errors + successes)` over sparse slots `[6, 1]`. */
 const ERROR_SHARE: DerivedFormulaNode = {
@@ -23,6 +24,7 @@ const ERROR_SHARE: DerivedFormulaNode = {
 
 function draft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
   return {
+    namespaceId: NAMESPACE_ID,
     name: "Error share",
     description: null,
     enabled: true,
@@ -68,6 +70,7 @@ const SOURCE_ROWS = [
   {
     metricVersionId: SOURCE_A_VERSION,
     definitionId: SOURCE_A_DEFINITION,
+    namespaceId: NAMESPACE_ID,
     version: 1,
     valueType: "numeric",
     granularitySeconds: 30,
@@ -77,6 +80,7 @@ const SOURCE_ROWS = [
   {
     metricVersionId: SOURCE_B_VERSION,
     definitionId: SOURCE_B_DEFINITION,
+    namespaceId: NAMESPACE_ID,
     version: 1,
     valueType: "numeric",
     granularitySeconds: 45,

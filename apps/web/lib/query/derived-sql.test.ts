@@ -13,6 +13,7 @@ const SOURCE_B_DEFINITION = "22222222-2222-4222-8222-222222222222";
 const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const REGION = "dim00000-0000-4000-8000-000000000001";
 const TIER = "dim00000-0000-4000-8000-000000000002";
+const NAMESPACE_ID = "01234567-89ab-4cde-8f01-23456789abcd";
 
 /** `100 × errors ÷ (errors + successes)` over slots 6 and 1. */
 const ERROR_SHARE: DerivedFormulaNode = {
@@ -46,6 +47,7 @@ function input(overrides: Partial<ResolvedDerivedInput> & Pick<ResolvedDerivedIn
  */
 function version(overrides: Partial<ResolvedDerivedMetricVersion> = {}): ResolvedDerivedMetricVersion {
   return {
+    namespaceId: NAMESPACE_ID,
     definitionId: DERIVED_DEFINITION,
     sourceVersionId: DERIVED_VERSION,
     version: 1,
@@ -73,6 +75,7 @@ function version(overrides: Partial<ResolvedDerivedMetricVersion> = {}): Resolve
 
 function request(overrides: Partial<DerivedQueryExecutionRequest> = {}): DerivedQueryExecutionRequest {
   return {
+    namespaceId: NAMESPACE_ID,
     definitionId: DERIVED_DEFINITION,
     version: { mode: "current" },
     from: "2026-01-01T00:00:00Z",
@@ -141,11 +144,49 @@ FORMAT JSONEachRow`,
     );
   });
 
+  test("carries no namespace predicate into ClickHouse", () => {
+    // Membership is settled in Postgres and the pinned version UUIDs are
+    // globally unique, so a namespace term here would only be dead weight —
+    // and a second, weaker place for the scope rule to be wrong.
+    const built = buildDerivedQuery(version(), request());
+    expect(built.sql).not.toContain("namespace");
+    expect(boundValues(built)).not.toContain(NAMESPACE_ID);
+  });
+
   test("scans metrics exactly once per pinned input", () => {
     const built = buildDerivedQuery(version(), request());
     expect(built.physicalScans).toBe(2);
     expect(built.sql.match(/FROM metrics/g)?.length).toBe(2);
     expect(built.sql.match(/^input_\d+ AS \(/gm)?.length).toBe(2);
+  });
+
+  test("one input is one CTE the driver reads directly, with nothing to join to", () => {
+    const single = version({
+      driverSlot: 6,
+      minimumGranularitySeconds: 60,
+      inputs: [input({ slot: 6, alias: "requests", granularitySeconds: 60 })],
+      // `requests * 100` — the sole input is necessarily the driver.
+      formulaAst: {
+        kind: "binary",
+        op: "*",
+        left: { kind: "input", slot: 6 },
+        right: { kind: "constant", value: 100 },
+      },
+    });
+    const built = buildDerivedQuery(single, request());
+    expect(built.physicalScans).toBe(1);
+    expect(built.sql.match(/FROM metrics/g)?.length).toBe(1);
+    expect(built.sql.match(/^input_\d+ AS \(/gm)).toEqual(["input_6 AS ("]);
+    expect(built.sql).toContain("FROM input_6 AS driver\n");
+    expect(built.sql).not.toContain("LEFT JOIN");
+    // Its own stored granularity is the whole minimum: there is nothing to
+    // take a least common multiple with.
+    expect(built.bucketSeconds).toBe(60);
+    expect(resolveDerivedBucketSeconds(single, undefined)).toBe(60);
+    expect(built.sql).toContain("toStartOfInterval(bucket_ts, INTERVAL 60 SECOND, 'UTC')");
+    // The constant is bound, never spliced.
+    expect(boundValues(built)).toContain("100");
+    expect(built.sql).toMatch(/\(CAST\(\{p\d+:Float64\}, 'Float64'\)\)/);
   });
 
   test("names CTEs and joins from the persisted slot, never array position", () => {

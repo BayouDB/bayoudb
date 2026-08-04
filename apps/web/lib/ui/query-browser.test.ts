@@ -4,13 +4,19 @@ import {
   buildBrowserQuery,
   builderError,
   builderShape,
+  defaultNamespaceId,
   deriveHistoryQueryShape,
   initialBrowserQuery,
   measurementLabel,
   queryChartData,
   queryTableRows,
+  seedSource,
+  selectNamespace,
+  sortBrowserSources,
+  sourceOptionLabel,
   type BrowserDerivedSource,
   type BrowserMetricSource,
+  type BrowserNamespace,
   type VersionQueryMetadata,
 } from "./query-browser";
 
@@ -18,6 +24,13 @@ const METRIC_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
 const VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987b";
 const DERIVED_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987d";
 const DERIVED_VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987e";
+const DEFAULT_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09700";
+const TEAM_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09701";
+const namespaces: BrowserNamespace[] = [
+  { id: TEAM_NAMESPACE_ID, name: "Team A", isDefault: false },
+  { id: DEFAULT_NAMESPACE_ID, name: "default", isDefault: true },
+];
+
 
 const labels = [{ name: "region", path: "payload.region" }, { name: "platform", path: "payload.platform" }];
 const version: VersionQueryMetadata = {
@@ -51,9 +64,10 @@ const derivedSource: BrowserDerivedSource = {
 
 describe("data browser model", () => {
   test("builds a bounded metric request from current-version controls", () => {
-    const state = initialBrowserQuery([metricSource], new Date("2027-01-15T09:00:00Z"));
+    const state = initialBrowserQuery(namespaces, [metricSource], new Date("2027-01-15T09:00:00Z"));
     const request = buildBrowserQuery({ ...state, fromLocal: "2027-01-15T08:00", toLocal: "2027-01-15T09:00" });
     expect(request).toMatchObject({
+      namespaceId: DEFAULT_NAMESPACE_ID,
       source: { kind: "metric", definitionId: METRIC_ID, version: { mode: "current" }, aggregation: { kind: "sum" } },
       bucketSeconds: 30,
       groupBy: ["region", "platform"],
@@ -62,22 +76,96 @@ describe("data browser model", () => {
     });
   });
 
+  test("loads namespaces before catalog sources and picks the marked default", () => {
+    expect(defaultNamespaceId(namespaces)).toBe(DEFAULT_NAMESPACE_ID);
+    const blank = initialBrowserQuery(namespaces, [], new Date("2027-01-15T09:00:00Z"));
+    expect(blank).toMatchObject({ namespaceId: DEFAULT_NAMESPACE_ID, definitionId: "" });
+    // Catalog order is normalized at the scope boundary, not left to each
+    // source picker implementation.
+    expect(seedSource(blank, [metricSource])).toMatchObject({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      sourceKind: "metric",
+      definitionId: METRIC_ID,
+    });
+  });
+
+  test("changing namespace drops every source-specific control before loading its catalog", () => {
+    const current = initialBrowserQuery(namespaces, [metricSource], new Date("2027-01-15T09:00:00Z"));
+    const changed = selectNamespace({
+      ...current,
+      versionMode: "number",
+      versionNumber: "2",
+      aggregation: "percentiles",
+      groupBy: ["region"],
+      filters: [{ label: "region", op: "in", values: "us" }],
+    }, TEAM_NAMESPACE_ID);
+    expect(changed).toMatchObject({
+      namespaceId: TEAM_NAMESPACE_ID,
+      sourceKind: "metric",
+      definitionId: "",
+      versionMode: "current",
+      versionNumber: "1",
+      aggregation: "sum",
+      groupBy: [],
+      filters: [],
+    });
+    expect(selectNamespace(changed, TEAM_NAMESPACE_ID)).toBe(changed);
+  });
+
+  test("sorts same-name cross-kind sources deterministically and labels kind first", () => {
+    const sameNameDerived: BrowserDerivedSource = { ...derivedSource, name: "Latency" };
+    const ordered = sortBrowserSources([metricSource, sameNameDerived]);
+    expect(ordered.map((source) => [source.kind, source.name, source.definitionId])).toEqual([
+      ["derived_metric", "Latency", DERIVED_ID],
+      ["metric", "Latency", METRIC_ID],
+    ]);
+    expect(ordered.map(sourceOptionLabel)).toEqual(["derived · Latency", "metric · Latency"]);
+    // A history selection is only meaningful against versions from the active
+    // namespace's catalog; a namespace reset removes it before submission.
+    expect(seedSource(selectNamespace(initialBrowserQuery(namespaces, [metricSource]), TEAM_NAMESPACE_ID), [sameNameDerived]))
+      .toMatchObject({ namespaceId: TEAM_NAMESPACE_ID, sourceKind: "derived_metric", definitionId: DERIVED_ID });
+  });
+
+  test("offers all-version history only for the active base source", () => {
+    const history = {
+      ...metricSource,
+      versions: [
+        version,
+        { ...version, sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 1 },
+      ],
+    };
+    const state = { ...initialBrowserQuery(namespaces, [history]), versionMode: "all" as const };
+    expect(builderShape(state, [history])).toMatchObject({ kind: "metric", valueType: "numeric" });
+    expect(buildBrowserQuery(state).source).toMatchObject({ kind: "metric", version: { mode: "all" } });
+    const derivedState = { ...initialBrowserQuery(namespaces, [derivedSource]), versionMode: "all" as const };
+    expect(buildBrowserQuery(derivedState).source).toMatchObject({ kind: "derived_metric", version: { mode: "current" } });
+  });
+
   test("a derived selection defaults to its minimum bucket and every dimension", () => {
-    const state = initialBrowserQuery([derivedSource], new Date("2027-01-15T09:00:00Z"));
-    expect(state).toMatchObject({ sourceKind: "derived_metric", definitionId: DERIVED_ID, bucketSeconds: "90", groupBy: ["region"] });
+    const state = initialBrowserQuery(namespaces, [derivedSource], new Date("2027-01-15T09:00:00Z"));
+    expect(state).toMatchObject({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      sourceKind: "derived_metric",
+      definitionId: DERIVED_ID,
+      bucketSeconds: "90",
+      groupBy: ["region"],
+    });
     const request = buildBrowserQuery(state);
     // No caller aggregation reaches the wire for a derived source.
-    expect(request.source).toEqual({ kind: "derived_metric", definitionId: DERIVED_ID, version: { mode: "current" } });
+    expect(request).toMatchObject({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      source: { kind: "derived_metric", definitionId: DERIVED_ID, version: { mode: "current" } },
+    });
     expect("aggregation" in request.source).toBe(false);
   });
 
   test("a derived selection never emits all-version history even if the state carries it", () => {
-    const state = { ...initialBrowserQuery([derivedSource]), versionMode: "all" as const };
+    const state = { ...initialBrowserQuery(namespaces, [derivedSource]), versionMode: "all" as const };
     expect(buildBrowserQuery(state).source).toMatchObject({ version: { mode: "current" } });
   });
 
   test("the builder shape hides the value type for a derived source and surfaces its status", () => {
-    const derivedState = initialBrowserQuery([derivedSource]);
+    const derivedState = initialBrowserQuery(namespaces, [derivedSource]);
     expect(builderShape(derivedState, [derivedSource])).toEqual({
       kind: "derived_metric",
       granularitySeconds: 90,
@@ -89,17 +177,17 @@ describe("data browser model", () => {
     });
     expect(builderError(derivedState, [derivedSource])).toBeNull();
 
-    const metricState = initialBrowserQuery([metricSource]);
+    const metricState = initialBrowserQuery(namespaces, [metricSource]);
     expect(builderShape(metricState, [metricSource])).toMatchObject({ kind: "metric", valueType: "numeric", granularitySeconds: 30 });
   });
 
   test("normalizes percentile controls and reads one scalar series per level", () => {
-    const state = initialBrowserQuery([metricSource]);
+    const state = initialBrowserQuery(namespaces, [metricSource]);
     const source = buildBrowserQuery({ ...state, aggregation: "percentiles", percentiles: "0.99, bad, 0.5" }).source;
     expect(source.kind === "metric" && source.aggregation).toEqual({ kind: "percentiles", values: [0.99, 0.5] });
 
     const rows = queryTableRows({
-      apiVersion: "v1", source: { kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      apiVersion: "v1", source: { namespaceId: DEFAULT_NAMESPACE_ID, kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [
         { sourceVersionId: VERSION_ID, version: 2, measurement: { kind: "percentile", level: 0.5 }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 42 }] },
         { sourceVersionId: VERSION_ID, version: 2, measurement: { kind: "percentile", level: 0.99 }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 99 }] },
@@ -124,7 +212,7 @@ describe("data browser model", () => {
       points,
     });
     const rows = queryTableRows({
-      apiVersion: "v1", source: { kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      apiVersion: "v1", source: { namespaceId: DEFAULT_NAMESPACE_ID, kind: "metric", definitionId: METRIC_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [
         percentile(0.5, "eu", [{ bucket: "2027-01-15T08:00:00Z", value: 10 }, { bucket: "2027-01-15T08:05:00Z", value: 11 }]),
         percentile(0.99, "eu", [{ bucket: "2027-01-15T08:00:00Z", value: 20 }, { bucket: "2027-01-15T08:05:00Z", value: 21 }]),
@@ -141,7 +229,7 @@ describe("data browser model", () => {
 
   test("a derived response charts one series per label set", () => {
     const rows = queryTableRows({
-      apiVersion: "v1", source: { kind: "derived_metric", definitionId: DERIVED_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
+      apiVersion: "v1", source: { namespaceId: DEFAULT_NAMESPACE_ID, kind: "derived_metric", definitionId: DERIVED_ID }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z",
       series: [{ sourceVersionId: DERIVED_VERSION_ID, version: 3, measurement: { kind: "derived" }, labels: { region: "us" }, points: [{ bucket: "2027-01-15T08:00:00Z", value: 12.5 }] }],
     });
     expect(rows).toEqual([{
@@ -156,7 +244,7 @@ describe("data browser model", () => {
   });
 
   test("splits authored filter text into value sets and drops empty rows", () => {
-    const state = initialBrowserQuery([metricSource]);
+    const state = initialBrowserQuery(namespaces, [metricSource]);
     const request = buildBrowserQuery({
       ...state,
       groupBy: [],
@@ -199,7 +287,7 @@ describe("data browser model", () => {
       ...metricSource,
       versions: [version, { ...version, version: 1, valueType: "string" }],
     };
-    expect(builderError({ ...initialBrowserQuery([incompatible]), versionMode: "all" }, [incompatible]))
+    expect(builderError({ ...initialBrowserQuery(namespaces, [incompatible]), versionMode: "all" }, [incompatible]))
       .toBe("History contains both numeric and string versions.");
   });
 });

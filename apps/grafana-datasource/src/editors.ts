@@ -4,6 +4,9 @@ import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
+import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
+import type { EditorSessionState, ExplorerState } from "./session";
+import { EditorSession, INITIAL_SESSION_STATE } from "./session";
 import type {
   BayouDefinitionMetadata,
   BayouDependencyIssue,
@@ -11,39 +14,40 @@ import type {
   BayouFilter,
   BayouFunction,
   BayouMetricDefinitionMetadata,
-  BayouMetricVersionMetadata,
+  BayouNamespaceSummary,
   BayouOptions,
   BayouQuery,
   BayouSecureOptions,
   BayouVersion,
 } from "./types";
 
+export type { ExplorerState } from "./session";
+
 type QueryEditorProps = {
   query: BayouQuery;
-  datasource: Pick<BayouDataSource, "getQueryDefinitions" | "getLabelValues">;
+  datasource: Pick<BayouDataSource, "getNamespaces" | "getQueryDefinitions" | "getLabelValues">;
   range?: { from: { toDate(): Date }; to: { toDate(): Date } };
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
-/**
- * Browsing state for the metric catalog. A `Combobox` menu is only as wide as
- * its longest option *label* and ellipsizes each option's description on one
- * line, so a prose description is unreadable there however short the metadata
- * beside it is. The dropdown stays the fast path — it filters as you type — and
- * this drawer is the reading path, where a description has a full-width line of
- * its own.
- */
-export type ExplorerState = { open: boolean; search: string };
 type QueryEditorFormProps = {
   query: BayouQuery;
+  namespaces: BayouNamespaceSummary[];
+  namespacesLoading: boolean;
+  namespacesError: string | null;
   definitions: BayouDefinitionMetadata[];
   loading: boolean;
+  definitionsError: string | null;
+  /** Label discovery trouble, which never blocks the rest of the form. */
   error: string | null;
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
   explorer: ExplorerState;
   editing: string | null;
   onPatch(changes: Partial<BayouQuery>): void;
+  onNamespace(namespaceId: string): void;
+  onRetryNamespaces(): void;
+  onRetryDefinitions(): void;
   onLoadLabelValues(label: string): void;
   onEditing(kind: string | null): void;
   onExplorer(changes: Partial<ExplorerState>): void;
@@ -139,29 +143,31 @@ const STYLES: Record<string, Style> = {
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
 };
 
-function defaultAggregations(valueType: "numeric" | "string"): BayouFunction[] {
-  return [valueType === "string" ? { kind: "approx_distinct" } : { kind: "sum" }];
-}
-
-function greatestCommonDivisor(left: number, right: number): number {
-  let a = left;
-  let b = right;
-  while (b !== 0) [a, b] = [b, a % b];
-  return a;
-}
-
-function compatibleGranularity(versions: BayouMetricVersionMetadata[]): number {
-  return versions.reduce((result, version) => {
-    const divisor = greatestCommonDivisor(result, version.granularitySeconds);
-    return (result / divisor) * version.granularitySeconds;
-  }, 1);
-}
-
 function formatDuration(seconds: number): string {
   if (seconds % 86_400 === 0) return `${seconds / 86_400}d`;
   if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
   if (seconds % 60 === 0) return `${seconds / 60}m`;
   return `${seconds}s`;
+}
+
+/**
+ * Which catalog a definition came from, read before its name. Two namespaces
+ * may hold the same name and so may the two catalogs inside one namespace, so
+ * the kind is the only thing that always tells one entry from another in a menu
+ * that lists both.
+ */
+const KIND_LABEL: Record<BayouDefinitionMetadata["kind"], string> = { metric: "metric", derived_metric: "derived" };
+
+function definitionLabel(definition: BayouDefinitionMetadata): string {
+  return `${KIND_LABEL[definition.kind]} · ${definition.name}`;
+}
+
+/** Name first, then kind, then UUID: a stable order the operator can predict. */
+function catalogOrder(definitions: BayouDefinitionMetadata[]): BayouDefinitionMetadata[] {
+  return [...definitions].sort((left, right) =>
+    left.name.toLowerCase().localeCompare(right.name.toLowerCase())
+    || left.kind.localeCompare(right.kind)
+    || left.definitionId.localeCompare(right.definitionId));
 }
 
 /** How a derived definition's health reads wherever it is named. */
@@ -213,23 +219,6 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
  */
 function describeDefinition(definition: BayouDefinitionMetadata): string {
   return definition.description ? `${definitionShape(definition)} — ${definition.description}` : definitionShape(definition);
-}
-
-function selectedVersions(definition: BayouMetricDefinitionMetadata | undefined, version: BayouVersion): BayouMetricVersionMetadata[] {
-  if (!definition) return [];
-  if (version.mode === "all") return definition.versions;
-  const number = version.mode === "number" ? version.number : definition.currentVersion;
-  return definition.versions.filter((item) => item.version === number);
-}
-
-function versionsAreCompatible(versions: BayouMetricVersionMetadata[]): boolean {
-  if (versions.length < 2) return true;
-  const valueType = versions[0]!.valueType;
-  const labels = new Set(versions[0]!.labels.map(({ name }) => name));
-  return versions.every((version) =>
-    version.valueType === valueType
-    && version.labels.length === labels.size
-    && version.labels.every(({ name }) => labels.has(name)));
 }
 
 function rollupOptions(granularitySeconds: number): Option[] {
@@ -365,10 +354,14 @@ function Dropdown({ label, inline, title, ...combobox }: DropdownProps) {
 /**
  * The reading path for the catalog: a Grafana drawer wide enough (50vw, at least
  * 568px) that a name, its full description, and its shape each get a line, over
- * the same name-and-description search the dropdown filters on.
+ * the same name-and-description search the dropdown filters on. It names the
+ * namespace it is listing, because the same definition name may exist in
+ * several and the drawer is where that ambiguity would otherwise read as a
+ * duplicate.
  */
-function MetricCatalog({ definitions, selectedId, search, onSearch, onSelect, onClose }: {
+function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearch, onSelect, onClose }: {
   definitions: BayouDefinitionMetadata[];
+  namespaceName: string;
   selectedId: string;
   search: string;
   onSearch(search: string): void;
@@ -384,31 +377,42 @@ function MetricCatalog({ definitions, selectedId, search, onSearch, onSelect, on
   // and says so: browsing thousands of definitions is what the search is for.
   const shown = matches.slice(0, CATALOG_ROW_LIMIT);
   return h(Drawer, {
-    title: "Metric catalog",
-    subtitle: `${matches.length} of ${definitions.length} metrics`,
+    title: `Metric catalog · ${namespaceName}`,
+    subtitle: `${matches.length} of ${definitions.length} definitions in ${namespaceName}`,
     size: "md",
     onClose,
   }, h("div", { style: STYLES.catalog },
     h(FilterInput, {
       value: search,
-      placeholder: "Search metrics by name or description",
+      placeholder: "Search definitions by name or description",
       autoFocus: true,
       // The needle is compared literally, so it must not arrive regex-escaped.
       escapeRegex: false,
       onChange: onSearch,
     }),
     h("div", { style: STYLES.list },
-      matches.length === 0 ? h("p", { style: STYLES.muted }, "No metric matches this search.") : null,
-      ...shown.map((definition) => h("button", {
-        key: definition.definitionId,
-        type: "button",
-        style: definition.definitionId === selectedId ? STYLES.itemOn : STYLES.item,
-        onClick: () => onSelect(definition.definitionId),
-      },
-        h("span", { style: STYLES.itemName }, definition.name),
-        definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
-        h("span", { style: STYLES.itemMeta }, definitionShape(definition)),
-      )),
+      // An empty namespace and an over-narrow search are different problems and
+      // only one of them is fixed by typing less.
+      definitions.length === 0
+        ? h("p", { style: STYLES.muted }, `${namespaceName} holds no definitions yet.`)
+        : matches.length === 0 ? h("p", { style: STYLES.muted }, "No definition matches this search.") : null,
+      ...shown.map((definition) => {
+        const selected = definition.definitionId === selectedId;
+        return h("button", {
+          key: definition.definitionId,
+          type: "button",
+          style: selected ? STYLES.itemOn : STYLES.item,
+          // Selection is announced, not only tinted; the button keeps the host
+          // theme's own focus ring because nothing here overrides `outline`.
+          "aria-current": selected ? "true" : undefined,
+          "aria-pressed": selected,
+          onClick: () => onSelect(definition.definitionId),
+        },
+          h("span", { style: STYLES.itemName }, definitionLabel(definition)),
+          definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
+          h("span", { style: STYLES.itemMeta }, definitionShape(definition)),
+        );
+      }),
       shown.length < matches.length
         ? h("p", { style: STYLES.muted }, `Showing the first ${shown.length} matches — search to narrow the remaining ${matches.length - shown.length}.`)
         : null,
@@ -418,19 +422,35 @@ function MetricCatalog({ definitions, selectedId, search, onSearch, onSelect, on
 
 export function QueryEditorForm({
   query,
+  namespaces,
+  namespacesLoading,
+  namespacesError,
   definitions,
   loading,
+  definitionsError,
   error,
   labelValues,
   loadingLabels,
   explorer,
   editing,
   onPatch,
+  onNamespace,
+  onRetryNamespaces,
+  onRetryDefinitions,
   onLoadLabelValues,
   onEditing,
   onExplorer,
 }: QueryEditorFormProps) {
-  const definition = definitions.find((item) => item.definitionId === query.definitionId);
+  const namespace = namespaces.find((item) => item.id === query.namespaceId);
+  // Three ways a target can hold no usable namespace, and each reads
+  // differently: discovery has not answered yet, the target predates any
+  // namespace at all, or the namespace it names is gone. None of them infers
+  // one, because inferring would chart a namespace nobody chose.
+  const namespaceUnset = query.namespaceId === undefined;
+  const namespaceUnavailable = !namespaceUnset && !namespace && !namespacesLoading && namespacesError === null;
+  const scoped = namespace !== undefined;
+  const catalog = catalogOrder(definitions);
+  const definition = catalog.find((item) => item.definitionId === query.definitionId);
   const derived = definition?.kind === "derived_metric" ? definition : undefined;
   const base = definition?.kind === "metric" ? definition : undefined;
   // A saved derived target whose definition has not arrived yet still hides the
@@ -453,21 +473,34 @@ export function QueryEditorForm({
   const groupBy = derivedTarget ? (query.groupBy ?? []).filter((name) => projection.includes(name)) : [];
   // A dropdown's value is always a plain id resolved against its own options, so
   // discovery in flight reads as its placeholder rather than as a raw UUID, and a
-  // deleted definition names itself through an option of its own rather than a
-  // value the menu cannot explain.
-  const definitionOptions: Option[] = definitions.map((item) => ({
-    value: item.definitionId,
+  // deleted namespace or definition names itself through an option of its own
+  // rather than a value the menu cannot explain.
+  const namespaceOptions: Option[] = namespaces.map((item) => ({
+    value: item.id,
     label: item.name,
+    ...item.isDefault ? { description: "Default namespace" } : {},
+  }));
+  if (namespaceUnavailable) {
+    namespaceOptions.push({
+      value: query.namespaceId!,
+      label: "Saved namespace is unavailable",
+      description: "This namespace was deleted, or this credential cannot see it.",
+    });
+  }
+  const namespaceValue = namespace || namespaceUnavailable ? query.namespaceId! : null;
+  const definitionOptions: Option[] = catalog.map((item) => ({
+    value: item.definitionId,
+    label: definitionLabel(item),
     description: describeDefinition(item),
   }));
-  if (query.definitionId && !definition && !loading) {
+  if (query.definitionId && !definition && !loading && scoped) {
     definitionOptions.push({
       value: query.definitionId,
       label: "Saved definition is unavailable",
       description: "This definition was deleted, or this credential cannot see it.",
     });
   }
-  const definitionValue = definition || (query.definitionId && !loading) ? query.definitionId : null;
+  const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
     ? [
       { value: "current", label: `Current · v${derived.currentVersion}` },
@@ -511,7 +544,7 @@ export function QueryEditorForm({
   ]).filter(Boolean).join(" ");
 
   function changeDefinition(definitionId: string) {
-    const nextDefinition = definitions.find((item) => item.definitionId === definitionId);
+    const nextDefinition = catalog.find((item) => item.definitionId === definitionId);
     if (!nextDefinition) return;
     if (nextDefinition.kind === "derived_metric") {
       const dimensions = nextDefinition.dimensions.map(({ name }) => name);
@@ -590,17 +623,56 @@ export function QueryEditorForm({
 
   return h("div", { style: STYLES.root },
     error ? h("p", { style: STYLES.warning, role: "status" }, error) : null,
+    namespacesError ? h("p", { style: STYLES.warning, role: "alert" },
+      namespacesError,
+      " ",
+      h("button", { type: "button", style: STYLES.chip, "aria-label": "Retry namespace discovery", onClick: onRetryNamespaces }, "Retry"),
+    ) : null,
+    // A namespace whose catalog failed is worth retrying on its own; the
+    // namespace list itself is fine, so it is not reloaded to get one catalog.
+    definitionsError ? h("p", { style: STYLES.warning, role: "alert" },
+      definitionsError,
+      " ",
+      h("button", { type: "button", style: STYLES.chip, "aria-label": "Retry definition discovery", onClick: onRetryDefinitions }, "Retry"),
+    ) : null,
+    // A target carrying a definition but no namespace cannot be repaired here:
+    // which namespace owns that UUID is the question, so the form asks it.
+    namespaceUnset && query.definitionId !== undefined
+      ? h("p", { style: STYLES.warning, role: "status" }, "Select a namespace — this target names a definition without one and charts nothing until a namespace is chosen.")
+      : null,
+    namespaceUnavailable
+      ? h("p", { style: STYLES.warning, role: "status" }, "Saved namespace is unavailable — this panel charts nothing until a readable namespace is chosen.")
+      : null,
+    !namespacesLoading && !namespacesError && namespaces.length === 0
+      ? h("p", { style: STYLES.muted }, "No namespace is readable with this query credential.")
+      : null,
     !metadataCompatible ? h("p", { style: STYLES.warning }, "The selected historical versions use incompatible value types or labels. Choose a specific version.") : null,
     h("div", { style: STYLES.row },
+      h(Dropdown, {
+        id: "bayou-namespace",
+        label: "Namespace",
+        inline: true,
+        options: namespaceOptions,
+        value: namespaceValue,
+        placeholder: namespacesLoading ? "Discovering namespaces…" : namespaces.length ? "Choose a namespace" : "No namespaces available",
+        loading: namespacesLoading,
+        disabled: namespacesLoading || namespacesError !== null || namespaces.length === 0,
+        width: "auto",
+        minWidth: 18,
+        maxWidth: 40,
+        onChange: (option) => onNamespace(option.value),
+      }),
       h(Dropdown, {
         id: "bayou-metric",
         label: "Metric",
         inline: true,
         options: definitionOptions,
         value: definitionValue,
-        placeholder: loading ? "Discovering definitions…" : "Choose a metric definition",
+        placeholder: loading
+          ? "Discovering definitions…"
+          : !scoped ? "Select a namespace" : definitions.length === 0 ? "This namespace holds no definitions" : "Choose a metric definition",
         loading,
-        disabled: definitions.length === 0,
+        disabled: !scoped || definitions.length === 0,
         width: "auto",
         minWidth: 24,
         maxWidth: 64,
@@ -610,7 +682,8 @@ export function QueryEditorForm({
         name: "search",
         tooltip: "Browse the catalog with full descriptions",
         variant: "secondary",
-        disabled: definitions.length === 0,
+        // An empty namespace is worth opening: the drawer is where it says so.
+        disabled: !scoped,
         onClick: () => onExplorer({ open: true, search: "" }),
       }),
       h(Dropdown, {
@@ -632,7 +705,7 @@ export function QueryEditorForm({
         options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
-        disabled: derivedTarget ? !derived : !metadata || !metadataCompatible,
+        disabled: !scoped || (derivedTarget ? !derived : !metadata || !metadataCompatible),
         width: "auto",
         minWidth: 14,
         maxWidth: 24,
@@ -809,7 +882,8 @@ export function QueryEditorForm({
     }),
     h("p", { style: STYLES.expression, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
-      definitions,
+      definitions: catalog,
+      namespaceName: namespace?.name ?? "",
       selectedId: query.definitionId ?? "",
       search: explorer.search,
       onSearch: (search: string) => onExplorer({ search }),
@@ -823,113 +897,63 @@ export function QueryEditorForm({
 }
 
 export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: QueryEditorProps) {
-  const [definitions, setDefinitions] = React.useState<BayouDefinitionMetadata[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [labelValues, setLabelValues] = React.useState<Map<string, string[]>>(new Map());
-  const [loadingLabels, setLoadingLabels] = React.useState<Set<string>>(new Set());
-  const [explorer, setExplorer] = React.useState<ExplorerState>({ open: false, search: "" });
-  const [editing, setEditing] = React.useState<string | null>(null);
+  const [state, setState] = React.useState<EditorSessionState>(INITIAL_SESSION_STATE);
+  // The session outlives every render, so it reads the target through this
+  // holder rather than through a captured prop: a catalog that resolves after
+  // the operator has moved on must see where they moved to.
+  const live = React.useRef({ query, range, onChange, onRunQuery });
+  live.current = { query, range, onChange, onRunQuery };
+  const [session] = React.useState(() => new EditorSession({
+    datasource,
+    query: () => live.current.query,
+    range: () => {
+      const to = live.current.range?.to.toDate() ?? new Date();
+      return { from: live.current.range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000), to };
+    },
+    commit: (next, run) => {
+      live.current.onChange(next);
+      if (run) live.current.onRunQuery();
+    },
+    changed: setState,
+  }));
 
-  React.useEffect(() => {
-    let active = true;
-    void datasource.getQueryDefinitions()
-      .then((items) => {
-        if (!active) return;
-        setDefinitions(items);
-        setError(null);
-        const first = items[0];
-        if (query.definitionId || !first) return;
-        // A derived first entry seeds no functions: its version publishes them.
-        const seeded: Partial<BayouQuery> | undefined = first.kind === "derived_metric"
-          ? { sourceKind: "derived_metric", aggregations: undefined, groupBy: undefined }
-          : (() => {
-            const current = first.versions.find((item) => item.version === first.currentVersion);
-            return current ? { sourceKind: "metric" as const, aggregations: defaultAggregations(current.valueType) } : undefined;
-          })();
-        if (!seeded) return;
-        onChange({
-          ...query,
-          definitionId: first.definitionId,
-          version: { mode: "current" },
-          bucketSeconds: undefined,
-          filters: [],
-          ...seeded,
-        });
-        onRunQuery();
-      })
-      .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Could not discover BayouDB definitions.");
-      })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [datasource]);
-
-  async function loadLabelValues(label: string) {
-    if (!query.definitionId || loadingLabels.has(label)) return;
-    const definition = definitions.find((item) => item.definitionId === query.definitionId);
-    if (!definition) return;
-    // A derived source has no value type of its own; discovery runs the derived
-    // query itself grouped by the one dimension, at its minimum granularity.
-    const discovery = definition.kind === "derived_metric"
-      ? { valueType: "numeric" as const, granularitySeconds: definition.minimumGranularitySeconds }
-      : (() => {
-        const versions = selectedVersions(definition, query.version ?? { mode: "current" });
-        const metadata = versions[0];
-        return metadata && versionsAreCompatible(versions)
-          ? { valueType: metadata.valueType, granularitySeconds: compatibleGranularity(versions) }
-          : undefined;
-      })();
-    if (!discovery) return;
-    setLoadingLabels((current) => new Set(current).add(label));
-    const to = range?.to.toDate() ?? new Date();
-    const from = range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000);
-    try {
-      const values = await datasource.getLabelValues(query, label, discovery.valueType, discovery.granularitySeconds, from, to);
-      setLabelValues((current) => new Map(current).set(label, values));
-      setError(null);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : `Could not discover values for ${label}.`);
-    } finally {
-      setLoadingLabels((current) => {
-        const next = new Set(current);
-        next.delete(label);
-        return next;
-      });
-    }
-  }
+  React.useEffect(() => { void session.start(); }, [datasource]);
 
   // A value dropdown must arrive populated: a filter row restored from a saved
   // dashboard never receives the focus or click that used to trigger discovery.
   const filterLabels = Array.from(new Set((query.filters ?? []).map((filter) => filter.label))).sort();
   React.useEffect(() => {
     for (const label of filterLabels) {
-      if (!labelValues.has(label) && !loadingLabels.has(label)) void loadLabelValues(label);
+      if (!state.labelValues.has(label)) session.loadLabelValues(label);
     }
-  }, [filterLabels.join("\u0000"), query.definitionId, JSON.stringify(query.version ?? {}), definitions.length]);
+  }, [filterLabels.join("\u0000"), query.namespaceId, query.definitionId, JSON.stringify(query.version ?? {}), state.definitions.length]);
 
   function patch(changes: Partial<BayouQuery>) {
-    if ("definitionId" in changes || "version" in changes) {
-      setLabelValues(new Map());
-      setEditing(null);
-    }
+    if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
     onChange({ ...query, ...changes });
     onRunQuery();
   }
 
   return h(QueryEditorForm, {
     query,
-    definitions,
-    loading,
-    error,
-    labelValues,
-    loadingLabels,
-    explorer,
-    editing,
+    namespaces: state.namespaces,
+    namespacesLoading: state.namespacesLoading,
+    namespacesError: state.namespacesError,
+    definitions: state.definitions,
+    loading: state.definitionsLoading,
+    definitionsError: state.definitionsError,
+    error: state.error,
+    labelValues: state.labelValues,
+    loadingLabels: state.loadingLabels,
+    explorer: state.explorer,
+    editing: state.editing,
     onPatch: patch,
-    onLoadLabelValues: (label: string) => void loadLabelValues(label),
-    onEditing: setEditing,
-    onExplorer: (changes: Partial<ExplorerState>) => setExplorer((current) => ({ ...current, ...changes })),
+    onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
+    onRetryNamespaces: () => session.retryNamespaces(),
+    onRetryDefinitions: () => session.retryDefinitions(),
+    onLoadLabelValues: (label: string) => session.loadLabelValues(label),
+    onEditing: (kind: string | null) => session.setEditing(kind),
+    onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
   });
 }
 

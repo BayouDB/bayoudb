@@ -23,6 +23,26 @@ export function optionalUuid(value: unknown, field: string): string | undefined 
   return value;
 }
 
+export function requiredUuid(value: unknown, field: string): string {
+  const uuid = optionalUuid(value, field);
+  if (uuid === undefined) throw validationError({ [field]: ["must be a UUID"] });
+  return uuid;
+}
+
+/**
+ * A namespace display name as the database will store it. Trimming here rather
+ * than rejecting untrimmed input matches how the console submits — the operator
+ * typed a name, not whitespace — while the length bound and the `btrim` check
+ * constraint stay in agreement.
+ */
+export function requiredNamespaceName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || [...name].length > 63) {
+    throw validationError({ name: ["must be 1 through 63 characters after trimming"] });
+  }
+  return name;
+}
+
 export function requiredRevision(value: unknown): number {
   if (!Number.isSafeInteger(value) || (value as number) <= 0) {
     throw validationError({ revision: ["must be a positive integer"] });

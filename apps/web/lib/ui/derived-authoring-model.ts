@@ -40,6 +40,7 @@ import { localDateTime, type BrowserFilterDraft } from "./query-browser";
 
 /** One pinnable base-metric version. Built from `GET /api/control/definitions?history=true`. */
 export type DerivedSourceVersion = {
+  namespaceId: string;
   definitionId: string;
   definitionName: string;
   /** The metric *version* UUID a pin records. Never shown to an operator. */
@@ -65,6 +66,7 @@ export function sourceVersionsFromDefinitions(definitions: readonly Definition[]
   }
   return definitions
     .map((definition) => ({
+      namespaceId: definition.namespaceId,
       definitionId: definition.id,
       definitionName: definition.name,
       sourceMetricVersionId: definition.metricId,
@@ -102,6 +104,7 @@ export function buildLabelValueDiscoveryQuery(
     Math.floor(rangeSeconds / source.granularitySeconds) * source.granularitySeconds,
   );
   return {
+    namespaceId: source.namespaceId,
     source: {
       kind: "metric",
       definitionId: source.definitionId,
@@ -452,9 +455,10 @@ function recompile(state: DerivedAuthoringState): DerivedAuthoringState {
     : { ...state, formulaCompilation: compilation };
 }
 
-export function blankDerivedState(): DerivedAuthoringState {
+export function blankDerivedState(namespaceId: string): DerivedAuthoringState {
   return {
     draft: {
+      namespaceId,
       name: "",
       description: null,
       enabled: true,
@@ -489,10 +493,11 @@ export function stateFromDraft(draft: DerivedMetricDraft): DerivedAuthoringState
  * of a mapping, which is exactly how a published row records it.
  */
 export function draftFromVersion(
-  view: Pick<DerivedMetricAuthoringView, "name" | "description" | "enabled" | "currentVersion">,
+  view: Pick<DerivedMetricAuthoringView, "namespaceId" | "name" | "description" | "enabled" | "currentVersion">,
 ): DerivedMetricDraft {
   const version = view.currentVersion;
   return normalizeDerivedDraft({
+    namespaceId: view.namespaceId,
     name: view.name,
     description: view.description,
     enabled: view.enabled,

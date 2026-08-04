@@ -14,6 +14,7 @@ import {
 } from "./authoring-model";
 
 const definition: DefinitionDraftModel = {
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df09800",
   name: "Latency",
   description: "",
   enabled: true,

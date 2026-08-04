@@ -66,6 +66,12 @@ export type FormulaNode =
   | { readonly kind: "negate"; readonly operand: FormulaNode };
 
 export type DerivedDefinition = {
+  /**
+   * The scope the Query API envelope reports. Nothing here is persisted and the
+   * SQL never mentions it: the proof carries it because the response contract
+   * does, so a serialized envelope stays byte-comparable with the real one.
+   */
+  readonly namespaceId: string;
   readonly definitionId: string;
   readonly derivedVersionId: string;
   readonly version: number;
@@ -199,10 +205,10 @@ export function resolveBucketSeconds(
 
 export function validateDefinition(definition: DerivedDefinition): void {
   const count = definition.inputs.length;
-  if (count < 2 || count > 8) {
+  if (count < 1 || count > 8) {
     throw new DerivedQueryRejection(
       "input_count",
-      `a derived metric needs between two and eight inputs, got ${count}`,
+      `a derived metric needs between one and eight inputs, got ${count}`,
     );
   }
   if (definition.driverSlot < 0 || definition.driverSlot >= count) {
@@ -948,6 +954,7 @@ export type ProofFixture = {
   };
 };
 
+export const PROOF_NAMESPACE_ID = "9a1c0d3e-0000-4000-8000-00000000d000";
 export const PROOF_DEFINITION_ID = "9a1c0d3e-0000-4000-8000-00000000d001";
 export const PROOF_DERIVED_VERSION_ID = "9a1c0d3e-0000-4000-8000-00000000d002";
 
@@ -999,6 +1006,7 @@ export function definitionFromFixture(
     throw new DerivedQueryRejection("fixture_formula", `no formula for ${inputCount} inputs`);
   }
   return {
+    namespaceId: PROOF_NAMESPACE_ID,
     definitionId: PROOF_DEFINITION_ID,
     derivedVersionId: PROOF_DERIVED_VERSION_ID,
     version: 1,
@@ -1138,7 +1146,11 @@ export type QuerySeriesEnvelope = {
 
 export type QueryResponseEnvelope = {
   readonly apiVersion: "v1";
-  readonly source: { readonly kind: "metric" | "derived_metric"; readonly definitionId: string };
+  readonly source: {
+    readonly namespaceId: string;
+    readonly kind: "metric" | "derived_metric";
+    readonly definitionId: string;
+  };
   readonly from: string;
   readonly to: string;
   readonly series: QuerySeriesEnvelope[];
@@ -1187,7 +1199,7 @@ export function serializeDerivedResponse(
   }
   return {
     apiVersion: "v1",
-    source: { kind: "derived_metric", definitionId: definition.definitionId },
+    source: { namespaceId: definition.namespaceId, kind: "derived_metric", definitionId: definition.definitionId },
     from: request.from,
     to: request.to,
     series: [...byKey.values()].sort((a, b) =>

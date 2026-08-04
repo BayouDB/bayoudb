@@ -72,6 +72,12 @@ export type DerivedDraftDimension = {
 };
 
 export type DerivedMetricDraft = {
+  /**
+   * The namespace this derived metric belongs to. Required, and required to
+   * match every input's source namespace: an input is pinned by UUID, so a
+   * cross-namespace pin would otherwise be invisible until a query resolved it.
+   */
+  namespaceId: string;
   name: string;
   description: string | null;
   enabled: boolean;
@@ -121,6 +127,7 @@ function trimmedOrNull(value: string | null): string | null {
  */
 export function normalizeDerivedDraft(draft: DerivedMetricDraft): DerivedMetricDraft {
   return {
+    namespaceId: draft.namespaceId,
     name: draft.name.trim(),
     description: trimmedOrNull(draft.description),
     enabled: draft.enabled,
@@ -583,6 +590,9 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
   // Structural only: a blank name is a *shape* the transport accepts, because
   // a preview is legitimately run before the metric has been named. Publish
   // mode is what refuses it.
+  if (typeof body.namespaceId !== "string" || !UUID.test(body.namespaceId)) {
+    push(fields, "namespaceId", "must be a UUID");
+  }
   if (typeof body.name !== "string") push(fields, "name", "must be a string");
   if (body.description !== undefined && body.description !== null && typeof body.description !== "string") {
     push(fields, "description", "must be a string or null");
@@ -625,6 +635,7 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
 
   if (Object.keys(fields).length) throw validationError(fields);
   return normalizeDerivedDraft({
+    namespaceId: body.namespaceId as string,
     name: body.name as string,
     description: (body.description as string | undefined) ?? null,
     enabled: body.enabled === undefined ? true : (body.enabled as boolean),

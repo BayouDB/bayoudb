@@ -29,7 +29,7 @@
 
 ## 1. Summary
 
-BayouDB should add **Derived Metrics**: named, versioned, query-time calculations over two or more existing metric aggregates. A derived metric is a first-class catalog object and reusable query source, not a Grafana-only expression and not another ingestion rule.
+BayouDB should add **Derived Metrics**: named, versioned, query-time calculations over one to eight existing metric aggregates. A derived metric is a first-class catalog object and reusable query source, not a Grafana-only expression and not another ingestion rule.
 
 Users assemble a derived metric from metric inputs, align their labels through a guided driver-shaped model, build an arithmetic formula, preview the aligned values, and publish it. At query time ClickHouse aggregates every input, aligns rows by bucket and configured dimensions, applies the formula, and returns the final series. The Query API validates metadata and serializes the result; it must not join or calculate point sets in application memory.
 
@@ -50,7 +50,7 @@ Examples include error percentage, conversion rate, average cost per request, ca
 
 ## 3. Goals
 
-1. Let an operator publish a reusable numeric calculation over two through eight metric inputs.
+1. Let an operator publish a reusable numeric calculation over one to eight metric inputs, from transforming a single metric to combining several.
 2. Support both cross-metric calculations and multiple differently configured aggregates of one metric.
 3. Make label alignment understandable to an operator who does not know SQL joins.
 4. Support labels with the same meaning but different names.
@@ -105,7 +105,7 @@ A published derived metric has:
 - a name, description, enabled state, revision, timestamps, and soft-delete state;
 - one current immutable version and retained historical versions;
 - a numeric output unit/format hint;
-- two through eight inputs;
+- one to eight inputs;
 - one driver input;
 - canonical output dimensions;
 - a formula AST.
@@ -389,7 +389,7 @@ Publishing creates the logical definition and version atomically. Editing a valu
 
 Authoring must reject:
 
-- fewer than two or more than eight inputs;
+- fewer than one or more than eight inputs;
 - an input alias collision;
 - an unpinned, missing, or non-queryable source version;
 - an aggregation incompatible with the source value type;
@@ -477,6 +477,7 @@ Formula: `total ÷ observations`. The planner may optimize the identical scan, b
 14. ClickHouse performs source aggregation, alignment, missing-value handling, and formula evaluation in one statement. The Query API receives only final output rows.
 15. Malformed formulas, invalid mappings, unsupported aggregations, and resource-limit violations fail with structured, non-sensitive errors.
 16. Derived statements execute with the bounded 512-MiB ClickHouse budget, null-preserving joins, and half-budget external aggregation/sort spill thresholds. Capacity measurements are operational evidence, not a release gate or an unmeasured operand/range promise.
+17. An operator can publish and query a single-input derived metric such as `requests * 100`: the sole input is the driver, so the wizard asks no match-or-broadcast or missing-value question, the minimum bucket is that input's own stored granularity, the statement performs one scan and no join, and a constant-only formula is still rejected because every configured input must be referenced.
 
 ## 16. Planning and proof requirements
 

@@ -92,6 +92,20 @@
       "when": 1785701768052,
       "tag": "0012_derived_metrics",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1785777163305,
+      "tag": "0013_allow_single_derived_input",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1785797289504,
+      "tag": "0014_metric_namespaces",
+      "breakpoints": true
     }
   ]
 }

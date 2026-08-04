@@ -5,7 +5,9 @@ import type { DerivedQueryExecutionResult } from "./derived-service";
 import { executeQueryUsing, type QueryDependencies } from "./service";
 
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09800";
 const base = {
+  namespaceId: NAMESPACE_ID,
   source: { kind: "metric", definitionId: DEFINITION_ID, aggregation: { kind: "sum" } },
   from: "2027-01-01T00:00:00Z",
   to: "2027-01-01T01:00:00Z",
@@ -36,14 +38,19 @@ function dependencies(overrides: Partial<QueryDependencies>): QueryDependencies 
 
 describe("aggregate query service", () => {
   test("returns deterministic series and a metric envelope", async () => {
+    let resolvedNamespace = "";
     const response = await executeQueryUsing(parseQueryRequest(base), dependencies({
+      resolve: async (namespaceId) => { resolvedNamespace = namespaceId; return [metric]; },
       execute: async () => [
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: "2027-01-01T00:05:00Z", projected_labels: { region: "us" }, value: 3 }),
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: "2027-01-01T00:00:00Z", projected_labels: { region: "eu" }, value: 2 }),
       ].join("\n"),
     }));
     expect(response.apiVersion).toBe("v1");
-    expect(response.source).toEqual({ kind: "metric", definitionId: DEFINITION_ID });
+    // Membership is proved in Postgres, so the namespace the caller named is
+    // the one resolution was asked about and the one the envelope reports.
+    expect(resolvedNamespace).toBe(NAMESPACE_ID);
+    expect(response.source).toEqual({ namespaceId: NAMESPACE_ID, kind: "metric", definitionId: DEFINITION_ID });
     expect(response.series.map((series) => series.labels.region)).toEqual(["eu", "us"]);
     expect(response.series[0]).toMatchObject({
       sourceVersionId: metric.sourceVersionId,
@@ -137,13 +144,13 @@ describe("aggregate query service", () => {
         resolve: async () => { baseCalls += 1; return [metric]; },
         execute: async () => { baseCalls += 1; return ""; },
         executeDerived: async (request) => {
-          expect(request).toMatchObject({ definitionId: DEFINITION_ID, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"] });
+          expect(request).toMatchObject({ namespaceId: NAMESPACE_ID, definitionId: DEFINITION_ID, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"] });
           return derivedResult;
         },
       },
     );
     expect(baseCalls).toBe(0);
-    expect(response.source).toEqual({ kind: "derived_metric", definitionId: DEFINITION_ID });
+    expect(response.source).toEqual({ namespaceId: NAMESPACE_ID, kind: "derived_metric", definitionId: DEFINITION_ID });
     expect(response.series).toEqual([{
       sourceVersionId: derivedResult.sourceVersionId,
       version: 4,

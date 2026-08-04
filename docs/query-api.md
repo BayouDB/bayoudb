@@ -1,6 +1,6 @@
 # Query API v1
 
-`POST /api/query/v1` reads aggregate states from ClickHouse after resolving a **source** in Postgres. A source is either a base `metric` — a logical definition and the versions it permits — or a `derived_metric`, whose aggregation, alignment, missing-value handling, and arithmetic are part of its published version and are performed in one bounded ClickHouse statement. Responses and errors always carry `Cache-Control: private, no-store`.
+`POST /api/query/v1` reads aggregate states from ClickHouse after resolving a **source** within a **namespace** in Postgres. A source is either a base `metric` — a logical definition and the versions it permits — or a `derived_metric`, whose aggregation, alignment, missing-value handling, and arithmetic are part of its published version and are performed in one bounded ClickHouse statement. Responses and errors always carry `Cache-Control: private, no-store`.
 
 ## Authentication
 
@@ -18,6 +18,7 @@ printf '%s' "$key" | shasum -a 256
 
 ```json
 {
+  "namespaceId": "namespace-uuid",
   "source": {
     "kind": "metric",
     "definitionId": "logical-definition-uuid",
@@ -39,6 +40,7 @@ A derived source names no aggregation at all:
 
 ```json
 {
+  "namespaceId": "namespace-uuid",
   "source": {
     "kind": "derived_metric",
     "definitionId": "derived-definition-uuid",
@@ -54,7 +56,11 @@ A derived source names no aggregation at all:
 
 `source` is required and discriminated. A body that still carries a top-level `definitionId`, `version`, or `aggregation` is rejected outright rather than read as a metric source, so an unmigrated caller fails loudly instead of silently.
 
-Metric version modes are `current`, `number` (add a positive `number`), and `all`. Explicit version selection can reach soft-deleted history; current/all normal browsing cannot reach a deleted definition. Selected versions must have compatible value and label types.
+`namespaceId` is required and is the namespace of the logical definition being read. A missing or non-UUID `namespaceId` is a 400. Resolution then verifies in Postgres that the definition belongs to that namespace, and a valid UUID paired with an object from **another** namespace returns **404**, not 403: a 403 would confirm that the definition exists somewhere the caller cannot see, and existence is exactly what a scope is supposed to hide. Sending the scope explicitly rather than deriving it from the definition row is what gives a later authorization check one resource identifier to test.
+
+No namespace predicate reaches the ClickHouse SQL. Metric-version UUIDs are globally unique, so once Postgres has proved membership the analytical read already selects exactly the right rows; adding a filter ClickHouse cannot verify would only duplicate the proof.
+
+Metric version modes are `current`, `number` (add a positive `number`), and `all`. One history matrix governs every surface: discovery and `current` resolution see only live namespaces and live logical definitions, while a **numbered** resolution may reach a soft-deleted namespace or a soft-deleted definition only when both explicit IDs match — a saved link pins what it pins. Base `all` follows that same explicit-history rule under its 64-version cap; derived `all` stays rejected. Selected versions must have compatible value and label types.
 
 A derived source accepts `current` and `number` only. `all` is rejected: arithmetic across versions of a derived metric has no defined meaning. A caller-supplied `aggregation` on a derived source is also rejected — the aggregates belong to the published version, and accepting one would let a caller change what the number means.
 
@@ -102,7 +108,7 @@ The range is half-open `[from,to)`, UTC only, non-empty, and at most 31 days. Se
 ```json
 {
   "apiVersion": "v1",
-  "source": {"kind":"metric","definitionId":"logical-definition-uuid"},
+  "source": {"namespaceId":"namespace-uuid","kind":"metric","definitionId":"logical-definition-uuid"},
   "from": "2027-01-15T08:00:00.000Z",
   "to": "2027-01-15T09:00:00.000Z",
   "series": [{
@@ -115,13 +121,17 @@ The range is half-open `[from,to)`, UTC only, non-empty, and at most 31 days. Se
 }
 ```
 
-`sourceVersionId` is the immutable version row the series came from: a metric version UUID for a base source, a derived version UUID for a derived one. `measurement` says what the numbers mean — `{"kind":"aggregate","aggregation":…}`, `{"kind":"percentile","level":…}`, or `{"kind":"derived"}`.
+The echoed `source` carries the resolved `namespaceId`, so a stored result identifies its scope without a second lookup. `sourceVersionId` is the immutable version row the series came from: a metric version UUID for a base source, a derived version UUID for a derived one. `measurement` says what the numbers mean — `{"kind":"aggregate","aggregation":…}`, `{"kind":"percentile","level":…}`, or `{"kind":"derived"}`.
 
 A percentile request returns **one scalar series per level** rather than one series of objects, so `value` is always a number and no reader branches on its type. Empty reads return `series: []`. Series, labels, and points are deterministic; non-finite values and unsafe integer counts are rejected as upstream corruption. A derived point that the formula could not produce — a missing input under the `omit` policy, or a zero denominator — is simply absent, not a fabricated zero. Errors use `{ "error": { "code", "message", "fields"? } }` and never contain ClickHouse SQL, host, credentials, or response bodies.
 
 ## Discovery
 
-`GET /api/query/v1/metadata` returns `{ "definitions": [...] }` over both catalogs, excluding soft-deleted logical definitions. A metric entry carries `kind: "metric"` plus its safe value-type, granularity, and label fields per version. A derived entry carries:
+`GET /api/query/v1/metadata` has exactly three envelopes, one per question a visual client asks, and every partial or unknown parameter combination is a 400 rather than a guessed intent.
+
+With **no parameters** it returns `{ "namespaces": NamespaceSummary[] }`, where `NamespaceSummary = { "id", "name", "isDefault" }`. This is also how a machine caller discovers the deployment's default scope: `default` is the entry with `isDefault: true`, never a hard-coded UUID.
+
+With **`?namespaceId=<uuid>`** it returns `{ "namespace": NamespaceSummary, "definitions": [...] }` over both catalogs of that namespace, excluding soft-deleted logical definitions. Every catalog item also carries `namespaceId`. A metric entry carries `kind: "metric"` plus its safe value-type, granularity, and label fields per version. A derived entry carries:
 
 ```json
 {
@@ -139,8 +149,8 @@ A percentile request returns **one scalar series per level** rather than one ser
 }
 ```
 
+With **`?namespaceId=<uuid>&kind=metric|derived_metric&definitionId=<uuid>`** it returns `{ "namespace", "kind", "definitionId", "versions" }`. All three are required together: a UUID alone cannot say which catalog it belongs to, and guessing would let a derived UUID read as an empty metric history. This branch follows the numbered/`all` history rule, so it may resolve a soft-deleted namespace or logical definition when both explicit IDs match, and answers a namespace/definition mismatch with 404.
+
 Discovery never returns formula ASTs, pinned source UUIDs, stored filter labels or values, rendered SQL, hosts, or credentials.
 
-Explicit version discovery is `GET /api/query/v1/metadata?kind=metric|derived_metric&definitionId=<uuid>`, returning `{ "kind", "definitionId", "versions" }`. Both parameters are required together: a UUID alone cannot say which catalog it belongs to, and guessing would let a derived UUID read as an empty metric history. Explicit derived history may resolve a soft-deleted logical definition under the same authorization boundary, because a saved dashboard link pins a version.
-
-`status` is `current` for an enabled, issue-free definition, `needs_review` for an enabled one with any dependency issue, and `disabled` for a disabled definition whatever its pins look like. `issue` is one of `unavailable`, `deleted`, `disabled`, or `superseded`, in that precedence; an `unavailable` issue also carries `unavailableReason` (`missing_version`, `missing_definition`, `missing_current_version`, `ownership_mismatch`, or `non_queryable`).
+`status` is `current` for an enabled, issue-free definition, `needs_review` for an enabled one with any dependency issue, and `disabled` for a disabled definition whatever its pins look like. `issue` is one of `unavailable`, `deleted`, `disabled`, or `superseded`, in that precedence; an `unavailable` issue also carries `unavailableReason`, classified in the order `missing_version`, `missing_definition`, `ownership_mismatch`, `namespace_mismatch`, `missing_current_version`, `non_queryable`. `namespace_mismatch` means the pinned source belongs to another namespace, renders as `Source belongs to another namespace`, and — like every `unavailable` reason — blocks the query rather than returning partial data.

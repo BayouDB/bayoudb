@@ -36,6 +36,26 @@ def request(path, body, cookie=None):
         sys.exit(f"{path} failed ({error.code}): {error.read().decode(errors='replace')}")
 
 
+def get(path, cookie):
+    req = urllib.request.Request(ORIGIN + path, headers={"cookie": cookie}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        sys.exit(f"{path} failed ({error.code}): {error.read().decode(errors='replace')}")
+
+
+def default_namespace_id(cookie):
+    """The namespace a machine caller means. `default` is whichever row carries
+    `isDefault`; the seeded UUID is generated per deployment and must never be
+    written down here."""
+    namespaces = get("/api/control/namespaces", cookie)["namespaces"]
+    for namespace in namespaces:
+        if namespace["isDefault"]:
+            return namespace["id"]
+    sys.exit("the deployment has no default namespace")
+
+
 login, _ = request("/api/auth/login", {"username": USER, "password": PASSWORD})
 cookie = login.headers.get("set-cookie", "").split(";", 1)[0]
 if not cookie:
@@ -48,6 +68,7 @@ _, descriptor = request("/api/control/descriptors", {
 descriptor_id = descriptor["value"]["descriptorId"]
 
 _, definition = request("/api/control/definitions", {
+    "namespaceId": default_namespace_id(cookie),
     "name": "BayouDB self telemetry",
     "enabled": True,
     "descriptorIds": [descriptor_id],

@@ -321,9 +321,9 @@ export function DerivedCalculateStep({
       </Collapsible>
       <span aria-live="polite" className="sr-only">{announcement}</span>
 
-      {state.draft.inputs.length < 2 ? (
+      {state.draft.inputs.length === 0 ? (
         <Alert variant="warn">
-          <AlertDescription>Pin at least two inputs before writing the calculation.</AlertDescription>
+          <AlertDescription>Pin an input before writing the calculation.</AlertDescription>
         </Alert>
       ) : (
         <section className="grid gap-0.5">

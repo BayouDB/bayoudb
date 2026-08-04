@@ -39,6 +39,8 @@ import type { LabelFilter } from "./contract";
 import { MAX_QUERY_RANGE_MS } from "./contract";
 
 export type DerivedQueryExecutionRequest = {
+  /** Proven in Postgres before any SQL is built; never a predicate in the SQL. */
+  namespaceId: string;
   definitionId: string;
   version: { mode: "current" } | { mode: "number"; number: number };
   from: string;

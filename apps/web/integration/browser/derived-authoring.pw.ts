@@ -224,3 +224,89 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(row).toContainText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)");
   await expect(row).toContainText("30 seconds");
 });
+
+/**
+ * The same wizard with a single pinned input: one metric transformed by
+ * arithmetic. The sole input is necessarily the driver, so there is no missing
+ * value question, nothing to join, and nothing to map.
+ */
+test("an administrator publishes arithmetic over one pinned metric", async ({ page }) => {
+  await page.goto(`${fixture.controlOrigin}/login`);
+  await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+
+  await page.getByRole("link", { name: "Derived metrics" }).click();
+  await page.getByRole("button", { name: "New derived metric" }).first().click();
+  await expect(page.getByRole("heading", { name: "New derived metric", level: 1 })).toBeVisible();
+
+  // Step 1 — one input, which is the driver by construction.
+  await page.getByRole("button", { name: "Add input" }).first().click();
+  await addInput(page, "Acceptance errors", "acceptance_errors");
+  const primaries = page.getByRole("radiogroup", { name: "Input that shapes result rows" }).getByRole("radio");
+  await expect(primaries).toHaveCount(1);
+  await expect(page.getByRole("radio", { name: "acceptance_errors shapes result rows" })).toBeChecked();
+
+  // The driver always supplies a value, so the dialog never asks what to do
+  // when it is missing.
+  await page.getByRole("button", { name: "Edit input acceptance_errors" }).click();
+  const editDialog = page.getByRole("dialog");
+  await expect(editDialog.getByRole("group", { name: "Missing value policy" })).toHaveCount(0);
+  await editDialog.getByRole("button", { name: "Save input" }).click();
+  await expect(editDialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  // Step 2 — align. A driver label still names the output dimension, but there
+  // is no second input to connect and nothing left unanswered.
+  await page.getByRole("button", { name: "region", exact: true }).click();
+  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
+  await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
+
+  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
+  // One input's own stored grain is the minimum honest bucket.
+  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
+  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
+
+  const aligned = onScreen(page.getByRole("table", { name: "Aligned inputs" }));
+  await expect(aligned).toBeVisible();
+  for (const [region, value] of [["us", "2"], ["eu", "4"]] as const) {
+    const row = aligned.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
+    await expect(row.getByRole("cell")).toHaveText([/.+/, region, value]);
+  }
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  // Step 3 — calculate. One alias plus a constant is a complete formula, and
+  // nothing asks for a second input.
+  await expect(page.getByText("Pin an input before writing the calculation.")).toHaveCount(0);
+  const formula = page.getByLabel("Formula", { exact: true });
+  await formula.click();
+  await formula.pressSequentially("acceptance_errors * 2");
+  await expect(formula).toHaveValue("acceptance_errors * 2");
+  await expect(page.getByText("acceptance_errors × 2")).toBeVisible();
+
+  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
+  const calculated = onScreen(page.getByRole("table", { name: "Derived preview" }));
+  await expect(calculated).toBeVisible();
+  for (const [region, input, result] of [["us", "2", "4"], ["eu", "4", "8"]] as const) {
+    const row = calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
+    await expect(row.getByRole("cell")).toHaveText([/.+/, region, input, result]);
+  }
+  await expect(page.getByText("Request validation failed")).toHaveCount(0);
+
+  // Step 4 — review and publish.
+  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Acceptance doubled errors");
+  await page.getByLabel("Output unit").fill("errors");
+  const pinned = page.getByRole("table", { name: "Pinned source versions" });
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("Acceptance errors v1");
+  await expect(pinned.getByRole("row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Publish derived metric" }).click();
+
+  const row = page.getByRole("table", { name: "Derived metrics" }).getByRole("row").filter({ hasText: "Acceptance doubled errors" });
+  await expect(row).toContainText("current");
+  await expect(row).toContainText("v1");
+  await expect(row).toContainText("acceptance_errors × 2");
+  await expect(row).toContainText("30 seconds");
+});

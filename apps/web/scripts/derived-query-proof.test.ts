@@ -54,6 +54,7 @@ function input(overrides: Partial<DerivedInput> & Pick<DerivedInput, "alias" | "
 
 /** driver `sum` + one renamed-and-zero-filled non-driver: the smallest real shape. */
 const twoInput: DerivedDefinition = {
+  namespaceId: "33333333-3333-4333-8333-333333333333",
   definitionId: "11111111-1111-4111-8111-111111111111",
   derivedVersionId: "22222222-2222-4222-8222-222222222222",
   version: 3,
@@ -70,6 +71,17 @@ const twoInput: DerivedDefinition = {
     }),
   ],
   formula: proofFormula([1], [0, 1]),
+};
+
+/**
+ * The smallest legal shape: one pinned input scaled by a constant. The sole
+ * input is necessarily the driver, so there is nothing to join to.
+ */
+const oneInput: DerivedDefinition = {
+  ...twoInput,
+  driverSlot: 0,
+  inputs: [input({ alias: "requests", metricVersionId: METRIC_A })],
+  formula: { kind: "binary", op: "*", left: { kind: "input", slot: 0 }, right: { kind: "constant", value: 100 } },
 };
 
 /** Adds a partially mapped filtered input and a fully broadcast percentile input. */
@@ -154,6 +166,15 @@ describe("derived proof — physical scan count", () => {
     expect(compiled.sql.match(/FROM metrics/g)).toHaveLength(1);
     expect(compiled.sql).toContain("ARRAY JOIN arrayFilter(s ->");
     expect(compiled.sql).toContain("range(4)) AS slot");
+  });
+
+  test("one input compiles to one scan and no join", () => {
+    const compiled = buildPerInputSubqueryQuery(oneInput, request);
+    expect(compiled.physicalScans).toBe(1);
+    expect(compiled.sql.match(/FROM metrics/g)).toHaveLength(1);
+    expect(compiled.sql).toContain("FROM input_0 AS driver\n");
+    expect(compiled.sql).not.toContain("LEFT JOIN");
+    expect(compiled.sql).toContain("CAST(100, 'Float64')");
   });
 
   test("reusing one base metric still produces two independent input slots", () => {
@@ -352,10 +373,13 @@ describe("derived proof — time alignment", () => {
 });
 
 describe("derived proof — hard rejections", () => {
-  test("fewer than two or more than eight inputs is rejected", () => {
+  test("no inputs at all, or more than eight, is rejected", () => {
     expect(() =>
-      buildPerInputSubqueryQuery({ ...twoInput, inputs: twoInput.inputs.slice(0, 1) }, request),
-    ).toThrow(/between two and eight/);
+      buildPerInputSubqueryQuery(
+        { ...twoInput, inputs: [], formula: { kind: "constant", value: 1 } },
+        request,
+      ),
+    ).toThrow(/between one and eight inputs, got 0/);
     const nine = Array.from({ length: 9 }, (_, i) =>
       input({ alias: `a${i}`, metricVersionId: METRIC_A }),
     );
@@ -364,7 +388,7 @@ describe("derived proof — hard rejections", () => {
         { ...twoInput, inputs: nine, formula: proofFormula([1], nine.map((_, i) => i)) },
         request,
       ),
-    ).toThrow(/between two and eight/);
+    ).toThrow(/between one and eight inputs, got 9/);
   });
 
   test("a non-driver may not add a dimension the driver does not own", () => {
@@ -459,7 +483,11 @@ describe("derived proof — response envelope", () => {
     const envelope = serializeDerivedResponse(twoInput, request, rows);
     expect(envelope).toEqual({
       apiVersion: "v1",
-      source: { kind: "derived_metric", definitionId: "11111111-1111-4111-8111-111111111111" },
+      source: {
+        namespaceId: "33333333-3333-4333-8333-333333333333",
+        kind: "derived_metric",
+        definitionId: "11111111-1111-4111-8111-111111111111",
+      },
       from: "2027-01-15T08:00:00Z",
       to: "2027-01-15T09:00:00Z",
       series: [

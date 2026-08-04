@@ -18,6 +18,9 @@ import { buildDerivedQuery, type DerivedQueryExecutionRequest } from "../lib/que
 import {
   MAX_QUERY_POINTS,
   MAX_RESPONSE_BYTES,
+  PROOF_DEFINITION_ID,
+  PROOF_DERIVED_VERSION_ID,
+  PROOF_NAMESPACE_ID,
   buildBaselineReadRowsQuery,
   buildCandidateQuery,
   buildDriverKeySetQuery,
@@ -64,12 +67,14 @@ async function main(): Promise<void> {
   const startedAt = new Date();
   try {
     const cookie = await fixture.login();
+    const namespaceId = await fixture.defaultNamespaceId(cookie);
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Query capacity fixture",
       selectors: [{ path: "capacity", expected: { type: "boolean", value: true } }],
       timestampSource: { kind: "wallClock" },
     });
     const draft = (expression: string) => ({
+      namespaceId,
       name: "Query capacity numeric",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
@@ -122,6 +127,7 @@ async function main(): Promise<void> {
 
     const definitionId = versions[0]!.value.definitionId;
     const common = {
+      namespaceId,
       from: "2027-01-01T00:00:00Z",
       to: "2027-01-02T00:00:00Z",
       groupBy: [] as string[],
@@ -582,8 +588,9 @@ async function runSemanticFixtures(fixture: FullStackFixture, client: ProofClien
     numerator: number[],
     denominator: number[],
   ): DerivedDefinition => ({
-    definitionId: "9a1c0d3e-0000-4000-8000-00000000d001",
-    derivedVersionId: "9a1c0d3e-0000-4000-8000-00000000d002",
+    namespaceId: PROOF_NAMESPACE_ID,
+    definitionId: PROOF_DEFINITION_ID,
+    derivedVersionId: PROOF_DERIVED_VERSION_ID,
     version: 1,
     dimensions,
     driverSlot: 0,
@@ -1097,6 +1104,10 @@ const SHIPPING_SERIES_PER_SOURCE = 1_000;
 const SHIPPING_SAMPLES = 5;
 const SHIPPING_DEFINITION_ID = "9a1c0d3e-0000-4000-8000-00000000e001";
 const SHIPPING_VERSION_ID = "9a1c0d3e-0000-4000-8000-00000000e002";
+// Nothing here is persisted, so this scope is fabricated exactly like the
+// definition and version ids above. The SQL builder never reads it: a namespace
+// is proved in Postgres, and no namespace predicate reaches ClickHouse.
+const SHIPPING_NAMESPACE_ID = "9a1c0d3e-0000-4000-8000-00000000e003";
 
 type ShippingCellRecord = {
   readonly harness: "typescript";
@@ -1175,6 +1186,7 @@ function shippingVersion(proof: ProofFixture, inputCount: number): ResolvedDeriv
   });
 
   return {
+    namespaceId: SHIPPING_NAMESPACE_ID,
     definitionId: SHIPPING_DEFINITION_ID,
     sourceVersionId: SHIPPING_VERSION_ID,
     version: 1,
@@ -1259,6 +1271,7 @@ async function derivedShippingCapacity(): Promise<void> {
         const label = `${cell.name}-${inputCount}in`;
         const version = shippingVersion(proof, inputCount);
         const request: DerivedQueryExecutionRequest = {
+          namespaceId: SHIPPING_NAMESPACE_ID,
           definitionId: version.definitionId,
           version: { mode: "number", number: version.version },
           from,

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { Rail, type RailGroup } from "@/components/console/rail";
 import { SignOut } from "@/components/console/sign-out";
 import { getSession } from "@/lib/auth/session";
-import { listDefinitionsUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
+import { getMetricCatalogNavigationSummaryUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
 import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence";
 
 /**
@@ -22,13 +22,11 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   if (!session) redirect("/login");
 
   const canReadSuggestions = session.capabilities.includes("suggestions:read");
-  const [descriptors, definitions, pendingSuggestions] = await Promise.all([
+  const [descriptors, catalog, pendingSuggestions] = await Promise.all([
     listDescriptorsUsing(),
-    listDefinitionsUsing(),
+    getMetricCatalogNavigationSummaryUsing(),
     canReadSuggestions ? countPendingSuggestionsUsing() : Promise.resolve(0),
   ]);
-
-  const unscheduled = definitions.filter(({ schedulingStatus }) => schedulingStatus === "unscheduled").length;
 
   const groups: RailGroup[] = [
     {
@@ -57,10 +55,11 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           href: "/metrics",
           label: "Metrics",
           icon: "sigma",
-          tally: definitions.length,
-          alert: unscheduled > 0,
+          // One entry for one browser: base and derived metrics are two tabs of
+          // the same namespace-scoped catalog, so the tally counts both.
+          tally: catalog.metricCount + catalog.derivedMetricCount,
+          alert: catalog.unscheduledMetrics.length > 0,
         },
-        { href: "/derived", label: "Derived metrics", icon: "calculator" },
         {
           href: "/suggestions",
           label: "Suggestions",

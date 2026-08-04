@@ -21,7 +21,7 @@ import {
 import { getSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
 import {
-  listDefinitionsUsing,
+  getMetricCatalogNavigationSummaryUsing,
   listDescriptorsUsing,
   listIngestionApiKeysUsing,
 } from "@/lib/db/control-queries";
@@ -44,9 +44,9 @@ const tileFoot = "text-muted-foreground flex items-center gap-1.5 text-[11px]";
 export default async function Overview() {
   const session = await getSession();
   const database = getDb();
-  const [descriptors, definitions, keys, [snapshot], [unmatched]] = await Promise.all([
+  const [descriptors, catalog, keys, [snapshot], [unmatched]] = await Promise.all([
     listDescriptorsUsing(),
-    listDefinitionsUsing(),
+    getMetricCatalogNavigationSummaryUsing(),
     listIngestionApiKeysUsing(),
     database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
     database
@@ -57,8 +57,8 @@ export default async function Overview() {
 
   const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
   const retaining = descriptors.filter(({ samplingEnabled }) => samplingEnabled).length;
-  const scheduled = definitions.filter(({ schedulingStatus }) => schedulingStatus === "scheduled").length;
-  const unscheduled = definitions.filter(({ schedulingStatus }) => schedulingStatus === "unscheduled");
+  const scheduled = catalog.scheduledMetricCount;
+  const unscheduled = catalog.unscheduledMetrics;
   const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
   const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
 
@@ -122,7 +122,7 @@ export default async function Overview() {
                   {unscheduled.length ? (
                     <Badge variant="warn">{unscheduled.length} unscheduled</Badge>
                   ) : (
-                    <>{definitions.length} total</>
+                    <>{catalog.metricCount} total</>
                   )}
                 </p>
               </CardContent>

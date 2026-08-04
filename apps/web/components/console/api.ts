@@ -9,9 +9,25 @@ import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "@/li
  * them. The mirrors below are the wire shapes, nothing more.
  */
 
+/**
+ * One namespace as the console sees it. The counts are live definitions only, so
+ * they are exactly what decides whether Delete can be offered.
+ */
+export type Namespace = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  revision: number;
+  metricCount: number;
+  derivedMetricCount: number;
+};
+
 export type DefinitionSummary = {
   id: string;
   name: string;
+  /** Where this metric is filed. A reference always renders as `namespace/name`. */
+  namespaceId: string;
+  namespaceName: string;
   enabled: boolean;
   /**
    * Whether this metric takes its timestamp policy from its descriptors. Only
@@ -47,6 +63,8 @@ export type Descriptor = {
 
 export type Definition = {
   id: string;
+  namespaceId: string;
+  namespaceName: string;
   name: string;
   description: string | null;
   enabled: boolean;
@@ -206,4 +224,51 @@ export function catalogBase(scope: { kind: "descriptor"; descriptorId: string } 
   return scope.kind === "descriptor"
     ? `/api/control/descriptors/${scope.descriptorId}/catalog`
     : "/api/control/sampling/unmatched/catalog";
+}
+
+/**
+ * The namespace lifecycle, in one place because the browser, the wizards, and
+ * the management dialog all speak it and every one of them has to send the
+ * revision the way the server expects.
+ */
+export const NAMESPACES_URL = "/api/control/namespaces";
+
+export function listNamespacesRequest(signal?: AbortSignal): Promise<{ namespaces: Namespace[] }> {
+  return api<{ namespaces: Namespace[] }>(NAMESPACES_URL, signal ? { signal } : undefined);
+}
+
+export function createNamespaceRequest(name: string): Promise<Namespace> {
+  return api<Namespace>(NAMESPACES_URL, { method: "POST", body: JSON.stringify({ name }) });
+}
+
+export function renameNamespaceRequest(namespace: Pick<Namespace, "id" | "revision">, name: string): Promise<Namespace> {
+  return api<Namespace>(`${NAMESPACES_URL}/${namespace.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name, revision: namespace.revision }),
+  });
+}
+
+export function deleteNamespaceRequest(
+  namespace: Pick<Namespace, "id" | "revision">,
+): Promise<{ namespaceId: string; revision: number }> {
+  return api<{ namespaceId: string; revision: number }>(
+    `${NAMESPACES_URL}/${namespace.id}?revision=${namespace.revision}`,
+    { method: "DELETE" },
+  );
+}
+
+/**
+ * The canonical browser URL. Every navigation goes through this so `q` and the
+ * selection can never drift out of the shape the server page parses back.
+ */
+export function metricBrowserUrl(state: {
+  namespaceId: string;
+  tab: "metrics" | "derived";
+  q?: string | null;
+  selected?: string | null;
+}): string {
+  const parameters = new URLSearchParams({ namespace: state.namespaceId, tab: state.tab });
+  if (state.q) parameters.set("q", state.q);
+  if (state.selected) parameters.set("selected", state.selected);
+  return `/metrics?${parameters.toString()}`;
 }

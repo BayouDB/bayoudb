@@ -2,17 +2,19 @@ import { describe, expect, test } from "bun:test";
 
 import { MAX_DERIVED_FORMULA_NODES } from "../db/metadata-types";
 import { ApplicationError } from "../errors/application-error";
-import { parseDerivedMetricDraft, parseDerivedPreviewQuery } from "./draft";
+import { parseDerivedMetricDraft, parseDerivedPreviewQuery, validateDerivedDraftShape } from "./draft";
 
 const SOURCE_A_DEFINITION = "11111111-1111-4111-8111-111111111111";
 const SOURCE_A_VERSION = "aaaaaaaa-1111-4111-8111-111111111111";
 const SOURCE_B_DEFINITION = "22222222-2222-4222-8222-222222222222";
 const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const REGION = "d0000000-0000-4000-8000-000000000001";
+const NAMESPACE_ID = "e0000000-0000-4000-8000-000000000001";
 
 /** The wire body a wizard publishes: sparse slots `[6, 1]`, driver 6. */
 function body(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
+    namespaceId: NAMESPACE_ID,
     name: "Error share",
     outputUnit: "percent",
     driverSlot: 6,
@@ -46,6 +48,27 @@ function body(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   };
 }
 
+/** The wire body of the smallest legal metric: one input, no dimensions. */
+function singleInputBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return body({
+    name: "Requests per hundred",
+    driverSlot: 6,
+    outputDimensions: [],
+    inputs: [
+      {
+        slot: 6,
+        alias: "requests",
+        sourceDefinitionId: SOURCE_A_DEFINITION,
+        sourceMetricVersionId: SOURCE_A_VERSION,
+        aggregation: "sum",
+        aggregationConfirmed: true,
+      },
+    ],
+    formulaAst: { kind: "binary", op: "*", left: { kind: "input", slot: 6 }, right: { kind: "constant", value: 100 } },
+    ...overrides,
+  });
+}
+
 function fieldsOf(run: () => unknown): Record<string, string[]> {
   try {
     run();
@@ -68,6 +91,18 @@ describe("parseDerivedMetricDraft", () => {
       left: { kind: "input", slot: 6 },
       right: { kind: "input", slot: 1 },
     });
+  });
+
+  test("accepts one input scaled by a constant, all the way through publish validation", () => {
+    const draft = parseDerivedMetricDraft(singleInputBody());
+    expect(draft.inputs.map((input) => input.slot)).toEqual([6]);
+    expect(draft.driverSlot).toBe(6);
+    expect(validateDerivedDraftShape(draft, "publish")).toEqual({});
+  });
+
+  test("a lone input still has to appear in the formula", () => {
+    const draft = parseDerivedMetricDraft(singleInputBody({ formulaAst: { kind: "constant", value: 100 } }));
+    expect(validateDerivedDraftShape(draft, "publish").formulaAst?.join(" ")).toContain("does not use configured slot 6");
   });
 
   test("defaults enabled, aggregationConfirmed, missingPolicy, and the draft-only arrays", () => {
@@ -160,6 +195,15 @@ describe("parseDerivedMetricDraft", () => {
       formulaAst: { kind: "nope" },
     })));
     expect(Object.keys(fields).sort()).toEqual(["driverSlot", "enabled", "formulaAst", "name"]);
+  });
+
+  test("requires a namespace UUID on the wire, with no default to fall back to", () => {
+    expect(parseDerivedMetricDraft(body()).namespaceId).toBe(NAMESPACE_ID);
+    // Even a preview body names its namespace: the catalog it may pin sources
+    // from is decided by the scope, so there is nothing to preview without one.
+    for (const namespaceId of [undefined, null, "", "default", 7]) {
+      expect(fieldsOf(() => parseDerivedMetricDraft(body({ namespaceId }))).namespaceId).toEqual(["must be a UUID"]);
+    }
   });
 
   test("a blank name is a shape the transport accepts, because a preview precedes naming", () => {

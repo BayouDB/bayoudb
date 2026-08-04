@@ -23,6 +23,8 @@ afterEach(() => {
 
 function metric(overrides: Partial<Definition> & Pick<Definition, "id" | "name" | "metricId" | "version">): Definition {
   return {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
+    namespaceName: "default",
     description: null,
     enabled: true,
     revision: 1,
@@ -46,8 +48,19 @@ const catalog: Definition[] = [
   metric({ id: "def-successes", name: "Checkout successes", metricId: "ver-successes-1", version: 1 }),
 ];
 
+const namespaces = [{
+  id: "00000000-0000-4000-8000-000000000001",
+  name: "default",
+  isDefault: true,
+  revision: 1,
+  metricCount: 2,
+  derivedMetricCount: 1,
+}];
+
 const published: DerivedView = {
   definitionId: "derived-1",
+  namespaceId: "00000000-0000-4000-8000-000000000001",
+  namespaceName: "default",
   name: "Checkout error share",
   description: null,
   enabled: true,
@@ -210,7 +223,7 @@ async function runPreview(user: UserEvent) {
 
 test("a new derived metric opens on an empty inputs workspace with one way forward", async () => {
   serve();
-  renderWithClient(<DerivedWizard onClose={() => {}} />);
+  renderWithClient(<DerivedWizard namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
   expect(screen.getByRole("heading", { name: "New derived metric" })).toBeTruthy();
   expect(screen.getByText("No inputs yet")).toBeTruthy();
@@ -223,7 +236,7 @@ test("a new derived metric opens on an empty inputs workspace with one way forwa
 test("each step previews the question it is actually asking", async () => {
   const calls = serve();
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
   await step(user, /^Align$/);
   await runPreview(user);
@@ -245,14 +258,11 @@ test("alignment previews a nameless draft that has no usable formula yet", async
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(
-    <DerivedWizard
-      definition={{
-        ...published,
-        name: "",
-        currentVersion: { ...published.currentVersion, formulaAst: { kind: "constant", value: 0 }, formulaSummary: "0" },
-      }}
-      onClose={() => {}}
-    />,
+    <DerivedWizard definition={{
+      ...published,
+      name: "",
+      currentVersion: { ...published.currentVersion, formulaAst: { kind: "constant", value: 0 }, formulaSummary: "0" },
+    }} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />,
   );
 
   await step(user, /^Align$/);
@@ -268,7 +278,7 @@ test("alignment previews a nameless draft that has no usable formula yet", async
 test("a formula that does not compile is never previewed or published behind the operator's back", async () => {
   const calls = serve();
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Calculate$/);
 
   await user.type(screen.getByLabelText("Formula"), " +");
@@ -301,7 +311,7 @@ test("a rejected preview names the field that is wrong, not just that something 
     ),
   });
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Align$/);
   await runPreview(user);
 
@@ -315,7 +325,7 @@ test("a rejected preview names the field that is wrong, not just that something 
 test("an edit keeps the last real table on screen but stops calling it current", async () => {
   serve();
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Review & publish$/);
   await runPreview(user);
 
@@ -334,7 +344,7 @@ test("an edit keeps the last real table on screen but stops calling it current",
 test("a blank name blocks publishing and nothing else", async () => {
   const calls = serve();
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Review & publish$/);
 
   await user.clear(screen.getByLabelText("Name"));
@@ -352,7 +362,7 @@ test("a blank name blocks publishing and nothing else", async () => {
 test("review states coverage, the pinned versions, and the cost of a version-bearing edit", async () => {
   serve();
   const user = userEvent.setup();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Review & publish$/);
 
   expect(screen.queryByText(/Publishing mints a new version/)).toBeNull();
@@ -396,14 +406,11 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
 
   const user = userEvent.setup();
   renderWithClient(
-    <DerivedWizard
-      definition={{
-        ...published,
-        status: "needs_review",
-        dependencyIssues: [{ slot: 0, alias: "errors", sourceDefinitionId: "def-errors", sourceMetricVersionId: "ver-errors-1", issue: "superseded" }],
-      }}
-      onClose={() => {}}
-    />,
+    <DerivedWizard definition={{
+      ...published,
+      status: "needs_review",
+      dependencyIssues: [{ slot: 0, alias: "errors", sourceDefinitionId: "def-errors", sourceMetricVersionId: "ver-errors-1", issue: "superseded" }],
+    }} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />,
   );
   await step(user, /^Review & publish$/);
   await runPreview(user);
@@ -424,7 +431,7 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
 
 test("the wizard chrome is navigable and the step body is the only scrolling region", () => {
   serve();
-  renderWithClient(<DerivedWizard definition={published} onClose={() => {}} />);
+  renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
   const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
   expect(nav.getByRole("button", { name: /^Inputs$/ })).toBeTruthy();

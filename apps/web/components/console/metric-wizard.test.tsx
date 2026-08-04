@@ -6,6 +6,8 @@ import { previewSourceKey } from "@/lib/ui/sampling-model";
 
 const definition: Definition = {
   id: "00000000-0000-4000-8000-000000000001",
+  namespaceId: "00000000-0000-4000-8000-000000000001",
+  namespaceName: "default",
   name: "Login latency",
   description: null,
   enabled: true,

@@ -52,6 +52,7 @@ function text(node: unknown): string {
 const labels = [{ name: "region", path: "context.region" }, { name: "platform", path: "context.platform" }];
 const definitions: BayouDefinitionMetadata[] = [{
   kind: "metric",
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
   name: "Login latency",
   description: "Observed login duration",
@@ -62,6 +63,7 @@ const definitions: BayouDefinitionMetadata[] = [{
   ],
 }, {
   kind: "metric",
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaaa",
   name: "Checkout revenue",
   description: "Order totals per checkout",
@@ -74,6 +76,7 @@ const definitions: BayouDefinitionMetadata[] = [{
 /** A published derived source: two canonical dimensions, no dependency issues. */
 const derivedDefinition: BayouDerivedDefinitionMetadata = {
   kind: "derived_metric",
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
   name: "Checkout error share",
   description: "Share of checkouts that failed",
@@ -88,6 +91,7 @@ const derivedDefinition: BayouDerivedDefinitionMetadata = {
 const mixedDefinitions: BayouDefinitionMetadata[] = [...definitions, derivedDefinition];
 const derivedQuery: BayouQuery = {
   refId: "A",
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   sourceKind: "derived_metric",
   definitionId: derivedDefinition.definitionId,
   version: { mode: "current" },
@@ -117,14 +121,21 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
   const explorer: unknown[] = [];
   const editing: Array<string | null> = [];
   const tree = QueryEditorForm({
+    namespaces: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0f001", name: "default", isDefault: true }],
+    namespacesLoading: false,
+    namespacesError: null,
     definitions,
     loading: false,
+    definitionsError: null,
     error: null,
     labelValues: new Map(),
     loadingLabels: new Set(),
     explorer: { open: false, search: "" },
     editing: null,
     onPatch: (patch) => patches.push(patch),
+    onNamespace: () => {},
+    onRetryNamespaces: () => {},
+    onRetryDefinitions: () => {},
     onLoadLabelValues: (label) => requested.push(label),
     onEditing: (kind) => editing.push(kind),
     onExplorer: (changes) => explorer.push(changes),
@@ -135,6 +146,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
 
 const baseQuery: BayouQuery = {
   refId: "A",
+  namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: definitions[0]!.definitionId,
   version: { mode: "current" },
   aggregations: [{ kind: "sum" }],
@@ -163,7 +175,7 @@ test("query builder exposes discovery-backed controls without manual query field
   // Every control is a discovery-backed dropdown, and grouping belongs to each
   // function rather than to a group-by control of the target's own.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
   expect(rendered).not.toContain("Group by");
 });
 
@@ -252,6 +264,7 @@ test("switching version keeps the functions the new version supports and resurre
   // string v2, so switching between them makes each other's functions illegal.
   const shifting: BayouDefinitionMetadata[] = [{
     kind: "metric",
+    namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
     definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb",
     name: "Checkout outcome",
     description: "Whether a checkout completed",
@@ -414,8 +427,8 @@ test("the metric dropdown leads with the shape that survives an ellipsized menu 
   // description, so the shape — which tells two similarly named definitions
   // apart — comes first and the prose trails it.
   expect(metric.props.options).toEqual([
-    { value: definitions[0]!.definitionId, label: "Login latency", description: "v3 · numeric · 1m · region platform — Observed login duration" },
-    { value: definitions[1]!.definitionId, label: "Checkout revenue", description: "v1 · numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[1]!.definitionId, label: "metric · Checkout revenue", description: "v1 · numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "metric · Login latency", description: "v3 · numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
 
@@ -470,7 +483,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(drawer.props.size).toBe("md");
   const openText = text(drawer);
   expect(openText).toContain("Metric catalog");
-  expect(openText).toContain("2 of 2 metrics");
+  expect(openText).toContain("2 of 2 definitions in default");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
   expect(openText).toContain("v3 · numeric · 1m · region platform");
@@ -479,7 +492,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
   const searched = await render({ query: baseQuery, explorer: { open: true, search: "order totals" } });
   const searchedText = text(elements(searched.tree, "drawer")[0]);
-  expect(searchedText).toContain("1 of 2 metrics");
+  expect(searchedText).toContain("1 of 2 definitions in default");
   expect(searchedText).not.toContain("Observed login duration");
   const match = elements(searched.tree, "button").find((element) => text(element).includes("Checkout revenue"));
   (match!.props.onClick as () => void)();
@@ -495,7 +508,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(searched.explorer.at(-1)).toEqual({ open: false, search: "" });
 
   const missing = await render({ query: baseQuery, explorer: { open: true, search: "nothing matches this" } });
-  expect(text(missing.tree)).toContain("No metric matches this search.");
+  expect(text(missing.tree)).toContain("No definition matches this search.");
 
   // The list is bounded and says so rather than rendering a whole large catalog.
   const many = Array.from({ length: 260 }, (_, index) => ({
@@ -505,7 +518,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   }));
   const bounded = await render({ query: baseQuery, definitions: many, explorer: { open: true, search: "" } });
   const boundedDrawer = elements(bounded.tree, "drawer")[0];
-  expect(text(boundedDrawer)).toContain("260 of 260 metrics");
+  expect(text(boundedDrawer)).toContain("260 of 260 definitions in default");
   expect(text(boundedDrawer)).toContain("Showing the first 200 matches — search to narrow the remaining 60.");
   expect(elements(boundedDrawer, "button")).toHaveLength(200);
 });
@@ -516,16 +529,16 @@ test("a derived selection reads its own shape and offers no aggregation to choos
 
   // The picker lists both kinds, and a derived option's shape is the direct
   // analogue of a metric's: health, version, resolution, unit, dimensions.
-  expect(dropdown(tree, "bayou-metric").props.options.at(-1)).toEqual({
+  expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "Checkout error share",
+    label: "derived · Checkout error share",
     description: "current · v2 · 1m · % · region platform — Share of checkouts that failed",
   });
 
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-metric", "bayou-version", "bayou-rollup"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");

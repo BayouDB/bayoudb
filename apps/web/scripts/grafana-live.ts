@@ -29,12 +29,14 @@ async function main(): Promise<void> {
   let composeStarted = false;
   try {
     const cookie = await fixture.login();
+    const namespaceId = await fixture.defaultNamespaceId(cookie);
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Grafana runtime fixture",
       selectors: [{ path: "grafana", expected: { type: "boolean", value: true } }],
       timestampSource: { kind: "wallClock" },
     });
     const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+      namespaceId,
       name: "Grafana runtime numeric",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
@@ -50,6 +52,7 @@ async function main(): Promise<void> {
       ('${definition.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
 
     const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+      namespaceId,
       name: "Grafana runtime errors",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
@@ -68,6 +71,7 @@ async function main(): Promise<void> {
     // exercised on a source whose aggregates the panel cannot choose.
     const REGION = "eeeeeeee-0000-4000-8000-00000000e001";
     const derived = await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+      namespaceId,
       name: "Grafana runtime error share",
       description: null,
       enabled: true,
@@ -131,7 +135,7 @@ async function main(): Promise<void> {
         uid: "bayou-runtime-acceptance",
         type: "bayoudb-datasource",
         access: "proxy",
-        jsonData: { healthDefinitionId: definition.value.definitionId },
+        jsonData: {},
         secureJsonData: { queryKey },
       }),
     });
@@ -144,9 +148,20 @@ async function main(): Promise<void> {
 
     const to = new Date();
     const from = new Date(to.getTime() - 5 * 60_000);
+    // Query callers discover their selected default from metadata before the
+    // first POST; the control-plane lookup above is only for authoring drafts.
+    const namespaceCatalog = await grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1/metadata");
+    const namespaceCatalogText = await namespaceCatalog.text();
+    if (!namespaceCatalog.ok) throw new Error(`Grafana namespace discovery failed (${namespaceCatalog.status}): ${namespaceCatalogText}`);
+    const namespaceEnvelope = JSON.parse(namespaceCatalogText) as { namespaces: Array<{ id: string; isDefault: boolean }> };
+    const queryNamespaceId = namespaceEnvelope.namespaces.find(({ isDefault }) => isDefault)?.id;
+    if (queryNamespaceId !== namespaceId) {
+      throw new Error(`Grafana namespace discovery returned ${queryNamespaceId}, expected the seeded default ${namespaceId}`);
+    }
     const query = async (source: Record<string, unknown>) => grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1", {
       method: "POST",
       body: JSON.stringify({
+        namespaceId: queryNamespaceId,
         source,
         from: from.toISOString(),
         to: to.toISOString(),
@@ -195,7 +210,7 @@ async function main(): Promise<void> {
       || expectedPoints.some((expected, index) => Math.abs((derivedPoints[index]?.value ?? NaN) - expected) > 1e-9)) {
       throw new Error(`Grafana derived proxy query returned ${JSON.stringify(derivedPoints)}, expected ${JSON.stringify(expectedPoints)}`);
     }
-    const derivedCatalog = await grafana("/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1/metadata");
+    const derivedCatalog = await grafana(`/api/datasources/proxy/uid/bayou-runtime-acceptance/bayou/api/query/v1/metadata?namespaceId=${queryNamespaceId}`);
     const derivedCatalogText = await derivedCatalog.text();
     if (!derivedCatalog.ok || !derivedCatalogText.includes('"kind":"derived_metric"')) {
       throw new Error(`Grafana metadata discovery did not expose the derived source (${derivedCatalog.status})`);
@@ -210,8 +225,8 @@ async function main(): Promise<void> {
         id: null, uid: "bayou-runtime-acceptance", title: "BayouDB runtime acceptance", schemaVersion: 42,
         time: { from: "now-5m", to: "now" },
         panels: [
-          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max", groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
-          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
+          { id: 1, title: "Bayou scalar frame", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 0, y: 0 }, targets: [{ refId: "A", namespaceId, sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max", groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
+          { id: 2, title: "Bayou percentile frames", type: "timeseries", datasource: { type: "bayoudb-datasource", uid: "bayou-runtime-acceptance" }, gridPos: { h: 8, w: 12, x: 12, y: 0 }, targets: [{ refId: "B", namespaceId, sourceKind: "metric", definitionId: definition.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }], bucketSeconds: 30, filters: [] }] },
         ],
       } }),
     });
@@ -269,6 +284,8 @@ async function main(): Promise<void> {
       datasourceProvisionedWithSecureJsonData: true,
       secureKeyAbsentFromDatasourceJson: true,
       proxyAuthorizationAccepted: true,
+      defaultNamespaceDiscoveredThroughProxy: true,
+      namespaceScopedTargetsAccepted: true,
       scalarQueryAccepted: true,
       percentileQueryAccepted: true,
       derivedQueryAccepted: true,

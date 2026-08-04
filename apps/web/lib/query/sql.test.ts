@@ -18,6 +18,7 @@ const metric = {
  */
 function request(overrides: Record<string, unknown> = {}, aggregation: unknown = { kind: "sum" }): MetricQueryRequest {
   const parsed = parseQueryRequest({
+    namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df09800",
     source: { kind: "metric", definitionId: metric.definitionId, aggregation },
     from: "2027-01-01T00:00:00Z",
     to: "2027-01-01T01:00:00Z",
@@ -39,6 +40,10 @@ describe("pure aggregate SQL builder", () => {
     expect(built.sql).toContain("INTERVAL 300 SECOND");
     expect(built.sql).toContain("GROUP BY metric_id, output_bucket, projected_labels");
     expect(built.sql).not.toContain(metric.sourceVersionId);
+    // Membership was proved in Postgres; the version UUID is globally unique,
+    // so no namespace predicate has anything to add to the ClickHouse read.
+    expect(built.sql).not.toContain("namespace");
+    expect(JSON.stringify(built.parameters)).not.toContain("018f47a8-20cf-7af7-8f14-4fe57df09800");
   });
 
   test("parameterizes injection payloads and makes missing-label semantics explicit", () => {

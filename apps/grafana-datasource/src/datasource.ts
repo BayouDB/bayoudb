@@ -1,35 +1,59 @@
 import { DataSourceApi } from "@grafana/data";
+import type { BackendSrv } from "@grafana/runtime";
 import { getBackendSrv } from "@grafana/runtime";
 
-import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, metadataProxyPath, queryProxyPath, targetAggregations } from "./contract";
+import {
+  buildApiRequest,
+  buildDerivedApiRequest,
+  isConfiguredTarget,
+  isDerivedTarget,
+  metadataProxyPath,
+  queryProxyPath,
+  targetAggregations,
+} from "./contract";
+import type { GrafanaFrame } from "./mapping";
 import { responseToFrames } from "./mapping";
 import type {
   BayouApiResponse,
   BayouDefinitionMetadata,
   BayouMetadataCatalogResponse,
+  BayouNamespaceListResponse,
+  BayouNamespaceSummary,
   BayouOptions,
   BayouQuery,
 } from "./types";
 
-type BackendService = ReturnType<typeof getBackendSrv>;
+/** Grafana renders `error` beside whatever frames the batch did produce. */
+export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string } };
 
 export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   private readonly uid: string;
-  private readonly backend: BackendService;
+  private readonly backend: BackendSrv;
   private readonly excludeInProgress: boolean;
 
-  constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendService = getBackendSrv()) {
+  constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendSrv = getBackendSrv()) {
     super(instanceSettings);
     this.uid = instanceSettings.uid;
     this.backend = backend;
     this.excludeInProgress = instanceSettings.jsonData.excludeInProgress ?? false;
   }
 
-  async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<{ data: unknown[] }> {
+  async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<BayouQueryResult> {
     const from = request.range.from.toDate();
     const to = request.range.to.toDate();
-    const active = request.targets.filter((target) => !target.hide && target.definitionId);
-    const frames = await Promise.all(active.flatMap((target) => {
+    const active = request.targets.filter((target) => !target.hide && isConfiguredTarget(target));
+    // A panel of placeholders is not a failed query, it is a panel still being
+    // built: it costs the backend nothing, not even namespace discovery.
+    if (active.length === 0) return { data: [] };
+
+    // One namespace list for the whole batch, before any query POST: a target
+    // whose saved namespace is gone must not reach the Query API at all, and a
+    // discovery failure is a batch failure rather than a silent unscoped run.
+    const live = new Set((await this.getNamespaces()).map(({ id }) => id));
+    const stale = active.filter((target) => !live.has(target.namespaceId!));
+    const valid = active.filter((target) => live.has(target.namespaceId!));
+
+    const frames = await Promise.all(valid.flatMap((target) => {
       // One request for a derived target; one per selected function for a base
       // metric, because the API accepts exactly one aggregation per request.
       const bodies = isDerivedTarget(target)
@@ -44,12 +68,26 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         return responseToFrames(response.data, target.refId);
       });
     }));
-    return { data: frames.flat() };
+
+    if (stale.length === 0) return { data: frames.flat() };
+    const refIds = Array.from(new Set(stale.map(({ refId }) => refId))).sort((left, right) => left.localeCompare(right));
+    return {
+      data: frames.flat(),
+      error: { message: `Saved namespace is unavailable for target(s): ${refIds.join(", ")}` },
+    };
   }
 
-  async getQueryDefinitions(): Promise<BayouDefinitionMetadata[]> {
-    const response = await this.backend.datasourceRequest<BayouMetadataCatalogResponse>({
+  async getNamespaces(): Promise<BayouNamespaceSummary[]> {
+    const response = await this.backend.datasourceRequest<BayouNamespaceListResponse>({
       url: metadataProxyPath(this.uid),
+      method: "GET",
+    });
+    return response.data.namespaces;
+  }
+
+  async getQueryDefinitions(namespaceId: string): Promise<BayouDefinitionMetadata[]> {
+    const response = await this.backend.datasourceRequest<BayouMetadataCatalogResponse>({
+      url: metadataProxyPath(this.uid, { namespaceId }),
       method: "GET",
     });
     return response.data.definitions;
@@ -99,10 +137,9 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
 
   async testDatasource(): Promise<{ status: "success" | "error"; message: string }> {
     try {
-      await this.backend.datasourceRequest<BayouMetadataCatalogResponse>({
-        url: metadataProxyPath(this.uid),
-        method: "GET",
-      });
+      // The namespace list, not a catalog: Save & test must pass on a reachable
+      // credential before any metric exists to discover.
+      await this.getNamespaces();
       return { status: "success", message: "BayouDB Query API is reachable and the machine credential is authorized." };
     } catch {
       return { status: "error", message: "BayouDB metadata discovery failed. Check the API origin and query key." };

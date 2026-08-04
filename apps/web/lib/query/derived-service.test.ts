@@ -15,6 +15,7 @@ const DERIVED_VERSION = "d0000000-0000-4000-8000-00000000d002";
 const SOURCE_A_VERSION = "aaaaaaaa-1111-4111-8111-111111111111";
 const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const REGION = "dim00000-0000-4000-8000-000000000001";
+const NAMESPACE_ID = "01234567-89ab-4cde-8f01-23456789abcd";
 
 function input(slot: number, overrides: Partial<ResolvedDerivedInput> = {}): ResolvedDerivedInput {
   return {
@@ -36,6 +37,7 @@ function input(slot: number, overrides: Partial<ResolvedDerivedInput> = {}): Res
 
 function version(overrides: Partial<ResolvedDerivedMetricVersion> = {}): ResolvedDerivedMetricVersion {
   return {
+    namespaceId: NAMESPACE_ID,
     definitionId: DERIVED_DEFINITION,
     sourceVersionId: DERIVED_VERSION,
     version: 3,
@@ -52,6 +54,7 @@ function version(overrides: Partial<ResolvedDerivedMetricVersion> = {}): Resolve
 
 function request(overrides: Partial<DerivedQueryExecutionRequest> = {}): DerivedQueryExecutionRequest {
   return {
+    namespaceId: NAMESPACE_ID,
     definitionId: DERIVED_DEFINITION,
     version: { mode: "current" },
     from: "2026-01-01T00:00:00Z",
@@ -103,6 +106,48 @@ describe("executeDerivedQueryUsing", () => {
       version: 3,
       series: [{ labels: { region: "us-east" }, points: [{ bucket: "2026-01-01T00:00:00.000Z", value: 3 }] }],
     });
+  });
+
+  test("resolves the version inside the namespace the request named", async () => {
+    const seen: unknown[] = [];
+    await executeDerivedQueryUsing(request(), {
+      ...dependencies(version(), ""),
+      resolve: async (namespaceId, definitionId, selection) => {
+        seen.push([namespaceId, definitionId, selection]);
+        return version();
+      },
+    });
+    expect(seen).toEqual([[NAMESPACE_ID, DERIVED_DEFINITION, { mode: "current" }]]);
+  });
+
+  /**
+   * The same-namespace pin rule is enforced at authoring time, so a pin that
+   * points out of scope can only be corruption. It has to stop here rather
+   * than in ClickHouse, which sees globally unique version UUIDs and would
+   * happily return numbers from a namespace the caller may not read.
+   */
+  test("a cross-namespace pin is rejected before any ClickHouse execution", async () => {
+    const executed: Executed[] = [];
+    const corrupted = version({
+      dependencyStatus: {
+        status: "needs_review",
+        issues: [{
+          slot: 1,
+          alias: "successes",
+          sourceDefinitionId: "11111111-1111-4111-8111-111111111111",
+          sourceMetricVersionId: SOURCE_B_VERSION,
+          issue: "unavailable",
+          unavailableReason: "namespace_mismatch",
+        }],
+      },
+    });
+    const error = await executeDerivedQueryUsing(request(), dependencies(corrupted, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 }), [], executed))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "validation" });
+    expect((error as ApplicationError).fieldErrors).toEqual({
+      inputs: ["input successes cannot be queried: its pinned source is namespace_mismatch"],
+    });
+    expect(executed).toEqual([]);
   });
 
   test("an empty read is an empty series list, not an error", async () => {

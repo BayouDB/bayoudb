@@ -42,11 +42,71 @@ test("dependency order prevents denied or malformed requests from reaching query
   expect(executions).toBe(0);
 });
 
+test("requires namespaceId before execution and preserves it in the response envelope", async () => {
+  const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
+  const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+  const authorize = async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) });
+  let executions = 0;
+  const execute = async (): Promise<QueryResponse> => {
+    executions += 1;
+    return {
+      apiVersion: "v1",
+      source: { namespaceId, kind: "metric", definitionId },
+      from: "2027-01-15T08:00:00.000Z",
+      to: "2027-01-15T09:00:00.000Z",
+      series: [],
+    };
+  };
+  const body = {
+    source: { kind: "metric", definitionId, aggregation: { kind: "sum" } },
+    from: "2027-01-15T08:00:00Z",
+    to: "2027-01-15T09:00:00Z",
+  };
+  const missing = await POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: JSON.stringify(body) }), { authorize, execute });
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({ error: { fields: { namespaceId: ["must be a UUID"] } } });
+  expect(executions).toBe(0);
+
+  const accepted = await POSTUsing(new Request("http://localhost/api/query/v1", {
+    method: "POST",
+    body: JSON.stringify({ ...body, namespaceId }),
+  }), { authorize, execute });
+  expect(accepted.status).toBe(200);
+  expect((await accepted.json()).source).toEqual({ namespaceId, kind: "metric", definitionId });
+  expect(executions).toBe(1);
+});
+
+test("a source resolved outside the named namespace is a 404", async () => {
+  const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
+  const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+  let executions = 0;
+  const response = await POSTUsing(new Request("http://localhost/api/query/v1", {
+    method: "POST",
+    body: JSON.stringify({
+      namespaceId,
+      source: { kind: "metric", definitionId, aggregation: { kind: "sum" } },
+      from: "2027-01-15T08:00:00Z",
+      to: "2027-01-15T09:00:00Z",
+    }),
+  }), {
+    authorize: async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) }),
+    execute: async () => {
+      executions += 1;
+      throw new ApplicationError("not_found", "Metric not found");
+    },
+  });
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ error: { code: "not_found", message: "Metric not found" } });
+  expect(executions).toBe(1);
+});
+
 test("serialized responses accept exactly 8 MiB and reject the next byte", async () => {
   const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+  const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
   const request = () => new Request("http://localhost/api/query/v1", {
     method: "POST",
     body: JSON.stringify({
+      namespaceId,
       source: { kind: "metric", definitionId, aggregation: { kind: "sum" } },
       from: "2027-01-15T08:00:00Z",
       to: "2027-01-15T09:00:00Z",
@@ -56,7 +116,7 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
   });
   const result = (labelBytes: number): QueryResponse => ({
     apiVersion: "v1",
-    source: { kind: "metric", definitionId },
+    source: { namespaceId, kind: "metric", definitionId },
     from: "2027-01-15T08:00:00.000Z",
     to: "2027-01-15T09:00:00.000Z",
     series: [{
@@ -87,16 +147,28 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
 
 test("a derived body reaches the service and the removed flat body is rejected without storage", async () => {
   const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+  const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
   const authorize = async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) });
   const post = (body: unknown, execute: () => Promise<QueryResponse>) =>
     POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: JSON.stringify(body) }), { authorize, execute });
 
   let dispatched: unknown;
   const derived = await post(
-    { source: { kind: "derived_metric", definitionId }, from: "2027-01-15T08:00:00Z", to: "2027-01-15T09:00:00Z" },
+    {
+      namespaceId,
+      source: { kind: "derived_metric", definitionId },
+      from: "2027-01-15T08:00:00Z",
+      to: "2027-01-15T09:00:00Z",
+    },
     async () => {
       dispatched = "derived";
-      return { apiVersion: "v1", source: { kind: "derived_metric", definitionId }, from: "2027-01-15T08:00:00.000Z", to: "2027-01-15T09:00:00.000Z", series: [] };
+      return {
+        apiVersion: "v1",
+        source: { namespaceId, kind: "derived_metric", definitionId },
+        from: "2027-01-15T08:00:00.000Z",
+        to: "2027-01-15T09:00:00.000Z",
+        series: [],
+      };
     },
   );
   expect(derived.status).toBe(200);

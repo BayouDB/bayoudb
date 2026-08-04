@@ -4,6 +4,12 @@
 
 BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Orange is scarce emphasis for primary action, focus, and the active navigation marker; it never fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
 
+## Namespace scope
+
+A **namespace** is a stable UUID scope over logical base and derived metric definitions, owned by Postgres. It is not a tenant, not a descriptor property, not a ClickHouse key, not an engine-snapshot field, and not part of metric-version identity: descriptors stay global, metric versions stay the only series identity on the write path, and the engine is unaware namespaces exist. It scopes the control plane and, later, authorization — never physical storage.
+
+Visually it is one scope selector, not a new information architecture. The metric catalog is a single namespace-scoped browser whose selector, catalog-type toggle, and search sit in the view's toolbar; namespaces add no rail entry, no second chrome layer, and no theme or layout variation. A namespace name is display text and is rendered as such; the UUID stays in the URL. Where a scope is missing or gone, the surface says so in place and stays interactive rather than silently substituting another scope.
+
 ## Stack and sources of truth
 
 Tailwind CSS v4 tokens in `apps/web/app/globals.css` are the sole visual-token source. `<html className="dark">` remains for Base UI, shadcn, and Recharts compatibility; `:root` is the single canonical dark token set. Components compose local wrappers in `apps/web/components/ui/*`, built on shadcn `base-nova`, Base UI, and Lucide. Route code owns composition and domain behavior, not primitive appearance.

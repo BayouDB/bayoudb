@@ -3,21 +3,52 @@ import { describe, expect, mock, test } from "bun:test";
 mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} } }));
 mock.module("@grafana/runtime", () => ({ getBackendSrv: () => { throw new Error("test must inject the backend service"); } }));
 
-import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, queryProxyPath, targetAggregations } from "../src/contract";
+import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, metadataProxyPath, queryProxyPath, targetAggregations } from "../src/contract";
 import type { GrafanaFrame } from "../src/mapping";
 import { responseToFrames } from "../src/mapping";
-import type { BayouApiRequest, BayouApiResponse, BayouApiSeries, BayouSourceKind } from "../src/types";
+import type { BayouApiRequest, BayouApiResponse, BayouApiSeries, BayouNamespaceSummary, BayouSourceKind } from "../src/types";
 
 const from = new Date("2027-01-15T08:00:00Z");
 const to = new Date("2027-01-15T09:00:00Z");
 
-function envelope(series: BayouApiSeries[], kind: BayouSourceKind = "metric"): BayouApiResponse {
+/** Namespace UUIDs are discovered, never assumed; these stand in for discovery. */
+const PLATFORM = "018f47a8-20cf-7af7-8f14-4fe57df0f001";
+const TEAM_A = "018f47a8-20cf-7af7-8f14-4fe57df0f002";
+const namespaces: BayouNamespaceSummary[] = [
+  { id: PLATFORM, name: "default", isDefault: true },
+  { id: TEAM_A, name: "team-a", isDefault: false },
+];
+
+function envelope(series: BayouApiSeries[], kind: BayouSourceKind = "metric", namespaceId = PLATFORM): BayouApiResponse {
   return {
     apiVersion: "v1",
-    source: { kind, definitionId: "definition" },
+    source: { namespaceId, kind, definitionId: "definition" },
     from: "2027-01-15T08:00:00Z",
     to: "2027-01-15T09:00:00Z",
     series,
+  };
+}
+
+type Recorded = { url: string; method: string; data?: unknown };
+
+/**
+ * A backend that answers metadata with the namespace list and every POST with
+ * an empty envelope, so a test can assert exactly which requests a batch made.
+ */
+function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; namespacesFail?: boolean } = {}) {
+  const requests: Recorded[] = [];
+  return {
+    requests,
+    backend: {
+      datasourceRequest: async <T>(request: Recorded): Promise<{ data: T }> => {
+        requests.push(request);
+        if (request.method === "GET") {
+          if (options.namespacesFail) throw new Error("metadata unreachable");
+          return { data: { namespaces: options.namespaces ?? namespaces } as T };
+        }
+        return { data: envelope([]) as T };
+      },
+    },
   };
 }
 
@@ -26,6 +57,7 @@ describe("BayouDB Grafana datasource", () => {
     // The charted function owns the projection; the wire aggregation must not carry it.
     const request = buildApiRequest({
       refId: "A",
+      namespaceId: PLATFORM,
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       version: { mode: "number", number: 2 },
       bucketSeconds: 300,
@@ -33,8 +65,9 @@ describe("BayouDB Grafana datasource", () => {
       filters: [{ label: "platform", op: "not_like", values: ["bot%"] }],
     }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }, from, to);
     expect(request).toEqual({
-      // Everything naming the source lives under `source`; nothing about the
-      // definition, its version, or its aggregation is a top-level field.
+      // The namespace is proven before the definition is even resolved, so it is
+      // top level; everything naming the source lives under `source`.
+      namespaceId: PLATFORM,
       source: {
         kind: "metric",
         definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
@@ -52,12 +85,40 @@ describe("BayouDB Grafana datasource", () => {
     expect(request).not.toHaveProperty("definitionId");
     expect(request).not.toHaveProperty("aggregation");
     expect(request).not.toHaveProperty("version");
+    expect(request.source).not.toHaveProperty("namespaceId");
     expect(queryProxyPath("bayou uid/one")).toBe("/api/datasources/proxy/uid/bayou%20uid%2Fone/bayou/api/query/v1");
+  });
+
+  test("one helper builds all three metadata envelopes and encodes every parameter", () => {
+    expect(metadataProxyPath("bayou uid")).toBe("/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1/metadata");
+    expect(metadataProxyPath("bayou", { namespaceId: PLATFORM }))
+      .toBe(`/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata?namespaceId=${PLATFORM}`);
+    expect(metadataProxyPath("bayou", { namespaceId: PLATFORM, kind: "derived_metric", definitionId: "d1" }))
+      .toBe(`/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata?namespaceId=${PLATFORM}&kind=derived_metric&definitionId=d1`);
+    // An undefined parameter is absent rather than serialized as "undefined",
+    // because a partial combination is a 400 upstream.
+    expect(metadataProxyPath("bayou", { namespaceId: undefined })).toBe("/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata");
+    expect(metadataProxyPath("bayou", { namespaceId: "a b&c=d" }))
+      .toBe("/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata?namespaceId=a%20b%26c%3Dd");
+  });
+
+  test("a request is refused by refId when the target names no namespace or no definition", () => {
+    // Nothing infers a namespace from a bare definition UUID: which namespace
+    // owns it is exactly what the request has to prove.
+    expect(() => buildApiRequest({ refId: "A", definitionId: "definition" }, { kind: "sum" }, from, to))
+      .toThrow("A: namespace UUID is required");
+    expect(() => buildDerivedApiRequest({ refId: "D", sourceKind: "derived_metric", definitionId: "definition" }, from, to))
+      .toThrow("D: namespace UUID is required");
+    expect(() => buildApiRequest({ refId: "A", namespaceId: PLATFORM }, { kind: "sum" }, from, to))
+      .toThrow("A: definition UUID is required");
+    expect(() => buildDerivedApiRequest({ refId: "D", sourceKind: "derived_metric", namespaceId: PLATFORM }, from, to))
+      .toThrow("D: definition UUID is required");
   });
 
   test("a derived target names its source and never an aggregation of its own", () => {
     const request = buildDerivedApiRequest({
       refId: "A",
+      namespaceId: TEAM_A,
       sourceKind: "derived_metric",
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
       version: { mode: "number", number: 2 },
@@ -69,6 +130,7 @@ describe("BayouDB Grafana datasource", () => {
       filters: [{ label: "region", op: "in", values: ["eu"] }],
     }, from, to, true);
     expect(request).toEqual({
+      namespaceId: TEAM_A,
       source: {
         kind: "derived_metric",
         definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
@@ -90,6 +152,7 @@ describe("BayouDB Grafana datasource", () => {
     // than sending a mode the API refuses.
     const stray = buildDerivedApiRequest({
       refId: "A",
+      namespaceId: TEAM_A,
       sourceKind: "derived_metric",
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
       version: { mode: "all" },
@@ -97,13 +160,12 @@ describe("BayouDB Grafana datasource", () => {
     expect(stray.source.version).toEqual({ mode: "current" });
     expect(stray.groupBy).toEqual([]);
     expect(stray.excludeInProgress).toBeUndefined();
-
-    expect(() => buildDerivedApiRequest({ refId: "A", sourceKind: "derived_metric" }, from, to)).toThrow("definition UUID");
   });
 
   test("an unfinished filter row never reaches the API and never blanks the panel", () => {
     const target = {
       refId: "A",
+      namespaceId: PLATFORM,
       definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
       filters: [
         { label: "platform", op: "in" as const, values: [] },
@@ -116,7 +178,7 @@ describe("BayouDB Grafana datasource", () => {
   });
 
   test("excludeInProgress is omitted by default and set only when requested", () => {
-    const target = { refId: "A", definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a" };
+    const target = { refId: "A", namespaceId: PLATFORM, definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a" };
     expect(buildApiRequest(target, { kind: "sum" }, from, to).excludeInProgress).toBeUndefined();
     expect(buildApiRequest(target, { kind: "sum" }, from, to, true).excludeInProgress).toBe(true);
   });
@@ -218,6 +280,7 @@ describe("BayouDB Grafana datasource", () => {
     }]);
     const backend = {
       datasourceRequest: async <T>(request: { url: string; method: string; data: BayouApiRequest }): Promise<{ data: T }> => {
+        if (request.method === "GET") return { data: { namespaces } as T };
         requests.push(request);
         const { source } = request.data;
         if (source.kind === "derived_metric") {
@@ -239,16 +302,18 @@ describe("BayouDB Grafana datasource", () => {
     const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
     const result = await datasource.query({
       targets: [
-        { refId: "A", definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "last", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
-        { refId: "hidden", definitionId: "definition", hide: true },
+        { refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "count" }, { kind: "sum", groupBy: ["region"] }, { kind: "last", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region", "platform"] }] },
+        { refId: "hidden", namespaceId: PLATFORM, definitionId: "definition", hide: true },
         // A target that selects no function issues no request at all.
-        { refId: "empty", definitionId: "definition", aggregations: [] },
-        { refId: "unbuilt" },
+        { refId: "empty", namespaceId: PLATFORM, definitionId: "definition", aggregations: [] },
+        { refId: "unbuilt", namespaceId: PLATFORM },
       ],
       range: { from: { toDate: () => from }, to: { toDate: () => to } },
     });
     expect(requests).toHaveLength(4);
     expect(requests.map(({ data }) => data.source.kind === "metric" ? data.source.aggregation.kind : "derived")).toEqual(["count", "sum", "last", "percentiles"]);
+    // Every request carries the target's namespace; none of them assumes one.
+    expect(requests.every(({ data }) => data.namespaceId === PLATFORM)).toBe(true);
     // Each function is charted at its own projection, so one panel can hold a
     // global count beside a per-region sum.
     expect(requests.map(({ data }) => data.groupBy)).toEqual([[], ["region"], ["region"], ["region", "platform"]]);
@@ -259,12 +324,13 @@ describe("BayouDB Grafana datasource", () => {
     // them as `kind(keys)` and the frame name leads with the function.
     expect(frames.map(({ name }) => name)).toEqual(["count v1 global", "sum v1 global", "last v1 global", "p50 v1 global", "p99 v1 global"]);
     expect(new Set(frames.map(({ refId }) => refId))).toEqual(new Set(["A"]));
+    expect(result.error).toBeUndefined();
 
     // Two selected functions on one base target are exactly two requests; a
     // derived target is exactly one however much stale selection it carries.
     requests.length = 0;
     await datasource.query({
-      targets: [{ refId: "M", definitionId: "definition", aggregations: [{ kind: "sum" }, { kind: "avg" }] }],
+      targets: [{ refId: "M", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }, { kind: "avg" }] }],
       range: { from: { toDate: () => from }, to: { toDate: () => to } },
     });
     expect(requests).toHaveLength(2);
@@ -273,6 +339,7 @@ describe("BayouDB Grafana datasource", () => {
     const derivedFrames = await datasource.query({
       targets: [{
         refId: "D",
+        namespaceId: TEAM_A,
         sourceKind: "derived_metric",
         definitionId: "derived-definition",
         groupBy: ["region"],
@@ -281,42 +348,98 @@ describe("BayouDB Grafana datasource", () => {
       range: { from: { toDate: () => from }, to: { toDate: () => to } },
     });
     expect(requests).toHaveLength(1);
+    expect(requests[0]!.data.namespaceId).toBe(TEAM_A);
     expect(requests[0]!.data.source).toEqual({ kind: "derived_metric", definitionId: "derived-definition", version: { mode: "current" } });
     expect(requests[0]!.data.groupBy).toEqual(["region"]);
     expect((derivedFrames.data as GrafanaFrame[]).map(({ name }) => name)).toEqual(["value v2 global"]);
   });
 
+  test("a batch with nothing configured to run makes no backend call at all", async () => {
+    const { requests, backend } = recordingBackend();
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    const result = await datasource.query({
+      targets: [
+        { refId: "hidden", namespaceId: PLATFORM, definitionId: "definition", hide: true },
+        // A freshly placed target.
+        { refId: "blank" },
+        // A namespace with nothing chosen in it yet.
+        { refId: "scoped", namespaceId: PLATFORM },
+        // A target that predates namespaces: invalid, never inferred, never run.
+        { refId: "unscoped", definitionId: "definition", aggregations: [{ kind: "sum" }] },
+      ],
+      range: { from: { toDate: () => from }, to: { toDate: () => to } },
+    });
+    // Not even namespace discovery: a panel of placeholders costs nothing.
+    expect(requests).toEqual([]);
+    expect(result).toEqual({ data: [] });
+  });
+
+  test("a stale namespace is named in the batch error and never reaches the Query API", async () => {
+    const { requests, backend } = recordingBackend();
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    const deleted = "018f47a8-20cf-7af7-8f14-4fe57df0dead";
+    const result = await datasource.query({
+      targets: [
+        { refId: "Z", namespaceId: deleted, definitionId: "definition", aggregations: [{ kind: "sum" }] },
+        { refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] },
+        { refId: "B", namespaceId: deleted, sourceKind: "derived_metric", definitionId: "derived-definition" },
+      ],
+      range: { from: { toDate: () => from }, to: { toDate: () => to } },
+    });
+    // One namespace list for the whole batch, then only the live target's POST.
+    expect(requests.filter(({ method }) => method === "GET")).toHaveLength(1);
+    const posts = requests.filter(({ method }) => method === "POST");
+    expect(posts).toHaveLength(1);
+    expect((posts[0]!.data as BayouApiRequest).namespaceId).toBe(PLATFORM);
+    // Sorted refIds, so the message does not reshuffle with target order.
+    expect(result.error).toEqual({ message: "Saved namespace is unavailable for target(s): B, Z" });
+    // The valid target still charts: one stale namespace does not blank a panel.
+    expect(result.data).toHaveLength(0);
+  });
+
+  test("a namespace-list failure fails the batch before any query POST", async () => {
+    const { requests, backend } = recordingBackend({ namespacesFail: true });
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    await expect(datasource.query({
+      targets: [{ refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+      range: { from: { toDate: () => from }, to: { toDate: () => to } },
+    })).rejects.toThrow("metadata unreachable");
+    // Discovery failing is never an excuse to run unscoped.
+    expect(requests.map(({ method }) => method)).toEqual(["GET"]);
+  });
+
   test("excludeInProgress datasource option propagates to every query request", async () => {
-    const requests: Array<{ data: BayouApiRequest }> = [];
-    const backend = {
-      datasourceRequest: async <T>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }> => {
-        requests.push(request as { data: BayouApiRequest });
-        return { data: envelope([]) as T };
-      },
-    };
+    const { requests, backend } = recordingBackend();
     const { BayouDataSource } = await import("../src/datasource");
     const datasource = new BayouDataSource({ uid: "bayou", jsonData: { excludeInProgress: true } }, backend);
     await datasource.query({
       targets: [
-        { refId: "A", definitionId: "definition", aggregations: [{ kind: "sum" }] },
-        { refId: "D", sourceKind: "derived_metric", definitionId: "derived-definition" },
+        { refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] },
+        { refId: "D", namespaceId: TEAM_A, sourceKind: "derived_metric", definitionId: "derived-definition" },
       ],
       range: { from: { toDate: () => from }, to: { toDate: () => to } },
     });
-    expect(requests.map(({ data }) => data.excludeInProgress)).toEqual([true, true]);
+    const posts = requests.filter(({ method }) => method === "POST").map(({ data }) => data as BayouApiRequest);
+    expect(posts.map(({ excludeInProgress }) => excludeInProgress)).toEqual([true, true]);
+    expect(posts.map(({ namespaceId }) => namespaceId)).toEqual([PLATFORM, TEAM_A]);
 
+    requests.length = 0;
     const off = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
     await off.query({
-      targets: [{ refId: "A", definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+      targets: [{ refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] }],
       range: { from: { toDate: () => from }, to: { toDate: () => to } },
     });
-    expect(requests.at(-1)?.data.excludeInProgress).toBeUndefined();
+    expect((requests.at(-1)!.data as BayouApiRequest).excludeInProgress).toBeUndefined();
   });
 
-  test("discovers definitions and label values through the authenticated proxy", async () => {
-    const requests: Array<{ url: string; method: string; data?: unknown }> = [];
+  test("discovers namespaces, one namespace's catalog, and label values through the authenticated proxy", async () => {
+    const requests: Recorded[] = [];
     const definitions = [{
       kind: "metric" as const,
+      namespaceId: PLATFORM,
       definitionId: "definition",
       name: "Login latency",
       description: null,
@@ -331,6 +454,7 @@ describe("BayouDB Grafana datasource", () => {
       }],
     }, {
       kind: "derived_metric" as const,
+      namespaceId: PLATFORM,
       definitionId: "derived-definition",
       name: "Checkout error share",
       description: null,
@@ -351,18 +475,23 @@ describe("BayouDB Grafana datasource", () => {
       kind,
     );
     const backend = {
-      datasourceRequest: async <T>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }> => {
+      datasourceRequest: async <T>(request: Recorded): Promise<{ data: T }> => {
         requests.push(request);
-        if (request.method === "GET") return { data: { definitions } as T };
+        if (request.method === "GET") {
+          return request.url.includes("namespaceId=")
+            ? { data: { namespace: namespaces[0], definitions } as T }
+            : { data: { namespaces } as T };
+        }
         return { data: discovered((request.data as BayouApiRequest).source.kind) as T };
       },
     };
     const { BayouDataSource } = await import("../src/datasource");
     const datasource = new BayouDataSource({ uid: "bayou uid", jsonData: {} }, backend);
 
-    expect(await datasource.getQueryDefinitions()).toEqual(definitions);
+    expect(await datasource.getNamespaces()).toEqual(namespaces);
+    expect(await datasource.getQueryDefinitions(PLATFORM)).toEqual(definitions);
     expect(await datasource.getLabelValues(
-      { refId: "A", definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] },
+      { refId: "A", namespaceId: PLATFORM, definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] },
       "region",
       "numeric",
       30,
@@ -370,8 +499,10 @@ describe("BayouDB Grafana datasource", () => {
       to,
     )).toEqual(["eu-west", "us-west"]);
     expect(requests[0]).toEqual({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1/metadata", method: "GET" });
-    expect(requests[1]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
-    expect(requests[1]!.data).toMatchObject({
+    expect(requests[1]).toEqual({ url: `/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1/metadata?namespaceId=${PLATFORM}`, method: "GET" });
+    expect(requests[2]).toMatchObject({ url: "/api/datasources/proxy/uid/bayou%20uid/bayou/api/query/v1", method: "POST" });
+    expect(requests[2]!.data).toMatchObject({
+      namespaceId: PLATFORM,
       source: { kind: "metric", definitionId: "definition", aggregation: { kind: "count" } },
       bucketSeconds: 3600,
       groupBy: ["region"],
@@ -382,14 +513,15 @@ describe("BayouDB Grafana datasource", () => {
     // grouped by the one dimension being edited: there is no aggregation to ask
     // for, and the dimension's own filter must not hide the rest of its values.
     expect(await datasource.getLabelValues(
-      { refId: "D", sourceKind: "derived_metric", definitionId: "derived-definition", groupBy: [], filters: [{ label: "region", op: "in", values: ["eu-west"] }] },
+      { refId: "D", namespaceId: TEAM_A, sourceKind: "derived_metric", definitionId: "derived-definition", groupBy: [], filters: [{ label: "region", op: "in", values: ["eu-west"] }] },
       "region",
       "numeric",
       60,
       from,
       to,
     )).toEqual(["eu-west", "us-west"]);
-    expect(requests[2]!.data).toEqual({
+    expect(requests[3]!.data).toEqual({
+      namespaceId: TEAM_A,
       source: { kind: "derived_metric", definitionId: "derived-definition", version: { mode: "current" } },
       from: "2027-01-15T08:00:00.000Z",
       to: "2027-01-15T09:00:00.000Z",
@@ -401,18 +533,19 @@ describe("BayouDB Grafana datasource", () => {
     });
   });
 
-  test("health reports successful and failed proxy requests without leaking upstream detail", async () => {
+  test("health is a namespace-list request, so Save & test never assumes a metric exists", async () => {
     const { BayouDataSource } = await import("../src/datasource");
     let fail = false;
-    const requests: unknown[] = [];
+    const requests: Recorded[] = [];
     const backend = {
-      datasourceRequest: async <T>(request: unknown): Promise<{ data: T }> => {
+      datasourceRequest: async <T>(request: Recorded): Promise<{ data: T }> => {
         requests.push(request);
         if (fail) throw new Error("upstream credential detail");
-        return { data: {} as T };
+        return { data: { namespaces: [] } as T };
       },
     };
     const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    // An empty but readable namespace list is a healthy datasource.
     expect(await datasource.testDatasource()).toEqual({ status: "success", message: "BayouDB Query API is reachable and the machine credential is authorized." });
     fail = true;
     expect(await datasource.testDatasource()).toEqual({ status: "error", message: "BayouDB metadata discovery failed. Check the API origin and query key." });

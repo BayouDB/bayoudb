@@ -5,14 +5,18 @@ import { createDefinitionAggregateUsing } from "@/lib/db/definition-commands";
 import { parseDefinitionDraft } from "@/lib/definitions/draft";
 import { controlHandler } from "@/lib/errors/http";
 import { acceptSuggestionForAuthoringUsing } from "@/lib/recommendations/persistence";
-import { optionalUuid, parseJsonObject } from "@/lib/validation/request";
+import { optionalUuid, parseJsonObject, requiredUuid } from "@/lib/validation/request";
 import { assertValidZenExpressions } from "@/lib/zen/adapter";
 
 export async function GET(request: Request): Promise<Response> {
   return controlHandler(async () => {
     await authorizeControlRequest(request, "definitions:read");
-    const includeHistory = new URL(request.url).searchParams.get("history") === "true";
-    return { definitions: await listDefinitionsUsing(getDb(), includeHistory) };
+    const parameters = new URL(request.url).searchParams;
+    // Required, not defaulted: silently reading the default namespace would let a
+    // caller that forgot to scope its request look like it worked.
+    const namespaceId = requiredUuid(parameters.get("namespaceId"), "namespaceId");
+    const includeHistory = parameters.get("history") === "true";
+    return { definitions: await listDefinitionsUsing(getDb(), { namespaceId, includeHistory }) };
   });
 }
 

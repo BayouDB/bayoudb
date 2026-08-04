@@ -83,7 +83,7 @@ test("the blocked-metric note appears only when metrics are attached", () => {
     expect(screen.queryByText(/blocked only if an enabled metric/i)).toBeNull();
     rerender(
       <DescriptorDeleteDialog
-        descriptor={{ ...descriptor, definitions: [{ id: "d1", name: "Checkout latency", enabled: true, inheritsTimestamp: false }] }}
+        descriptor={{ ...descriptor, definitions: [{ id: "d1", namespaceId: "00000000-0000-4000-8000-000000000001", namespaceName: "default", name: "Checkout latency", enabled: true, inheritsTimestamp: false }] }}
         open
         onOpenChange={() => {}}
         onDeleted={() => {}}

@@ -71,6 +71,7 @@ export async function POST(request: Request, context: Context): Promise<Response
 
     const driverChanged = changedSlots.includes(view.currentVersion.driverSlot);
     const reconstructed = {
+      namespaceId: view.namespaceId,
       name: view.name,
       description: view.description,
       enabled: view.enabled,

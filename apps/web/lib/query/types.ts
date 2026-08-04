@@ -34,7 +34,7 @@ export type QuerySeries = {
 };
 export type QueryResponse = {
   apiVersion: "v1";
-  source: { kind: "metric" | "derived_metric"; definitionId: string };
+  source: { namespaceId: string; kind: "metric" | "derived_metric"; definitionId: string };
   from: string;
   to: string;
   series: QuerySeries[];

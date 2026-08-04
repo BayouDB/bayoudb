@@ -91,6 +91,7 @@ function makeInput(slot: number, alias: string, overrides: Partial<DerivedDraftI
 
 function makeSource(alias: string, labels: string[]): DerivedSourceVersion {
   return {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
     definitionId: `def-${alias}`,
     definitionName: alias,
     sourceMetricVersionId: `mv-${alias}`,
@@ -108,6 +109,7 @@ function makeDimension(id: string, name: string, driverSourceLabelName: string |
 
 function makeDraft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
   return {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
     name: "",
     description: null,
     enabled: true,

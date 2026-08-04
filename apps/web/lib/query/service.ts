@@ -75,7 +75,7 @@ async function executeBaseMetricQuery(
   request: MetricQueryRequest,
   dependencies: Pick<QueryDependencies, "resolve" | "execute">,
 ): Promise<QuerySeries[]> {
-  const metrics = await dependencies.resolve(request.source);
+  const metrics = await dependencies.resolve(request.namespaceId, request.source);
   validateAgainstMetadata(request, metrics);
   const measurements = measurementsOf(request.source.aggregation);
   const seriesByKey = new Map<string, QuerySeries>();
@@ -146,12 +146,17 @@ export async function executeQueryUsing(
 ): Promise<QueryResponse> {
   const envelope = {
     apiVersion: "v1" as const,
-    source: { kind: request.source.kind, definitionId: request.source.definitionId },
+    source: {
+      namespaceId: request.namespaceId,
+      kind: request.source.kind,
+      definitionId: request.source.definitionId,
+    },
     from: new Date(request.from).toISOString(),
     to: new Date(request.to).toISOString(),
   };
   if (request.source.kind === "derived_metric") {
     const derived = await dependencies.executeDerived({
+      namespaceId: request.namespaceId,
       definitionId: request.source.definitionId,
       version: request.source.version,
       from: request.from,

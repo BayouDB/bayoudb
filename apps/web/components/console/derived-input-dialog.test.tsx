@@ -22,6 +22,8 @@ afterEach(cleanup);
 
 function metric(overrides: Partial<Definition> & Pick<Definition, "id" | "name" | "metricId" | "version">): Definition {
   return {
+    namespaceId: "00000000-0000-4000-8000-000000000001",
+    namespaceName: "default",
     description: null,
     enabled: true,
     revision: 1,
@@ -308,7 +310,7 @@ function withInput(state: DerivedAuthoringState, alias: string, name: string): D
 }
 
 test("the step opens as a blank workspace with one way forward", () => {
-  render(<Step initial={blankDerivedState()} />);
+  render(<Step initial={blankDerivedState("00000000-0000-4000-8000-000000000001")} />);
 
   expect(screen.getByText("No inputs yet")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);
@@ -318,7 +320,7 @@ test("the step opens as a blank workspace with one way forward", () => {
 
 test("two added inputs read back as dense rows carrying every decision", async () => {
   const user = userEvent.setup();
-  render(<Step initial={blankDerivedState()} />);
+  render(<Step initial={blankDerivedState("00000000-0000-4000-8000-000000000001")} />);
 
   await addInput(user, "Checkout errors", /Checkout errors/);
   await addInput(user, "Checkout successes", /Checkout successes/);
@@ -342,7 +344,7 @@ test("two added inputs read back as dense rows carrying every decision", async (
 
 test("exactly one input is primary and choosing another moves the selection", async () => {
   const user = userEvent.setup();
-  render(<Step initial={withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
+  render(<Step initial={withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
 
   const group = screen.getByRole("radiogroup", { name: "Input that shapes result rows" });
   const radios = within(group).getAllByRole("radio");
@@ -357,14 +359,14 @@ test("exactly one input is primary and choosing another moves the selection", as
 });
 
 test("the step states how much of the input budget is spent", () => {
-  render(<Step initial={withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
+  render(<Step initial={withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
 
   expect(screen.getByText("2 of 8")).toBeTruthy();
 });
 
 test("removing an unreferenced input is immediate", async () => {
   const user = userEvent.setup();
-  render(<Step initial={withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
+  render(<Step initial={withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes")} />);
 
   await user.click(screen.getByRole("button", { name: "Remove input successes" }));
 
@@ -375,7 +377,7 @@ test("removing an unreferenced input is immediate", async () => {
 
 test("removing an input the formula names warns once and waits for the explicit confirm", async () => {
   const user = userEvent.setup();
-  const base = withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes");
+  const base = withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes");
   render(<Step initial={setFormulaText(base, "errors / successes")} />);
 
   await user.click(screen.getByRole("button", { name: "Remove input successes" }));
@@ -393,7 +395,7 @@ test("removing an input the formula names warns once and waits for the explicit 
 
 test("a removal that would discard the alignment names that before proceeding", async () => {
   const user = userEvent.setup();
-  let base = withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes");
+  let base = withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes");
   base = addDimension(base, "region", "region", () => "dimension-1");
   base = connectInputDimension(base, 1, "dimension-1", { kind: "match", sourceLabelName: "region" });
   render(<Step initial={base} />);
@@ -413,7 +415,7 @@ test("a removal that would discard the alignment names that before proceeding", 
 
 test("an edited input reopens with its own configuration and saves back atomically", async () => {
   const user = userEvent.setup();
-  const base = withInput(withInput(blankDerivedState(), "errors", "Checkout errors"), "successes", "Checkout successes");
+  const base = withInput(withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors"), "successes", "Checkout successes");
   render(<Step initial={base} />);
 
   await user.click(screen.getByRole("button", { name: "Edit input successes" }));
@@ -431,7 +433,7 @@ test("an edited input reopens with its own configuration and saves back atomical
 
 test("the editor value of a configured input round-trips through the dialog unchanged", async () => {
   const user = userEvent.setup();
-  const base = withInput(blankDerivedState(), "errors", "Checkout errors");
+  const base = withInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), "errors", "Checkout errors");
   const value = inputEditorValue(base.draft.inputs[0]!, sourceNamed("Checkout errors", 1));
   const values: DerivedInputEditorValue[] = [];
   render(<Harness mode="edit" value={value} isDriver onConfirm={(next) => values.push(next)} />);

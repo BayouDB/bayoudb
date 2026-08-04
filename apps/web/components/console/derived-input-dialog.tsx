@@ -613,7 +613,7 @@ export function DerivedInputsStep({
         <Empty>
           <EmptyHeader>
             <EmptyTitle>No inputs yet</EmptyTitle>
-            <EmptyDescription>A derived metric reads two to eight pinned metric versions.</EmptyDescription>
+            <EmptyDescription>A derived metric reads one to eight pinned metric versions.</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button type="button" onClick={() => setEditing({ mode: "add" })}>Add input</Button>

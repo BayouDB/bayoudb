@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { definitionDraftFromSuggestion, descriptorDraftFromSuggestion, suggestionCounts, type SuggestionView } from "./suggestion-model";
 
+const namespaceId = "00000000-0000-4000-8000-000000000001";
+
 function suggestion(overrides: Partial<SuggestionView> = {}): SuggestionView {
   return {
     id: "00000000-0000-4000-8000-000000000001",
@@ -31,7 +33,7 @@ describe("suggestion authoring model", () => {
       kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
       proposal: { kind: "definition", name: "Latency", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "region", path: "region" }], timestamp: { path: "at", encoding: "epochMillis" } },
     });
-    const draft = definitionDraftFromSuggestion(source)?.draft;
+    const draft = definitionDraftFromSuggestion(source, namespaceId)?.draft;
     expect(draft).toMatchObject({
       enabled: true,
       valueExpression: "duration_ms",
@@ -50,7 +52,7 @@ describe("suggestion authoring model", () => {
     });
     // No proposal means no assertion about timestamps, so the metric takes its
     // descriptor's default rather than silently pinning arrival time.
-    expect(definitionDraftFromSuggestion(source)?.draft.timestampSource).toBeNull();
+    expect(definitionDraftFromSuggestion(source, namespaceId)?.draft.timestampSource).toBeNull();
   });
 
   test("does not reopen terminal suggestions and counts every lifecycle state", () => {

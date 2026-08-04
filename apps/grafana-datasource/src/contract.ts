@@ -1,4 +1,4 @@
-import type { BayouApiRequest, BayouDerivedVersion, BayouFilter, BayouFunction, BayouQuery } from "./types";
+import type { BayouApiRequest, BayouDerivedVersion, BayouFilter, BayouFunction, BayouQuery, BayouSourceKind } from "./types";
 
 export const DEFAULT_PERCENTILES = [0.5, 0.99];
 /** Every non-percentile aggregation the Query API accepts for a base metric. */
@@ -8,12 +8,34 @@ export function queryProxyPath(uid: string): string {
   return `/api/datasources/proxy/uid/${encodeURIComponent(uid)}/bayou/api/query/v1`;
 }
 
-export function metadataProxyPath(uid: string): string {
-  return `${queryProxyPath(uid)}/metadata`;
+/**
+ * The one metadata URL builder. The Query API answers three envelopes off the
+ * same path — every namespace, one namespace's catalog, one definition's
+ * versions — and which one it answers with is decided entirely by these
+ * parameters, so there is one helper rather than a path per envelope. A partial
+ * combination is a 400 upstream; nothing here invents a default to complete it.
+ */
+export type MetadataQuery = { namespaceId?: string; kind?: BayouSourceKind; definitionId?: string };
+
+export function metadataProxyPath(uid: string, parameters: MetadataQuery = {}): string {
+  const search = Object.entries(parameters)
+    .filter((entry): entry is [string, string] => entry[1] !== undefined)
+    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
+    .join("&");
+  return `${queryProxyPath(uid)}/metadata${search ? `?${search}` : ""}`;
 }
 
 export function isDerivedTarget(target: Pick<BayouQuery, "sourceKind">): boolean {
   return target.sourceKind === "derived_metric";
+}
+
+/**
+ * A target only becomes a request once an operator has named both a namespace
+ * and a definition in it. Anything less is a placeholder the panel is still
+ * being built out of, and it produces no backend call at all.
+ */
+export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & { namespaceId: string; definitionId: string } {
+  return target.namespaceId !== undefined && target.definitionId !== undefined;
 }
 
 /**
@@ -58,27 +80,41 @@ function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: 
 }
 
 /**
+ * The scope every request needs. A target is unconfigured until an operator has
+ * named both, and a caller that builds a request from one anyway has skipped
+ * the editor's own gate — so this refuses by `refId` rather than inventing a
+ * namespace the operator never chose.
+ */
+function requireScope(target: BayouQuery): { namespaceId: string; definitionId: string } {
+  if (!target.namespaceId) throw new Error(`${target.refId}: namespace UUID is required`);
+  if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
+  return { namespaceId: target.namespaceId, definitionId: target.definitionId };
+}
+
+/**
  * A derived target's whole request. `charted` has no counterpart here: passing
  * an aggregation for a derived source is rejected by the API, which is the
  * behavior we want — the version decides, not the panel.
  */
 export function buildDerivedApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false): BayouApiRequest {
-  if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
+  const { namespaceId, definitionId } = requireScope(target);
   const version = target.version && target.version.mode !== "all"
     ? (target.version as BayouDerivedVersion)
     : ({ mode: "current" } as const);
   return {
-    source: { kind: "derived_metric", definitionId: target.definitionId, version },
+    namespaceId,
+    source: { kind: "derived_metric", definitionId, version },
     ...sharedRequestFields(target, from, to, target.groupBy ?? [], excludeInProgress),
   };
 }
 
 export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date, excludeInProgress = false): BayouApiRequest {
-  if (!target.definitionId) throw new Error(`${target.refId}: definition UUID is required`);
+  const { namespaceId, definitionId } = requireScope(target);
   return {
+    namespaceId,
     source: {
       kind: "metric",
-      definitionId: target.definitionId,
+      definitionId,
       version: target.version ?? { mode: "current" },
       // The wire aggregation carries no grouping: the editor's per-function
       // projection becomes this request's `groupBy`.

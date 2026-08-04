@@ -52,7 +52,12 @@ export async function POST(request: Request): Promise<Response> {
     const version = await resolveDraftForPreviewUsing(database, draft);
     const built = buildDerivedQuery(
       version,
-      { definitionId: version.definitionId, version: { mode: "current" }, ...query },
+      {
+        namespaceId: version.namespaceId,
+        definitionId: version.definitionId,
+        version: { mode: "current" },
+        ...query,
+      },
       stage === "alignment" ? "alignment_preview" : "preview",
     );
     const raw = parsePreviewJsonEachRow(

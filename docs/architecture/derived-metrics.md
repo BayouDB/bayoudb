@@ -1,6 +1,6 @@
 # Derived metrics: driver-shaped alignment and query-time evaluation
 
-A **derived metric** is a named, versioned, query-time calculation over two through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
+A **derived metric** is a named, versioned, query-time calculation over one through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
 
 ## 1. Semantic boundary
 
@@ -10,6 +10,7 @@ The boundary below is what makes the feature implementable in one bounded ClickH
 | --- | --- |
 | A derived metric is a **separate Postgres-owned logical definition with immutable versions**, stored beside metric definitions and never sent to the engine. | It has no ingestion behavior, so it has nothing to contribute to the engine snapshot. Reusing the metric-definition tables would force every base-metric reader to understand a row shape that has no `metric_id` in ClickHouse. Logical ID plus immutable versions is the same two-UUID lifetime already established for metrics in [Storage](storage.md), so history stays inspectable under one model. |
 | Every derived version **pins each input's base metric-version UUID**. | A breaking edit to a source metric mints a new version UUID. Without pinning, a published KPI would silently change meaning when someone edited an unrelated metric. Pinning makes that change visible as a review task instead of a value drift. |
+| Every input of every derived version references a base definition in the **same namespace** as the derived logical definition. | A derived metric is a claim about a set of metrics an operator owns together; a formula silently reaching into another team's namespace would make namespace-scoped authorization unenforceable later and namespace-scoped reading a lie now. The rule is checked on create, update, draft preview, source review, publish validation, dependency probing, and query resolution, so there is no path that can establish a cross-namespace pin. |
 | Exactly one input is the **driver**; it owns the result's rows and its dimensions. | This is the whole safety argument. The driver's aggregate is the final row set, so the join can never emit a row the driver does not have, and it can never emit more rows than the driver has. Exposing relational join types instead would put many-to-many multiplication and Cartesian products one misconfiguration away, with no way for the planner to prove otherwise. |
 | Every non-driver is **match-or-broadcast per canonical dimension**, chosen explicitly. | Match aligns on exact string equality of values, so two labels with different names (`datacenter` → `region`) align without transforming values. Broadcast repeats one coarser value across the driver's rows at that dimension. Together these cover same-labels, renamed-labels, partial-labels, and no-labels, and every non-driver is unique at its join key by construction. A non-driver may never introduce a dimension the driver does not own. |
 | Source labels a non-driver does not map are **rolled up before alignment**. | Grouping each input to exactly its join key is what guarantees join-key uniqueness. It also makes the formula evaluate at the requested grain rather than per fine-grained series, which matters because a ratio of sums is not the sum of ratios. |
@@ -21,7 +22,11 @@ The boundary below is what makes the feature implementable in one bounded ClickH
 | Authoring confirmations are **acts, not checkboxes**. Saving the input dialog *is* the aggregate choice; connecting a driver label to a result dimension *is* that dimension's confirmation; connecting a source label or the Broadcast chip *is* that non-driver's match-or-broadcast answer. | A confirmation checkbox beside a control the operator just used asks the same question twice and trains them to tick it without reading. The draft-only flags (`aggregationConfirmed`, `driverMappingConfirmed`, `confirmedBroadcastDimensionIds`) still exist and are still required for publish, but the UI writes them from the act that answers them, and a source-review re-pin is the one thing that withdraws them. |
 | Validation has **four distinct questions**, not one boolean: transport shape, alignment-preview validity, calculation-preview validity, and publishability. | A preview is asked *about* an incomplete draft — that is the entire point of previewing — so answering it with publish-grade rules produces `Request validation failed` on a draft that could be executed perfectly well. Alignment preview compiles no formula and needs neither a name nor a formula; calculation preview needs the formula but still not a name; only publish needs the name and the draft-only confirmations. No write caller may reach a preview-grade mode by default. |
 
+**One input is the degenerate case of the same model, not a second model.** A version may configure one through eight inputs. With exactly one input that input is necessarily the driver, so: there are no non-driver joins and no `LEFT JOIN` in the statement; there are no match-or-broadcast answers and no label mappings to give; there are no missing-value substitutions, because the missing policy only ever described a non-driver's absent rows and driver evaluation ignores it; the minimum bucket is the sole input's own stored granularity, since the least common multiple of one width is that width; and the formula must still reference every configured input, so it combines that one input with constants and a constant-only formula stays invalid. Nothing about this case is special-purpose: the general per-input-subquery builder emits one scan, an empty join list, and the same projection.
+
 Consequences worth stating plainly: derived metrics cannot be inputs to other derived metrics; there are no recursive formulas or dependency graphs; and the existing 1,000-series, 50,000-point, 10-second, 256-MiB, 8-MiB, and `queries:read` boundaries all remain in force unchanged.
+
+**Namespace containment is a lifecycle rule, not a rewrite.** Its consequences fall out of pinning rather than being added to it. An unreferenced base definition may move between namespaces after creation. A base definition pinned by *any* historical `derived_metric_inputs.source_definition_id` — including a pin owned by a soft-deleted derived metric — may not, and the attempt is the lifecycle conflict 409 `Cannot move a metric that is pinned by a derived metric`. A **published** derived definition is therefore namespace-immutable: its retained pins make the one guarded, non-cascading move that policy allows unreachable, and `updateDerivedMetricUsing` answers a differing `namespaceId` with 409 `Published derived metrics cannot move between namespaces`. There is no cascading move, no partial move, and no pin rewriting — immutable versions and their pinned UUIDs are never touched, which is the same guarantee §1 already makes about source edits. `derived_metric_inputs` continues to pin `sourceDefinitionId` plus `sourceMetricVersionId`; a source is never resolved or persisted by name, so a rename in either catalog cannot move a pin.
 
 ## 2. Dependency status and review UX
 
@@ -40,13 +45,16 @@ Every pinned input yields zero or one issue. Issue precedence, highest first:
 | 3 | `disabled` | The source logical definition exists and is not deleted, but is disabled. |
 | 4 | `superseded` | The pinned version is intact but is no longer the source's current version. |
 
-`unavailable` covers exactly these conditions:
+`unavailable` covers exactly these conditions, in the order they are classified:
 
-- the pinned metric-version row is missing;
-- the source logical definition is missing;
-- the source has no current-version row;
-- ownership does not match (the pinned version belongs to a different tenant or a different logical definition than the input records);
-- the resolved metadata is structurally non-queryable (for example a value type or stored granularity that cannot satisfy the input's aggregation or the version's minimum bucket).
+- the pinned metric-version row is missing (`missing_version`);
+- the source logical definition is missing (`missing_definition`);
+- ownership does not match (`ownership_mismatch`) — the pinned version belongs to a different tenant or a different logical definition than the input records;
+- the source definition belongs to a different namespace than the derived definition (`namespace_mismatch`), rendered to operators as `Source belongs to another namespace`;
+- the source has no current-version row (`missing_current_version`);
+- the resolved metadata is structurally non-queryable (`non_queryable`) — for example a value type or stored granularity that cannot satisfy the input's aggregation or the version's minimum bucket.
+
+`namespace_mismatch` is a corruption defense, not an expected state: creation, update, and review all refuse to write such a pin, so read-time detection exists for the case where one was introduced outside those paths. Ranking it above `non_queryable` matters — a cross-namespace source is the more fundamental fact about the pin, and reporting a granularity complaint about a metric the reader should not be reading at all would send the operator to the wrong repair.
 
 ### Reporting status
 
@@ -232,6 +240,9 @@ Peak-memory measurements justified the budget decision; wall-clock figures are
 directional only. `just benchmark-derived-query-shipping-capacity` remains an
 optional operator diagnostic: it records production-builder results at 1,000
 series/source across the 1h/6h/24h × 2/4/8-input matrix, but it neither gates a
-release nor authorizes a new capacity claim. The 2–8-input contract in §3
-continues to rely on the ordinary Query API request limits and the bounded
-per-query budget.
+release nor authorizes a new capacity claim. That 2/4/8 matrix is retained as
+the historical evidence behind the budget; lowering the minimum to one input
+does not reopen it, because the per-input-subquery shape needs one scan and no
+join at one input and is therefore strictly below the two-input cell already
+measured. The 1–8-input contract in §3 continues to rely on the ordinary Query
+API request limits and the bounded per-query budget.

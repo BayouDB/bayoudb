@@ -9,6 +9,7 @@ import postgres from "postgres";
 import { createSessionToken, SESSION_COOKIE } from "../lib/auth/session";
 import * as schema from "../lib/db/schema";
 import { createDescriptorUsing } from "../lib/db/descriptors";
+import { getDefaultNamespaceUsing } from "../lib/db/namespaces";
 import { snapshotState, suggestions } from "../lib/db/schema";
 import {
 	persistSuggestionUsing,
@@ -184,6 +185,8 @@ describe("live suggestion authoring and lifecycle guards", () => {
 		const wrongKind = await descriptorSuggestion("Wrong kind", "source");
 		if (!wrongKind) throw new Error("wrong-kind fixture was not inserted");
 		const draft = {
+			// `default` is the row the migration marked, never a written-down UUID.
+			namespaceId: (await getDefaultNamespaceUsing(database)).id,
 			name: "Metric",
 			enabled: false,
 			descriptors: [{ descriptorId: descriptorB.value.descriptorId }],

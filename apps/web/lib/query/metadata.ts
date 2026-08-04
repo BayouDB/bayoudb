@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { getDb, type Database } from "../db/client";
 import {
@@ -11,9 +11,13 @@ import {
   type DerivedDependencyIssue,
   type DerivedMetricStatus,
 } from "../db/derived";
-import { metricDefinitions, metricDefinitionVersions } from "../db/schema";
+import { metricDefinitions, metricDefinitionVersions, namespaces } from "../db/schema";
+import { notFound } from "../errors/application-error";
 import type { MetricQuerySource, QuerySource } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
+
+/** The public shape of a namespace on the query surface. */
+export type NamespaceSummary = { id: string; name: string; isDefault: boolean };
 
 /**
  * Discovery is a *narrower* view than authoring. A derived entry carries what a
@@ -23,6 +27,7 @@ import type { ResolvedMetricVersion } from "./types";
  */
 export type QueryMetricCatalogItem = {
   kind: "metric";
+  namespaceId: string;
   definitionId: string;
   name: string;
   description: string | null;
@@ -50,6 +55,7 @@ export type QueryDerivedVersionMetadata = {
 
 export type QueryDerivedCatalogItem = {
   kind: "derived_metric";
+  namespaceId: string;
   definitionId: string;
   name: string;
   description: string | null;
@@ -75,9 +81,49 @@ function publicIssue(issue: DerivedDependencyIssue): DiscoveryDependencyIssue {
   };
 }
 
-async function listMetricCatalogUsing(database: Database): Promise<QueryMetricCatalogItem[]> {
+/**
+ * Every live namespace, default first. This is the entry point for an unscoped
+ * caller — a fresh query, a blank Grafana target — which is why it never
+ * hard-codes an identifier: `default` is whichever row carries `is_default`.
+ */
+export async function listNamespaceSummariesUsing(database: Database): Promise<NamespaceSummary[]> {
+  return database
+    .select({ id: namespaces.id, name: namespaces.name, isDefault: namespaces.isDefault })
+    .from(namespaces)
+    .where(isNull(namespaces.deletedAt))
+    .orderBy(sql`${namespaces.isDefault} DESC`, asc(sql`lower(btrim(${namespaces.name}))`), asc(namespaces.id));
+}
+
+/**
+ * One namespace by ID. Catalog discovery passes `requireLive` because a browse
+ * surface must only ever offer live scopes; explicit version history does not,
+ * because a saved link pinning a numbered version has to keep resolving inside a
+ * retired scope. Either way the ID must match exactly — a soft-deleted namespace
+ * is reachable, never guessable.
+ */
+export async function getNamespaceSummaryUsing(
+  database: Database,
+  namespaceId: string,
+  options: { requireLive: boolean },
+): Promise<NamespaceSummary> {
+  const [row] = await database
+    .select({ id: namespaces.id, name: namespaces.name, isDefault: namespaces.isDefault })
+    .from(namespaces)
+    .where(and(
+      eq(namespaces.id, namespaceId),
+      ...(options.requireLive ? [isNull(namespaces.deletedAt)] : []),
+    ));
+  if (!row) throw notFound("Namespace");
+  return row;
+}
+
+async function listMetricCatalogUsing(
+  database: Database,
+  namespaceId: string,
+): Promise<QueryMetricCatalogItem[]> {
   const rows = await database
     .select({
+      namespaceId: metricDefinitions.namespaceId,
       definitionId: metricDefinitions.id,
       name: metricDefinitions.name,
       description: metricDefinitions.description,
@@ -90,13 +136,14 @@ async function listMetricCatalogUsing(database: Database): Promise<QueryMetricCa
     })
     .from(metricDefinitions)
     .innerJoin(metricDefinitionVersions, eq(metricDefinitionVersions.definitionId, metricDefinitions.id))
-    .where(isNull(metricDefinitions.deletedAt))
+    .where(and(isNull(metricDefinitions.deletedAt), eq(metricDefinitions.namespaceId, namespaceId)))
     .orderBy(asc(metricDefinitions.name), asc(metricDefinitionVersions.version));
 
   const definitions = new Map<string, MutableMetricCatalogItem>();
   for (const row of rows) {
     const definition = definitions.get(row.definitionId) ?? {
       kind: "metric" as const,
+      namespaceId: row.namespaceId,
       definitionId: row.definitionId,
       name: row.name,
       description: row.description,
@@ -121,10 +168,14 @@ async function listMetricCatalogUsing(database: Database): Promise<QueryMetricCa
   });
 }
 
-async function listDerivedCatalogUsing(database: Database): Promise<QueryDerivedCatalogItem[]> {
-  const views = await listDerivedMetricsUsing(database);
+async function listDerivedCatalogUsing(
+  database: Database,
+  namespaceId: string,
+): Promise<QueryDerivedCatalogItem[]> {
+  const views = await listDerivedMetricsUsing(database, { namespaceId });
   return views.map((view) => ({
     kind: "derived_metric",
+    namespaceId: view.namespaceId,
     definitionId: view.definitionId,
     name: view.name,
     description: view.description,
@@ -138,22 +189,46 @@ async function listDerivedCatalogUsing(database: Database): Promise<QueryDerived
   }));
 }
 
-export async function listQueryDefinitionsUsing(database: Database): Promise<QueryCatalogItem[]> {
+export async function listQueryDefinitionsUsing(
+  database: Database,
+  namespaceId: string,
+): Promise<QueryCatalogItem[]> {
   const [metrics, derived] = await Promise.all([
-    listMetricCatalogUsing(database),
-    listDerivedCatalogUsing(database),
+    listMetricCatalogUsing(database, namespaceId),
+    listDerivedCatalogUsing(database, namespaceId),
   ]);
-  return [...metrics, ...derived].sort((a, b) => a.name.localeCompare(b.name) || a.definitionId.localeCompare(b.definitionId));
+  // Name first, then kind, then UUID: the two catalogs may legitimately hold the
+  // same name, and a picker has to order those two rows the same way every time.
+  return [...metrics, ...derived].sort(
+    (a, b) =>
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
+      a.kind.localeCompare(b.kind) ||
+      a.definitionId.localeCompare(b.definitionId),
+  );
 }
 
 export async function resolveMetricVersionsUsing(
   database: Database,
+  namespaceId: string,
   source: Pick<MetricQuerySource, "definitionId" | "version">,
 ): Promise<ResolvedMetricVersion[]> {
-  const explicit = source.version.mode === "number";
-  const conditions = [eq(metricDefinitions.id, source.definitionId)];
-  if (!explicit) conditions.push(isNull(metricDefinitions.deletedAt));
-  if (source.version.mode === "current") conditions.push(eq(metricDefinitionVersions.isCurrent, true));
+  // Membership is required in every mode. Pairing a real definition UUID with
+  // the wrong namespace resolves to nothing, so the caller sees a not-found
+  // rather than learning that the object exists in a scope it did not name.
+  const conditions = [
+    eq(metricDefinitions.id, source.definitionId),
+    eq(metricDefinitions.namespaceId, namespaceId),
+  ];
+  // `current` needs a live definition *and* a live namespace. Explicit history —
+  // a version number, or the full `all` list — may reach either soft-deleted,
+  // because a retained version is exactly what a saved dashboard link points at.
+  if (source.version.mode === "current") {
+    conditions.push(
+      isNull(metricDefinitions.deletedAt),
+      isNull(namespaces.deletedAt),
+      eq(metricDefinitionVersions.isCurrent, true),
+    );
+  }
   if (source.version.mode === "number") conditions.push(eq(metricDefinitionVersions.version, source.version.number));
 
   return database
@@ -167,27 +242,31 @@ export async function resolveMetricVersionsUsing(
     })
     .from(metricDefinitions)
     .innerJoin(metricDefinitionVersions, eq(metricDefinitionVersions.definitionId, metricDefinitions.id))
+    .innerJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
     .where(and(...conditions))
     .orderBy(asc(metricDefinitionVersions.version));
 }
 
 /**
- * Explicit version discovery for one source. Both the kind and the definition
- * are required together: the old definition-only resolver could not say which
- * catalog the UUID belonged to, and guessing would let a derived UUID read as
- * an empty metric history.
+ * Explicit version discovery for one source. Namespace, kind, and definition are
+ * all required together: a definition UUID alone cannot say which catalog it
+ * belongs to or which scope may see it, and guessing either would let a UUID
+ * from elsewhere read as an empty history instead of a caller mistake.
  */
 export async function listVersionMetadataUsing(
   database: Database,
+  namespaceId: string,
   source: Pick<QuerySource, "kind" | "definitionId">,
 ): Promise<ResolvedMetricVersion[] | QueryDerivedVersionMetadata[]> {
   if (source.kind === "metric") {
-    return resolveMetricVersionsUsing(database, { definitionId: source.definitionId, version: { mode: "all" } });
+    const versions = await resolveMetricVersionsUsing(database, namespaceId, {
+      definitionId: source.definitionId,
+      version: { mode: "all" },
+    });
+    if (!versions.length) throw notFound("Metric definition");
+    return versions;
   }
-  // Explicit history may resolve a soft-deleted logical definition: a saved
-  // dashboard link pins a version, and the authorization boundary is what
-  // decides whether the caller may see it at all.
-  const versions = await listDerivedVersionsUsing(database, source.definitionId);
+  const versions = await listDerivedVersionsUsing(database, namespaceId, source.definitionId);
   return versions.map(({ view, enabled, probes }) => {
     const issues = probes.map(classifyDependency).filter((issue): issue is DerivedDependencyIssue => issue !== null);
     return {
@@ -203,14 +282,25 @@ export async function listVersionMetadataUsing(
   });
 }
 
-export function listQueryDefinitions() {
-  return listQueryDefinitionsUsing(getDb());
+export function listNamespaceSummaries() {
+  return listNamespaceSummariesUsing(getDb());
 }
 
-export function resolveMetricVersions(source: Pick<MetricQuerySource, "definitionId" | "version">) {
-  return resolveMetricVersionsUsing(getDb(), source);
+export function getNamespaceSummary(namespaceId: string, options: { requireLive: boolean }) {
+  return getNamespaceSummaryUsing(getDb(), namespaceId, options);
 }
 
-export function listVersionMetadata(source: Pick<QuerySource, "kind" | "definitionId">) {
-  return listVersionMetadataUsing(getDb(), source);
+export function listQueryDefinitions(namespaceId: string) {
+  return listQueryDefinitionsUsing(getDb(), namespaceId);
+}
+
+export function resolveMetricVersions(
+  namespaceId: string,
+  source: Pick<MetricQuerySource, "definitionId" | "version">,
+) {
+  return resolveMetricVersionsUsing(getDb(), namespaceId, source);
+}
+
+export function listVersionMetadata(namespaceId: string, source: Pick<QuerySource, "kind" | "definitionId">) {
+  return listVersionMetadataUsing(getDb(), namespaceId, source);
 }

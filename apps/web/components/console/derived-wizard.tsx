@@ -1,11 +1,14 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import { normalizeDerivedDraft, type DerivedMetricDraft } from "@/lib/derived/draft";
 import {
@@ -26,7 +29,13 @@ import {
   type DerivedStepId,
 } from "@/lib/ui/derived-authoring-model";
 
-import { api, ApiRequestError, type Definition } from "./api";
+import {
+  api,
+  ApiRequestError,
+  metricBrowserUrl,
+  type Definition,
+  type Namespace,
+} from "./api";
 import { DerivedAlignmentStep } from "./derived-alignment-canvas";
 import { DerivedCalculateStep } from "./derived-formula-editor";
 import { DerivedInputsStep } from "./derived-input-dialog";
@@ -77,14 +86,24 @@ const STAGE_OF_STEP: Record<DerivedStepId, "alignment" | "calculation" | null> =
 };
 
 export function DerivedWizard({
+  namespaces,
+  initialNamespaceId,
+  returnTo,
   definition,
-  onClose,
 }: {
+  namespaces: Namespace[];
+  /**
+   * For a new draft, a validated `?namespace=` or the marked default. For an
+   * edit, always the definition's persisted namespace.
+   */
+  initialNamespaceId: string;
+  /** A validated relative browser URL to return to, or null for a direct visit. */
+  returnTo: string | null;
   definition?: DerivedView | null;
-  onClose: () => void;
 }) {
+  const router = useRouter();
   const [state, setState] = useState<DerivedAuthoringState>(() =>
-    (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState()));
+    (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
   const [current, setCurrent] = useState<DerivedStepId>("inputs");
   const [activeAlignmentSlot, setActiveAlignmentSlot] = useState<number | null>(null);
   const [previewStatus, setPreviewStatus] = useState<PreviewStatus>({ kind: "idle" });
@@ -92,19 +111,71 @@ export function DerivedWizard({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewQuery, setPreviewQuery] = useState<DerivedPreviewQueryState>(() =>
-    initialDerivedPreviewQuery(definition ? draftFromVersion(definition) : blankDerivedState().draft, []));
+    initialDerivedPreviewQuery(
+      definition ? draftFromVersion(definition) : blankDerivedState(initialNamespaceId).draft,
+      [],
+    ));
   const [bucketEdited, setBucketEdited] = useState(false);
   const [groupEdited, setGroupEdited] = useState(false);
 
+  const namespaceId = state.draft.namespaceId;
   const catalogQuery = useQuery({
-    queryKey: ["control", "definitions", "history"],
-    queryFn: ({ signal }) => api<{ definitions: Definition[] }>("/api/control/definitions?history=true", { signal }),
+    // A derived metric may only pin sources from its own namespace, so the
+    // authoring catalog is scoped to the draft's namespace rather than global.
+    queryKey: ["control", "definitions", "history", namespaceId],
+    queryFn: ({ signal }) =>
+      api<{ definitions: Definition[] }>(
+        `/api/control/definitions?namespaceId=${namespaceId}&history=true`,
+        { signal },
+      ),
+    enabled: Boolean(namespaceId),
   });
   const catalog = useMemo(
     () => sourceVersionsFromDefinitions(catalogQuery.data?.definitions ?? []),
     [catalogQuery.data],
   );
   const catalogStatus = catalogQuery.isPending ? "loading" : catalogQuery.isError ? "error" : "ready";
+
+  /**
+   * Leave authoring. A valid `returnTo` is where the operator came from; a direct
+   * visit falls back to the canonical browser URL for the draft's own namespace
+   * and kind, so Back never strands them on an empty scope.
+   */
+  const close = (savedNamespaceId?: string) => {
+    const fallback = metricBrowserUrl({ namespaceId: savedNamespaceId ?? namespaceId, tab: "derived" });
+    router.push(savedNamespaceId ? fallback : returnTo ?? fallback);
+    router.refresh();
+  };
+
+  /**
+   * Changing the namespace of a *new* draft invalidates every pinned source, so
+   * it is confirmed and then rebuilt from blank, preserving only the identity
+   * fields the operator typed rather than silently dropping their work.
+   */
+  function changeNamespace(nextNamespaceId: string) {
+    if (nextNamespaceId === namespaceId) return;
+    if (state.draft.inputs.length) {
+      const confirmed = window.confirm(
+        "Changing namespace clears the pinned inputs, alignment, and formula, because a derived metric may only read metrics in its own namespace. Continue?",
+      );
+      if (!confirmed) return;
+    }
+    const blank = blankDerivedState(nextNamespaceId);
+    setState({
+      ...blank,
+      draft: {
+        ...blank.draft,
+        name: state.draft.name,
+        description: state.draft.description,
+        enabled: state.draft.enabled,
+        outputUnit: state.draft.outputUnit,
+      },
+    });
+    setPreviewStatus({ kind: "idle" });
+    setCurrent("inputs");
+    setActiveAlignmentSlot(null);
+    router.replace(`/metrics/derived/new?namespace=${nextNamespaceId}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
+  }
 
   const { draft } = state;
   const minimumBucket = minimumBucketFor(draft, catalog);
@@ -170,11 +241,11 @@ export function DerivedWizard({
   });
   const publishMutation = useMutation({
     mutationFn: (candidate: DerivedMetricDraft) => (definition
-      ? api<{ version: number; versionCreated: boolean }>(`/api/control/derived/${definition.definitionId}`, {
+      ? api<{ definitionId: string; version: number; versionCreated: boolean }>(`/api/control/derived/${definition.definitionId}`, {
         method: "PATCH",
         body: JSON.stringify({ ...candidate, revision: definition.revision }),
       })
-      : api<{ version: number; versionCreated: boolean }>("/api/control/derived", {
+      : api<{ definitionId: string; version: number; versionCreated: boolean }>("/api/control/derived", {
         method: "POST",
         body: JSON.stringify(candidate),
       })),
@@ -255,7 +326,14 @@ export function DerivedWizard({
       setMessage(result.versionCreated
         ? `Published as version v${result.version}.`
         : "Saved; no new version was needed.");
-      onClose();
+      // A successful save ignores `returnTo`: the operator wants the row they
+      // just wrote, selected, in the namespace it landed in.
+      router.replace(metricBrowserUrl({
+        namespaceId: candidate.namespaceId,
+        tab: "derived",
+        selected: result.definitionId,
+      }));
+      router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not publish this derived metric.");
     }
@@ -365,9 +443,34 @@ export function DerivedWizard({
         caption={definition
           ? `current v${definition.currentVersion.version} · revision ${definition.revision}`
           : "Combine published metrics with arithmetic"}
-        actions={<Button variant="outline" size="sm" type="button" onClick={onClose}>Back to derived metrics</Button>}
+        actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to derived metrics</Button>}
       />
       <Toolbar>
+        <Label htmlFor="derived-namespace">Namespace</Label>
+        <Select
+          items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+          value={namespaceId}
+          // A published derived metric is namespace-immutable, so on an edit the
+          // control is present but inert and says why rather than disappearing.
+          disabled={Boolean(definition)}
+          onValueChange={(value) => { if (value) changeNamespace(value); }}
+        >
+          <SelectTrigger
+            id="derived-namespace"
+            size="sm"
+            title={definition ? "Published derived metrics cannot move between namespaces" : undefined}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {namespaces.map((item) => (
+              <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {definition ? (
+          <span className="text-muted-foreground">Published derived metrics cannot move between namespaces</span>
+        ) : null}
         {definition ? <Badge variant={STATUS_TONE[definition.status]}>{definition.status.replace("_", " ")}</Badge> : null}
         {willMint ? <Badge variant="warn">New version required</Badge> : null}
         {minimumBucket ? <span>Minimum bucket <strong className="font-mono tabular-nums">{minimumBucket}s</strong></span> : null}

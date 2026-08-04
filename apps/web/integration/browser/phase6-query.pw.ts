@@ -5,6 +5,7 @@ import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
 let derivedDefinitionId: string;
+let scaledDefinitionId: string;
 let queryCookie: string;
 
 const phase6 = process.env.BAYOU_ACCEPTANCE_PHASE === "6";
@@ -104,6 +105,39 @@ test.beforeAll(async () => {
         left: { kind: "input", slot: 1 },
         right: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } },
       },
+    },
+  })).definitionId;
+
+  // One pinned aggregate scaled by a constant: the same driver metric, no
+  // second input to join, and the same canonical `region` dimension.
+  const SCALED_REGION = "eeeeeeee-0000-4000-8000-000000000002";
+  scaledDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+    name: "Query acceptance scaled amount",
+    description: null,
+    enabled: true,
+    outputUnit: "cents",
+    driverSlot: 0,
+    outputDimensions: [{ id: SCALED_REGION, name: "region", driverSourceLabelName: "region", driverMappingConfirmed: true }],
+    inputs: [
+      {
+        slot: 0,
+        alias: "amount",
+        sourceDefinitionId: definition.value.definitionId,
+        sourceMetricVersionId: current.value.metricId,
+        aggregation: "sum",
+        percentileLevel: null,
+        aggregationConfirmed: true,
+        filters: [],
+        labelMappings: [{ outputDimensionId: SCALED_REGION, sourceLabelName: "region" }],
+        confirmedBroadcastDimensionIds: [],
+        missingPolicy: "omit",
+      },
+    ],
+    formulaAst: {
+      kind: "binary",
+      op: "*",
+      left: { kind: "input", slot: 0 },
+      right: { kind: "constant", value: 100 },
     },
   })).definitionId;
   queryCookie = cookie;
@@ -234,7 +268,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   // control, groups by canonical dimensions, and renders exactly the values the
   // direct API returns for the same range.
   await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance error share · derived");
-  await expect(query.getByText("100 × errors ÷ (amount + errors)")).toBeVisible();
+  await expect(query.getByText("100 × (errors ÷ (amount + errors))")).toBeVisible();
   await expect(query.getByLabel("Aggregation")).toHaveCount(0);
   await expect(query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" })).toHaveCount(0);
   await query.getByLabel("Output bucket (seconds)").fill("300");
@@ -270,5 +304,64 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   for (const series of body.series) {
     await expect(table.getByRole("cell", { name: String(series.points[0]!.value), exact: true })).toBeVisible();
   }
+  await expect(table.getByText("derived", { exact: true }).first()).toBeVisible();
+});
+
+/**
+ * A derived source with a single pinned input is not a special query shape: the
+ * console charts it and the direct API returns the same numbers, over the same
+ * five-minute range as every other Phase 6 assertion.
+ */
+test("an administrator charts a single-input derived metric", async ({ page }) => {
+  await page.goto(`${fixture.controlOrigin}/login`);
+  await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+
+  await page.getByRole("link", { name: "Query", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Query", level: 1 })).toBeVisible();
+
+  const query = page.getByRole("main");
+  const resultDisplay = query.getByRole("group", { name: "Result display" });
+  const chart = query.getByRole("img", { name: "Aggregate query chart" });
+  const table = query.getByRole("table", { name: "Aggregate query values" });
+
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance scaled amount · derived");
+  await expect(query.getByText("amount × 100")).toBeVisible();
+  await expect(query.getByLabel("Aggregation")).toHaveCount(0);
+  await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
+  await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
+  await query.getByLabel("Output bucket (seconds)").fill("300");
+  await query.getByRole("button", { name: "Run query", exact: true }).first().click();
+
+  const direct = await fetch(`${fixture.controlOrigin}/api/query/v1`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: queryCookie },
+    body: JSON.stringify({
+      source: { kind: "derived_metric", definitionId: scaledDefinitionId, version: { mode: "current" } },
+      from: "2027-01-15T08:00:00Z",
+      to: "2027-01-15T08:05:00Z",
+      bucketSeconds: 300,
+      groupBy: ["region"],
+      filters: [],
+    }),
+  });
+  expect(direct.status).toBe(200);
+  const body = await direct.json() as {
+    series: Array<{ measurement: { kind: string }; labels: Record<string, string>; points: Array<{ value: number }> }>;
+  };
+  expect(body.series.map(({ measurement }) => measurement.kind)).toEqual(["derived", "derived"]);
+  // eu: (30 + 40) × 100. us: (10 + 20) × 100.
+  expect(body.series.map(({ labels }) => labels.region)).toEqual(["eu", "us"]);
+  expect(body.series[0]!.points[0]!.value).toBeCloseTo(7000, 6);
+  expect(body.series[1]!.points[0]!.value).toBeCloseTo(3000, 6);
+
+  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  await expect(chart.locator(".recharts-line")).toHaveCount(2);
+  await resultDisplay.getByRole("button", { name: "Table" }).click();
+  await expect(table.getByRole("cell", { name: "7000", exact: true })).toBeVisible();
+  await expect(table.getByRole("cell", { name: "3000", exact: true })).toBeVisible();
   await expect(table.getByText("derived", { exact: true }).first()).toBeVisible();
 });

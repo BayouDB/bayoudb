@@ -3,8 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { parseQueryRequest, QueryValidationError } from "./contract";
 
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
+const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09800";
 
 const shared = {
+  namespaceId: NAMESPACE_ID,
   from: "2027-01-01T00:00:00Z",
   to: "2027-01-02T00:00:00Z",
   groupBy: ["region"],
@@ -26,6 +28,22 @@ describe("query v1 contract", () => {
     expect(parseQueryRequest({ ...valid, excludeInProgress: true }).excludeInProgress).toBe(true);
     const percentiles = parseQueryRequest(metricSource({ aggregation: { kind: "percentiles", values: [0.999, 0.5, 0.99, 0.5] } })).source;
     expect(percentiles.kind === "metric" && percentiles.aggregation).toEqual({ kind: "percentiles", values: [0.5, 0.99, 0.999] });
+  });
+
+  test("carries the namespace through and refuses a request that names none", () => {
+    expect(parseQueryRequest(valid).namespaceId).toBe(NAMESPACE_ID);
+    expect(parseQueryRequest(derived).namespaceId).toBe(NAMESPACE_ID);
+    // A definition UUID alone names neither a catalog nor the scope allowed to
+    // read it, so there is nothing sensible to infer from its absence.
+    for (const namespaceId of [undefined, null, "", "default", DEFINITION_ID.slice(0, -1), 7]) {
+      let fields: Record<string, string[]> = {};
+      try {
+        parseQueryRequest({ ...valid, namespaceId });
+      } catch (error) {
+        fields = (error as QueryValidationError).fields;
+      }
+      expect(fields.namespaceId).toEqual(["must be a UUID"]);
+    }
   });
 
   test("accepts every scalar kind and no others", () => {

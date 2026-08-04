@@ -44,6 +44,13 @@ export type DerivedMetricQuerySource = {
 export type QuerySource = MetricQuerySource | DerivedMetricQuerySource;
 
 export type QueryRequest = {
+  /**
+   * The namespace the source is expected to live in. It is required and always
+   * checked against Postgres, so a caller holding a definition UUID from another
+   * scope gets a not-found rather than a reading — and a later namespace-level
+   * policy check has exactly one resource identifier to test.
+   */
+  namespaceId: string;
   source: QuerySource;
   from: string;
   to: string;
@@ -160,6 +167,8 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   const fields: Record<string, string[]> = {};
   if (!body) throw new QueryValidationError({ body: ["must be an object"] });
   const source = parseSource(body, fields);
+  const namespaceId = typeof body.namespaceId === "string" && UUID.test(body.namespaceId) ? body.namespaceId : "";
+  if (!namespaceId) fields.namespaceId = ["must be a UUID"];
 
   const from = typeof body.from === "string" ? body.from : "";
   const to = typeof body.to === "string" ? body.to : "";
@@ -209,5 +218,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { source, from, to, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { namespaceId, source, from, to, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

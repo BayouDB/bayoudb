@@ -24,13 +24,21 @@ import {
   type SourceMetadata,
 } from "./derived";
 import type { DerivedFormulaNode } from "./metadata-types";
-import { derivedMetricInputs, derivedMetricVersions } from "./schema";
+import {
+  derivedMetricDefinitions,
+  derivedMetricInputs,
+  derivedMetricVersions,
+  metricDefinitions,
+  namespaces,
+} from "./schema";
 
 const SOURCE_A_DEFINITION = "11111111-1111-4111-8111-111111111111";
 const SOURCE_A_VERSION = "aaaaaaaa-1111-4111-8111-111111111111";
 const SOURCE_B_DEFINITION = "22222222-2222-4222-8222-222222222222";
 const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const REGION = "d0000000-0000-4000-8000-000000000001";
+const NAMESPACE_ID = "e0000000-0000-4000-8000-000000000001";
+const OTHER_NAMESPACE_ID = "e0000000-0000-4000-8000-000000000002";
 
 /** `100 × errors ÷ (errors + successes)`, the shape every gate uses. */
 const ERROR_SHARE: DerivedFormulaNode = {
@@ -47,6 +55,7 @@ const ERROR_SHARE: DerivedFormulaNode = {
  */
 function draft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
   return {
+    namespaceId: NAMESPACE_ID,
     name: "Error share",
     description: null,
     enabled: true,
@@ -93,6 +102,7 @@ function sources(overrides: Partial<Record<string, Partial<SourceMetadata>>> = {
     {
       metricVersionId: SOURCE_A_VERSION,
       definitionId: SOURCE_A_DEFINITION,
+      namespaceId: NAMESPACE_ID,
       version: 1,
       valueType: "numeric",
       granularitySeconds: 30,
@@ -102,6 +112,7 @@ function sources(overrides: Partial<Record<string, Partial<SourceMetadata>>> = {
     {
       metricVersionId: SOURCE_B_VERSION,
       definitionId: SOURCE_B_DEFINITION,
+      namespaceId: NAMESPACE_ID,
       version: 1,
       valueType: "numeric",
       granularitySeconds: 45,
@@ -119,8 +130,9 @@ function probe(overrides: Partial<DependencyProbe> = {}): DependencyProbe {
     aggregation: "sum",
     sourceDefinitionId: SOURCE_A_DEFINITION,
     sourceMetricVersionId: SOURCE_A_VERSION,
+    derivedNamespaceId: NAMESPACE_ID,
     pinnedVersion: { definitionId: SOURCE_A_DEFINITION, version: 1, valueType: "numeric" },
-    definition: { enabled: true, deletedAt: null },
+    definition: { namespaceId: NAMESPACE_ID, enabled: true, deletedAt: null },
     currentVersionNumber: 1,
     ...overrides,
   };
@@ -156,6 +168,29 @@ describe("classifyDependency", () => {
     expect(issue).toMatchObject({ issue: "unavailable", unavailableReason: "ownership_mismatch" });
   });
 
+  test("a pin on a source that now lives in another namespace is unavailable", () => {
+    const issue = classifyDependency(
+      probe({ definition: { namespaceId: OTHER_NAMESPACE_ID, enabled: true, deletedAt: null } }),
+    );
+    expect(issue).toMatchObject({ issue: "unavailable", unavailableReason: "namespace_mismatch" });
+  });
+
+  test("ownership outranks namespace, and namespace outranks every queryability reason", () => {
+    // A version owned by another definition is the more fundamental corruption;
+    // naming the namespace there would send an operator to the wrong fix.
+    expect(classifyDependency(probe({
+      pinnedVersion: { definitionId: SOURCE_B_DEFINITION, version: 1, valueType: "string" },
+      definition: { namespaceId: OTHER_NAMESPACE_ID, enabled: false, deletedAt: new Date() },
+      currentVersionNumber: null,
+    }))).toMatchObject({ unavailableReason: "ownership_mismatch" });
+    // Out of scope whether or not the aggregate happens to suit the value type.
+    expect(classifyDependency(probe({
+      pinnedVersion: { definitionId: SOURCE_A_DEFINITION, version: 1, valueType: "string" },
+      definition: { namespaceId: OTHER_NAMESPACE_ID, enabled: false, deletedAt: new Date() },
+      currentVersionNumber: null,
+    }))).toMatchObject({ unavailableReason: "namespace_mismatch" });
+  });
+
   test("an aggregate the pinned value type cannot answer is unavailable", () => {
     const issue = classifyDependency(
       probe({ pinnedVersion: { definitionId: SOURCE_A_DEFINITION, version: 1, valueType: "string" } }),
@@ -171,13 +206,13 @@ describe("classifyDependency", () => {
   });
 
   test("an intact pin on a soft-deleted source is deleted, not unavailable", () => {
-    expect(classifyDependency(probe({ definition: { enabled: true, deletedAt: new Date() } }))).toMatchObject({
+    expect(classifyDependency(probe({ definition: { namespaceId: NAMESPACE_ID, enabled: true, deletedAt: new Date() } }))).toMatchObject({
       issue: "deleted",
     });
   });
 
   test("an intact pin on a disabled source is disabled", () => {
-    expect(classifyDependency(probe({ definition: { enabled: false, deletedAt: null } }))).toMatchObject({
+    expect(classifyDependency(probe({ definition: { namespaceId: NAMESPACE_ID, enabled: false, deletedAt: null } }))).toMatchObject({
       issue: "disabled",
     });
   });
@@ -190,7 +225,7 @@ describe("classifyDependency", () => {
     const issue = classifyDependency(
       probe({
         pinnedVersion: null,
-        definition: { enabled: false, deletedAt: new Date() },
+        definition: { namespaceId: NAMESPACE_ID, enabled: false, deletedAt: new Date() },
         currentVersionNumber: 9,
       }),
     );
@@ -199,14 +234,14 @@ describe("classifyDependency", () => {
 
   test("deleted outranks disabled and superseded", () => {
     const issue = classifyDependency(
-      probe({ definition: { enabled: false, deletedAt: new Date() }, currentVersionNumber: 9 }),
+      probe({ definition: { namespaceId: NAMESPACE_ID, enabled: false, deletedAt: new Date() }, currentVersionNumber: 9 }),
     );
     expect(issue).toMatchObject({ issue: "deleted" });
   });
 
   test("disabled outranks superseded", () => {
     const issue = classifyDependency(
-      probe({ definition: { enabled: false, deletedAt: null }, currentVersionNumber: 9 }),
+      probe({ definition: { namespaceId: NAMESPACE_ID, enabled: false, deletedAt: null }, currentVersionNumber: 9 }),
     );
     expect(issue).toMatchObject({ issue: "disabled" });
   });
@@ -253,9 +288,15 @@ describe("validateDerivedDraftShape", () => {
     expect(validateDerivedDraftShape(normalizeDerivedDraft(draft()), "publish")).toEqual({});
   });
 
-  test("rejects fewer than two and more than eight inputs", () => {
-    const one = draft({ inputs: [draft().inputs[0]!], formulaAst: { kind: "input", slot: 6 } });
-    expect(validateDerivedDraftShape(one, "publish").inputs?.[0]).toContain("between 2 and 8");
+  test("accepts one input and rejects none or more than eight", () => {
+    const one = draft({
+      inputs: [draft().inputs[0]!],
+      formulaAst: { kind: "binary", op: "*", left: { kind: "input", slot: 6 }, right: { kind: "constant", value: 100 } },
+    });
+    expect(validateDerivedDraftShape(one, "publish")).toEqual({});
+    expect(validateDerivedDraftShape(draft({ inputs: [] }), "publish").inputs?.[0]).toContain("between 1 and 8");
+    const nine = Array.from({ length: 9 }, (_, index) => ({ ...draft().inputs[0]!, slot: index, alias: `a${index}` }));
+    expect(validateDerivedDraftShape(draft({ inputs: nine }), "publish").inputs?.[0]).toContain("between 1 and 8");
   });
 
   test("rejects duplicate slots and duplicate aliases", () => {
@@ -477,6 +518,17 @@ describe("validateDraftAgainstSources", () => {
     expect(validateDraftAgainstSources(mismatched, sources()).inputs?.join(" ")).toContain("different metric definition");
   });
 
+  test("rejects a pin on a base metric in another namespace", () => {
+    // Every input of every version pins a base definition in the derived
+    // metric's own namespace; a UUID from elsewhere is refused here rather than
+    // surfacing much later as a corrupted-looking pin at query time.
+    const foreign = sources({ [SOURCE_B_VERSION]: { namespaceId: OTHER_NAMESPACE_ID } });
+    expect(validateDraftAgainstSources(normalizeDerivedDraft(draft()), foreign).inputs)
+      .toEqual(["slot 1 pins a metric in a different namespace"]);
+    expect(validateDraftAgainstSources(normalizeDerivedDraft(draft({ namespaceId: OTHER_NAMESPACE_ID })), sources()).inputs)
+      .toEqual(["slot 6 pins a metric in a different namespace", "slot 1 pins a metric in a different namespace"]);
+  });
+
   test("rejects a pin whose source version does not exist", () => {
     expect(validateDraftAgainstSources(draft(), new Map()).inputs?.length).toBe(2);
   });
@@ -587,6 +639,7 @@ type InsertedVersion = {
 type InsertedInput = { id: string; derivedVersionId: string; slot: number; alias: string };
 type Recorded = {
   tables: string[];
+  definitionRow: Record<string, unknown> | null;
   versionRow: InsertedVersion | null;
   inputRows: InsertedInput[] | null;
   updates: Array<Record<string, unknown>>;
@@ -598,24 +651,40 @@ type Recorded = {
  * mutations under test issue their reads and writes in a fixed order, so this
  * proves *what* was written and in which order without a live database; the
  * commit-time triggers are proven by the live integration case instead.
+ *
+ * The shared lock protocol's own reads — namespace rows and pinned base rows,
+ * both taken `FOR UPDATE` — are answered by table rather than from the queue,
+ * so a case stays a list of the reads it actually cares about. `namespaceLive`
+ * is what a soft-deleted scope looks like to the liveness assertion.
  */
-function fakeDatabase(selects: unknown[][], recorded: Recorded, failAfter?: number): Database {
+function fakeDatabase(
+  selects: unknown[][],
+  recorded: Recorded,
+  failAfter?: number,
+  options: { namespaceLive?: boolean } = {},
+): Database {
   let selectIndex = 0;
   let insertIndex = 0;
+  const namespaceRows = options.namespaceLive === false ? [] : [{ id: NAMESPACE_ID }];
   const builder = (rows: unknown[]) => {
     const self: Record<string, unknown> = {};
-    for (const method of ["from", "where", "orderBy", "innerJoin", "leftJoin", "for", "as"]) {
+    for (const method of ["where", "orderBy", "innerJoin", "leftJoin", "for", "as"]) {
       self[method] = () => self;
     }
+    self.from = (table: PgTable) => {
+      if (table === namespaces) return builder(namespaceRows);
+      if (table === metricDefinitions) return builder([]);
+      const queued = selects[selectIndex] ?? [];
+      selectIndex += 1;
+      return builder(queued);
+    };
     self.then = (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows).then(resolve);
     return self;
   };
   const tx = {
-    select: () => {
-      const rows = selects[selectIndex] ?? [];
-      selectIndex += 1;
-      return builder(rows);
-    },
+    // Advisory lock IDs; the protocol sorts them, nothing here reads them.
+    execute: async () => [],
+    select: () => builder([]),
     insert: (table: PgTable) => ({
       // The production code is what types these payloads; recording them
       // through the same table objects keeps this fake honest about which
@@ -626,6 +695,9 @@ function fakeDatabase(selects: unknown[][], recorded: Recorded, failAfter?: numb
         recorded.tables.push(name);
         if (table === derivedMetricVersions && !Array.isArray(value)) {
           recorded.versionRow = value as InsertedVersion;
+        }
+        if (table === derivedMetricDefinitions && !Array.isArray(value)) {
+          recorded.definitionRow = value as Record<string, unknown>;
         }
         if (table === derivedMetricInputs && Array.isArray(value)) recorded.inputRows = value;
         if (failAfter !== undefined && insertIndex > failAfter) throw new Error("write failed");
@@ -658,7 +730,7 @@ function fakeDatabase(selects: unknown[][], recorded: Recorded, failAfter?: numb
 }
 
 function recorder(): Recorded {
-  return { tables: [], versionRow: null, inputRows: null, updates: [], committed: false };
+  return { tables: [], definitionRow: null, versionRow: null, inputRows: null, updates: [], committed: false };
 }
 
 const SOURCE_ROWS = [...sources().values()];
@@ -701,6 +773,34 @@ describe("createDerivedMetricUsing", () => {
     await expect(createDerivedMetricUsing(database, draft())).rejects.toThrow("write failed");
     expect(recorded.committed).toBe(false);
   });
+
+  test("persists the draft namespace on the logical definition", async () => {
+    const recorded = recorder();
+    await createDerivedMetricUsing(fakeDatabase([SOURCE_ROWS], recorded), draft());
+    // Namespace is catalog identity: it belongs on the logical row and never
+    // on the immutable version, which is what a stored point means.
+    expect(recorded.definitionRow).toMatchObject({ namespaceId: NAMESPACE_ID, name: "Error share" });
+    expect(recorded.versionRow).not.toHaveProperty("namespaceId");
+  });
+
+  test("a cross-namespace pin is refused and nothing is written", async () => {
+    const recorded = recorder();
+    const foreign = [...sources({ [SOURCE_B_VERSION]: { namespaceId: OTHER_NAMESPACE_ID } }).values()];
+    const error = await createDerivedMetricUsing(fakeDatabase([foreign], recorded), draft())
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApplicationError);
+    expect((error as ApplicationError).fieldErrors?.inputs).toEqual([
+      "slot 1 pins a metric in a different namespace",
+    ]);
+    expect(recorded.tables).toEqual([]);
+  });
+
+  test("a namespace soft-deleted before the write is a not-found, never a fallback", async () => {
+    const recorded = recorder();
+    const database = fakeDatabase([SOURCE_ROWS], recorded, undefined, { namespaceLive: false });
+    await expect(createDerivedMetricUsing(database, draft())).rejects.toMatchObject({ code: "not_found" });
+    expect(recorded.tables).toEqual([]);
+  });
 });
 
 describe("updateDerivedMetricUsing", () => {
@@ -719,10 +819,14 @@ describe("updateDerivedMetricUsing", () => {
     id: `input-${input.slot}`,
     derivedVersionId: "version-1",
   }));
+  /** The persisted owner row that decides which name lock the edit takes. */
+  const ownerRows = [{ namespaceId: NAMESPACE_ID, name: "Error share" }];
+  /** The edited row itself, locked `FOR UPDATE` by the shared lock protocol. */
+  const lockedRow = [{ id: "derived-1" }];
 
   test("a metadata-only edit bumps the revision without minting", async () => {
     const recorded = recorder();
-    const database = fakeDatabase([SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
+    const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
     const result = await updateDerivedMetricUsing(database, "derived-1", 1, draft({ name: "Renamed", enabled: false }));
 
     expect(result).toMatchObject({ version: 3, revision: 2, versionCreated: false, sourceVersionId: "version-1" });
@@ -732,7 +836,7 @@ describe("updateDerivedMetricUsing", () => {
 
   test("a version-bearing edit flips the old current row and inserts a complete new version", async () => {
     const recorded = recorder();
-    const database = fakeDatabase([SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
+    const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
     const result = await updateDerivedMetricUsing(database, "derived-1", 1, draft({ outputUnit: "ratio" }));
 
     expect(result).toMatchObject({ version: 4, revision: 2, versionCreated: true });
@@ -749,20 +853,37 @@ describe("updateDerivedMetricUsing", () => {
 
   test("a stale revision conflicts and writes nothing", async () => {
     const recorded = recorder();
-    const database = fakeDatabase([SOURCE_ROWS, [], [{ id: "derived-1" }]], recorded);
+    const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [], [{ id: "derived-1" }]], recorded);
     await expect(updateDerivedMetricUsing(database, "derived-1", 1, draft())).rejects.toMatchObject({ code: "conflict" });
     expect(recorded.tables).toEqual([]);
   });
 
-  test("an unknown definition is not found", async () => {
+  test("an unknown definition is not found before any lock is taken", async () => {
     const recorded = recorder();
-    const database = fakeDatabase([SOURCE_ROWS, [], []], recorded);
+    const database = fakeDatabase([[]], recorded);
     await expect(updateDerivedMetricUsing(database, "derived-1", 1, draft())).rejects.toMatchObject({ code: "not_found" });
+    expect(recorded.tables).toEqual([]);
+  });
+
+  test("a namespace move on a published derived metric is a lifecycle conflict", async () => {
+    // Its retained versions pin base versions in the old namespace, and the
+    // accepted policy neither rewrites pins nor cascades, so there is no legal
+    // one-object move to perform.
+    const recorded = recorder();
+    const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
+    const error = await updateDerivedMetricUsing(database, "derived-1", 1, draft({ namespaceId: OTHER_NAMESPACE_ID }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "lifecycle_conflict",
+      message: "Published derived metrics cannot move between namespaces",
+    });
+    expect(recorded.tables).toEqual([]);
+    expect(recorded.committed).toBe(false);
   });
 
   test("a failed version insert aborts before commit", async () => {
     const recorded = recorder();
-    const database = fakeDatabase([SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded, 0);
+    const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded, 0);
     await expect(updateDerivedMetricUsing(database, "derived-1", 1, draft({ outputUnit: "ratio" }))).rejects.toThrow("write failed");
     expect(recorded.committed).toBe(false);
   });

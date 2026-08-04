@@ -22,6 +22,7 @@ const SOURCE_B_VERSION = "bbbbbbbb-2222-4222-8222-222222222222";
 const DERIVED_ID = "cccccccc-3333-4333-8333-333333333333";
 const REGION = "d0000000-0000-4000-8000-000000000001";
 const ZONE = "d0000000-0000-4000-8000-000000000002";
+const NAMESPACE_ID = "e0000000-0000-4000-8000-000000000001";
 
 const ERROR_SHARE: DerivedFormulaNode = {
   kind: "binary",
@@ -34,6 +35,7 @@ const SOURCE_ROWS = [
   {
     metricVersionId: SOURCE_A_VERSION,
     definitionId: SOURCE_A_DEFINITION,
+    namespaceId: NAMESPACE_ID,
     version: 1,
     valueType: "numeric",
     granularitySeconds: 30,
@@ -43,6 +45,7 @@ const SOURCE_ROWS = [
   {
     metricVersionId: SOURCE_B_VERSION,
     definitionId: SOURCE_B_DEFINITION,
+    namespaceId: NAMESPACE_ID,
     version: 1,
     valueType: "numeric",
     granularitySeconds: 45,
@@ -54,6 +57,7 @@ const SOURCE_ROWS = [
 /** The transport body a wizard publishes: sparse slots `[6, 1]`, driver 6. */
 function draftBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
+    namespaceId: NAMESPACE_ID,
     name: "Error share",
     outputUnit: "percent",
     driverSlot: 6,
@@ -123,6 +127,9 @@ function fakeDatabase(): Database {
     return self;
   };
   const tx = {
+    // Namespace mutations acquire advisory locks before liveness and pin checks;
+    // this fixture needs no IDs, only the same transaction-shaped seam.
+    execute: async () => [],
     select: () => {
       const rows = database.selects[Math.min(database.selectIndex, database.selects.length - 1)] ?? [];
       database.selectIndex += 1;
@@ -213,6 +220,8 @@ mock.module("@/lib/clickhouse/client", () => ({
 
 /** The authoring view `review-source-update` reads; assembly is proven in `lib/db/derived.test.ts`. */
 const authoringView: DerivedMetricAuthoringView = {
+  namespaceId: "00000000-0000-4000-8000-000000000001",
+  namespaceName: "default",
   definitionId: DERIVED_ID,
   name: "Error share",
   description: null,
@@ -278,8 +287,8 @@ mock.module("@/lib/db/derived", () => ({
   ...realDerived,
   // The wrappers are replaced; every `*Using` function stays real so the routes
   // exercise the actual revision/version-mint logic against the fake database.
-  listDerivedMetrics: async (includeHistory = false) => {
-    repository.calls.push({ name: "list", args: [includeHistory] });
+  listDerivedMetrics: async (options: { namespaceId: string; includeHistory?: boolean }) => {
+    repository.calls.push({ name: "list", args: [options] });
     return [];
   },
   getDerivedMetric: async (id: string, includeHistory = false) => {
@@ -385,16 +394,18 @@ describe("authorization ordering", () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /api/control/derived", () => {
-  test("passes the history flag through and wraps the list", async () => {
-    const response = await collection.GET(new Request("http://localhost/api/control/derived?history=true"));
+  test("requires namespace scope and passes history through", async () => {
+    const missing = await collection.GET(new Request("http://localhost/api/control/derived?history=true"));
+    expect(missing.status).toBe(400);
+    const response = await collection.GET(new Request(`http://localhost/api/control/derived?namespaceId=${NAMESPACE_ID}&history=true`));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ definitions: [] });
-    expect(repository.calls).toEqual([{ name: "list", args: [true] }]);
+    expect(repository.calls).toEqual([{ name: "list", args: [{ namespaceId: NAMESPACE_ID, includeHistory: true }] }]);
   });
 
-  test("history defaults to false", async () => {
-    await collection.GET(new Request("http://localhost/api/control/derived"));
-    expect(repository.calls[0]!.args).toEqual([false]);
+  test("history defaults to false inside the required namespace", async () => {
+    await collection.GET(new Request(`http://localhost/api/control/derived?namespaceId=${NAMESPACE_ID}`));
+    expect(repository.calls[0]!.args).toEqual([{ namespaceId: NAMESPACE_ID, includeHistory: false }]);
   });
 });
 
@@ -477,7 +488,16 @@ describe("PATCH /api/control/derived/[id]", () => {
   ];
 
   test("a name-only edit bumps the revision without minting a version", async () => {
-    database.selects = [SOURCE_ROWS, [currentVersionRow], currentInputRows];
+    database.selects = [
+      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ id: NAMESPACE_ID }],
+      [],
+      [{ id: DERIVED_ID }],
+      [{ id: NAMESPACE_ID }],
+      SOURCE_ROWS,
+      [currentVersionRow],
+      currentInputRows,
+    ];
     const response = await item.PATCH(
       post("http://localhost/api/control/derived/x", { ...draftBody({ name: "Failure share" }), revision: 7 }),
       params,
@@ -488,7 +508,16 @@ describe("PATCH /api/control/derived/[id]", () => {
   });
 
   test("a formula edit mints a new immutable version in the same transaction", async () => {
-    database.selects = [SOURCE_ROWS, [currentVersionRow], currentInputRows];
+    database.selects = [
+      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ id: NAMESPACE_ID }],
+      [],
+      [{ id: DERIVED_ID }],
+      [{ id: NAMESPACE_ID }],
+      SOURCE_ROWS,
+      [currentVersionRow],
+      currentInputRows,
+    ];
     const response = await item.PATCH(
       post("http://localhost/api/control/derived/x", {
         ...draftBody({ formulaAst: { kind: "binary", op: "+", left: { kind: "input", slot: 6 }, right: { kind: "input", slot: 1 } } }),
@@ -507,7 +536,16 @@ describe("PATCH /api/control/derived/[id]", () => {
   });
 
   test("a stale revision surfaces as 409", async () => {
-    database.selects = [SOURCE_ROWS, [], [{ id: DERIVED_ID }]];
+    database.selects = [
+      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ id: NAMESPACE_ID }],
+      [],
+      [{ id: DERIVED_ID }],
+      [{ id: NAMESPACE_ID }],
+      SOURCE_ROWS,
+      [],
+      [{ id: DERIVED_ID }],
+    ];
     const response = await item.PATCH(
       post("http://localhost/api/control/derived/x", { ...draftBody(), revision: 2 }),
       params,

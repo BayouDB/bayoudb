@@ -1,26 +1,30 @@
 import { redirect } from "next/navigation";
 
 import { MetricWizard } from "@/components/console/metric-wizard";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { getSession, type Capability } from "@/lib/auth/session";
 
-import { metricDescriptors } from "../data";
+import { firstParameter, metricDescriptors, metricNamespaces, resolveNamespace } from "../data";
 
 export default async function NewMetricPage({
   searchParams,
 }: {
-  searchParams: Promise<{ suggestion?: string | string[] }>;
+  searchParams: Promise<{
+    suggestion?: string | string[];
+    namespace?: string | string[];
+    returnTo?: string | string[];
+  }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/login");
   const query = await searchParams;
-  const suggestionId = Array.isArray(query.suggestion) ? query.suggestion[0] : query.suggestion;
+  const suggestionId = firstParameter(query.suggestion);
   const required: Capability[] = ["definitions:write", "descriptors:read", "descriptor_samples:read"];
   if (suggestionId) required.push("suggestions:read", "suggestions:write");
   const missing = required.filter((capability) => !session.capabilities.includes(capability));
@@ -41,6 +45,16 @@ export default async function NewMetricPage({
     );
   }
 
-  const descriptors = await metricDescriptors();
-  return <MetricWizard descriptors={descriptors} canReadSamples suggestionId={suggestionId} />;
+  const [descriptors, namespaces] = await Promise.all([metricDescriptors(), metricNamespaces()]);
+  const namespace = resolveNamespace(namespaces, query.namespace);
+  return (
+    <MetricWizard
+      descriptors={descriptors}
+      namespaces={namespaces}
+      initialNamespaceId={namespace?.id ?? ""}
+      returnTo={firstParameter(query.returnTo) ?? null}
+      canReadSamples
+      suggestionId={suggestionId}
+    />
+  );
 }

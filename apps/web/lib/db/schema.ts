@@ -225,11 +225,53 @@ export const aiRecommendationSettings = pgTable(
   ],
 );
 
+/**
+ * A named scope for logical base and derived metric definitions. A namespace is
+ * a control-plane grouping and the resource identity a future namespace-level
+ * authorization check would name: it is deliberately *not* a tenant, a
+ * descriptor property, a ClickHouse key, an engine-snapshot field, or part of
+ * metric-version identity. Deletion is a soft delete so historical
+ * soft-deleted definitions keep a valid foreign key.
+ */
+export const namespaces = pgTable(
+  "namespaces",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    isDefault: boolean("is_default").notNull().default(false),
+    revision: integer("revision").notNull().default(1),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("namespaces_revision_positive_check", sql`${table.revision} > 0`),
+    check(
+      "namespaces_name_length_check",
+      sql`length(btrim(${table.name})) BETWEEN 1 AND 63 AND ${table.name} = btrim(${table.name})`,
+    ),
+    // The seeded default is the one row callers resolve "default" through, so
+    // it may never be the soft-deleted row a lookup would then miss.
+    check("namespaces_default_live_check", sql`NOT ${table.isDefault} OR ${table.deletedAt} IS NULL`),
+    // Collision semantics are PostgreSQL's, not the application's: a name is
+    // taken when `lower(btrim(name))` already exists among live rows.
+    uniqueIndex("namespaces_live_name_key")
+      .on(sql`lower(btrim(${table.name}))`)
+      .where(sql`${table.deletedAt} IS NULL`),
+    uniqueIndex("namespaces_one_default_key")
+      .on(table.isDefault)
+      .where(sql`${table.isDefault} AND ${table.deletedAt} IS NULL`),
+  ],
+);
+
 /** Stable logical identity shown and deduplicated by the control plane. */
 export const metricDefinitions = pgTable(
   "metric_definitions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    namespaceId: uuid("namespace_id")
+      .notNull()
+      .references(() => namespaces.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     description: text("description"),
     enabled: boolean("enabled").notNull().default(true),
@@ -244,6 +286,11 @@ export const metricDefinitions = pgTable(
   },
   (table) => [
     check("metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
+    // A live base name is unique within its namespace. Soft-deleting a
+    // definition releases the name; a derived metric may reuse it.
+    uniqueIndex("metric_definitions_namespace_live_name_key")
+      .on(table.namespaceId, sql`lower(btrim(${table.name}))`)
+      .where(sql`${table.deletedAt} IS NULL`),
   ],
 );
 
@@ -479,6 +526,9 @@ export const derivedMetricDefinitions = pgTable(
   "derived_metric_definitions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    namespaceId: uuid("namespace_id")
+      .notNull()
+      .references(() => namespaces.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     description: text("description"),
     enabled: boolean("enabled").notNull().default(true),
@@ -490,6 +540,11 @@ export const derivedMetricDefinitions = pgTable(
   (table) => [
     check("derived_metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
     check("derived_metric_definitions_name_present_check", sql`length(btrim(${table.name})) > 0`),
+    // A live derived name is unique within its namespace, independently of base
+    // names: a base and a derived metric may legitimately share one name.
+    uniqueIndex("derived_metric_definitions_namespace_live_name_key")
+      .on(table.namespaceId, sql`lower(btrim(${table.name}))`)
+      .where(sql`${table.deletedAt} IS NULL`),
   ],
 );
 

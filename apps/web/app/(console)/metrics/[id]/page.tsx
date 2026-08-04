@@ -1,21 +1,23 @@
 import { notFound, redirect } from "next/navigation";
 
 import { MetricWizard } from "@/components/console/metric-wizard";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { getSession } from "@/lib/auth/session";
 
-import { metricDefinitions, metricDescriptors } from "../data";
+import { firstParameter, metricDefinition, metricDescriptors, metricNamespaces } from "../data";
 
 export default async function EditMetricPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ returnTo?: string | string[] }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/login");
@@ -38,8 +40,24 @@ export default async function EditMetricPage({
     );
   }
 
-  const [{ id }, definitions, descriptors] = await Promise.all([params, metricDefinitions(), metricDescriptors()]);
-  const definition = definitions.find((candidate) => candidate.id === id);
+  const [{ id }, query, descriptors, namespaces] = await Promise.all([
+    params,
+    searchParams,
+    metricDescriptors(),
+    metricNamespaces(),
+  ]);
+  const definition = await metricDefinition(id);
   if (!definition) notFound();
-  return <MetricWizard descriptors={descriptors} definition={definition} canReadSamples />;
+  return (
+    <MetricWizard
+      descriptors={descriptors}
+      namespaces={namespaces}
+      // An edit route initializes from the *persisted* namespace. A `?namespace=`
+      // that disagrees is a stale link, not an instruction to move the metric.
+      initialNamespaceId={definition.namespaceId}
+      returnTo={firstParameter(query.returnTo) ?? null}
+      definition={definition}
+      canReadSamples
+    />
+  );
 }

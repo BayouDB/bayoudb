@@ -21,6 +21,20 @@ Concretely, one row per `(metric_id, bucket, label set)` with both the numeric a
 
 Labels live in a `Map` on that row — see [Required Query Shapes](storage.md#required-query-shapes) for why that representation is the one that satisfies partial rollup.
 
+### Namespace Scope
+
+Every logical definition — base and derived alike — belongs to exactly one **namespace**: a Postgres-owned, stable UUID scope that lives on the *logical identity* layer and nowhere below it. A namespace is not part of metric-version identity, not a descriptor property, and not a ClickHouse key. A breaking edit still mints a new metric version UUID, and that UUID is still the only series identity the write path knows; Rust ingest, engine snapshots, descriptors, `tenant_id`, RowBinary, and `label_hash` are untouched. See [Namespaces and Name Uniqueness](storage.md#namespaces-and-name-uniqueness) for the table and its indexes.
+
+Migration 0014 seeds exactly one live namespace named `default`, with `is_default = true` and `revision = 1`. `default` always means the row marked `is_default`, never a hard-coded UUID, so the seeded ID stays an ordinary generated value that no caller or fixture may assume. That row's name cannot be changed and the row cannot be deleted: it is the scope every unscoped surface resolves to, and renaming or removing it would leave that fallback undefined.
+
+**Naming and uniqueness.** Namespace display names are trimmed, 1–63 characters, and unique case-insensitively among live rows. Base names are unique case-insensitively among **live** definitions in the same namespace; derived names likewise, and independently — so a base metric and a derived metric may share a name, because they are separate catalogs and every read already says which one it asked for. Collision semantics are exactly PostgreSQL `lower(btrim(name))`, which keeps the rule expressible as an ordinary partial unique index instead of requiring `citext` or any new dependency. Soft-deleting a definition **releases its name**: deletion is meant to stop collection without destroying history, and letting hidden history hold a name hostage would make the catalog progressively un-namable.
+
+Namespace names are display names, not URL slugs. URLs and wire contracts carry the namespace UUID, so a rename never invalidates a saved console or Grafana view.
+
+**`namespaceId` is required on every draft.** A create or edit names its namespace explicitly, and the mutation verifies inside its own transaction that the UUID names a live namespace. There is no permanent column default and no inference from a bare definition UUID — a silently defaulted scope is a mis-filed metric nobody notices.
+
+**Moving a base metric is guarded and never cascades.** Because namespace sits on the logical definition, a move is a catalog-only edit: it does not touch versions and is not a data-incompatible change, so an unreferenced base definition may move after creation. A definition pinned by *any* historical `derived_metric_inputs.source_definition_id` — including a pin owned by a soft-deleted derived metric — may not, and the attempt returns 409 `Cannot move a metric that is pinned by a derived metric` with the dependent IDs, qualified names, and namespaces. Immutable versions and pins are never rewritten, which is precisely why there is no cascading or partial move to offer; [Derived metrics](derived-metrics.md) records the same-namespace invariant this guard protects.
+
 ### Definition Lifecycle
 
 **Create.** Validated in the UI (Zen intellisense + preview against samples), written to Postgres, version bumped. Live within one engine poll interval. No schema change.

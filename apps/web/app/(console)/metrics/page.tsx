@@ -1,26 +1,43 @@
 import { redirect } from "next/navigation";
 
-import { MetricList } from "@/components/console/metric-list";
+import { MetricBrowser, type BrowserTab } from "@/components/console/metric-browser";
+import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import { getSession } from "@/lib/auth/session";
 
-import { metricDefinitions } from "./data";
+import {
+  derivedMetrics,
+  firstParameter,
+  metricDefinitions,
+  metricNamespaces,
+  resolveNamespace,
+} from "./data";
 
+/**
+ * The consolidated metric browser.
+ *
+ * Only the active namespace and the active catalog are loaded here, as React
+ * Query initial data. Seeding both catalogs would double the work of every first
+ * paint to populate a list the operator may never switch to.
+ */
 export default async function MetricsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ notice?: string | string[] }>;
+  searchParams: Promise<{
+    namespace?: string | string[];
+    tab?: string | string[];
+    q?: string | string[];
+    selected?: string | string[];
+  }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/login");
-  const canRead = session.capabilities.includes("definitions:read");
-  if (!canRead) {
+  if (!session.capabilities.includes("definitions:read")) {
     return (
       <View>
         <ViewHeader title="Metrics" />
@@ -37,13 +54,22 @@ export default async function MetricsPage({
     );
   }
 
-  const [definitions, query] = await Promise.all([metricDefinitions(), searchParams]);
-  const notice = Array.isArray(query.notice) ? query.notice[0] : query.notice;
+  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces()]);
+  const namespace = resolveNamespace(namespaces, query.namespace);
+  const tab: BrowserTab = firstParameter(query.tab) === "derived" ? "derived" : "metrics";
+  const namespaceId = namespace?.id ?? "";
+  const metrics = namespaceId && tab === "metrics" ? await metricDefinitions(namespaceId) : null;
+  const derived = namespaceId && tab === "derived" ? await derivedMetrics(namespaceId) : null;
+
   return (
-    <MetricList
-      initialDefinitions={definitions}
+    <MetricBrowser
+      initialNamespaces={namespaces}
+      initialNamespaceId={namespaceId}
+      initialTab={tab}
+      initialMetrics={metrics}
+      initialDerived={derived}
       canWrite={session.capabilities.includes("definitions:write")}
-      initialNotice={notice}
+      canQuery={session.capabilities.includes("queries:read")}
     />
   );
 }

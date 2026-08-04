@@ -58,12 +58,14 @@ import {
   catalogBase,
   decodePayload,
   keyValueText,
+  metricBrowserUrl,
   type CatalogEntry,
   type CatalogFacet,
   type CatalogPage,
   type CatalogPayload,
   type Definition,
   type Descriptor,
+  type Namespace,
   type ZenDiagnostic,
   type ZenEvaluateResult,
 } from "./api";
@@ -99,7 +101,8 @@ const subscribeToHydration = () => () => {};
 const clientHydrationSnapshot = () => true;
 const serverHydrationSnapshot = () => false;
 
-const blankDraft = (): DefinitionDraftModel => ({
+const blankDraft = (namespaceId: string): DefinitionDraftModel => ({
+  namespaceId,
   name: "",
   description: "",
   enabled: true,
@@ -123,6 +126,7 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
       : "iso8601";
   const onFailure = definition.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback";
   return {
+    namespaceId: definition.namespaceId,
     name: definition.name,
     description: definition.description ?? "",
     enabled: definition.enabled,
@@ -438,18 +442,33 @@ function issueMap(draft: DefinitionDraftModel): Record<string, string> {
 
 export function MetricWizard({
   descriptors,
+  namespaces,
+  initialNamespaceId,
+  returnTo,
   definition,
   canReadSamples,
   suggestionId: initialSuggestionId,
 }: {
   descriptors: Descriptor[];
+  namespaces: Namespace[];
+  /**
+   * For a new metric, a validated `?namespace=` or the marked default. For an
+   * edit, always the definition's persisted namespace — a URL alone is never
+   * treated as a request to move a metric.
+   */
+  initialNamespaceId: string;
+  /** A validated relative browser URL to return to, or null for a direct visit. */
+  returnTo: string | null;
   definition?: Definition | null;
   canReadSamples: boolean;
   suggestionId?: string | null;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const defaultDraft = useMemo(() => definition ? fromDefinition(definition) : blankDraft(), [definition]);
+  const defaultDraft = useMemo(
+    () => (definition ? fromDefinition(definition) : blankDraft(initialNamespaceId)),
+    [definition, initialNamespaceId],
+  );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
     mode: "onChange",
@@ -565,7 +584,7 @@ export function MetricWizard({
   useEffect(() => {
     if (!initialSuggestionId || definition || !suggestionQuery.data || appliedSuggestion) return;
     const suggestion = suggestionQuery.data.suggestions.find(({ id }) => id === initialSuggestionId);
-    const suggested = suggestion ? definitionDraftFromSuggestion(suggestion) : null;
+    const suggested = suggestion ? definitionDraftFromSuggestion(suggestion, draft.namespaceId) : null;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
@@ -587,7 +606,7 @@ export function MetricWizard({
     return () => {
       active = false;
     };
-  }, [appliedSuggestion, definition, form, initialSuggestionId, suggestionQuery.data]);
+  }, [appliedSuggestion, definition, draft.namespaceId, form, initialSuggestionId, suggestionQuery.data]);
   // Surface a suggestion fetch failure in the same status banner the one-shot
   // success path uses. Render-time, guarded by equality so it cannot loop.
   if (suggestionQuery.error && message !== suggestionQuery.error.message) {
@@ -776,11 +795,11 @@ export function MetricWizard({
 
   const saveMutation = useMutation({
     mutationFn: (model: DefinitionDraftModel) => definition
-      ? api<{ value: { breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${definition.id}`, {
+      ? api<{ value: { definitionId: string; breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${definition.id}`, {
           method: "PATCH",
           body: JSON.stringify({ ...definitionPayload(model), revision: definition.revision }),
         })
-      : api<{ value: { breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", {
+      : api<{ value: { definitionId: string; breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", {
           method: "POST",
           body: JSON.stringify({ ...definitionPayload(model), ...(suggestionId ? { suggestionId } : {}) }),
         }),
@@ -803,18 +822,25 @@ export function MetricWizard({
     setMessage(null);
     try {
       const result = await saveMutation.mutateAsync(draft);
-      await queryClient.invalidateQueries({ queryKey: ["control", "definitions"], exact: true });
+      await queryClient.invalidateQueries({ queryKey: ["control", "metrics", draft.namespaceId], exact: true });
+      await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
       if (suggestionId) {
         await queryClient.invalidateQueries({ queryKey: ["control", "suggestions"], exact: true });
       }
-      const notice = result.value.breaking
+      setMessage(result.value.breaking
         ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.`
         : suggestionId && "suggestionTransition" in result && result.suggestionTransition === "accepted"
           ? `Definition saved as v${result.value.version}; suggestion accepted.`
           : suggestionId
             ? `Definition saved as v${result.value.version}, but the suggestion status was unchanged.`
-            : `Definition saved as v${result.value.version}.`;
-      router.push(`/metrics?notice=${encodeURIComponent(notice)}`);
+            : `Definition saved as v${result.value.version}.`);
+      // A successful save ignores `returnTo`: the operator wants the row they
+      // just wrote, selected, in the namespace it landed in.
+      router.replace(metricBrowserUrl({
+        namespaceId: draft.namespaceId,
+        tab: "metrics",
+        selected: result.value.definitionId,
+      }));
       router.refresh();
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : "Could not save definition.");
@@ -866,8 +892,42 @@ export function MetricWizard({
       <ViewHeader
         title={definition ? `Edit ${definition.name}` : "New metric"}
         caption={definition ? `current v${definition.version} · ${definition.metricId}` : "Author over a retained real event"}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            onClick={() => {
+              router.push(returnTo ?? metricBrowserUrl({ namespaceId: draft.namespaceId, tab: "metrics" }));
+            }}
+          >
+            Back to metrics
+          </Button>
+        }
       />
       <Toolbar>
+        <Label htmlFor="metric-namespace">Namespace</Label>
+        <Select
+          items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+          value={draft.namespaceId || null}
+          onValueChange={(value) => {
+            // A move starts only when the operator changes this control. It is a
+            // catalog-only change, so nothing else in the draft is disturbed.
+            if (value) setValue("namespaceId", value, { shouldDirty: true, shouldValidate: true });
+          }}
+        >
+          <SelectTrigger id="metric-namespace" size="sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {namespaces.map((item) => (
+              <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {definition && draft.namespaceId !== definition.namespaceId ? (
+          <Badge variant="warn">Moving to another namespace</Badge>
+        ) : null}
         {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Badge variant="warn">New version required</Badge> : null}
         {suggestionId ? <Badge variant="info">Suggestion draft</Badge> : null}
         <span className="ml-auto" />

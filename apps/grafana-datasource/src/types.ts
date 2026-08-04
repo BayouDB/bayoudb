@@ -17,6 +17,12 @@ export type BayouSourceKind = "metric" | "derived_metric";
 export type BayouQuery = {
   refId: string;
   hide?: boolean;
+  /**
+   * The namespace this target reads from. Optional only because a freshly
+   * placed target is genuinely unconfigured until discovery names a namespace;
+   * every request built from a target carries it.
+   */
+  namespaceId?: string;
   /** Which catalog `definitionId` names. Absent reads as a base metric. */
   sourceKind?: BayouSourceKind;
   definitionId?: string;
@@ -34,7 +40,6 @@ export type BayouQuery = {
 };
 
 export type BayouOptions = {
-  healthDefinitionId?: string;
   /**
    * When the datasource is used for live Grafana dashboards, hold back the
    * still-filling "current" bucket so a half-empty interval does not read as a
@@ -57,6 +62,7 @@ export type BayouMetricVersionMetadata = {
 };
 export type BayouMetricDefinitionMetadata = {
   kind: "metric";
+  namespaceId: string;
   definitionId: string;
   name: string;
   description: string | null;
@@ -72,6 +78,7 @@ export type BayouDependencyIssue = {
 };
 export type BayouDerivedDefinitionMetadata = {
   kind: "derived_metric";
+  namespaceId: string;
   definitionId: string;
   name: string;
   description: string | null;
@@ -84,7 +91,37 @@ export type BayouDerivedDefinitionMetadata = {
   dependencyIssues: BayouDependencyIssue[];
 };
 export type BayouDefinitionMetadata = BayouMetricDefinitionMetadata | BayouDerivedDefinitionMetadata;
-export type BayouMetadataCatalogResponse = { definitions: BayouDefinitionMetadata[] };
+
+/** A namespace as the Query API's discovery surface names it. */
+export type BayouNamespaceSummary = { id: string; name: string; isDefault: boolean };
+/** Metadata with no parameters: every namespace this credential can read. */
+export type BayouNamespaceListResponse = { namespaces: BayouNamespaceSummary[] };
+/** Metadata scoped to one namespace: that namespace's whole catalog. */
+export type BayouMetadataCatalogResponse = { namespace: BayouNamespaceSummary; definitions: BayouDefinitionMetadata[] };
+/**
+ * One derived version as discovery publishes it. A derived version can change
+ * formula and dimensions outright, so every field a caller charts belongs to
+ * the version rather than to the definition.
+ */
+export type BayouDerivedVersionMetadata = {
+  sourceVersionId: string;
+  version: number;
+  status: BayouDerivedDefinitionMetadata["status"];
+  minimumGranularitySeconds: number;
+  dimensions: { id: string; name: string }[];
+  outputUnit: string | null;
+  formulaSummary: string;
+  dependencyIssues: BayouDependencyIssue[];
+};
+/**
+ * Metadata scoped to one definition. The plugin never asks for this envelope —
+ * a catalog entry already carries every version it charts — but the metadata
+ * URL helper accepts the parameters that produce it, so the shape it answers
+ * with is named rather than left implicit.
+ */
+export type BayouMetadataVersionsResponse =
+  | { namespace: BayouNamespaceSummary; kind: "metric"; definitionId: string; versions: BayouMetricVersionMetadata[] }
+  | { namespace: BayouNamespaceSummary; kind: "derived_metric"; definitionId: string; versions: BayouDerivedVersionMetadata[] };
 
 export type BayouMeasurement =
   | { kind: "derived" }
@@ -100,7 +137,7 @@ export type BayouApiSeries = {
 };
 export type BayouApiResponse = {
   apiVersion: "v1";
-  source: { kind: BayouSourceKind; definitionId: string };
+  source: { namespaceId: string; kind: BayouSourceKind; definitionId: string };
   from: string;
   to: string;
   series: BayouApiSeries[];
@@ -119,6 +156,13 @@ export type BayouDerivedRequestSource = {
 };
 
 export type BayouApiRequest = {
+  /**
+   * The namespace the source is proven to belong to. Top level, not inside
+   * `source`: the API resolves membership in Postgres before it resolves the
+   * definition at all, and a definition UUID paired with the wrong namespace is
+   * a 404 rather than a leak.
+   */
+  namespaceId: string;
   source: BayouMetricRequestSource | BayouDerivedRequestSource;
   from: string;
   to: string;

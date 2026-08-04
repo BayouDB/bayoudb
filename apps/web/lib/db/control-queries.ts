@@ -1,15 +1,17 @@
 import "server-only";
 
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
-import type { KeyBindingEntry } from "./metadata-types";
+import type { KeyBindingEntry, LabelDeclaration } from "./metadata-types";
 import {
+  derivedMetricDefinitions,
   descriptors,
   ingestionApiKeys,
   metricDefinitionDescriptors,
   metricDefinitions,
   metricDefinitionVersions,
+  namespaces,
 } from "./schema";
 
 export async function listDescriptorsUsing(database: Database = getDb()) {
@@ -31,6 +33,12 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       definitionId: metricDefinitions.id,
       definitionName: metricDefinitions.name,
       definitionEnabled: metricDefinitions.enabled,
+      // Descriptors themselves stay namespace-free — one event identity may
+      // schedule metrics in several namespaces — but a reference to a metric has
+      // to name where that metric lives, or two namespaces holding the same
+      // metric name read as one row.
+      definitionNamespaceId: metricDefinitions.namespaceId,
+      definitionNamespaceName: namespaces.name,
       // A null override on the current version is the sole marker of
       // inheritance, so descriptor review can name exactly which attached
       // metrics a default change will re-version instead of warning about
@@ -47,26 +55,47 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
       eq(metricDefinitionVersions.isCurrent, true),
     ))
+    .leftJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
     .where(isNull(descriptors.deletedAt))
     .orderBy(asc(descriptors.name), asc(descriptors.id), asc(metricDefinitions.name));
 
   const result = new Map<
     string,
-    Omit<(typeof rows)[number], "definitionId" | "definitionName" | "definitionEnabled" | "definitionInheritsTimestamp">
-      & { definitions: Array<{ id: string; name: string; enabled: boolean; inheritsTimestamp: boolean }> }
+    Omit<
+      (typeof rows)[number],
+      | "definitionId"
+      | "definitionName"
+      | "definitionEnabled"
+      | "definitionInheritsTimestamp"
+      | "definitionNamespaceId"
+      | "definitionNamespaceName"
+    > & {
+      definitions: Array<{
+        id: string;
+        name: string;
+        namespaceId: string;
+        namespaceName: string;
+        enabled: boolean;
+        inheritsTimestamp: boolean;
+      }>;
+    }
   >();
   for (const {
     definitionId,
     definitionName,
     definitionEnabled,
     definitionInheritsTimestamp,
+    definitionNamespaceId,
+    definitionNamespaceName,
     ...descriptor
   } of rows) {
     const item = result.get(descriptor.id) ?? { ...descriptor, definitions: [] };
-    if (definitionId && definitionName && definitionEnabled !== null) {
+    if (definitionId && definitionName && definitionEnabled !== null && definitionNamespaceId && definitionNamespaceName) {
       item.definitions.push({
         id: definitionId,
         name: definitionName,
+        namespaceId: definitionNamespaceId,
+        namespaceName: definitionNamespaceName,
         enabled: definitionEnabled,
         inheritsTimestamp: definitionInheritsTimestamp ?? false,
       });
@@ -76,10 +105,48 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
   return [...result.values()];
 }
 
-export async function listDefinitionsUsing(database: Database = getDb(), includeHistory = false) {
+export type DefinitionRow = {
+  id: string;
+  namespaceId: string;
+  namespaceName: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  revision: number;
+  createdAt: Date;
+  updatedAt: Date;
+  metricId: string;
+  version: number;
+  valueExpression: string;
+  filterExpression: string | null;
+  valueType: "numeric" | "string";
+  granularitySeconds: number;
+  labels: LabelDeclaration[];
+  timestampSource: "wall_clock" | "field" | null;
+  timestampPath: string | null;
+  timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
+  timestampFailurePolicy: "wall_clock_fallback" | "reject_output" | null;
+  isCurrent: boolean;
+  schedulingStatus: "disabled" | "scheduled" | "unscheduled";
+  descriptors: Array<{ id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] }>;
+};
+
+/**
+ * Every definition row matching `conditions`, one per `(definition, version)`
+ * pair, with its descriptor associations folded in. Scope is always the caller's
+ * to supply: a global read is what made a name collision look like a single
+ * flat catalog, and there is no default namespace fallback here.
+ */
+async function definitionRows(
+  database: Database,
+  conditions: SQL[],
+  includeHistory: boolean,
+): Promise<DefinitionRow[]> {
   const rows = await database
     .select({
       id: metricDefinitions.id,
+      namespaceId: metricDefinitions.namespaceId,
+      namespaceName: namespaces.name,
       name: metricDefinitions.name,
       description: metricDefinitions.description,
       enabled: metricDefinitions.enabled,
@@ -104,6 +171,7 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
       descriptorKeyBinding: metricDefinitionDescriptors.keyBinding,
     })
     .from(metricDefinitions)
+    .innerJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
     .innerJoin(metricDefinitionVersions, and(
       eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
       ...(includeHistory ? [] : [eq(metricDefinitionVersions.isCurrent, true)]),
@@ -113,14 +181,14 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
       eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
       isNull(descriptors.deletedAt),
     ))
-    .where(isNull(metricDefinitions.deletedAt))
+    .where(and(isNull(metricDefinitions.deletedAt), ...conditions))
     .orderBy(asc(metricDefinitions.name), asc(metricDefinitions.id), asc(metricDefinitionVersions.version), asc(descriptors.name));
 
-  const result = new Map<string, Record<string, unknown> & { descriptors: Array<{ id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] }> }>();
+  const result = new Map<string, DefinitionRow>();
   for (const row of rows) {
     const key = `${row.id}:${row.metricId}`;
     const { descriptorId, descriptorName, descriptorEnabled, descriptorKeyBinding, ...definition } = row;
-    const item = result.get(key) ?? { ...definition, descriptors: [] };
+    const item: DefinitionRow = result.get(key) ?? { ...definition, descriptors: [], schedulingStatus: "unscheduled" };
     if (descriptorId && descriptorName && descriptorEnabled !== null) {
       // An unbound association leaves `keyBinding` absent rather than null, so the
       // console renders "every value on this index" from a missing property and
@@ -138,6 +206,88 @@ export async function listDefinitionsUsing(database: Database = getDb(), include
     result.set(key, item);
   }
   return [...result.values()];
+}
+
+export async function listDefinitionsUsing(
+  database: Database,
+  options: { namespaceId: string; includeHistory?: boolean },
+): Promise<DefinitionRow[]> {
+  return definitionRows(
+    database,
+    [eq(metricDefinitions.namespaceId, options.namespaceId)],
+    options.includeHistory ?? false,
+  );
+}
+
+/**
+ * One definition by ID, always at its current version. Detail and edit both
+ * need exactly one row and learn the namespace from it, so neither can treat a
+ * URL parameter as authority over where a metric actually lives. Version history
+ * remains the plural read with `includeHistory`.
+ */
+export async function getDefinitionUsing(
+  database: Database,
+  definitionId: string,
+): Promise<DefinitionRow | null> {
+  const [row] = await definitionRows(database, [eq(metricDefinitions.id, definitionId)], false);
+  return row ?? null;
+}
+
+/**
+ * The counts and attention items the console rail shows. It is deliberately
+ * namespace-wide: the rail is a deployment-level summary, and an unscheduled
+ * metric is worth surfacing whichever namespace it sits in — so each one carries
+ * the namespace a reader needs to navigate to it.
+ */
+export type MetricCatalogNavigationSummary = {
+  metricCount: number;
+  derivedMetricCount: number;
+  scheduledMetricCount: number;
+  disabledMetricCount: number;
+  unscheduledMetrics: Array<{ id: string; name: string; namespaceId: string; namespaceName: string }>;
+};
+
+export async function getMetricCatalogNavigationSummaryUsing(
+  database: Database = getDb(),
+): Promise<MetricCatalogNavigationSummary> {
+  const [metricRows, derivedRows] = await Promise.all([
+    database
+      .select({
+        id: metricDefinitions.id,
+        name: metricDefinitions.name,
+        namespaceId: metricDefinitions.namespaceId,
+        namespaceName: namespaces.name,
+        enabled: metricDefinitions.enabled,
+        // A metric is scheduled when at least one *enabled* descriptor reaches
+        // it; a disabled association schedules nothing.
+        scheduled: sql<boolean>`bool_or(${descriptors.enabled} IS TRUE)`,
+      })
+      .from(metricDefinitions)
+      .innerJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
+      .leftJoin(metricDefinitionDescriptors, eq(metricDefinitionDescriptors.definitionId, metricDefinitions.id))
+      .leftJoin(descriptors, and(
+        eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
+        isNull(descriptors.deletedAt),
+      ))
+      .where(isNull(metricDefinitions.deletedAt))
+      .groupBy(metricDefinitions.id, metricDefinitions.name, metricDefinitions.namespaceId, namespaces.name, metricDefinitions.enabled)
+      .orderBy(asc(metricDefinitions.name), asc(metricDefinitions.id)),
+    database
+      .select({ total: count() })
+      .from(derivedMetricDefinitions)
+      .where(isNull(derivedMetricDefinitions.deletedAt)),
+  ]);
+
+  const unscheduledMetrics = metricRows
+    .filter((row) => row.enabled && !row.scheduled)
+    .map(({ id, name, namespaceId, namespaceName }) => ({ id, name, namespaceId, namespaceName }));
+  return {
+    metricCount: metricRows.length,
+    derivedMetricCount: Number(derivedRows[0]?.total ?? 0),
+    scheduledMetricCount: metricRows.filter((row) => row.enabled && row.scheduled).length,
+    disabledMetricCount: metricRows.filter((row) => !row.enabled).length,
+    unscheduledMetrics,
+  };
 }
 
 export async function listIngestionApiKeysUsing(database: Database = getDb()) {
