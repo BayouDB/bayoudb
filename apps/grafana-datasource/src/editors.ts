@@ -239,14 +239,13 @@ function orderedAggregations(aggregations: BayouFunction[], options: Option[]): 
 }
 
 /**
- * A charted function reads as its own call, and the parentheses hold exactly
- * what editing it adds: grouping labels for a scalar (`max(region, platform)`),
- * percentiles for `percentiles`, and — when a percentile function is also
- * grouped — both, separated the way parameters follow arguments in `f(x; θ)`.
+ * A charted scalar function reads as one call whose argument is its grouping
+ * projection. An absent projection rolls every series into the wildcard.
+ * Percentiles retain their selected levels as their primary arguments.
  */
 function functionLabel(charted: BayouFunction): string {
   const keys = charted.groupBy ?? [];
-  if (charted.kind !== "percentiles") return `${charted.kind}(${keys.join(", ")})`;
+  if (charted.kind !== "percentiles") return `${charted.kind}(${keys.length ? keys.join(", ") : "*"})`;
   return `percentiles(${charted.values.join(", ")}${keys.length ? `; ${keys.join(", ")}` : ""})`;
 }
 
