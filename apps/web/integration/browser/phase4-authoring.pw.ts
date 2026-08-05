@@ -39,7 +39,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: "New descriptor" }).click();
   await expect(page.getByRole("heading", { name: "New descriptor" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Advanced: fallback event JSON" }).click();
+  await page.getByRole("button", { name: "Paste example JSON" }).click();
   await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
   await page.getByRole("button", { name: "Use this event" }).click();
 
@@ -131,7 +131,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   }
 
   await page.goto(`${fixture.controlOrigin}/metrics`);
-  await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 

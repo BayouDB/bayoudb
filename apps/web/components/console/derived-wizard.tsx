@@ -335,7 +335,9 @@ export function DerivedWizard({
         namespaceId: candidate.namespaceId,
         kind: "all",
         selected: result.definitionId,
+        notice: "equation-published",
       }));
+      router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not publish this equation.");
     }
@@ -362,11 +364,13 @@ export function DerivedWizard({
     setCurrent(step);
   }
 
-  const steps: WizardStep[] = (["inputs", "align", "calculate", "review"] as const).map((id) => ({
-    id,
-    label: STEP_LABELS[id],
-    blocked: blockedReason(publishDiagnostics, id),
-  }));
+  const steps: WizardStep[] = (["inputs", "align", "calculate", "review"] as const)
+    .filter((id) => id !== "align" || state.alignmentMode === "custom" || draft.inputs.length > 1)
+    .map((id) => ({
+      id,
+      label: STEP_LABELS[id],
+      blocked: blockedReason(publishDiagnostics, id),
+    }));
   const stepIndex = steps.findIndex((step) => step.id === current);
   const pending = validateMutation.isPending || previewMutation.isPending || publishMutation.isPending;
   const willMint = definition ? mintsNewVersion(definition.currentVersion, draft) : false;
@@ -393,7 +397,7 @@ export function DerivedWizard({
   const body = (
     <>
       {error ? <Alert variant="danger" role="alert" className="mb-3"><AlertDescription>{error}</AlertDescription></Alert> : null}
-      {current === "inputs" ? (
+      {current === "inputs" ? (<>
         <DerivedInputsStep
           state={state}
           catalog={catalog}
@@ -402,14 +406,25 @@ export function DerivedWizard({
           onChange={setState}
           onRetryCatalog={() => void catalogQuery.refetch()}
         />
-      ) : null}
+        {state.alignmentMode === "automatic" && draft.inputs.length === 1 ? (
+          <Alert variant="info" className="mt-3">
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span>Automatic alignment: every Base metric label becomes a same-named output dimension.</span>
+              <Button type="button" size="xs" variant="outline" onClick={() => {
+                setState((currentState) => ({ ...currentState, alignmentMode: "custom" }));
+                setCurrent("align");
+              }}>Customize dimensions</Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </>) : null}
       {current === "align" ? (
         <DerivedAlignmentStep
           state={state}
           catalog={catalog}
           activeInputSlot={activeAlignmentSlot}
           onActiveInputChange={setActiveAlignmentSlot}
-          onChange={setState}
+          onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
         />
       ) : null}
       {current === "calculate" ? (
@@ -432,8 +447,8 @@ export function DerivedWizard({
   );
 
   const lede: Record<DerivedStepId, string> = {
-    inputs: "Pin the published metric versions this equation reads, and choose which one shapes the result rows.",
-    align: "Connect the driver's labels to result dimensions, then connect every other input to them.",
+    inputs: "Pin the published metric versions this equation reads. The base metric decides which buckets and label combinations appear.",
+    align: "Connect the Base metric labels to result dimensions, then connect every other input to them.",
     calculate: "Write the calculation using the names you gave the inputs.",
     review: "Everything this version will retain, exactly as it will be published.",
   };
@@ -502,7 +517,7 @@ export function DerivedWizard({
             : undefined}
           commit={current === "review"
             ? (
-              <Button size="sm" type="button" disabled={pending || Boolean(steps[3]?.blocked)} onClick={() => void publish()}>
+              <Button size="sm" type="button" disabled={pending || Boolean(blockedReason(publishDiagnostics, "review"))} onClick={() => void publish()}>
                 {publishMutation.isPending ? "Publishing…" : definition ? "Save equation" : "Publish equation"}
               </Button>
             )

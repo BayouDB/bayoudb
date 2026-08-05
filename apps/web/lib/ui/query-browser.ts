@@ -16,6 +16,66 @@ export type BrowserFilterDraft = { label: string; op: LabelFilter["op"]; values:
  * an identifier, because "default" is whichever row carries the marker.
  */
 export type BrowserNamespace = { id: string; name: string; isDefault: boolean };
+export type QueryBrowserLocation = {
+  namespaceId: string;
+  selection: {
+    kind: "metric" | "derived_metric";
+    definitionId: string;
+  } | null;
+};
+
+type QueryBrowserParams = Pick<URLSearchParams, "getAll">;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The only serializer for Query browser location state. */
+export function queryBrowserUrl(location: QueryBrowserLocation): string {
+  const params = new URLSearchParams({ namespace: location.namespaceId });
+  if (location.selection) {
+    params.set("kind", location.selection.kind);
+    params.set("selected", location.selection.definitionId);
+  }
+  return `/query?${params.toString()}`;
+}
+
+/**
+ * Resolve URL state in two stages. Without a catalog, a syntactically valid
+ * selection survives so membership can be checked only after metadata succeeds.
+ */
+export function parseQueryBrowserUrl(
+  params: QueryBrowserParams,
+  namespaces: readonly BrowserNamespace[],
+  definitions?: readonly BrowserSource[],
+): QueryBrowserLocation {
+  const fallback = defaultNamespaceId(namespaces);
+  const namespaceValues = params.getAll("namespace");
+  const requestedNamespace = namespaceValues.length === 1 && UUID.test(namespaceValues[0] ?? "")
+    ? namespaceValues[0]!
+    : fallback;
+  const namespaceId = namespaces.some(({ id }) => id === requestedNamespace)
+    ? requestedNamespace
+    : fallback;
+
+  const kinds = params.getAll("kind");
+  const selected = params.getAll("selected");
+  const kind = kinds[0];
+  const syntacticallyValid = kinds.length === 1
+    && selected.length === 1
+    && (kind === "metric" || kind === "derived_metric")
+    && UUID.test(selected[0] ?? "");
+  if (!syntacticallyValid) return { namespaceId, selection: null };
+
+  const selection = {
+    kind: kind as "metric" | "derived_metric",
+    definitionId: selected[0]!,
+  };
+  if (definitions && !definitions.some((source) =>
+    source.kind === selection.kind && source.definitionId === selection.definitionId)) {
+    return { namespaceId, selection: null };
+  }
+  return { namespaceId, selection };
+}
+
 
 export type BrowserQueryState = {
   /**
@@ -42,6 +102,7 @@ export type BrowserTableRow = {
   chartSeriesKey: string;
   version: number;
   labels: string;
+  labelsMap?: Record<string, string>;
   bucket: string;
   measurement: string;
   value: number;
@@ -359,6 +420,27 @@ export function buildBrowserQuery(state: BrowserQueryState): QueryRequest {
 }
 
 /** The operator-facing name of one measurement. */
+export function seriesDisplayName({
+  sourceKind,
+  sourceName,
+  measurement,
+  labels,
+}: {
+  sourceKind: "metric" | "derived_metric";
+  sourceName: string;
+  measurement: string;
+  labels: Record<string, string>;
+}): string {
+  const dimensions = Object.entries(labels)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join(", ");
+  const suffix = dimensions || "global";
+  return sourceKind === "metric"
+    ? `${measurement} · ${suffix}`
+    : `${sourceName} · ${suffix}`;
+}
+
 export function measurementLabel(measurement: Measurement): string {
   if (measurement.kind === "derived") return "equation";
   if (measurement.kind === "percentile") return `p${measurement.level * 100}`;
@@ -380,6 +462,7 @@ export function queryTableRows(response: QueryResponse): BrowserTableRow[] {
       chartSeriesKey,
       version: series.version,
       labels,
+      labelsMap: series.labels,
       bucket: point.bucket,
       measurement,
       value: point.value,

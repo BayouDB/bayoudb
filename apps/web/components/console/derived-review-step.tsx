@@ -100,7 +100,7 @@ export function DerivedReviewStep({
         <Alert variant="warn">
           <AlertDescription className="flex flex-wrap items-center gap-2">
             <span>
-              A pinned source moved on. {definition.dependencyIssues.map(({ alias, issue }) => `${alias}: ${issue}`).join(", ")}
+              A source version moved on. {definition.dependencyIssues.map(({ alias, issue }) => `${alias}: ${issue}`).join(", ")}
             </span>
             <Button variant="outline" size="xs" type="button" onClick={onReviewSourceUpdate}>
               Review source update
@@ -160,7 +160,7 @@ export function DerivedReviewStep({
 
       <Section title="Inputs and alignment" step="inputs" onEditStep={onEditStep}>
         <div className="max-w-full overflow-auto">
-          <Table aria-label="Pinned source versions" className="text-xs">
+          <Table aria-label="Source versions" className="text-xs">
             <TableHeader>
               <TableRow>
                 <TableHead>Input</TableHead>
@@ -176,7 +176,7 @@ export function DerivedReviewStep({
                 const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
                 return (
                   <TableRow key={input.slot}>
-                    <TableCell>{input.alias}{input.slot === draft.driverSlot ? " (driver)" : ""}</TableCell>
+                    <TableCell>{input.alias}{input.slot === draft.driverSlot ? " (Base metric)" : ""}</TableCell>
                     <TableCell>{source ? `${source.definitionName} v${source.version}` : "unknown"}</TableCell>
                     <TableCell>
                       {AGGREGATION_LABELS[input.aggregation]}
@@ -189,7 +189,7 @@ export function DerivedReviewStep({
                     </TableCell>
                     <TableCell>
                       {input.slot === draft.driverSlot
-                        ? "shapes rows"
+                        ? "decides buckets and label combinations"
                         : input.missingPolicy === "zero" ? "treated as zero" : "row omitted"}
                     </TableCell>
                     <TableCell>
@@ -215,8 +215,8 @@ export function DerivedReviewStep({
         {previewed ? (
           <span role="status" className="text-xs">
             {previewed.stage === "calculation"
-              ? `${previewed.coverage.outputRows} of ${previewed.coverage.driverRows} driver rows produced a value`
-              : `${previewed.coverage.driverRows} driver rows aligned`}
+              ? `${previewed.coverage.outputRows} of ${previewed.coverage.driverRows} base-metric rows produced a value`
+              : `${previewed.coverage.driverRows} base-metric rows aligned`}
             {previewed.columns.map((column) => {
               const counts = previewed.coverage.byInput[String(column.slot)];
               return counts ? ` · ${column.alias} ${counts.presentRows}/${counts.totalDriverRows}` : "";

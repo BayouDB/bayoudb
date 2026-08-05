@@ -3,6 +3,12 @@
 **Equation** is the operator-facing name for a derived metric. The internal `derived_metric` discriminant, `/metrics/derived` routes, database tables, TypeScript domain symbols, and Query API wire values remain derived-metric contracts.
 
 A **derived metric** is a named, versioned, query-time calculation over one through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
+## Operator terminology and automatic alignment
+
+**Base metric** is the operator-facing name for the internal `driver` contract. Internal fields such as `driverSlot`, database columns, AST nodes, and Query API values remain unchanged. The base metric decides which buckets and label combinations appear.
+
+For a new one-input equation, authoring defaults to every label from the base metric as an ordered output dimension with the same name and confirmed mapping; zero labels means global. Later inputs automatically map only labels with exactly the same name to those existing dimensions. Non-matches remain explicitly unanswered and are never broadcast. Align is skipped for the automatic one-input case unless the operator chooses to customize dimensions; adding a second input requires Align, and removing back to one restores the automatic state.
+
 
 ## 1. Semantic boundary
 

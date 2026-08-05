@@ -28,6 +28,7 @@
 //! giving up costs data. So [`RetryAdvice`] is advice, not a promise that a
 //! retry will succeed, and nothing here assumes otherwise.
 
+use std::collections::BTreeMap;
 use bayou_clickhouse::{Disposition, GroupResult, WriteOutcome};
 use serde::Serialize;
 
@@ -134,6 +135,77 @@ pub struct RetryAdvice {
     pub event_indices: Vec<usize>,
     pub note: &'static str,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticSampleScopeKind {
+    Descriptor,
+    Unmatched,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannedSampleDiagnostic {
+    pub event_index: usize,
+    pub scope_kind: DiagnosticSampleScopeKind,
+    pub key_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetSampleOutcome {
+    NotMatched,
+    RetentionDisabled,
+    NotPlanned,
+    Planned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TargetSampleDiagnostic {
+    pub outcome: TargetSampleOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetOutcome {
+    NotLoaded,
+    NotCandidate,
+    FilterSkipped,
+    FilterFailed,
+    ExtractionMissed,
+    ExtractionFailed,
+    RowPlanned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TargetIngestDiagnostic {
+    pub outcome: TargetOutcome,
+    pub rows_planned: usize,
+    pub rows_committed: usize,
+    pub rows_failed: usize,
+    pub rows_unwritable: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IngestDiagnostics {
+    pub snapshot_version: String,
+    pub events_with_descriptor_match: usize,
+    pub descriptor_matches: usize,
+    pub candidate_evaluations: usize,
+    pub filter_passed: usize,
+    pub filter_skipped: usize,
+    pub filter_failed: usize,
+    pub extraction_missed: usize,
+    pub extraction_failures: BTreeMap<&'static str, usize>,
+    pub planned_sample_count: usize,
+    pub planned_samples: Vec<PlannedSampleDiagnostic>,
+    pub planned_samples_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_sample: Option<TargetSampleDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetIngestDiagnostic>,
+}
+
 
 /// The `/ingest` response body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -157,6 +229,9 @@ pub struct IngestReport {
     /// Present when some failure in this response is worth retrying.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryAdvice>,
+    /// Present only for the explicitly requested single-event diagnostic mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<IngestDiagnostics>,
 }
 
 impl IngestReport {
@@ -192,6 +267,7 @@ impl IngestReport {
             groups,
             unwritable_rows,
             retry: None,
+            diagnostics: None,
         };
         report.retry = report.retry_advice();
         report
@@ -363,6 +439,7 @@ mod tests {
             groups,
             unwritable_rows: unwritable,
             retry: None,
+            diagnostics: None,
         };
         r.retry = r.retry_advice();
         r
@@ -709,6 +786,7 @@ mod tests {
         // Absent rather than null when there is nothing to say.
         assert!(json.get("retry").is_none());
         assert!(json.get("unwritable_rows").is_none());
+        assert!(json.get("diagnostics").is_none());
     }
 
     #[test]

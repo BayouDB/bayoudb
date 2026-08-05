@@ -29,13 +29,14 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api, type ApiRequestError } from "@/components/console/api";
+import { api } from "@/components/console/api";
 import { DERIVED_ALIAS } from "@/lib/derived/draft";
 import { MAX_DERIVED_INPUTS, type DerivedAggregation, type DerivedStoredFilter } from "@/lib/db/metadata-types";
 import { MAX_LABEL_FILTERS, MAX_FILTER_VALUES } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 import {
   addConfiguredInput,
+  applyExactNameAlignment,
   aggregationsFor,
   buildLabelValueDiscoveryQuery,
   chooseDriver,
@@ -45,6 +46,7 @@ import {
   labelValuesFromQueryResponse,
   removeInput,
   suggestAlias,
+  seedBaseMetricDimensions,
   updateConfiguredInput,
   type DerivedAuthoringState,
   type DerivedInputEditorValue,
@@ -137,7 +139,7 @@ function DerivedInputFilterRow({
       body: JSON.stringify(buildLabelValueDiscoveryQuery(source, filter.label, filters, discoveryRange(valueDiscoveryRange))),
     }).then((response) => {
       if (requestKey.current === activeKey) setSuggestions(labelValuesFromQueryResponse(response, filter.label));
-    }).catch((_error: ApiRequestError) => {
+    }).catch(() => {
       if (requestKey.current === activeKey) setFailure(true);
     });
   };
@@ -288,7 +290,7 @@ export function DerivedInputDialog({
           <DialogDescription>
             Nothing changes until you save. {isDriver
               ? "This input shapes the result rows, so it always supplies a value."
-              : "Choose what happens when this input has no value for a driver row."}
+              : "Choose what happens when this input has no value for a base-metric row."}
           </DialogDescription>
         </DialogHeader>
 
@@ -558,9 +560,12 @@ export function DerivedInputsStep({
   function commit(value: DerivedInputEditorValue) {
     if (!editing) return;
     if (editing.mode === "add") {
-      const next = addConfiguredInput(state, value);
-      const added = next.draft.inputs[next.draft.inputs.length - 1];
-      focusSlot.current = added?.slot ?? null;
+      const added = addConfiguredInput(state, value);
+      const input = added.draft.inputs[added.draft.inputs.length - 1];
+      const next = added.draft.inputs.length === 1
+        ? seedBaseMetricDimensions(added, value.source.labels, () => crypto.randomUUID())
+        : applyExactNameAlignment(added, input!.slot, value.source.labels);
+      focusSlot.current = input?.slot ?? null;
       setAnnouncement(`Added ${value.alias}. ${next.draft.inputs.length} of ${MAX_DERIVED_INPUTS} inputs.`);
       onChange(next);
     } else {
@@ -657,7 +662,7 @@ export function DerivedInputsStep({
                       variant={isDriver ? "default" : "outline"}
                       size="xs"
                       onClick={() => makePrimary(input.slot, input.alias)}
-                    >Primary</Button>
+                    >Base metric</Button>
                     {input.aggregationConfirmed ? null : <Badge variant="warn">Needs review</Badge>}
                     <Button aria-label={`Edit input ${input.alias}`} title="Edit input" variant="ghost" size="icon-xs" type="button" onClick={() => setEditing({ mode: "edit", slot: input.slot })}><Pencil /></Button>
                     <Button aria-label={`Remove input ${input.alias}`} title="Remove input" variant="ghost" size="icon-xs" type="button" onClick={() => requestRemove(input.slot, input.alias)}><Trash2 /></Button>

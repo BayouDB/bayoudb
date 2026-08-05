@@ -1,23 +1,17 @@
 import Link from "next/link";
-import { ChevronRight } from "lucide-react";
 
 import {
-  Pane,
-  Split,
   Surface,
   Toolbar,
   View,
   ViewHeader,
 } from "@/components/console/primitives";
+import { OverviewSetup } from "@/components/console/overview-setup";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+
 import { getSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
 import {
@@ -26,6 +20,8 @@ import {
   listIngestionApiKeysUsing,
 } from "@/lib/db/control-queries";
 import { snapshotState, unmatchedSamplingConfig } from "@/lib/db/schema";
+import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
+import { grafanaDashboardUrl } from "@/lib/integrations/grafana";
 
 /** The tile caption: a machine-readable label, not a heading. */
 const tileLabel =
@@ -61,6 +57,8 @@ export default async function Overview() {
   const unscheduled = catalog.unscheduledMetrics;
   const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
   const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
+  const grafanaConfig = readGrafanaBridgeConfig();
+  const grafanaDashboard = grafanaConfig ? grafanaDashboardUrl(grafanaConfig) : null;
 
   return (
     <View>
@@ -173,63 +171,13 @@ export default async function Overview() {
           ) : null}
 
           <div className="overflow-hidden rounded-lg border">
-            <Split>
-              <Pane title="Send an event" pad>
-                <div className="grid gap-3">
-                  <pre className="text-muted-foreground bg-muted/30 overflow-x-auto rounded-md p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre">{`curl -X POST ${ingestUrl} \\
-  -H 'Authorization: Bearer byu_…' \\
-  -H 'Content-Type: application/json' \\
-  -d '{"eventName":"checkout.completed","appName":"web","payload":{"amount":42.5}}'`}</pre>
-                  <Collapsible className="grid gap-2">
-                    <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1 text-xs font-medium [&[data-panel-open]>svg]:rotate-90">
-                      <ChevronRight className="size-3.5 transition-transform" aria-hidden="true" />
-                      How an event becomes a metric
-                    </CollapsibleTrigger>
-                    <CollapsibleContent className="text-muted-foreground grid gap-2 text-xs">
-                      <p>
-                        Descriptors resolve the event to an identity, definitions associated with those
-                        descriptors extract a value, and the value lands in one aggregate row. Producers
-                        are never redeployed to add a metric.
-                      </p>
-                      <p>
-                        A key on a descriptor is an index declaration, not a filter: keying by{" "}
-                        <code className="font-mono">eventName</code> means every distinct{" "}
-                        <code className="font-mono">eventName</code> becomes its own entry in the event
-                        catalog, each with one real retained payload to author against.
-                      </p>
-                    </CollapsibleContent>
-                  </Collapsible>
-                </div>
-              </Pane>
-              <Pane title="Next steps" pad>
-                <div className="grid gap-2.5">
-                  <NextStep
-                    done={descriptors.length > 0}
-                    href="/descriptors/new"
-                    title="Claim your traffic"
-                    detail="Turn an unclaimed event shape into a descriptor that keys by the fields identifying it."
-                  />
-                  <NextStep
-                    done={retaining > 0}
-                    href="/settings"
-                    title="Retain samples to author against"
-                    detail="Retention is opt-in per descriptor. Without it there is no payload to build a definition from."
-                  />
-                  <NextStep
-                    done={enabledMetricCount > 0}
-                    href="/metrics/new"
-                    title="Extract a metric"
-                    detail="Pick the event, pick the instance, then say what to pull out of it."
-                  />
-                  <NextStep
-                    done={activeKeys > 0}
-                    href="/keys"
-                    title="Issue an ingestion key"
-                    detail="Producers authenticate with a bearer key; the plaintext is shown once."
-                  />
-                </div>
-              </Pane>
-            </Split>
+            <OverviewSetup
+              descriptorCount={descriptors.length}
+              enabledMetricCount={enabledMetricCount}
+              latestEnabledMetric={catalog.latestEnabledMetric}
+              grafanaConfig={grafanaConfig}
+              grafanaDashboardUrl={grafanaDashboard}
+            />
           </div>
         </div>
       </Surface>
@@ -237,24 +185,3 @@ export default async function Overview() {
   );
 }
 
-function NextStep({
-  done,
-  href,
-  title,
-  detail,
-}: {
-  done: boolean;
-  href: string;
-  title: string;
-  detail: string;
-}) {
-  return (
-    <Link href={href} className="hover:bg-muted/40 grid gap-1 rounded-lg border px-3 py-2.5">
-      <span className="flex items-baseline gap-2">
-        <Badge variant={done ? "ok" : "warn"}>{done ? "done" : "todo"}</Badge>
-        <strong className="text-xs font-semibold">{title}</strong>
-      </span>
-      <span className="text-muted-foreground text-[11.5px]">{detail}</span>
-    </Link>
-  );
-}

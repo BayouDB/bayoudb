@@ -7,6 +7,7 @@ let fixture: FullStackFixture;
 let derivedDefinitionId: string;
 let scaledDefinitionId: string;
 let queryCookie: string;
+let queryNamespaceId: string;
 
 const phase6 = process.env.BAYOU_ACCEPTANCE_PHASE === "6";
 test.skip(!phase6, "Phase 6 browser acceptance runs only in BAYOU_ACCEPTANCE_PHASE=6 mode");
@@ -14,12 +15,14 @@ test.skip(!phase6, "Phase 6 browser acceptance runs only in BAYOU_ACCEPTANCE_PHA
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();
   const cookie = await fixture.login();
+  const namespaceId = queryNamespaceId = await fixture.defaultNamespaceId(cookie);
   const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
     name: "Query acceptance events",
     selectors: [{ path: "queryAcceptance", expected: { type: "boolean", value: true } }],
     timestampSource: { kind: "wallClock" },
   });
   const draft = {
+    namespaceId,
     name: "Query acceptance amount",
     enabled: true,
     descriptors: [{ descriptorId: descriptor.value.descriptorId }],
@@ -61,6 +64,7 @@ test.beforeAll(async () => {
   // by the amount metric and aligned on one canonical `region` dimension.
   const REGION = "eeeeeeee-0000-4000-8000-000000000001";
   derivedDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+    namespaceId,
     name: "Query acceptance error share",
     description: null,
     enabled: true,
@@ -112,6 +116,7 @@ test.beforeAll(async () => {
   // second input to join, and the same canonical `region` dimension.
   const SCALED_REGION = "eeeeeeee-0000-4000-8000-000000000002";
   scaledDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
+    namespaceId,
     name: "Query acceptance scaled amount",
     description: null,
     enabled: true,
@@ -267,7 +272,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   // Shape 6: a derived source. It offers no aggregation and no all-history
   // control, groups by canonical dimensions, and renders exactly the values the
   // direct API returns for the same range.
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance error share · derived");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance error share · equation");
   await expect(query.getByText("100 × (errors ÷ (amount + errors))")).toBeVisible();
   await expect(query.getByLabel("Aggregation")).toHaveCount(0);
   await expect(query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" })).toHaveCount(0);
@@ -278,6 +283,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
     method: "POST",
     headers: { "content-type": "application/json", cookie: queryCookie },
     body: JSON.stringify({
+      namespaceId: queryNamespaceId,
       source: { kind: "derived_metric", definitionId: derivedDefinitionId, version: { mode: "current" } },
       from: "2027-01-15T08:00:00Z",
       to: "2027-01-15T08:05:00Z",
@@ -304,7 +310,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   for (const series of body.series) {
     await expect(table.getByRole("cell", { name: String(series.points[0]!.value), exact: true })).toBeVisible();
   }
-  await expect(table.getByText("derived", { exact: true }).first()).toBeVisible();
+  await expect(table.getByText("equation", { exact: true }).first()).toBeVisible();
 });
 
 /**
@@ -327,7 +333,7 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
   const chart = query.getByRole("img", { name: "Aggregate query chart" });
   const table = query.getByRole("table", { name: "Aggregate query values" });
 
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance scaled amount · derived");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance scaled amount · equation");
   await expect(query.getByText("amount × 100")).toBeVisible();
   await expect(query.getByLabel("Aggregation")).toHaveCount(0);
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
@@ -339,6 +345,7 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
     method: "POST",
     headers: { "content-type": "application/json", cookie: queryCookie },
     body: JSON.stringify({
+      namespaceId: queryNamespaceId,
       source: { kind: "derived_metric", definitionId: scaledDefinitionId, version: { mode: "current" } },
       from: "2027-01-15T08:00:00Z",
       to: "2027-01-15T08:05:00Z",
@@ -363,5 +370,5 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table.getByRole("cell", { name: "7000", exact: true })).toBeVisible();
   await expect(table.getByRole("cell", { name: "3000", exact: true })).toBeVisible();
-  await expect(table.getByText("derived", { exact: true }).first()).toBeVisible();
+  await expect(table.getByText("equation", { exact: true }).first()).toBeVisible();
 });

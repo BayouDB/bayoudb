@@ -268,10 +268,12 @@ export function metricBrowserUrl(state: {
   kind: MetricBrowserKindFilter;
   q?: string | null;
   selected?: string | null;
+  notice?: "metric-created" | "equation-published" | null;
 }): string {
   const parameters = new URLSearchParams({ namespace: state.namespaceId });
   if (state.kind !== "all") parameters.set("kind", state.kind);
   if (state.q) parameters.set("q", state.q);
   if (state.selected) parameters.set("selected", state.selected);
+  if (state.notice) parameters.set("notice", state.notice);
   return `/metrics?${parameters.toString()}`;
 }

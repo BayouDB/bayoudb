@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -41,18 +41,18 @@ const DERIVED_PREVIEW_PAGE_SIZE = 25;
 function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft: DerivedMetricDraft }) {
   const [page, setPage] = useState(1);
   const [display, setDisplay] = useState<"chart" | "table">("table");
-  useEffect(() => setPage(1), [result]);
   const calculable = result.stage === "calculation"
     && new Set(result.rows.map((row) => row.bucket)).size >= 2
     && result.rows.some((row) => row.value !== null);
-  useEffect(() => { if (calculable) setDisplay((current) => current); else setDisplay("table"); }, [calculable]);
+  const activeDisplay = calculable ? display : "table";
   const totalPages = Math.ceil(result.rows.length / DERIVED_PREVIEW_PAGE_SIZE);
-  const shownRows = result.rows.map((row, rowIndex) => ({ row, rowIndex })).slice((page - 1) * DERIVED_PREVIEW_PAGE_SIZE, page * DERIVED_PREVIEW_PAGE_SIZE);
+  const activePage = Math.min(page, Math.max(totalPages, 1));
+  const shownRows = result.rows.map((row, rowIndex) => ({ row, rowIndex })).slice((activePage - 1) * DERIVED_PREVIEW_PAGE_SIZE, activePage * DERIVED_PREVIEW_PAGE_SIZE);
   if (!result.rows.length) {
     return (
       <Alert variant="warn">
         <AlertDescription>
-          The selected range produced no driver rows. Either the range holds no data for the input that shapes rows, or
+          The selected range produced no base-metric rows. Either the range holds no data for the base metric, or
           its filters exclude everything.
         </AlertDescription>
       </Alert>
@@ -81,11 +81,11 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
   return (
     <>
       {calculable ? (
-        <ToggleGroup aria-label="Preview display" value={[display]} onValueChange={([next]) => { if (next === "chart" || next === "table") setDisplay(next); }} size="sm" variant="outline">
+        <ToggleGroup aria-label="Preview display" value={[activeDisplay]} onValueChange={([next]) => { if (next === "chart" || next === "table") setDisplay(next); }} size="sm" variant="outline">
           <ToggleGroupItem value="chart">Chart</ToggleGroupItem><ToggleGroupItem value="table">Table</ToggleGroupItem>
         </ToggleGroup>
       ) : null}
-      {calculable && display === "chart" && chartRows ? (
+      {calculable && activeDisplay === "chart" && chartRows ? (
         <ChartContainer
           className="h-64 w-full rounded-lg border bg-muted/20 p-2"
           config={Object.fromEntries(chartRows.series.map(([key, label], index) => [key, { label, color: `var(--chart-${(index % 5) + 1})` }])) as ChartConfig}
@@ -98,8 +98,8 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
           </LineChart>
         </ChartContainer>
       ) : null}
-      {calculable && display === "chart" ? <p id="derived-preview-chart-description" className="sr-only">Calculated values over time. Each result label set is a separate series; omitted points appear as gaps. The table contains exact values and omission reasons.</p> : null}
-      <div hidden={calculable && display === "chart"}>
+      {calculable && activeDisplay === "chart" ? <p id="derived-preview-chart-description" className="sr-only">Calculated values over time. Each result label set is a separate series; omitted points appear as gaps. The table contains exact values and omission reasons.</p> : null}
+      <div hidden={calculable && activeDisplay === "chart"}>
       {allOmitted ? (
         <Alert variant="warn">
           <AlertDescription>Every row was omitted. The reasons are in the last column.</AlertDescription>
@@ -120,7 +120,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
                     {column.alias}
                     <span className="text-muted-foreground ml-1">
                       {column.slot === draft.driverSlot
-                        ? "(shapes rows)"
+                        ? "(Base metric)"
                         : entries.length
                           ? `(${entries.map(([name, alignment]) => `${name}: ${alignment}`).join(", ")})`
                           : "(no dimensions)"}
@@ -156,11 +156,11 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
       </div>
       {totalPages > 1 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs">
-          <span>Showing {(page - 1) * DERIVED_PREVIEW_PAGE_SIZE + 1}–{Math.min(page * DERIVED_PREVIEW_PAGE_SIZE, result.rows.length)} of {result.rows.length} preview rows.</span>
+          <span>Showing {(activePage - 1) * DERIVED_PREVIEW_PAGE_SIZE + 1}–{Math.min(activePage * DERIVED_PREVIEW_PAGE_SIZE, result.rows.length)} of {result.rows.length} preview rows.</span>
           <span className="flex items-center gap-2">
-            <Button size="xs" type="button" variant="outline" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous page</Button>
-            <span>Page {page} of {totalPages}</span>
-            <Button size="xs" type="button" variant="outline" disabled={page === totalPages} onClick={() => setPage((value) => value + 1)}>Next page</Button>
+            <Button size="xs" type="button" variant="outline" disabled={activePage === 1} onClick={() => setPage(activePage - 1)}>Previous page</Button>
+            <span>Page {activePage} of {totalPages}</span>
+            <Button size="xs" type="button" variant="outline" disabled={activePage === totalPages} onClick={() => setPage(activePage + 1)}>Next page</Button>
           </span>
         </div>
       ) : null}
@@ -179,8 +179,8 @@ function Coverage({ result }: { result: DerivedPreviewResponse }) {
   return (
     <span role="status" className="text-muted-foreground text-xs">
       {result.stage === "calculation"
-        ? `${result.coverage.outputRows} of ${result.coverage.driverRows} driver rows produced a value`
-        : `${result.coverage.driverRows} driver rows`}
+        ? `${result.coverage.outputRows} of ${result.coverage.driverRows} base-metric rows produced a value`
+        : `${result.coverage.driverRows} base-metric rows`}
       {perInput.length ? ` · ${perInput.join(" · ")}` : ""}
     </span>
   );

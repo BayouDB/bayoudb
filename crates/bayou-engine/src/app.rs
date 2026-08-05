@@ -1,24 +1,28 @@
 //! The axum application: two routes, two layers, one handler that matters.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
-use axum::extract::{DefaultBodyLimit, Extension, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bayou_clickhouse::{MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
-use bayou_core::{descriptor_sample_key, shape_sample_key};
+use bayou_core::{DescriptorId, MetricId, descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::auth::require_ingestion_api_key;
 use crate::batch::{Batch, BatchError};
-use crate::report::IngestReport;
+use crate::report::{
+    DiagnosticSampleScopeKind, IngestDiagnostics, IngestReport, PlannedSampleDiagnostic,
+    TargetIngestDiagnostic, TargetOutcome, TargetSampleDiagnostic, TargetSampleOutcome,
+};
 use crate::rule::{Extracted, evaluate_batch};
 use crate::sample_queue::SampleQueue;
 use crate::sampling::{
@@ -229,8 +233,13 @@ async fn ingest(
     Extension(snapshot): Extension<std::sync::Arc<crate::snapshot::RuntimeSnapshot>>,
     dogfood: Option<Extension<crate::auth::DogfoodPrincipal>>,
     body_admission: Option<Extension<BodyAdmission>>,
+    RawQuery(raw_query): RawQuery,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let diagnostic_request = match parse_diagnostic_request(raw_query.as_deref()) {
+        Ok(request) => request,
+        Err((code, message)) => return diagnostic_request_rejection(code, message),
+    };
     let emit_telemetry = should_emit_telemetry(dogfood.is_some());
     let body = match body {
         Ok(body) => body,
@@ -290,12 +299,21 @@ async fn ingest(
         telemetry::record_write(&outcome, write_elapsed);
     }
 
+
+    let mut report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
+    if let Some(request) = diagnostic_request {
+        report.diagnostics = Some(build_ingest_diagnostics(
+            &snapshot,
+            &extracted,
+            &samples,
+            &outcome,
+            request,
+        ));
+    }
     // Sample storage is independent of producer acknowledgement. The bounded
     // worker owns both rows and reservations; this call never waits for its
     // ClickHouse request and releases immediately if the queue is saturated.
     state.sample_queue.enqueue(samples);
-
-    let report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
@@ -320,6 +338,233 @@ async fn ingest(
     let status = StatusCode::from_u16(report.http_status()).unwrap_or(StatusCode::OK);
     (status, Json(report)).into_response()
 }
+#[derive(Debug, Clone, Copy)]
+struct DiagnosticRequest {
+    target: Option<(uuid::Uuid, MetricId)>,
+    descriptor_id: Option<DescriptorId>,
+}
+
+fn parse_diagnostic_request(
+    raw_query: Option<&str>,
+) -> Result<Option<DiagnosticRequest>, (&'static str, &'static str)> {
+    let mut diagnostics = None;
+    let mut definition_id = None;
+    let mut metric_id = None;
+    let mut descriptor_id = None;
+    for pair in raw_query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match name {
+            "diagnostics" if diagnostics.replace(value).is_some() => {
+                return Err(("invalid_diagnostics", "diagnostics must occur once"));
+            }
+            "target_definition_id" if definition_id.replace(value).is_some() => {
+                return Err(("invalid_target", "target parameters must occur once"));
+            }
+            "target_metric_id" if metric_id.replace(value).is_some() => {
+                return Err(("invalid_target", "target parameters must occur once"));
+            }
+            "target_descriptor_id" if descriptor_id.replace(value).is_some() => {
+                return Err(("invalid_target", "target parameters must occur once"));
+            }
+            _ => {}
+        }
+    }
+    if diagnostics.is_none() {
+        return if definition_id.is_some() || metric_id.is_some() || descriptor_id.is_some() {
+            Err(("diagnostics_required", "target parameters require diagnostics=summary"))
+        } else {
+            Ok(None)
+        };
+    }
+    if diagnostics != Some("summary") {
+        return Err(("invalid_diagnostics", "diagnostics must be summary"));
+    }
+    if definition_id.is_some() != metric_id.is_some() {
+        return Err((
+            "invalid_target",
+            "target_definition_id and target_metric_id must be provided together",
+        ));
+    }
+    let target = match (definition_id, metric_id) {
+        (Some(definition), Some(metric)) => Some((
+            definition.parse().map_err(|_| {
+                ("invalid_target_definition_id", "target_definition_id must be a UUID")
+            })?,
+            metric.parse().map_err(|_| {
+                ("invalid_target_metric_id", "target_metric_id must be a UUID")
+            })?,
+        )),
+        _ => None,
+    };
+    let descriptor_id = descriptor_id
+        .map(|value| value.parse::<uuid::Uuid>().map(DescriptorId::from_uuid))
+        .transpose()
+        .map_err(|_| {
+            ("invalid_target_descriptor_id", "target_descriptor_id must be a UUID")
+        })?;
+    Ok(Some(DiagnosticRequest {
+        target,
+        descriptor_id,
+    }))
+}
+
+fn diagnostic_request_rejection(code: &'static str, message: &'static str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(RequestRejection {
+            accepted: 0,
+            error: RequestError {
+                code,
+                message: message.to_owned(),
+            },
+        }),
+    )
+        .into_response()
+}
+
+fn build_ingest_diagnostics(
+    snapshot: &RuntimeSnapshot,
+    extracted: &Extracted,
+    samples: &[(SampleRow, Reservation)],
+    outcome: &bayou_clickhouse::WriteOutcome,
+    request: DiagnosticRequest,
+) -> IngestDiagnostics {
+    let mut extraction_failures = BTreeMap::new();
+    for stats in &extracted.definitions {
+        for (&kind, &count) in &stats.extraction_failures {
+            *extraction_failures.entry(kind).or_insert(0) += count;
+        }
+    }
+    let event_index = extracted.resolutions.first().map_or(0, |resolution| resolution.event_index);
+    let planned_sample_count = samples.len();
+    let planned_samples = samples
+        .iter()
+        .take(64)
+        .map(|(row, _)| PlannedSampleDiagnostic {
+            event_index,
+            scope_kind: match row.scope_kind {
+                SampleScopeKind::Descriptor => DiagnosticSampleScopeKind::Descriptor,
+                SampleScopeKind::Unmatched => DiagnosticSampleScopeKind::Unmatched,
+            },
+            key_hash: row.key_hash.to_string(),
+        })
+        .collect();
+    let target_sample = request.descriptor_id.map(|descriptor_id| {
+        let matched = extracted.resolutions.iter().any(|resolution| {
+            resolution.descriptor_ids.contains(&descriptor_id)
+        });
+        if !matched {
+            return TargetSampleDiagnostic {
+                outcome: TargetSampleOutcome::NotMatched,
+                key_hash: None,
+            };
+        }
+        if !snapshot.sampling.descriptors.contains_key(&descriptor_id) {
+            return TargetSampleDiagnostic {
+                outcome: TargetSampleOutcome::RetentionDisabled,
+                key_hash: None,
+            };
+        }
+        let planned = samples.iter().find(|(row, _)| {
+            row.scope_kind == SampleScopeKind::Descriptor
+                && row.scope_id == descriptor_id.as_uuid()
+        });
+        planned.map_or(
+            TargetSampleDiagnostic {
+                outcome: TargetSampleOutcome::NotPlanned,
+                key_hash: None,
+            },
+            |(row, _)| TargetSampleDiagnostic {
+                outcome: TargetSampleOutcome::Planned,
+                key_hash: Some(row.key_hash.to_string()),
+            },
+        )
+    });
+    let target = request.target.map(|(definition_id, metric_id)| {
+        if !snapshot
+            .schedule
+            .contains_definition_version(definition_id, metric_id)
+        {
+            return TargetIngestDiagnostic {
+                outcome: TargetOutcome::NotLoaded,
+                rows_planned: 0,
+                rows_committed: 0,
+                rows_failed: 0,
+                rows_unwritable: 0,
+            };
+        }
+        let stats = extracted
+            .definitions
+            .iter()
+            .find(|stats| stats.definition_id == definition_id);
+        let target_rows: Vec<bool> = extracted
+            .rows
+            .iter()
+            .map(|row| row.metric_id() == metric_id)
+            .collect();
+        let rows_planned = target_rows.iter().filter(|&&target| target).count();
+        let rows_committed = outcome
+            .committed()
+            .flat_map(|group| group.row_indices.iter())
+            .filter(|&&index| target_rows.get(index).copied().unwrap_or(false))
+            .count();
+        let rows_failed = outcome
+            .failed()
+            .flat_map(|group| group.row_indices.iter())
+            .filter(|&&index| target_rows.get(index).copied().unwrap_or(false))
+            .count();
+        let rows_unwritable = outcome
+            .rejected
+            .iter()
+            .filter(|row| target_rows.get(row.row_index).copied().unwrap_or(false))
+            .count();
+        let target_outcome = match stats {
+            None => TargetOutcome::NotCandidate,
+            Some(_) if rows_planned > 0 => TargetOutcome::RowPlanned,
+            Some(stats) if stats.filter_failed > 0 => TargetOutcome::FilterFailed,
+            Some(stats) if stats.filter_skipped > 0 => TargetOutcome::FilterSkipped,
+            Some(stats) if !stats.extraction_failures.is_empty() => TargetOutcome::ExtractionFailed,
+            Some(stats) if stats.extraction_missed > 0 => TargetOutcome::ExtractionMissed,
+            Some(_) => TargetOutcome::ExtractionMissed,
+        };
+        TargetIngestDiagnostic {
+            outcome: target_outcome,
+            rows_planned,
+            rows_committed,
+            rows_failed,
+            rows_unwritable,
+        }
+    });
+    IngestDiagnostics {
+        snapshot_version: snapshot.version.to_string(),
+        events_with_descriptor_match: extracted
+            .resolutions
+            .iter()
+            .filter(|resolution| !resolution.descriptor_ids.is_empty())
+            .count(),
+        descriptor_matches: extracted
+            .resolutions
+            .iter()
+            .map(|resolution| resolution.descriptor_ids.len())
+            .sum(),
+        candidate_evaluations: extracted.definitions.iter().map(|stats| stats.evaluated).sum(),
+        filter_passed: extracted.definitions.iter().map(|stats| stats.filter_passed).sum(),
+        filter_skipped: extracted.definitions.iter().map(|stats| stats.filter_skipped).sum(),
+        filter_failed: extracted.definitions.iter().map(|stats| stats.filter_failed).sum(),
+        extraction_missed: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.extraction_missed)
+            .sum(),
+        extraction_failures,
+        planned_sample_count,
+        planned_samples,
+        planned_samples_truncated: planned_sample_count > 64,
+        target_sample,
+        target,
+    }
+}
+
 
 fn should_emit_telemetry(authenticated_dogfood: bool) -> bool {
     !authenticated_dogfood

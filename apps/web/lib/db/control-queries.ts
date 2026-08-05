@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
 import type { KeyBindingEntry, LabelDeclaration } from "./metadata-types";
@@ -245,12 +245,13 @@ export type MetricCatalogNavigationSummary = {
   scheduledMetricCount: number;
   disabledMetricCount: number;
   unscheduledMetrics: Array<{ id: string; name: string; namespaceId: string; namespaceName: string }>;
+  latestEnabledMetric: { definitionId: string; metricId: string; name: string; namespaceId: string } | null;
 };
 
 export async function getMetricCatalogNavigationSummaryUsing(
   database: Database = getDb(),
 ): Promise<MetricCatalogNavigationSummary> {
-  const [metricRows, derivedRows] = await Promise.all([
+  const [metricRows, derivedRows, latestEnabledRows] = await Promise.all([
     database
       .select({
         id: metricDefinitions.id,
@@ -276,6 +277,21 @@ export async function getMetricCatalogNavigationSummaryUsing(
       .select({ total: count() })
       .from(derivedMetricDefinitions)
       .where(isNull(derivedMetricDefinitions.deletedAt)),
+    database
+      .select({
+        definitionId: metricDefinitions.id,
+        metricId: metricDefinitionVersions.id,
+        name: metricDefinitions.name,
+        namespaceId: metricDefinitions.namespaceId,
+      })
+      .from(metricDefinitions)
+      .innerJoin(metricDefinitionVersions, and(
+        eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
+        eq(metricDefinitionVersions.isCurrent, true),
+      ))
+      .where(and(eq(metricDefinitions.enabled, true), isNull(metricDefinitions.deletedAt)))
+      .orderBy(desc(metricDefinitions.updatedAt), desc(metricDefinitions.id))
+      .limit(1),
   ]);
 
   const unscheduledMetrics = metricRows
@@ -287,6 +303,7 @@ export async function getMetricCatalogNavigationSummaryUsing(
     scheduledMetricCount: metricRows.filter((row) => row.enabled && row.scheduled).length,
     disabledMetricCount: metricRows.filter((row) => !row.enabled).length,
     unscheduledMetrics,
+    latestEnabledMetric: latestEnabledRows[0] ?? null,
   };
 }
 

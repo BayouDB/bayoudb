@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use zen_types::variable::Variable;
+use uuid::Uuid;
 
 use crate::{
     CompiledDefinition, DescriptorId, DescriptorScalar, MetricId, StaticPath, binding_key_hash,
@@ -398,6 +399,21 @@ impl RuntimeIndex {
     pub fn definition_count(&self) -> usize {
         self.definitions.len()
     }
+    /// Whether the schedule contains this exact logical/current-version pair.
+    ///
+    /// Diagnostics call this once per opted-in request. It scans the frozen
+    /// definition slice without allocating or exposing an iterator.
+    #[must_use]
+    pub fn contains_definition_version(
+        &self,
+        definition_id: Uuid,
+        metric_id: MetricId,
+    ) -> bool {
+        self.definitions.iter().any(|definition| {
+            definition.definition_id() == definition_id && definition.metric_id() == metric_id
+        })
+    }
+
 
     /// How many definitions one descriptor schedules unconditionally, and how
     /// many bound path subsets it must hash per event.

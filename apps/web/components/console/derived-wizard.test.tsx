@@ -370,17 +370,17 @@ test("review states coverage, the pinned versions, and the cost of a version-bea
   await step(user, /^Review & publish$/);
 
   expect(screen.queryByText(/Publishing mints a new version/)).toBeNull();
-  const pinned = within(screen.getByRole("table", { name: "Pinned source versions" }));
-  expect(pinned.getByText("errors (driver)")).toBeTruthy();
+  const pinned = within(screen.getByRole("table", { name: "Source versions" }));
+  expect(pinned.getByText("errors (Base metric)")).toBeTruthy();
   expect(pinned.getByText("Checkout errors v1")).toBeTruthy();
-  expect(pinned.getByText("shapes rows")).toBeTruthy();
+  expect(pinned.getByText("decides buckets and label combinations")).toBeTruthy();
   expect(pinned.getByText("row omitted")).toBeTruthy();
   expect(screen.getByText("100 × (errors ÷ (errors + successes))")).toBeTruthy();
 
   const evidence = within(screen.getByRole("region", { name: "Preview evidence" }));
   expect(evidence.getByText(/No preview has been run/)).toBeTruthy();
   await runPreview(user);
-  await waitFor(() => expect(evidence.getByText(/1 of 3 driver rows produced a value/)).toBeTruthy());
+  await waitFor(() => expect(evidence.getByText(/1 of 3 base-metric rows produced a value/)).toBeTruthy());
   expect(evidence.getByText(/errors 3\/3 · successes 2\/3/)).toBeTruthy();
 
   await user.clear(screen.getByLabelText("Output unit"));

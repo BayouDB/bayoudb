@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { FullStackFixture } from "../integration/full-stack-fixture";
+import { grafanaExploreUrl } from "../lib/integrations/grafana";
 
 const root = path.resolve(process.cwd(), "../..");
 const pluginRoot = path.join(root, "apps/grafana-datasource");
@@ -252,6 +253,36 @@ async function main(): Promise<void> {
       await page.getByRole("button", { name: /save & test/i }).click();
       await page.getByText(/Query API is reachable and the machine credential is authorized/i).waitFor({ timeout: 30_000 });
 
+      const exploreUrl = grafanaExploreUrl({
+        origin: grafanaOrigin,
+        datasourceUid: "bayou-runtime-acceptance",
+        orgId: 1,
+        dashboardUid: null,
+      }, {
+        kind: "metric",
+        namespaceId,
+        definitionId: definition.value.definitionId,
+        granularitySeconds: 30,
+        valueType: "numeric",
+        labels: ["region"],
+      });
+      await page.goto(exploreUrl);
+      await page.locator("#bayou-namespace").waitFor({ timeout: 30_000 });
+      await page.waitForFunction(
+        ({ namespace, metric }) =>
+          (document.querySelector("#bayou-namespace") as HTMLInputElement | null)?.value === namespace
+          && (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === metric,
+        { namespace: defaultNamespaceName, metric: "Grafana runtime numeric · metric · v1" },
+        { timeout: 30_000 },
+      );
+      await page.getByText(/Group by region/).waitFor({ timeout: 30_000 });
+
+      await page.goto(`${grafanaOrigin}/`);
+      await page.getByText("Duration by region", { exact: true }).waitFor({ timeout: 30_000 }).catch(async () => {
+        const body = (await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 500);
+        throw new Error(`Grafana home did not open the demo dashboard at ${page.url()}: ${body}`);
+      });
+
       proxyPostStatuses.length = 0;
       const pageErrors: Error[] = [];
       page.on("pageerror", (error) => pageErrors.push(error));
@@ -289,12 +320,12 @@ async function main(): Promise<void> {
       await namespaceControl.click();
       await page.getByText(defaultNamespaceName, { exact: true }).click();
       await page.waitForFunction(
-        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "metric · Grafana runtime numeric",
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "Grafana runtime numeric · metric · v1",
         undefined,
         { timeout: 30_000 },
       );
 
-      const alternateDefinition = await fixture.mutate<{ value: { definitionId: string } }>(cookie, "/api/control/definitions", {
+      await fixture.mutate<{ value: { definitionId: string } }>(cookie, "/api/control/definitions", {
         namespaceId: alternateNamespace.id,
         name: "Grafana alternate metric",
         enabled: true,
@@ -309,7 +340,7 @@ async function main(): Promise<void> {
       await namespaceControl.click();
       await page.getByText(alternateNamespace.name, { exact: true }).click();
       await page.waitForFunction(
-        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "metric · Grafana alternate metric",
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "Grafana alternate metric · metric · v1",
         undefined,
         { timeout: 30_000 },
       );
@@ -318,7 +349,7 @@ async function main(): Promise<void> {
       if (!proxyPostStatuses.includes(200)) throw new Error(`Grafana editor namespace round trip produced no successful Query API POST: ${proxyPostStatuses.join(", ")}`);
       // The metric control's displayed selection is the end-to-end proof that
       // session seeding paired the alternate namespace with its own definition.
-      if (await page.locator("#bayou-metric").inputValue() !== "metric · Grafana alternate metric") {
+      if (await page.locator("#bayou-metric").inputValue() !== "Grafana alternate metric · metric · v1") {
         throw new Error("Grafana editor did not select the alternate namespace metric");
       }
     } finally {

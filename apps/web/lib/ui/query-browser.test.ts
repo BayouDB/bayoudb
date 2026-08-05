@@ -8,6 +8,8 @@ import {
   deriveHistoryQueryShape,
   initialBrowserQuery,
   measurementLabel,
+  parseQueryBrowserUrl,
+  queryBrowserUrl,
   queryChartData,
   queryTableRows,
   seedSource,
@@ -251,6 +253,7 @@ describe("data browser model", () => {
       chartSeriesKey: `${DERIVED_VERSION_ID}:{"region":"us"}:derived`,
       version: 3,
       labels: "region=us",
+      labelsMap: { region: "us" },
       bucket: "2027-01-15T08:00:00Z",
       measurement: "equation",
       value: 12.5,
@@ -304,4 +307,37 @@ describe("data browser model", () => {
     expect(builderError({ ...initialBrowserQuery(namespaces, [incompatible]), versionMode: "all" }, [incompatible]))
       .toBe("History contains both numeric and string versions.");
   });
+  test("canonicalizes namespace and selection URL state in two stages", () => {
+    const selected = new URLSearchParams({
+      namespace: DEFAULT_NAMESPACE_ID,
+      kind: "metric",
+      selected: METRIC_ID,
+    });
+    expect(parseQueryBrowserUrl(selected, namespaces)).toEqual({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      selection: { kind: "metric", definitionId: METRIC_ID },
+    });
+    expect(queryBrowserUrl(parseQueryBrowserUrl(selected, namespaces, [metricSource]))).toBe(
+      `/query?namespace=${DEFAULT_NAMESPACE_ID}&kind=metric&selected=${METRIC_ID}`,
+    );
+
+    const duplicate = new URLSearchParams(
+      `namespace=${TEAM_NAMESPACE_ID}&namespace=${DEFAULT_NAMESPACE_ID}&kind=metric&selected=${METRIC_ID}`,
+    );
+    expect(parseQueryBrowserUrl(duplicate, namespaces, [metricSource])).toEqual({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      selection: { kind: "metric", definitionId: METRIC_ID },
+    });
+
+    const wrongKind = new URLSearchParams({
+      namespace: DEFAULT_NAMESPACE_ID,
+      kind: "derived_metric",
+      selected: METRIC_ID,
+    });
+    expect(parseQueryBrowserUrl(wrongKind, namespaces, [metricSource])).toEqual({
+      namespaceId: DEFAULT_NAMESPACE_ID,
+      selection: null,
+    });
+  });
+
 });

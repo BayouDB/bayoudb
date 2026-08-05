@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel, FieldTitle } from "@/components/ui/field";
@@ -451,7 +450,7 @@ export function DerivedAlignmentStep({
     <div className="grid content-start gap-3">
       <section className="grid gap-2 rounded-lg border p-3">
         <FieldTitle className="text-xs">Result dimensions</FieldTitle>
-        <span className="text-muted-foreground text-xs">Select a Primary label to keep it in the result. Unselected labels are rolled up.</span>
+        <span className="text-muted-foreground text-xs">Select a Base metric label to keep this label in the result. Unselected labels are rolled up.</span>
         {!driver ? (
           <span className="text-muted-foreground text-xs">Pin an input first.</span>
         ) : driverLabels.length === 0 ? (
@@ -502,7 +501,7 @@ export function DerivedAlignmentStep({
             {draft.outputDimensions.length === 0 ? (
               <div className="rounded-md border p-2 text-xs">
                 <strong>One series per bucket</strong>
-                <p className="text-muted-foreground mt-1">No dimensions selected. All Primary labels are rolled up.</p>
+                <p className="text-muted-foreground mt-1">No dimensions selected. All Base metric labels are rolled up.</p>
               </div>
             ) : null}
           </>
@@ -521,7 +520,7 @@ export function DerivedAlignmentStep({
             </Field>
             {dimension.driverSourceLabelName === null ? (
               <span className="flex items-center gap-1">
-                <Badge variant="warn">needs a {driver?.alias ?? "driver"} label</Badge>
+                <Badge variant="warn">needs a {driver?.alias ?? "base metric"} label</Badge>
                 {driverLabels.map((label) => (
                   <Button
                     key={label}

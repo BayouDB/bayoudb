@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -13,7 +14,7 @@ import {
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChartContainer,
@@ -33,19 +34,27 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Aggregation, LabelFilter, QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
+import { grafanaExploreUrl, type GrafanaBridgeConfig, type GrafanaExploreSource } from "@/lib/integrations/grafana";
 import {
   buildBrowserQuery,
   builderError,
   builderShape,
   defaultsForSource,
   initialBrowserQuery,
+  parseQueryBrowserUrl,
+  queryBrowserUrl,
   queryChartData,
   queryTableRows,
+  seriesDisplayName,
+  selectNamespace,
   type BrowserFilterDraft,
+  type BrowserNamespace,
   type BrowserQueryState,
   type BrowserSource,
   type BrowserTableRow,
 } from "@/lib/ui/query-browser";
+import { useFirstRun } from "./first-run-provider";
+import { formatLocalTimestamp } from "@/lib/ui/time";
 
 import { api } from "./api";
 import { DataTable } from "./data-table";
@@ -59,6 +68,7 @@ type ChartSeries = {
 };
 
 const EMPTY_DEFINITIONS: BrowserSource[] = [];
+const EMPTY_NAMESPACES: BrowserNamespace[] = [];
 const numericAggregations: Array<Aggregation["kind"]> = ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "percentiles"];
 const filterOperators: Array<LabelFilter["op"]> = ["in", "not_in", "not_like"];
 
@@ -78,13 +88,30 @@ function QueryEmpty({ title, detail }: { title: string; detail?: string }) {
     </Empty>
   );
 }
-
-export function QueryConsole() {
-  const metadata = useQuery({
-    queryKey: ["query", "metadata"],
-    queryFn: () => api<{ definitions: BrowserSource[] }>("/api/query/v1/metadata"),
+export function QueryConsole({ grafanaConfig = null }: { grafanaConfig?: GrafanaBridgeConfig | null }) {
+  const journey = useFirstRun();
+  const setLastSuccessfulQuery = journey.setLastSuccessfulQuery;
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+  const namespacesQuery = useQuery({
+    queryKey: ["query", "metadata", "namespaces"],
+    queryFn: () => api<{ namespaces: BrowserNamespace[] }>("/api/query/v1/metadata"),
   });
-  const definitions = metadata.data?.definitions ?? EMPTY_DEFINITIONS;
+  const namespaces = namespacesQuery.data?.namespaces ?? EMPTY_NAMESPACES;
+  const preliminaryLocation = useMemo(
+    () => namespaces.length ? parseQueryBrowserUrl(searchParams, namespaces) : null,
+    [namespaces, searchParams],
+  );
+  const catalogUrl = preliminaryLocation
+    ? `/api/query/v1/metadata?namespaceId=${encodeURIComponent(preliminaryLocation.namespaceId)}`
+    : null;
+  const catalogQuery = useQuery({
+    queryKey: ["query", "metadata", preliminaryLocation?.namespaceId],
+    queryFn: () => api<{ namespace: BrowserNamespace; definitions: BrowserSource[] }>(catalogUrl!),
+    enabled: Boolean(catalogUrl),
+  });
+  const definitions = catalogQuery.data?.definitions ?? EMPTY_DEFINITIONS;
   const [state, setState] = useState<BrowserQueryState>(() => initialBrowserQuery([]));
   const [resultMode, setResultMode] = useState<ResultMode>("chart");
   const query = useMutation({
@@ -92,14 +119,43 @@ export function QueryConsole() {
       method: "POST",
       body: JSON.stringify(request),
     }),
+    onSuccess: () => requestAnimationFrame(() => {
+      resultHeadingRef.current?.focus({ preventScroll: false });
+      resultHeadingRef.current?.scrollIntoView({ block: "nearest" });
+    }),
   });
 
-  // Seed the form defaults from the first source once metadata arrives. Runs
-  // at render under a guard so it cannot cascade, instead of in an effect.
-  if (!state.definitionId && definitions.length) {
-    const first = definitions[0];
-    if (first) setState((current) => ({ ...current, ...defaultsForSource(first) }));
-  }
+  useEffect(() => {
+    if (!namespaces.length || !preliminaryLocation) return;
+    const desired = queryBrowserUrl(preliminaryLocation);
+    const current = `/query${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+    if (desired !== current) router.replace(desired, { scroll: false });
+  }, [namespaces, preliminaryLocation, router, searchParams]);
+
+  useEffect(() => {
+    if (!catalogQuery.isSuccess || !preliminaryLocation) return;
+    const location = parseQueryBrowserUrl(searchParams, namespaces, definitions);
+    const initial = { ...initialBrowserQuery(namespaces, definitions), namespaceId: location.namespaceId };
+    const source = location.selection
+      ? definitions.find(({ kind, definitionId }) =>
+          kind === location.selection!.kind && definitionId === location.selection!.definitionId)
+      : definitions[0];
+    queueMicrotask(() => setState((current) =>
+      current.namespaceId === location.namespaceId
+        && current.definitionId === (source?.definitionId ?? "")
+        && current.sourceKind === (source?.kind ?? "metric")
+        ? current
+        : source
+          ? { ...initial, ...defaultsForSource(source) }
+          : initial
+    ));
+    const desired = queryBrowserUrl({
+      namespaceId: location.namespaceId,
+      selection: source ? { kind: source.kind, definitionId: source.definitionId } : null,
+    });
+    const current = `/query${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+    if (desired !== current) router.replace(desired, { scroll: false });
+  }, [catalogQuery.dataUpdatedAt, catalogQuery.isSuccess, definitions, namespaces, preliminaryLocation, router, searchParams]);
 
   const selectedSource = useMemo(
     () => definitions.find(({ definitionId }) => definitionId === state.definitionId),
@@ -125,13 +181,44 @@ export function QueryConsole() {
       const configKey = `series${index + 1}`;
       const row = firstRowBySeries.get(dataKey);
       config[configKey] = {
-        label: row ? `v${row.version} · ${row.labels} · ${row.measurement}` : `Series ${index + 1}`,
+        label: row && selectedSource
+          ? seriesDisplayName({
+              sourceKind: selectedSource.kind,
+              sourceName: selectedSource.name,
+              measurement: row.measurement,
+              labels: row.labelsMap ?? {},
+            })
+          : `Series ${index + 1}`,
         color: `var(--chart-${index % 5 + 1})`,
       };
       return { configKey, dataKey };
     });
     return { config, series };
-  }, [chartData.series, rows]);
+  }, [chartData.series, rows, selectedSource]);
+  const grafanaSource = useMemo<GrafanaExploreSource | null>(() => selectedSource
+    ? selectedSource.kind === "metric"
+      ? (() => {
+          const current = selectedSource.versions.find(({ version }) => version === selectedSource.currentVersion);
+          return current ? {
+            kind: "metric" as const,
+            namespaceId: state.namespaceId,
+            definitionId: selectedSource.definitionId,
+            granularitySeconds: current.granularitySeconds,
+            valueType: current.valueType,
+            labels: current.labels.map(({ name }) => name),
+          } : null;
+        })()
+      : {
+          kind: "derived_metric" as const,
+          namespaceId: state.namespaceId,
+          definitionId: selectedSource.definitionId,
+          granularitySeconds: selectedSource.minimumGranularitySeconds,
+          dimensions: selectedSource.dimensions.map(({ name }) => name),
+        }
+    : null, [selectedSource, state.namespaceId]);
+  useEffect(() => {
+    if (query.isSuccess && rows.length > 0 && grafanaSource) setLastSuccessfulQuery(grafanaSource);
+  }, [grafanaSource, query.isSuccess, rows.length, setLastSuccessfulQuery]);
 
   function patch(changes: Partial<BrowserQueryState>) {
     setState((current) => ({ ...current, ...changes }));
@@ -141,6 +228,16 @@ export function QueryConsole() {
     const source = definitions.find((candidate) => candidate.definitionId === definitionId);
     if (!source) return;
     patch(defaultsForSource(source));
+    router.push(queryBrowserUrl({
+      namespaceId: state.namespaceId,
+      selection: { kind: source.kind, definitionId: source.definitionId },
+    }), { scroll: false });
+    query.reset();
+  }
+
+  function changeNamespace(namespaceId: string) {
+    setState((current) => selectNamespace(current, namespaceId));
+    router.push(queryBrowserUrl({ namespaceId, selection: null }), { scroll: false });
     query.reset();
   }
 
@@ -229,11 +326,16 @@ export function QueryConsole() {
   ], []);
 
   const loading = query.isPending;
-  const error = metadata.error
-    ? metadata.error instanceof Error ? metadata.error.message : "Could not load query metadata."
-    : query.error
-      ? query.error instanceof Error ? query.error.message : "Query failed."
-      : null;
+  const namespaceError = namespacesQuery.error instanceof Error
+    ? namespacesQuery.error.message
+    : namespacesQuery.error ? "Could not load namespaces." : null;
+  const catalogError = catalogQuery.error instanceof Error
+    ? catalogQuery.error.message
+    : catalogQuery.error ? "Could not load namespace metadata." : null;
+  const queryError = query.error instanceof Error
+    ? query.error.message
+    : query.error ? "Query failed." : null;
+  const metadataPending = namespacesQuery.isPending || (Boolean(preliminaryLocation) && catalogQuery.isPending);
 
   return (
     <View>
@@ -241,12 +343,33 @@ export function QueryConsole() {
         title="Query"
         caption="Aggregate metric versions over a half-open UTC range"
         actions={(
-          <Button size="sm" type="submit" form="query-builder" disabled={loading || metadata.isPending || !state.definitionId || Boolean(historyError)}>
-            {loading ? "Running…" : "Run query"}
-          </Button>
+          <>
+            {grafanaConfig && grafanaSource && rows.length > 0 ? (
+              <a className={buttonVariants({ size: "sm" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
+                Open in Grafana Explore <span className="sr-only">(opens in a new tab)</span>
+              </a>
+            ) : null}
+            <Button size="sm" type="submit" form="query-builder" disabled={loading || metadataPending || !state.definitionId || Boolean(historyError)}>
+              {loading ? "Running…" : "Run query"}
+            </Button>
+          </>
         )}
       />
       <Toolbar>
+        {namespaces.length ? (
+          <Select
+            items={namespaces.map((namespace) => ({ value: namespace.id, label: namespace.name }))}
+            value={state.namespaceId || preliminaryLocation?.namespaceId || ""}
+            onValueChange={(value) => { if (value) changeNamespace(value); }}
+          >
+            <SelectTrigger className="w-48" aria-label="Query namespace"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {namespaces.map((namespace) => (
+                <SelectItem key={namespace.id} value={namespace.id}>{namespace.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
         <Badge variant="info">{definitions.length} metrics</Badge>
         <Badge variant={result?.series.length ? "ok" : "off"}>{result?.series.length ?? 0} series</Badge>
         {result ? <span className="font-mono tabular-nums">{rows.length} points</span> : null}
@@ -266,65 +389,37 @@ export function QueryConsole() {
         </ToggleGroup>
       </Toolbar>
       <Surface label="Query builder and results">
-        {metadata.isPending ? (
+        {metadataPending ? (
           <Alert variant="info"><AlertDescription>Loading query metadata…</AlertDescription></Alert>
         ) : null}
-        {error ? (
-          <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert>
+        {namespaceError ? (
+          <Alert variant="danger">
+            <AlertDescription>{namespaceError}</AlertDescription>
+            <Button size="sm" variant="outline" onClick={() => void namespacesQuery.refetch()}>Retry</Button>
+          </Alert>
         ) : null}
-        {!metadata.isPending && !definitions.length ? (
-          <QueryEmpty title="No queryable metrics" detail="Create a metric definition before querying aggregate data." />
-        ) : (
-          <Split weight="wide-left">
-            <Pane title="Result" aside={result ? <code className="font-mono text-xs">[{result.from}, {result.to})</code> : undefined}>
-              {loading ? (
-                <Alert variant="info"><AlertDescription>Scanning aggregate states…</AlertDescription></Alert>
-              ) : result ? rows.length ? resultMode === "chart" ? (
-                <div className="p-3">
-                  <ChartContainer
-                    className="min-h-56 w-full rounded-lg border bg-muted/20 p-2"
-                    config={chart.config}
-                    role="img"
-                    aria-label="Aggregate query chart"
-                    aria-describedby="query-chart-description"
-                  >
-                    <LineChart accessibilityLayer data={chartData.points} margin={{ top: 12, right: 12, bottom: 8, left: 0 }}>
-                      <CartesianGrid vertical={false} />
-                      <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} />
-                      <YAxis axisLine={false} tickLine={false} width={56} />
-                      <ChartTooltip content={<ChartTooltipContent />} />
-                      {chart.series.map(({ configKey, dataKey }) => (
-                        <Line
-                          key={dataKey}
-                          type="monotone"
-                          dataKey={dataKey}
-                          name={configKey}
-                          data-query-series={dataKey}
-                          stroke={`var(--color-${configKey})`}
-                          strokeWidth={2}
-                          connectNulls={false}
-                          dot={{ r: 2 }}
-                          isAnimationActive={false}
-                        />
-                      ))}
-                    </LineChart>
-                  </ChartContainer>
-                  <p id="query-chart-description" className="sr-only">Separate visual trends for each series and measurement available in the table view.</p>
-                </div>
-              ) : (
-                <DataTable
-                  columns={columns}
-                  rows={rows}
-                  getRowId={(row) => row.key}
-                  empty={<QueryEmpty title="No result rows" />}
-                  label="Aggregate query values"
-                />
-              ) : (
-                <QueryEmpty title="No rows matched" detail="No aggregate rows matched this half-open time range and filter set." />
-              ) : (
-                <QueryEmpty title="Build a query" detail="Choose a metric, version, range, rollup, aggregation, labels, and filters." />
-              )}
-            </Pane>
+        {catalogError ? (
+          <Alert variant="danger">
+            <AlertDescription>{catalogError}</AlertDescription>
+            <Button size="sm" variant="outline" onClick={() => void catalogQuery.refetch()}>Retry</Button>
+          </Alert>
+        ) : null}
+        {queryError ? (
+          <Alert variant="danger"><AlertDescription>{queryError}</AlertDescription></Alert>
+        ) : null}
+        <details className="border-b p-3 text-xs">
+          <summary className="cursor-pointer font-medium">Metadata diagnostics</summary>
+          <dl className="mt-2 grid gap-1 font-mono">
+            <div><dt className="inline text-muted-foreground">Namespace: </dt><dd className="inline">{catalogQuery.data?.namespace.name ?? "Unavailable"} · {preliminaryLocation?.namespaceId ?? "unresolved"}</dd></div>
+            <div><dt className="inline text-muted-foreground">URL: </dt><dd className="inline">{catalogUrl ?? "/api/query/v1/metadata"}</dd></div>
+            <div><dt className="inline text-muted-foreground">State: </dt><dd className="inline">{catalogQuery.fetchStatus} / {catalogQuery.status}</dd></div>
+            <div><dt className="inline text-muted-foreground">Last successful refresh: </dt><dd className="inline">{catalogQuery.dataUpdatedAt ? formatLocalTimestamp({ kind: "epochSeconds", value: Math.trunc(catalogQuery.dataUpdatedAt / 1_000) }) : "Never"}</dd></div>
+          </dl>
+        </details>
+        {catalogQuery.isSuccess && !definitions.length ? (
+          <QueryEmpty title={`No queryable metrics in ${catalogQuery.data.namespace.name}`} />
+        ) : catalogQuery.isSuccess ? (
+          <Split weight="wide-left" collapseBelow="console">
             <Pane
               title="Builder"
               aside={queryShape ? <Badge variant="info">{queryShape.kind === "metric" ? queryShape.valueType : "equation"}</Badge> : undefined}
@@ -474,8 +569,58 @@ export function QueryConsole() {
                 <Button className="w-full" type="submit" disabled={loading || Boolean(historyError)}>{loading ? "Running query…" : "Run query"}</Button>
               </form>
             </Pane>
+            <Pane title="Result" aside={result ? <code className="font-mono text-xs">[{result.from}, {result.to})</code> : undefined}>
+              <h2 ref={resultHeadingRef} tabIndex={-1} className="sr-only">Query result</h2>
+              {loading ? (
+                <Alert variant="info"><AlertDescription>Scanning aggregate states…</AlertDescription></Alert>
+              ) : result ? rows.length ? resultMode === "chart" ? (
+                <div className="p-3">
+                  <ChartContainer
+                    className="min-h-56 w-full rounded-lg border bg-muted/20 p-2"
+                    config={chart.config}
+                    role="img"
+                    aria-label="Aggregate query chart"
+                    aria-describedby="query-chart-description"
+                  >
+                    <LineChart accessibilityLayer data={chartData.points} margin={{ top: 12, right: 12, bottom: 8, left: 0 }}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} />
+                      <YAxis axisLine={false} tickLine={false} width={56} />
+                      <ChartTooltip content={<ChartTooltipContent />} />
+                      {chart.series.map(({ configKey, dataKey }) => (
+                        <Line
+                          key={dataKey}
+                          type="monotone"
+                          dataKey={dataKey}
+                          name={configKey}
+                          data-query-series={dataKey}
+                          stroke={`var(--color-${configKey})`}
+                          strokeWidth={2}
+                          connectNulls={false}
+                          dot={{ r: 2 }}
+                          isAnimationActive={false}
+                        />
+                      ))}
+                    </LineChart>
+                  </ChartContainer>
+                  <p id="query-chart-description" className="sr-only">Separate visual trends for each series and measurement available in the table view.</p>
+                </div>
+              ) : (
+                <DataTable
+                  columns={columns}
+                  rows={rows}
+                  getRowId={(row) => row.key}
+                  empty={<QueryEmpty title="No result rows" />}
+                  label="Aggregate query values"
+                />
+              ) : (
+                <QueryEmpty title="No rows matched" detail="No aggregate rows matched this half-open time range and filter set." />
+              ) : (
+                <QueryEmpty title="Build a query" detail="Choose a metric, version, range, rollup, aggregation, labels, and filters." />
+              )}
+            </Pane>
           </Split>
-        )}
+        ) : null}
       </Surface>
     </View>
   );

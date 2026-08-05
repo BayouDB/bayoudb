@@ -66,6 +66,7 @@ import {
 import { AiConsentControl } from "./ai-consent-control";
 import { DataTable } from "./data-table";
 import { DescriptorDeleteDialog } from "./descriptor-delete-dialog";
+import { useFirstRun } from "./first-run-provider";
 import { KeyCombinationPicker } from "./key-combination-picker";
 import { PathField } from "./path-field";
 import { PayloadView } from "./payload-view";
@@ -138,6 +139,40 @@ function scalarAtPath(payload: string, path: string): TaggedScalar | null {
   if (typeof current === "number" && Number.isFinite(current)) return { type: "number", value: String(current) };
   return null;
 }
+const RECOMMENDED_TIMESTAMP_NAMES: Record<string, true> = {
+  timestamp: true,
+  eventTime: true,
+  event_time: true,
+  occurredAt: true,
+  occurred_at: true,
+};
+const STRICT_RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function recommendedTimestampPath(payload: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  const candidates: string[] = [];
+  const visit = (value: unknown, prefix: string) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const [name, child] of Object.entries(value)) {
+      const path = prefix ? `${prefix}.${name}` : name;
+      if (typeof child === "string"
+        && RECOMMENDED_TIMESTAMP_NAMES[name]
+        && STRICT_RFC3339.test(child)
+        && !Number.isNaN(Date.parse(child))) {
+        candidates.push(path);
+      }
+      visit(child, path);
+    }
+  };
+  visit(parsed, "");
+  return candidates.find((path) => path === "timestamp") ?? candidates[0] ?? null;
+}
+
 
 function scalarText(value: TaggedScalar): string {
   if (value.type === "null") return "null";
@@ -304,6 +339,7 @@ export function DescriptorWizardView({
   initialSuggestion,
   initialKeyHash,
   initialNotice,
+  onboarding = false,
   canRead,
   canWrite,
   canReadSamples,
@@ -318,6 +354,7 @@ export function DescriptorWizardView({
   initialKeyHash?: string;
   /** One-time result of the create that redirected here. Never free text. */
   initialNotice?: { tone: "ok" | "warn"; text: string };
+  onboarding?: boolean;
   canRead: boolean;
   canWrite: boolean;
   canReadSamples: boolean;
@@ -327,6 +364,12 @@ export function DescriptorWizardView({
   canWriteAi: boolean;
 }) {
   const router = useRouter();
+  const journey = useFirstRun();
+  const onboardingEventJson = onboarding ? journey.seed?.eventJson ?? "" : "";
+  const recommendedTimestamp = useMemo(
+    () => onboardingEventJson ? recommendedTimestampPath(onboardingEventJson) : null,
+    [onboardingEventJson],
+  );
   const queryClient = useQueryClient();
   const editing = mode === "edit";
   const [descriptor, setDescriptor] = useState(initialDescriptor ?? null);
@@ -359,8 +402,10 @@ export function DescriptorWizardView({
           encoding: ({ epoch_seconds: "epochSeconds", epoch_millis: "epochMillis", iso8601: "iso8601" } as const)[initialDescriptor.timestampEncoding ?? "iso8601"],
           onFailure: initialDescriptor.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback",
         }
-        : { kind: "wallClock" },
-      samplingEnabled: initialDescriptor?.samplingEnabled ?? false,
+        : recommendedTimestamp
+          ? { kind: "field", path: recommendedTimestamp, encoding: "iso8601", onFailure: "wallClockFallback" }
+          : { kind: "wallClock" },
+      samplingEnabled: initialDescriptor?.samplingEnabled ?? onboarding,
       ttlHours: String(initialDescriptor?.samplingTtlHours ?? DEFAULT_DESCRIPTOR_TTL_HOURS),
     },
   });
@@ -381,7 +426,7 @@ export function DescriptorWizardView({
         encoding: ({ epoch_seconds: "epochSeconds", epoch_millis: "epochMillis", iso8601: "iso8601" } as const)[initialDescriptor.timestampEncoding ?? "iso8601"],
         onFailure: initialDescriptor.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback",
       }
-      : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
+      : { kind: "field", path: recommendedTimestamp ?? "", encoding: "iso8601", onFailure: "wallClockFallback" },
   );
   // Turning retention off must not leave an unreachable invalid TTL blocking
   // the commit, so the last whole-hour value in range is always restorable.
@@ -409,7 +454,7 @@ export function DescriptorWizardView({
   const catalogQuery = useQuery({
     queryKey: ["control", "catalog", sourceBase, 200],
     queryFn: () => api<CatalogPage>(`${sourceBase}?limit=200`),
-    enabled: !editing && canRead && canReadSamples && !initialSuggestion,
+    enabled: !editing && !onboarding && canRead && canReadSamples && !initialSuggestion,
   });
   const catalog = catalogQuery.data ?? null;
 
@@ -466,14 +511,16 @@ export function DescriptorWizardView({
     };
   }, [editing, form, suggestionDraft]);
 
-  const sourcePayload = fallbackActive ? fallbackJson : catalogPayload;
-  const sourceKind: "catalog" | "fallback" | "suggestion" | null = fallbackActive
-    ? "fallback"
-    : suggestionId
-      ? "suggestion"
-      : catalogPayload
-        ? "catalog"
-        : null;
+  const sourcePayload = onboardingEventJson || (fallbackActive ? fallbackJson : catalogPayload);
+  const sourceKind: "catalog" | "fallback" | "suggestion" | "test-event" | null = onboardingEventJson
+    ? "test-event"
+    : fallbackActive
+      ? "fallback"
+      : suggestionId
+        ? "suggestion"
+        : catalogPayload
+          ? "catalog"
+          : null;
   const pathsResult = useMemo(() => payloadPaths(sourcePayload), [sourcePayload]);
   const scalarPaths = useMemo(() => pathsResult.paths.filter(({ leaf }) => leaf), [pathsResult.paths]);
   const observedOrder = useMemo(
@@ -626,6 +673,7 @@ export function DescriptorWizardView({
             revision,
           }),
         });
+        journey.mergeRequiredSnapshotVersion(sampling.snapshotVersion);
         return sampling.value.revision;
       };
 
@@ -642,6 +690,7 @@ export function DescriptorWizardView({
             ...(suggestionId ? { suggestionId } : {}),
           }),
         });
+        journey.mergeRequiredSnapshotVersion(result.snapshotVersion);
         const savedId = result.value.descriptorId;
         const suggestionWarning = Boolean(suggestionId) && result.suggestionTransition !== "accepted";
         const samplingChanged = values.samplingEnabled
@@ -702,6 +751,19 @@ export function DescriptorWizardView({
         if (suggestionId) {
           void queryClient.invalidateQueries({ queryKey: ["control", "suggestions"] });
         }
+        journey.setSeed({
+          ...(journey.seed ?? {
+            eventJson: onboardingEventJson,
+            apiKey: null,
+            descriptorName: null,
+            keyHash: null,
+            requiredSnapshotVersion: null,
+            metric: null,
+          }),
+          descriptorId: outcome.savedId,
+          descriptorName: form.getValues("name"),
+          keyHash: null,
+        });
         // `replace`, not `push`: Back must not restore a form that would create
         // a second descriptor for work that already committed.
         router.replace(`/descriptors/${outcome.savedId}?created=${outcome.result}`);
@@ -926,7 +988,12 @@ export function DescriptorWizardView({
       .map(([path, value]) => `${path}=${keyValueText(value)}`)
       .join(" · ")
     : "";
-  const exampleAlert = suggestionId && !sourcePayload ? (
+  const exampleAlert = onboardingEventJson && exampleReady ? (
+    <Alert variant="info">
+      <AlertTitle>One-time test event selected</AlertTitle>
+      <AlertDescription>{`${fieldCountText} · Available until reload or logout`}</AlertDescription>
+    </Alert>
+  ) : suggestionId && !sourcePayload ? (
     <Alert variant="info">
       <AlertTitle>Descriptor suggestion loaded</AlertTitle>
       <AlertDescription>
@@ -954,8 +1021,7 @@ export function DescriptorWizardView({
       onOpenChange={setFallbackOpen}
     >
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium">
-        <span className="font-mono" aria-hidden="true">›</span>
-        Advanced: fallback event JSON
+        Paste example JSON
       </CollapsibleTrigger>
       <CollapsibleContent className="space-y-2 px-3 pb-3 text-xs">
         <Field data-invalid={Boolean(pathsResult.error)}>
@@ -981,6 +1047,20 @@ export function DescriptorWizardView({
     </Collapsible>
   );
 
+  async function enableUnmatchedRetention() {
+    if (!canWriteSampling) return;
+    try {
+      const result = await api<{ snapshotVersion: string }>("/api/control/sampling/unmatched", {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: true, ttlHours: 24 }),
+      });
+      journey.mergeRequiredSnapshotVersion(result.snapshotVersion);
+      setMessage({ tone: "ok", text: "Unmatched payload retention enabled for 24 hours." });
+      void catalogQuery.refetch();
+    } catch (cause) {
+      setMessage({ tone: "danger", text: cause instanceof Error ? cause.message : "Could not enable unmatched retention." });
+    }
+  }
   const submit = form.handleSubmit(
     (values) => {
       if (
@@ -1139,8 +1219,16 @@ export function DescriptorWizardView({
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>No unclassified events retained</EmptyTitle>
-                  <EmptyDescription>Use the fallback only when no retained sample is available.</EmptyDescription>
+                  <EmptyDescription>Choose how to provide one grounding event.</EmptyDescription>
                 </EmptyHeader>
+                <EmptyContent className="grid gap-2">
+                  <Button type="button" onClick={() => journey.openSender()}>Send a sample event</Button>
+                  <Button type="button" variant="outline" onClick={() => setFallbackOpen(true)}>Paste example JSON</Button>
+                  <Button type="button" variant="outline" disabled={!canWriteSampling} onClick={() => void enableUnmatchedRetention()}>
+                    Retain all event payloads that no descriptor matches for 24 hours
+                  </Button>
+                  <p className="text-muted-foreground text-xs">This stores raw unmatched payloads so BayouDB can discover new shapes. They are deleted after 24 hours.</p>
+                </EmptyContent>
               </Empty>
             ) : null}
             {payloadQuery.isLoading ? <Spinner aria-label="Loading retained event" /> : null}
@@ -1156,7 +1244,11 @@ export function DescriptorWizardView({
             {exampleReady && !fallbackActive ? (
               <PayloadView json={sourcePayload} label="Example event payload" />
             ) : null}
-            {!catalog?.entries.length || !canReadSamples || oversized ? fallbackDisclosure : null}
+            {!onboarding
+              && (!catalog?.entries.length || !canReadSamples || oversized)
+              && (catalog?.entries.length !== 0 || fallbackOpen || fallbackActive || Boolean(oversized) || !canReadSamples)
+              ? fallbackDisclosure
+              : null}
           </WizardStepBody>
         ) : current === "identify" ? (
           <WizardStepBody
@@ -1351,7 +1443,7 @@ export function DescriptorWizardView({
                 >
                   <span className="flex w-full items-center gap-1.5">
                     <span className="font-medium">Arrival time</span>
-                    <Badge variant="info">Recommended</Badge>
+                    {!recommendedTimestamp ? <Badge variant="info">Recommended</Badge> : null}
                     <CheckIcon
                       aria-hidden="true"
                       className="ml-auto opacity-0 group-aria-pressed/toggle:opacity-100"
@@ -1368,13 +1460,14 @@ export function DescriptorWizardView({
                 >
                   <span className="flex w-full items-center gap-1.5">
                     <span className="font-medium">Event field</span>
+                    {recommendedTimestamp ? <Badge variant="info">Recommended</Badge> : null}
                     <CheckIcon
                       aria-hidden="true"
                       className="ml-auto opacity-0 group-aria-pressed/toggle:opacity-100"
                     />
                   </span>
                   <span className="text-muted-foreground text-xs font-normal">
-                    Use a timestamp carried by the event; choose its path, encoding, and parse-failure behavior.
+                    {recommendedTimestamp ? `Use ${recommendedTimestamp} (observed ISO 8601)` : "Use a timestamp carried by the event; choose its path, encoding, and parse-failure behavior."}
                   </span>
                 </ToggleGroupItem>
               </ToggleGroup>
@@ -1412,7 +1505,7 @@ export function DescriptorWizardView({
                 <Field className="gap-1">
                   <FieldLabel htmlFor="descriptor-timestamp-failure" className="text-xs">On parse failure</FieldLabel>
                   <Select
-                    items={[{ value: "wallClockFallback", label: "Use arrival time" }, { value: "rejectOutput", label: "Reject output" }]}
+                    items={[{ value: "wallClockFallback", label: "Fall back to arrival time" }, { value: "rejectOutput", label: "Reject output" }]}
                     value={timestampSource.onFailure}
                     onValueChange={(value) => {
                       if (value) updateFieldTimestamp({ onFailure: value as FieldTimestamp["onFailure"] });
@@ -1420,7 +1513,7 @@ export function DescriptorWizardView({
                   >
                     <SelectTrigger id="descriptor-timestamp-failure" size="sm"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="wallClockFallback">Use arrival time</SelectItem>
+                      <SelectItem value="wallClockFallback">Fall back to arrival time</SelectItem>
                       <SelectItem value="rejectOutput">Reject output</SelectItem>
                     </SelectContent>
                   </Select>

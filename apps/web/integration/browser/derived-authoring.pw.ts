@@ -65,21 +65,6 @@ function onScreen(locator: Locator): Locator {
   return locator.filter({ visible: true });
 }
 
-/** A real pointer drag: press, cross the canvas's movement threshold, drop. */
-async function dragOnto(page: Page, source: Locator, target: Locator): Promise<void> {
-  await source.scrollIntoViewIfNeeded();
-  const from = await source.boundingBox();
-  const to = await target.boundingBox();
-  if (!from || !to) throw new Error("A drag endpoint has not been laid out");
-  const startX = from.x + from.width / 2;
-  const startY = from.y + from.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  // A press that never moves is a click, which is the other supported path.
-  await page.mouse.move(startX + 12, startY + 12, { steps: 4 });
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
-  await page.mouse.up();
-}
 
 /** Add one input through the transactional dialog: nothing lands until Save. */
 async function addInput(page: Page, metric: string, alias: string): Promise<void> {
@@ -105,7 +90,7 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
   await page.getByRole("link", { name: "Metrics" }).click();
-  await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Metric catalog", level: 1 })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
 
@@ -132,17 +117,11 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Step 2 — align. Choosing a driver label *is* the dimension confirmation,
-  // and every other input is connected on the canvas.
-  await page.getByRole("button", { name: "region", exact: true }).click();
+  // Step 2 — align. Exact-name labels are connected automatically; the
+  // operator can still customize either side before previewing.
   await expect(page.getByLabel("Dimension name")).toHaveValue("region");
-  await page.getByRole("tab", { name: /^acceptance_successes/ }).click();
-  await dragOnto(
-    page,
-    page.getByRole("button", { name: "region", exact: true }),
-    page.getByRole("button", { name: "region: unanswered" }),
-  );
   await expect(page.getByText("region: matched on region")).toBeVisible();
+  await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
 
   // Step 2 — evidence. Alignment previews raw aggregated inputs before any
   // formula or name exists, which is the whole point of the stage split.
@@ -212,8 +191,8 @@ test("an administrator publishes an error share without writing SQL or an identi
   await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
   await page.getByLabel("Name", { exact: true }).fill("Acceptance error share");
   await page.getByLabel("Output unit").fill("percent");
-  const pinned = page.getByRole("table", { name: "Pinned source versions" });
-  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("Acceptance errors v1");
+  const pinned = onScreen(page.getByRole("table", { name: "Source versions" }));
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("Acceptance errors v1");
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("treated as zero");
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("matched on region");
   await expect(page.getByText("30 seconds")).toBeVisible();
@@ -225,8 +204,8 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
   await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
   await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Metrics", exact: true })).toHaveAttribute("aria-pressed", "true");
-  const derivedToggle = page.getByRole("button", { name: "Equations", exact: true });
+  await expect(page.getByRole("button", { name: /^Show metrics,/ })).toHaveAttribute("aria-pressed", "true");
+  const derivedToggle = page.getByRole("button", { name: /^Show equations,/ });
   await expect(derivedToggle).toHaveAttribute("aria-pressed", "true");
   await expect(metricsPane.getByRole("link", { name: "New metric", exact: true })).toBeVisible();
   await expect(metricsPane.getByRole("link", { name: "New equation", exact: true })).toBeVisible();
@@ -248,8 +227,8 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(inputs.getByRole("heading", { name: "Inputs" })).toBeVisible();
   await expect(inputs.getByText("acceptance_errors = sum(Acceptance errors · v1)", { exact: true })).toBeVisible();
   await expect(inputs.getByText("acceptance_successes = sum(Acceptance successes · v1)", { exact: true })).toBeVisible();
-  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_errors" }).getByText("driver", { exact: true })).toBeVisible();
-  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_successes" }).getByText("driver", { exact: true })).toHaveCount(0);
+  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_errors" }).getByText("Base metric", { exact: true })).toBeVisible();
+  await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_successes" }).getByText("Base metric", { exact: true })).toHaveCount(0);
 });
 
 /**
@@ -284,25 +263,6 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await expect(editDialog).toHaveCount(0);
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Step 2 — align. A driver label still names the output dimension, but there
-  // is no second input to connect and nothing left unanswered.
-  await page.getByRole("button", { name: "region", exact: true }).click();
-  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
-  await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
-
-  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
-  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
-  // One input's own stored grain is the minimum honest bucket.
-  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
-  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
-
-  const aligned = onScreen(page.getByRole("table", { name: "Aligned inputs" }));
-  await expect(aligned).toBeVisible();
-  for (const [region, value] of [["us", "2"], ["eu", "4"]] as const) {
-    const row = aligned.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
-    await expect(row.getByRole("cell")).toHaveText([/.+/, region, value]);
-  }
-  await page.getByRole("button", { name: "Continue" }).click();
 
   // Step 3 — calculate. One alias plus a constant is a complete formula, and
   // nothing asks for a second input.
@@ -312,6 +272,10 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await formula.pressSequentially("acceptance_errors * 2");
   await expect(formula).toHaveValue("acceptance_errors * 2");
   await expect(page.getByText("acceptance_errors × 2")).toBeVisible();
+  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
+  // One input's own stored grain is the minimum honest bucket.
+  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
 
   await onScreen(page.getByRole("button", { name: "Run preview" })).click();
   const calculated = onScreen(page.getByRole("table", { name: "Equation preview" }));
@@ -326,8 +290,8 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
   await page.getByLabel("Name", { exact: true }).fill("Acceptance doubled errors");
   await page.getByLabel("Output unit").fill("errors");
-  const pinned = page.getByRole("table", { name: "Pinned source versions" });
-  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors (driver)" })).toContainText("Acceptance errors v1");
+  const pinned = onScreen(page.getByRole("table", { name: "Source versions" }));
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("Acceptance errors v1");
   await expect(pinned.getByRole("row")).toHaveCount(2);
   await page.getByRole("button", { name: "Publish equation" }).click();
 

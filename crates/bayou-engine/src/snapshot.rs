@@ -55,6 +55,22 @@ impl RuntimeSchedule {
             Self::Indexed { index, .. } => index.definition_count(),
         }
     }
+    #[must_use]
+    pub fn contains_definition_version(
+        &self,
+        definition_id: uuid::Uuid,
+        metric_id: bayou_core::MetricId,
+    ) -> bool {
+        match self {
+            Self::Flat(definitions) => definitions.iter().any(|definition| {
+                definition.definition_id() == definition_id
+                    && definition.metric_id() == metric_id
+            }),
+            Self::Indexed { index, .. } => {
+                index.contains_definition_version(definition_id, metric_id)
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

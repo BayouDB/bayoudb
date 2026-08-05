@@ -83,19 +83,31 @@ export function Surface({
 export function Split({
   children,
   weight = "even",
+  collapseBelow,
 }: {
   children: ReactNode;
   weight?: "even" | "wide-left" | "wide-right";
+  collapseBelow?: "console";
 }) {
   return (
     <div
       className={cn(
         "grid min-h-0 [&>*+*]:border-l",
-        weight === "wide-left"
-          ? "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
-          : weight === "wide-right"
-            ? "grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
-            : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
+        collapseBelow === "console" && "max-[900px]:grid-cols-1 max-[900px]:[&>*+*]:border-l-0 max-[900px]:[&>*+*]:border-t",
+        collapseBelow !== "console" && (
+          weight === "wide-left"
+            ? "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+            : weight === "wide-right"
+              ? "grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
+              : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+        ),
+        collapseBelow === "console" && (
+          weight === "wide-left"
+            ? "min-[901px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+            : weight === "wide-right"
+              ? "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
+              : "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+        ),
       )}
     >
       {children}

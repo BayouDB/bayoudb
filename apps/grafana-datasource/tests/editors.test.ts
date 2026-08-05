@@ -172,11 +172,11 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("JSON array");
   expect(rendered).toContain('sum() "Login latency" v3 every 1m');
 
-  // Every control is a discovery-backed dropdown, and grouping belongs to each
-  // function rather than to a group-by control of the target's own.
+  // Every control is discovery-backed. Each selected function also exposes its
+  // current grouping without making the operator open its argument popover.
   expect(elements(tree, "combobox").map((element) => element.props.id))
     .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
-  expect(rendered).not.toContain("Group by");
+  expect(rendered).toContain("Group by none");
 });
 
 test("functions are added from a pinned picker and selected on the row beneath it", async () => {
@@ -426,8 +426,8 @@ test("the metric dropdown preserves names and places a compact kind badge in des
   // Name is the full, unprefixed value in the selected field. Its type remains
   // scannable as a compact marker on the muted description line.
   expect(metric.props.options).toEqual([
-    { value: definitions[1]!.definitionId, label: "Checkout revenue", description: "[metric] · v1 · numeric · 1m · no labels — Order totals per checkout" },
-    { value: definitions[0]!.definitionId, label: "Login latency", description: "[metric] · v3 · numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "Checkout revenue · metric · v1", description: "numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "Login latency · metric · v3", description: "numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
 
@@ -485,7 +485,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(openText).toContain("2 of 2 definitions in default");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
-  expect(openText).toContain("v3 · numeric · 1m · region platform");
+  expect(openText).toContain("Login latency · metric · v3 numeric · 1m · region platform");
 
   // Search covers name and description, and the needle must arrive unescaped.
   expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
@@ -526,12 +526,12 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   const { tree } = await render({ definitions: mixedDefinitions, query: derivedQuery });
   const rendered = text(tree);
 
-  // The picker lists both kinds without spending the label's leading space on
-  // type. The compact description badge keeps that distinction scannable.
+  // The first line carries name/type/status/version; value shape and prose stay
+  // together on the second line.
   expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "Checkout error share",
-    description: "[equation] · current · v2 · 1m · % · region platform — Share of checkouts that failed",
+    label: "Checkout error share · equation · current · v2",
+    description: "1m · % · region platform — Share of checkouts that failed",
   });
 
   // Nothing offers an aggregation: the published version owns them, and the API
@@ -585,7 +585,7 @@ test("a needs-review derived source names every pin that wants attention", async
   expect(rendered).toContain("minimum granularity 1m");
   expect(rendered).not.toContain("unit");
   expect(dropdown(tree, "bayou-metric").props.options[0]!.description)
-    .toBe("[equation] · needs review · v2 · 1m · region platform — Share of checkouts that failed");
+    .toBe("1m · region platform — Share of checkouts that failed");
 });
 
 test("derived grouping and filtering are driven by canonical dimension names", async () => {

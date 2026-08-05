@@ -9,6 +9,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { getSession } from "@/lib/auth/session";
+import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 
 export default async function QueryPage() {
   const session = await getSession();
@@ -29,5 +30,5 @@ export default async function QueryPage() {
       </View>
     );
   }
-  return <QueryConsole />;
+  return <QueryConsole grafanaConfig={readGrafanaBridgeConfig()} />;
 }

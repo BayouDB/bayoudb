@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   // Live-process fixtures run beside a developer's `next dev`; a per-run
   // directory prevents Next's build lock and generated files from colliding.
   distDir: process.env.BAYOU_NEXT_DIST_DIR ?? ".next",
+  ...(process.env.BAYOU_DEMO_MODE === "1" ? { devIndicators: false } : {}),
   // Pin the workspace root to this app; without it Next.js may infer an
   // unrelated ancestor directory as the root when a stray lockfile exists
   // elsewhere on disk.

@@ -121,9 +121,9 @@ function serveCatalog(
   return () => { globalThis.fetch = original; };
 }
 
-/** Type fallback JSON, which is the create flow's example when nothing is sampled. */
+/** Type example JSON when nothing is sampled. */
 async function useFallbackExample(user: UserEvent, json: string) {
-  await user.click(screen.getByText("Advanced: fallback event JSON"));
+  await user.click(screen.getByText("Paste example JSON"));
   await user.type(screen.getByLabelText("Fallback event JSON"), json);
 }
 

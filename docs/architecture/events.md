@@ -42,6 +42,14 @@ The tradeoff is that producers must read the response body to notice partial fai
 **Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are *reported*, not that groups fail independently — see [Delivery Semantics](engine.md#delivery-semantics).
 
 **Batches are capped at 10,000 events per request**, against a 16 MiB body limit. Both are enforced, and exceeding either is a rejection — `413` with the reason code `batch_too_large` — rather than a truncation. Silently dropping the tail of an oversized batch would be worse than refusing it outright, since the producer would have no way to learn which events it lost.
+### Opt-in single-event diagnostics
+
+`POST /ingest?diagnostics=summary` is an opt-in, bounded diagnostic mode for one test event. It preserves the ordinary response byte shape when absent. Authentication and snapshot readiness are established before the event is forwarded; the report identifies the pinned snapshot version, aggregate descriptor/candidate/filter/extraction outcomes, planned sample keys, and an optional server-validated target metric/definition outcome correlated to writer row indices.
+
+Diagnostics serialize no descriptor, definition, metric, or target IDs; no event values, key material beyond a canonical decimal sample-key hash, expression text, or ClickHouse error text. Aggregate sample keys are capped at 64, while the selected target sample remains attributable even when the aggregate list truncates. The target outcome is ID-free and distinguishes schedule membership, candidate/filter/extraction boundaries, planned rows, and committed/failed/unwritable target rows; another metric’s success can never satisfy it.
+
+The control plane proxy preflights a fixed configured ingest destination with an authenticated empty batch, no redirects, no cache, and a 10-second deadline. It sends the real event exactly once only after readiness; there is no automatic event retry. Planned samples are not storage acknowledgements: the browser polls the specific planned key for a bounded interval and reports unconfirmed retention honestly.
+
 
 ## Data Descriptors
 

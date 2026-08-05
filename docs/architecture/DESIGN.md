@@ -37,6 +37,12 @@ All controls retain an accessible name through visible labels, `htmlFor`, or `ar
 ## Native exceptions
 
 Native markup is implementation detail only inside a local UI wrapper or Base UI adapter. `Input type="datetime-local"` and `Input type="number"` remain because their local-time and stepping semantics are required. The descriptor wizard's `Checkbox render={<button type="button" />}` is a Base UI adapter, not feature-level raw-button styling.
+## First-run layout and state cues
+
+`WizardWorkspace` is the shared authoring layout: narrow controls and one mounted evidence pane that is sticky and independently scrollable on desktop, then becomes the existing disclosure on narrow screens. `Split` callers that opt into `collapseBelow="console"` become one column at 900px and below, with top borders and reading order preserved.
+
+Catalog type filters are inclusive pressed chips with counts calculated after text search and before type filtering. Timestamps present a readable local date/time and short zone; technical detail exposes canonical UTC ISO and epoch seconds. Semantic status uses the named status foreground/background/border tokens. Routine actions remain direct; destructive Disable/Delete actions live under a labelled `More actions` menu with the existing confirmation dialogs.
+
 
 ## Review checklist
 

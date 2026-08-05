@@ -154,6 +154,11 @@ demo *args: check-tools
     export BAYOU_ENGINE_ADDR="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
     control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3000")')"
     grafana_port="${GRAFANA_PORT:-3001}"
+    export BAYOU_DEMO_MODE=1
+    export BAYOU_GRAFANA_URL="http://127.0.0.1:${grafana_port}"
+    export BAYOU_GRAFANA_DATASOURCE_UID=bayoudb-demo
+    export BAYOU_GRAFANA_ORG_ID=1
+    export BAYOU_GRAFANA_DASHBOARD_UID=bayoudb-demo-dashboard
 
     mkdir -p .demo/logs
     pids=()
@@ -216,6 +221,31 @@ demo *args: check-tools
     # for globals.css. The demo is a first-impression command, so it always
     # starts from a cold cache rather than inheriting one.
     rm -rf {{web_dir}}/.next/dev/cache
+
+    # Fail fast if the control-plane port is already bound. Without this, Next.js
+    # exits with EADDRINUSE and the demo appears to hang in its readiness loop.
+    if command -v lsof >/dev/null 2>&1; then
+        control_plane_pids="$(lsof -nP -iTCP:"${control_port}" -sTCP:LISTEN -t 2>/dev/null | tr '\n' ' ' | tr -s ' ' || true)"
+    else
+        control_plane_pids=""
+    fi
+    if [ -z "$control_plane_pids" ] && (exec 3<>"/dev/tcp/127.0.0.1/${control_port}" 2>/dev/null); then
+        exec 3>&-
+        control_plane_pids="(unknown pid)"
+    fi
+    if [ -n "$control_plane_pids" ]; then
+        echo "==> Control plane port ${control_port} is already in use."
+        if [ "$control_plane_pids" != "(unknown pid)" ]; then
+            for pid in $control_plane_pids; do
+                ps -p "$pid" -o pid=,ppid=,stat=,etime=,command= || true
+            done
+        else
+            echo "    A process is bound to port ${control_port}, but no PID was captured."
+        fi
+        echo "    Kill that process first (for example: \`kill \$(lsof -tiTCP:${control_port} -sTCP:LISTEN)\`)"
+        echo "    or set BAYOU_CONTROL_PLANE_URL to a free port for this run."
+        exit 1
+    fi
 
     echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run dev --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &

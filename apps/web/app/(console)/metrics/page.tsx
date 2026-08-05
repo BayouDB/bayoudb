@@ -9,6 +9,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { getSession } from "@/lib/auth/session";
+import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 
 import {
   derivedMetrics,
@@ -65,6 +66,7 @@ export default async function MetricsPage({
       initialDerived={derived}
       canWrite={session.capabilities.includes("definitions:write")}
       canQuery={session.capabilities.includes("queries:read")}
+      grafanaConfig={readGrafanaBridgeConfig()}
     />
   );
 }

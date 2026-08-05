@@ -439,6 +439,8 @@ export type DerivedAuthoringState = {
   formulaText: string;
   /** What `formulaText` compiles to right now, or why it does not. */
   formulaCompilation: FormulaTextCompilation;
+  /** Editor-only; never serialized into the draft/API. */
+  alignmentMode: "automatic" | "custom";
 };
 
 const ZERO: DerivedFormulaNode = { kind: "constant", value: 0 };
@@ -469,6 +471,7 @@ export function blankDerivedState(namespaceId: string): DerivedAuthoringState {
       formulaAst: ZERO,
     },
     formulaText: "",
+    alignmentMode: "automatic",
     formulaCompilation: { ok: false, message: "Enter a formula", start: 0, end: 0 },
   };
 }
@@ -483,7 +486,22 @@ export function stateFromDraft(draft: DerivedMetricDraft): DerivedAuthoringState
     // A formula the catalog cannot name is presented as an empty field rather
     // than as unreadable text the operator cannot repair.
   }
-  return recompile({ draft: normalized, formulaText: text, formulaCompilation: { ok: false, message: "", start: 0, end: 0 } });
+  const driver = normalized.inputs.find(({ slot }) => slot === normalized.driverSlot);
+  const automatic = normalized.inputs.length === 1
+    && Boolean(driver)
+    && normalized.outputDimensions.length === driver?.labelMappings.length
+    && normalized.outputDimensions.every((dimension) =>
+      dimension.driverMappingConfirmed
+      && dimension.name === dimension.driverSourceLabelName
+      && driver?.labelMappings.some((mapping) =>
+        mapping.outputDimensionId === dimension.id
+        && mapping.sourceLabelName === dimension.name));
+  return recompile({
+    draft: normalized,
+    formulaText: text,
+    formulaCompilation: { ok: false, message: "", start: 0, end: 0 },
+    alignmentMode: automatic ? "automatic" : "custom",
+  });
 }
 
 /**
@@ -712,6 +730,58 @@ export function chooseDriver(state: DerivedAuthoringState, driverSlot: number): 
 }
 
 // ---------------------------------------------------------------------------
+export function seedBaseMetricDimensions(
+  state: DerivedAuthoringState,
+  labels: readonly string[],
+  makeId: () => string,
+): DerivedAuthoringState {
+  const driver = state.draft.inputs.find(({ slot }) => slot === state.draft.driverSlot);
+  if (!driver) return state;
+  const dimensions = labels.map((name) => ({
+    id: makeId(),
+    name,
+    driverSourceLabelName: name,
+    driverMappingConfirmed: true,
+  }));
+  return {
+    ...state,
+    alignmentMode: "automatic",
+    draft: {
+      ...state.draft,
+      outputDimensions: dimensions,
+      inputs: state.draft.inputs.map((input) => input.slot === driver.slot
+        ? {
+            ...input,
+            labelMappings: dimensions.map((dimension) => ({
+              outputDimensionId: dimension.id,
+              sourceLabelName: dimension.name,
+            })),
+            confirmedBroadcastDimensionIds: [],
+          }
+        : input),
+    },
+  };
+}
+
+export function applyExactNameAlignment(
+  state: DerivedAuthoringState,
+  slot: number,
+  labels: readonly string[],
+): DerivedAuthoringState {
+  const available = new Set(labels);
+  const mappings = state.draft.outputDimensions
+    .filter((dimension) => available.has(dimension.name))
+    .map((dimension) => ({
+      outputDimensionId: dimension.id,
+      sourceLabelName: dimension.name,
+    }));
+  return mapInput(state, slot, (input) => ({
+    ...input,
+    labelMappings: mappings,
+    confirmedBroadcastDimensionIds: [],
+  }));
+}
+
 // Alignment
 // ---------------------------------------------------------------------------
 

@@ -65,6 +65,12 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 7. Metric rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.
 8. Independently eligible samples reserve their process-local quota and best-effort write the original raw element; sample outcomes never rewrite the metric acknowledgement.
 9. Aggregates and authorized samples are queried through separate frontend server APIs; Grafana consumes only the aggregate query surface.
+### Test-event operational boundary
+
+The control-plane test-event proxy is deliberately not a second ingest path. It authenticates the browser session and `ingestion_keys:write`, bounds and validates one JSON object (256 KiB), validates optional descriptor and current metric targets in Postgres, then forwards to one configured public ingest URL. Its readiness preflight and real send use `redirect: "error"`, `cache: "no-store"`, and a shared ten-second deadline. The proxy never logs, persists, caches, echoes, or URL-encodes a plaintext key or target identifiers; it returns only sanitized diagnostic/report envelopes. Missing configuration is `503`; deadline, network, and malformed-upstream failures are sanitized `502`; valid upstream and not-ready envelopes are `200`.
+
+No producer behavior changes: ordinary ingestion has neither allocation nor serialization cost for diagnostics. A test event is never retried automatically, especially after any group commits; only an explicit user action may send it again.
+
 
 ## Open Questions
 

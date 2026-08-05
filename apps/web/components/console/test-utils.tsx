@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderOptions, type RenderResult } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
+import { FirstRunProvider } from "./first-run-provider";
 
 /**
  * Render a console component with its own `QueryClient`.
@@ -22,7 +23,7 @@ export function renderWithClient(
   const result = render(ui, {
     ...options,
     wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}><FirstRunProvider>{children}</FirstRunProvider></QueryClientProvider>
     ),
   });
   return { ...result, client };

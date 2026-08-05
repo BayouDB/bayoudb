@@ -7,6 +7,7 @@ import { validateDerivedDraftShape } from "@/lib/derived/draft";
 
 import {
   addConfiguredInput,
+  applyExactNameAlignment,
   addDimension,
   alignmentOf,
   answeredDimensions,
@@ -33,6 +34,7 @@ import {
   removeInput,
   renameDimension,
   rolledUpLabels,
+  seedBaseMetricDimensions,
   setFormulaText,
   setName,
   sourceVersionsFromDefinitions,
@@ -160,6 +162,38 @@ describe("input lifecycle", () => {
     );
     expect(state.draft.inputs.map(({ slot }) => slot)).toEqual([0, 1]);
     expect(state.draft.driverSlot).toBe(0);
+  });
+
+  test("automatic one-input alignment keeps every Base metric label", () => {
+    const newId = ids();
+    const added = addConfiguredInput(
+      blankDerivedState("00000000-0000-4000-8000-000000000001"),
+      editorValue("ver-successes-1"),
+    );
+    const state = seedBaseMetricDimensions(added, source("ver-successes-1").labels, newId);
+
+    expect(state.alignmentMode).toBe("automatic");
+    expect(state.draft.outputDimensions.map(({ name, driverSourceLabelName }) => [name, driverSourceLabelName]))
+      .toEqual([["region", "region"], ["shard", "shard"]]);
+    expect(state.draft.inputs[0]?.labelMappings).toEqual([
+      { outputDimensionId: "dimension-1", sourceLabelName: "region" },
+      { outputDimensionId: "dimension-2", sourceLabelName: "shard" },
+    ]);
+  });
+
+  test("a later input automatically maps only exact-name labels", () => {
+    const newId = ids();
+    let state = addConfiguredInput(
+      blankDerivedState("00000000-0000-4000-8000-000000000001"),
+      editorValue("ver-successes-1"),
+    );
+    state = seedBaseMetricDimensions(state, source("ver-successes-1").labels, newId);
+    state = addConfiguredInput(state, editorValue("ver-errors-1"));
+    state = applyExactNameAlignment(state, 1, source("ver-errors-1").labels);
+
+    expect(state.draft.inputs[1]?.labelMappings).toEqual([
+      { outputDimensionId: "dimension-1", sourceLabelName: "region" },
+    ]);
   });
 
   test("a configured input is confirmed by the act of saving it", () => {

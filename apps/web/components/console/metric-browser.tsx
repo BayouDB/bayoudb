@@ -38,7 +38,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
-import { queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
+import { grafanaExploreUrl, type GrafanaBridgeConfig, type GrafanaExploreSource } from "@/lib/integrations/grafana";
+import { queryBrowserUrl, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
 
 import {
   api,
@@ -204,6 +205,7 @@ export function MetricBrowser({
   initialDerived,
   canWrite,
   canQuery,
+  grafanaConfig = null,
 }: {
   initialNamespaces: Namespace[];
   initialNamespaceId: string;
@@ -211,6 +213,7 @@ export function MetricBrowser({
   initialDerived: DerivedView[];
   canWrite: boolean;
   canQuery: boolean;
+  grafanaConfig?: GrafanaBridgeConfig | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -238,6 +241,11 @@ export function MetricBrowser({
       : "all";
   const q = searchParams.get("q") ?? "";
   const requestedSelected = searchParams.get("selected");
+  const noticeParameters = searchParams.getAll("notice");
+  const creationNotice = noticeParameters.length === 1
+    && (noticeParameters[0] === "metric-created" || noticeParameters[0] === "equation-published")
+    ? noticeParameters[0]
+    : null;
   const [searchDraft, setSearchDraft] = useState(q);
   const [searchOwned, setSearchOwned] = useState(false);
   if (!searchOwned && searchDraft !== q) setSearchDraft(q);
@@ -245,6 +253,7 @@ export function MetricBrowser({
   const [failure, setFailure] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [resultMode, setResultMode] = useState<"chart" | "table">("chart");
+  const [kindMessage, setKindMessage] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const emptyActionRef = useRef<HTMLAnchorElement>(null);
@@ -252,8 +261,8 @@ export function MetricBrowser({
   const namespaceTriggerRef = useRef<HTMLButtonElement>(null);
   const [createNamespaceOpen, setCreateNamespaceOpen] = useState(false);
   const canonicalUrl = useMemo(
-    () => metricBrowserUrl({ namespaceId, kind, q, selected: requestedSelected }),
-    [kind, namespaceId, q, requestedSelected],
+    () => metricBrowserUrl({ namespaceId, kind, q, selected: requestedSelected, notice: creationNotice }),
+    [creationNotice, kind, namespaceId, q, requestedSelected],
   );
   const navigate = useCallback(
     (next: { kind?: MetricBrowserKindFilter; namespaceId?: string; q?: string | null; selected?: string | null }, mode: "push" | "replace") => {
@@ -283,18 +292,21 @@ export function MetricBrowser({
     () => sortBrowserSources([...metricRows(catalogQuery.data?.metrics ?? []), ...derivedRows(catalogQuery.data?.derived ?? [])]),
     [catalogQuery.data],
   );
-  const filteredRows = useMemo(
-    () => rows.filter((row) => kind === "all" || (kind === "metrics" ? row.kind === "metric" : row.kind === "derived_metric")),
-    [kind, rows],
+  const searchedRows = useMemo(() => filterRows(rows, q), [q, rows]);
+  const metricMatches = searchedRows.filter(({ kind: rowKind }) => rowKind === "metric").length;
+  const equationMatches = searchedRows.filter(({ kind: rowKind }) => rowKind === "derived_metric").length;
+  const visible = useMemo(
+    () => searchedRows.filter((row) => kind === "all" || (kind === "metrics" ? row.kind === "metric" : row.kind === "derived_metric")),
+    [kind, searchedRows],
   );
-  const visible = useMemo(() => filterRows(filteredRows, q), [filteredRows, q]);
+  const filteredRows = searchedRows;
   const chosen = requestedSelected ? visible.find((row) => row.definitionId === requestedSelected) ?? null : null;
   const selected = chosen ?? (twoPane ? visible[0] ?? null : null);
   useEffect(() => {
     if (namespacesQuery.isPending || catalogQuery.isPending) return;
-    const target = metricBrowserUrl({ namespaceId, kind, q, selected: selected?.definitionId ?? null });
+    const target = metricBrowserUrl({ namespaceId, kind, q, selected: selected?.definitionId ?? null, notice: creationNotice });
     if (target !== `/metrics?${new URLSearchParams(searchParams).toString()}`) router.replace(target);
-  }, [catalogQuery.isPending, kind, namespaceId, namespacesQuery.isPending, q, router, searchParams, selected]);
+  }, [catalogQuery.isPending, creationNotice, kind, namespaceId, namespacesQuery.isPending, q, router, searchParams, selected]);
   useEffect(() => {
     if (!searchOwned || searchDraft === q) return;
     const timer = setTimeout(() => {
@@ -460,7 +472,7 @@ export function MetricBrowser({
   const preview = { enabled: previewEnabled, loading: previewQuery.isFetching, error: errorText(previewQuery.error, "Could not load a preview."), rows: previewRows, chart: previewChart, chartConfig: previewChartConfig, mode: resultMode, onMode: setResultMode, onRefresh: () => setPreviewGeneration((generation) => generation + 1) };
   return (
     <View>
-      <ViewHeader title="Metrics" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} equations` : "Namespace-scoped catalog"} />
+      <ViewHeader title="Metric catalog" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} equations` : "Namespace-scoped catalog"} />
       <Toolbar>
         <Label htmlFor="browser-namespace">Namespace</Label>
         <Select
@@ -510,23 +522,28 @@ export function MetricBrowser({
           }}
         />
         <ToggleGroup
-          aria-label="Metric catalog type"
+          aria-label="Show"
           multiple
           value={kind === "all" ? ["metrics", "derived"] : [kind]}
           onValueChange={(values) => {
             const hasMetrics = values.includes("metrics");
             const hasDerived = values.includes("derived");
-            if (!hasMetrics && !hasDerived) return;
+            if (!hasMetrics && !hasDerived) {
+              setKindMessage("Show at least one type");
+              return;
+            }
             const next: MetricBrowserKindFilter = hasMetrics && hasDerived ? "all" : hasMetrics ? "metrics" : "derived";
+            setKindMessage(null);
             if (next !== kind) navigate({ kind: next, selected: null }, "push");
           }}
           size="sm"
           variant="outline"
           spacing={0}
         >
-          <ToggleGroupItem value="metrics">Metrics</ToggleGroupItem>
-          <ToggleGroupItem value="derived">Equations</ToggleGroupItem>
+          <ToggleGroupItem value="metrics" aria-label={`Show metrics, ${metricMatches} matches`}>Metrics {metricMatches}</ToggleGroupItem>
+          <ToggleGroupItem value="derived" aria-label={`Show equations, ${equationMatches} matches`}>Equations {equationMatches}</ToggleGroupItem>
         </ToggleGroup>
+        {kindMessage ? <span role="status" className="text-status-warn text-xs">{kindMessage}</span> : null}
         <Label htmlFor="browser-search">Search</Label>
         <Input
           id="browser-search"
@@ -550,14 +567,32 @@ export function MetricBrowser({
       ) : (
         <Surface label="Metric browser">
           {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
+          {creationNotice && selected ? (
+            <Alert variant="ok" role="status" className="m-2">
+              <AlertDescription className="flex flex-wrap items-center gap-2">
+                <span>
+                  {selected.kind === "metric"
+                    ? selected.metric?.enabled
+                      ? `${selected.name} created and active. This metric starts collecting from new matching events. Earlier retained samples are for authoring only and are not backfilled.`
+                      : `${selected.name} created but disabled. Enable it before sending events; disabled metrics collect nothing.`
+                    : selected.derived?.enabled
+                      ? `${selected.name} published`
+                      : `${selected.name} saved but disabled`}
+                </span>
+                {selected.kind === "metric" && selected.metric?.enabled ? (
+                  <Link className={buttonVariants({ size: "sm" })} href={queryBrowserUrl({ namespaceId, selection: { kind: "metric", definitionId: selected.definitionId } })}>Query it</Link>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {failure ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{failure}</AlertDescription></Alert> : null}
           {twoPane ? (
             <div className="grid min-h-0 grid-cols-[clamp(18rem,20vw,20rem)_minmax(0,1fr)] [&>*+*]:border-l">
               {list}
-              <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
+              <MetricDetail headingRef={detailHeadingRef} row={selected} namespaceId={namespaceId} grafanaConfig={grafanaConfig} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
             </div>
           ) : showDetail ? (
-            <MetricDetail headingRef={detailHeadingRef} row={selected} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={metricBrowserUrl({ namespaceId, kind, q, selected: null })} />
+            <MetricDetail headingRef={detailHeadingRef} row={selected} namespaceId={namespaceId} grafanaConfig={grafanaConfig} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={metricBrowserUrl({ namespaceId, kind, q, selected: null })} />
           ) : list}
         </Surface>
       )}
@@ -770,6 +805,8 @@ function MetricDetail({
   headingRef,
   row,
   editHref,
+  namespaceId,
+  grafanaConfig,
   canWrite,
   canQuery,
   pending,
@@ -781,6 +818,8 @@ function MetricDetail({
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   row: Row | null;
   editHref: string | null;
+  namespaceId: string;
+  grafanaConfig: GrafanaBridgeConfig | null;
   canWrite: boolean;
   canQuery: boolean;
   pending: boolean;
@@ -804,6 +843,22 @@ function MetricDetail({
   }
 
   const enabled = row.metric?.enabled ?? row.derived?.enabled ?? false;
+  const grafanaSource: GrafanaExploreSource = row.kind === "metric"
+    ? {
+        kind: "metric",
+        namespaceId,
+        definitionId: row.definitionId,
+        granularitySeconds: row.metric!.granularitySeconds,
+        valueType: row.metric!.valueType,
+        labels: row.metric!.labels.map(({ name }) => name),
+      }
+    : {
+        kind: "derived_metric",
+        namespaceId,
+        definitionId: row.definitionId,
+        granularitySeconds: row.derived!.currentVersion.minimumGranularitySeconds,
+        dimensions: row.derived!.currentVersion.outputDimensions.map(({ name }) => name),
+      };
   return (
     <Pane
       title="Detail"
@@ -823,6 +878,16 @@ function MetricDetail({
           </h2>
           <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
           <span className="ml-auto flex items-center gap-1">
+            {canQuery ? (
+              <Link className={buttonVariants({ variant: "outline", size: "xs" })} href={queryBrowserUrl({ namespaceId, selection: { kind: row.kind, definitionId: row.definitionId } })}>
+                Query
+              </Link>
+            ) : null}
+            {grafanaConfig ? (
+              <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
+                Open in Grafana <span className="sr-only">(opens in a new tab)</span>
+              </a>
+            ) : null}
             {editHref ? (
               <Link
                 className={buttonVariants({ variant: "outline", size: "xs" })}
@@ -975,7 +1040,7 @@ function MetricDetail({
                   return (
                     <li key={input.slot} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-xs">
                       <code className="break-words">{input.alias} = {formula}</code>
-                      {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">driver</Badge> : null}
+                      {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">Base metric</Badge> : null}
                       {input.filters.length ? <span className="text-muted-foreground">{input.filters.length} {input.filters.length === 1 ? "filter" : "filters"}</span> : null}
                       {input.slot !== row.derived!.currentVersion.driverSlot ? <span className="text-muted-foreground">missing → {input.missingPolicy}</span> : null}
                     </li>

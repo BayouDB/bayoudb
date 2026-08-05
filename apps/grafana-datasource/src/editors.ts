@@ -150,12 +150,11 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
-/**
- * The selected control must lead with the full name; type belongs on the
- * option's muted second line so it never consumes truncation budget.
- */
+/** Name/type/status/version form the selector's scannable first line. */
 function definitionLabel(definition: BayouDefinitionMetadata): string {
-  return definition.name;
+  return definition.kind === "metric"
+    ? `${definition.name} · metric · v${definition.currentVersion}`
+    : `${definition.name} · equation · ${DERIVED_STATUS[definition.status]} · v${definition.currentVersion}`;
 }
 
 /** Name first, then kind, then UUID: a stable order the operator can predict. */
@@ -191,8 +190,6 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
   if (definition.kind === "derived_metric") {
     const dimensions = definition.dimensions.map(({ name }) => name);
     return [
-      DERIVED_STATUS[definition.status],
-      `v${definition.currentVersion}`,
       formatDuration(definition.minimumGranularitySeconds),
       ...definition.outputUnit ? [definition.outputUnit] : [],
       dimensions.length ? dimensions.join(" ") : "no dimensions",
@@ -201,7 +198,6 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
   const current = definition.versions.find((item) => item.version === definition.currentVersion);
   const labels = current?.labels.map(({ name }) => name) ?? [];
   return [
-    `v${definition.currentVersion}`,
     current?.valueType ?? "unknown",
     current ? formatDuration(current.granularitySeconds) : "?",
     labels.length ? labels.join(" ") : "no labels",
@@ -214,9 +210,8 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
  * prose trails the technical detail and may ellipsize with the menu.
  */
 function describeDefinition(definition: BayouDefinitionMetadata): string {
-  const kind = definition.kind === "metric" ? "metric" : "equation";
   const shape = definitionShape(definition);
-  return `[${kind}] · ${definition.description ? `${shape} — ${definition.description}` : shape}`;
+  return definition.description ? `${shape} — ${definition.description}` : shape;
 }
 
 function rollupOptions(granularitySeconds: number): Option[] {
@@ -290,6 +285,7 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
       title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
       onClick: onToggle,
     }, functionLabel(charted)),
+    h("span", { style: STYLES.muted }, `Group by ${keys.length ? keys.join(", ") : "none"}`),
     h("button", {
       type: "button",
       style: STYLES.smartRemove,
@@ -406,8 +402,7 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
           onClick: () => onSelect(definition.definitionId),
         },
           h("span", { style: STYLES.itemName }, definitionLabel(definition)),
-          definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
-          h("span", { style: STYLES.itemMeta }, definitionShape(definition)),
+          h("span", { style: STYLES.itemMeta }, describeDefinition(definition)),
         );
       }),
       shown.length < matches.length

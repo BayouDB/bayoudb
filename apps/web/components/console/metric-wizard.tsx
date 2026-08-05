@@ -69,6 +69,7 @@ import {
   type ZenDiagnostic,
   type ZenEvaluateResult,
 } from "./api";
+import { useFirstRun } from "./first-run-provider";
 import { PathField, type ExpressionReadout, type ExpressionValidationState } from "./path-field";
 import { PayloadView } from "./payload-view";
 import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
@@ -93,6 +94,11 @@ type PreviewResult = {
 type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
 type StepId = "event" | "extraction" | "review";
 
+type DefinitionMutationResponse = {
+  value: { definitionId: string; breaking: boolean; version: number; metricId: string };
+  snapshotVersion: string;
+  suggestionTransition?: "accepted" | "unchanged";
+};
 const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
 
 // Query observers begin loading only in the browser. Hold that transient state
@@ -464,6 +470,7 @@ export function MetricWizard({
   suggestionId?: string | null;
 }) {
   const router = useRouter();
+  const journey = useFirstRun();
   const queryClient = useQueryClient();
   const defaultDraft = useMemo(
     () => (definition ? fromDefinition(definition) : blankDraft(initialNamespaceId)),
@@ -795,11 +802,11 @@ export function MetricWizard({
 
   const saveMutation = useMutation({
     mutationFn: (model: DefinitionDraftModel) => definition
-      ? api<{ value: { definitionId: string; breaking: boolean; version: number; metricId: string } }>(`/api/control/definitions/${definition.id}`, {
+      ? api<DefinitionMutationResponse>(`/api/control/definitions/${definition.id}`, {
           method: "PATCH",
           body: JSON.stringify({ ...definitionPayload(model), revision: definition.revision }),
         })
-      : api<{ value: { definitionId: string; breaking: boolean; version: number; metricId: string }; suggestionTransition?: "accepted" | "unchanged" }>("/api/control/definitions", {
+      : api<DefinitionMutationResponse>("/api/control/definitions", {
           method: "POST",
           body: JSON.stringify({ ...definitionPayload(model), ...(suggestionId ? { suggestionId } : {}) }),
         }),
@@ -818,6 +825,24 @@ export function MetricWizard({
     setMessage(null);
     try {
       const result = await saveMutation.mutateAsync(draft);
+      journey.mergeRequiredSnapshotVersion(result.snapshotVersion);
+      journey.setSeed({
+        ...(journey.seed ?? {
+          eventJson: eventJson ?? "",
+          apiKey: null,
+          descriptorId: sampleDescriptorId || null,
+          descriptorName: descriptors.find(({ id }) => id === sampleDescriptorId)?.name ?? null,
+          keyHash: selectedKeyHash,
+          requiredSnapshotVersion: null,
+          metric: null,
+        }),
+        metric: {
+          namespaceId: draft.namespaceId,
+          definitionId: result.value.definitionId,
+          metricId: result.value.metricId,
+          name: draft.name,
+        },
+      });
       await queryClient.invalidateQueries({ queryKey: ["control", "catalog", draft.namespaceId], exact: true });
       await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
       if (suggestionId) {
@@ -825,18 +850,18 @@ export function MetricWizard({
       }
       setMessage(result.value.breaking
         ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.`
-        : suggestionId && "suggestionTransition" in result && result.suggestionTransition === "accepted"
+        : suggestionId && result.suggestionTransition === "accepted"
           ? `Definition saved as v${result.value.version}; suggestion accepted.`
           : suggestionId
             ? `Definition saved as v${result.value.version}, but the suggestion status was unchanged.`
             : `Definition saved as v${result.value.version}.`);
-      // A successful save ignores `returnTo`: the operator wants the row they
-      // just wrote, selected, in the namespace it landed in.
       router.replace(metricBrowserUrl({
         namespaceId: draft.namespaceId,
         kind: "all",
         selected: result.value.definitionId,
+        notice: "metric-created",
       }));
+      router.refresh();
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : "Could not save definition.");
     }
