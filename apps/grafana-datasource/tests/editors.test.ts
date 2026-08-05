@@ -165,18 +165,19 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).toContain("Current · v3");
   expect(rendered).toContain("Version 1");
   expect(rendered).toContain("All compatible history");
-  expect(rendered).toContain("sum()");
+  expect(rendered).toContain("sum(*)");
   expect(rendered).toContain("Stored resolution");
   expect(rendered).not.toContain("UUID");
   expect(rendered).not.toContain("comma-separated");
   expect(rendered).not.toContain("JSON array");
-  expect(rendered).toContain('sum() "Login latency" v3 every 1m');
+  expect(rendered).toContain('sum(*) "Login latency" v3 every 1m');
 
-  // Every control is discovery-backed. Each selected function also exposes its
-  // current grouping without making the operator open its argument popover.
+  // Every control is discovery-backed. A function chip contains its complete
+  // grouping projection, including `*` for a global rollup.
   expect(elements(tree, "combobox").map((element) => element.props.id))
     .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
-  expect(rendered).toContain("Group by none");
+  expect(rendered).toContain("sum(*)");
+  expect(rendered).not.toContain("Group by none");
 });
 
 test("functions are added from a pinned picker and selected on the row beneath it", async () => {
@@ -189,8 +190,7 @@ test("functions are added from a pinned picker and selected on the row beneath i
   expect(rendered).toContain("+ function");
   // The picker never moves: it owns the row under the label, and the selection
   // reads after it, on the row beneath.
-  expect(rendered.indexOf("Functions")).toBeLessThan(rendered.indexOf("+ function"));
-  expect(rendered.indexOf("+ function")).toBeLessThan(rendered.indexOf("sum()"));
+  expect(rendered.indexOf("+ function")).toBeLessThan(rendered.indexOf("sum(*)"));
   // Every option glosses what the function computes on its own second line, the
   // way the metric dropdown reads.
   expect(picker(single.tree).props.options).toContainEqual({ value: "max", label: "max()", description: "Largest value in the bucket" });
@@ -337,6 +337,7 @@ test("each function label authors its own percentiles and grouping keys", async 
     editing: "max",
   });
   expect(text(scalar.tree)).toContain("max(region, platform)");
+  expect(text(scalar.tree)).not.toContain("Group by region, platform");
   expect(text(scalar.tree)).not.toContain("Percentiles");
   expect(text(scalar.tree)).toContain('max(region, platform), percentiles(0.99) "Login latency" v3 every 1m');
   (control(scalar.tree, "Ungroup max by region")!.props.onClick as () => void)();
