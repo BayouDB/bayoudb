@@ -60,6 +60,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           tally: catalog.metricCount + catalog.derivedMetricCount,
           alert: catalog.unscheduledMetrics.length > 0,
         },
+        { href: "/namespaces", label: "Namespaces", icon: "folderTree" },
         {
           href: "/suggestions",
           label: "Suggestions",

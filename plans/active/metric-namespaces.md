@@ -9,6 +9,7 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 - `/metrics` is verified as the single namespace-scoped browser: base and derived definitions share one deterministically ordered list, both kinds are visible by default, inclusive filters preserve at least one kind, and list-local creation actions remain available in every state.
 - Derived detail inputs expose their source metric names and pinned versions before Edit, with dependency fallback metadata kept in the control-plane authoring view only.
 - Grafana’s editor session owns a synchronous target shadow. The empty-namespace → default → populated-alternate round trip is verified through unit coverage and Grafana 12.4.6.
+- `/namespaces` is the authenticated management route under the Shape rail group. It keeps the default-first namespace table, count columns, create/rename/delete dialogs, revision-conflict recovery, and capability-safe unavailable state; `/metrics` creates from a separated selector action and navigates to the newly created UUID scope. Focused component contracts and the rendered Phase 4 create-select-manage-delete journey pass.
 
 ## Remaining work
 
@@ -32,6 +33,7 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 - A valid UUID paired with an object in another namespace returns 404, never 403 — existence is not revealed.
 - Nothing is deployed: every checked-in caller and fixture is migrated, with no compatibility branch, dual parser, or namespace inference.
 - No roles, grants, namespace bindings, or RBAC service are added; the stable namespace UUID plus the Postgres membership check are the future seam.
+- Namespace management is a dedicated `/namespaces` route visible to every authenticated session. Metrics retains one scope selector; writers create from its separated final action, which selects the created empty scope while preserving the kind filter and clearing search/selection.
 
 ## Relevant files
 
@@ -42,6 +44,9 @@ Add a shared namespace hierarchy for base and derived metrics: a Postgres-owned 
 - `apps/web/lib/query/metadata.ts`
 - `apps/web/lib/query/contract.ts`
 - `apps/web/components/console/catalog-view.tsx`
+- `apps/web/components/console/metric-browser.tsx`
+- `apps/web/components/console/namespace-manager.tsx`
+- `apps/web/app/(console)/namespaces/page.tsx`
 - `apps/grafana-datasource/src/editors.ts`
 - `migrations/postgres/0014_metric_namespaces.sql`
 

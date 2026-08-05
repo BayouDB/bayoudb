@@ -227,9 +227,9 @@ export function catalogBase(scope: { kind: "descriptor"; descriptorId: string } 
 }
 
 /**
- * The namespace lifecycle, in one place because the browser, the wizards, and
- * the management dialog all speak it and every one of them has to send the
- * revision the way the server expects.
+ * The namespace lifecycle, in one place because the browser, create modal, and
+ * routed management view all speak it and every one has to send the revision
+ * the way the server expects.
  */
 export const NAMESPACES_URL = "/api/control/namespaces";
 

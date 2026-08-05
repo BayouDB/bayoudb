@@ -20,12 +20,19 @@ const envPath = path.join(root, ".env");
 const statePath = path.join(root, ".demo/state.json");
 const provisioningRoot = path.join(root, "docker/grafana/provisioning");
 
-const DESCRIPTOR_NAME = "Demo login events";
+const DEMO_EVENT_NAME = "login";
+const DESCRIPTOR_NAME = "Demo Descriptor";
+const PREVIOUS_DESCRIPTOR_NAME = "Demo login events";
 const DEFINITION_NAME = "Demo login duration";
 const DATASOURCE_UID = "bayoudb-demo";
 const GRANULARITY_SECONDS = 30;
 const BACKFILL_MINUTES = 60;
 const DEMO_TIMESTAMP_SOURCE = { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "wallClockFallback" };
+const DEMO_DESCRIPTOR_SELECTORS = [{ path: "eventName" }];
+const DEMO_LOGIN_BINDING = [{
+  path: "eventName",
+  values: [{ type: "string", value: DEMO_EVENT_NAME }],
+}];
 
 
 const SERIES = [
@@ -171,13 +178,46 @@ async function defaultQueryNamespaceId() {
 }
 
 /** Re-running `just demo` must not pile up duplicate demo objects. */
+function isLegacyDemoLoginSelector(selectors) {
+  return selectors.length === 1
+    && selectors[0]?.path === "eventName"
+    && selectors[0]?.expected?.type === "string"
+    && selectors[0]?.expected?.value === DEMO_EVENT_NAME;
+}
+
+function timestampSourceFromDescriptor(descriptor) {
+  if (descriptor.timestampSource === "wall_clock") return { kind: "wallClock" };
+  if (
+    descriptor.timestampSource !== "field"
+    || !descriptor.timestampPath
+    || !descriptor.timestampEncoding
+    || !descriptor.timestampFailurePolicy
+  ) {
+    throw new Error(`Demo descriptor ${descriptor.id} has an invalid timestamp default`);
+  }
+  return {
+    kind: "field",
+    path: descriptor.timestampPath,
+    encoding: {
+      epoch_seconds: "epochSeconds",
+      epoch_millis: "epochMillis",
+      iso8601: "iso8601",
+    }[descriptor.timestampEncoding],
+    onFailure: {
+      wall_clock_fallback: "wallClockFallback",
+      reject_output: "rejectOutput",
+    }[descriptor.timestampFailurePolicy],
+  };
+}
+
 async function ensureDescriptor(cookie) {
   const { descriptors } = await control(cookie, "GET", "/api/control/descriptors");
-  let descriptor = descriptors.find((item) => item.name === DESCRIPTOR_NAME);
+  let descriptor = descriptors.find((item) => item.name === DESCRIPTOR_NAME)
+    ?? descriptors.find((item) => item.name === PREVIOUS_DESCRIPTOR_NAME);
   if (!descriptor) {
     const created = await control(cookie, "POST", "/api/control/descriptors", {
       name: DESCRIPTOR_NAME,
-      selectors: [{ path: "eventName", expected: { type: "string", value: "login" } }],
+      selectors: DEMO_DESCRIPTOR_SELECTORS,
       timestampSource: DEMO_TIMESTAMP_SOURCE,
     });
     descriptor = {
@@ -187,6 +227,14 @@ async function ensureDescriptor(cookie) {
       samplingEnabled: false,
       samplingTtlHours: 168,
     };
+  } else if (descriptor.name !== DESCRIPTOR_NAME || isLegacyDemoLoginSelector(descriptor.selectors)) {
+    const updated = await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}`, {
+      name: DESCRIPTOR_NAME,
+      selectors: isLegacyDemoLoginSelector(descriptor.selectors) ? DEMO_DESCRIPTOR_SELECTORS : descriptor.selectors,
+      timestampSource: timestampSourceFromDescriptor(descriptor),
+      revision: descriptor.revision,
+    });
+    descriptor.revision = updated.value.revision;
   }
   // The demo object is user-manageable. Restore it when a previous run's
   // descriptor was disabled, otherwise creating the enabled metric below is
@@ -215,7 +263,7 @@ async function ensureDefinition(cookie, descriptorId, namespaceId) {
     name: DEFINITION_NAME,
     description: "Created by 'just demo'. Delete it freely — the demo recreates it.",
     enabled: true,
-    descriptors: [{ descriptorId }],
+    descriptors: [{ descriptorId, keyBinding: DEMO_LOGIN_BINDING }],
     valueExpression: "duration_ms",
     filterExpression: null,
     valueType: "numeric",
@@ -235,7 +283,9 @@ async function ensureDefinition(cookie, descriptorId, namespaceId) {
     return created.value.definitionId;
   }
   const scheduledOnDemoDescriptor = existing.descriptors.some((descriptor) => (
-    descriptor.id === descriptorId && descriptor.enabled
+    descriptor.id === descriptorId
+    && descriptor.enabled
+    && JSON.stringify(descriptor.keyBinding) === JSON.stringify(DEMO_LOGIN_BINDING)
   ));
   if (!existing.enabled || !scheduledOnDemoDescriptor) {
     await control(cookie, "PATCH", `/api/control/definitions/${existing.id}`, {

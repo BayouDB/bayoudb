@@ -1,6 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ColumnDef } from "@tanstack/react-table";
+import { useRouter } from "next/navigation";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -20,24 +24,15 @@ import {
   ApiRequestError,
   createNamespaceRequest,
   deleteNamespaceRequest,
+  listNamespacesRequest,
   renameNamespaceRequest,
   type Namespace,
 } from "./api";
-
-/** Every mutation this dialog can be in the middle of. */
-type Draft =
-  | { kind: "idle" }
-  | { kind: "create"; name: string }
-  | { kind: "rename"; namespace: Namespace; name: string }
-  | { kind: "delete"; namespace: Namespace };
+import { DataTable } from "./data-table";
+import { Surface, Toolbar, View, ViewHeader } from "./primitives";
 
 export const DEFAULT_IMMUTABLE_REASON = "The default namespace cannot be renamed or deleted";
 
-/**
- * A non-empty delete answers with live counts. They are rendered only when they
- * are finite and non-negative, so a malformed envelope degrades to the plain
- * message rather than to `NaN metrics`.
- */
 function blockedDetail(details: Record<string, unknown> | undefined): string | null {
   const metricCount = Number(details?.metricCount);
   const derivedMetricCount = Number(details?.derivedMetricCount);
@@ -46,59 +41,139 @@ function blockedDetail(details: Record<string, unknown> | undefined): string | n
   return `${metricCount} metric(s) and ${derivedMetricCount} equation(s) still live here.`;
 }
 
-export function NamespaceManager({
-  namespaces,
-  activeNamespaceId,
-  canWrite,
+function messageOf(cause: unknown, fallback: string): { message: string; detail?: string } {
+  const message = cause instanceof Error ? cause.message : fallback;
+  return {
+    message,
+    ...(cause instanceof ApiRequestError ? { detail: blockedDetail(cause.details) ?? undefined } : {}),
+  };
+}
+
+export function NamespaceCreateDialog({
+  open,
+  onOpenChange,
   onCreated,
-  onRenamed,
-  onDeleted,
-  onRefetch,
 }: {
-  namespaces: Namespace[];
-  activeNamespaceId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: (namespace: Namespace) => void | Promise<void>;
+}): React.ReactNode {
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function reset() {
+    setName("");
+    setError(null);
+  }
+
+  function changeOpen(next: boolean) {
+    if (pending) return;
+    if (!next) reset();
+    onOpenChange(next);
+  }
+
+  async function create() {
+    const trimmed = name.trim();
+    if (!trimmed || pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      const created = await createNamespaceRequest(trimmed);
+      reset();
+      await onCreated(created);
+      onOpenChange(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create namespace.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogContent aria-label="Create namespace">
+        <DialogHeader>
+          <DialogTitle>Create namespace</DialogTitle>
+          <DialogDescription>A namespace scopes metric and equation names.</DialogDescription>
+        </DialogHeader>
+        {error ? <Alert variant="danger" role="alert"><AlertDescription>{error}</AlertDescription></Alert> : null}
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void create();
+          }}
+        >
+          <Label htmlFor="namespace-create-name">Namespace name</Label>
+          <Input
+            id="namespace-create-name"
+            autoFocus
+            value={name}
+            maxLength={63}
+            disabled={pending}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => changeOpen(false)}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={pending || !name.trim()}>{pending ? "Creating…" : "Create namespace"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function NamespaceManager({
+  initialNamespaces,
+  canRead,
+  canWrite,
+}: {
+  initialNamespaces: Namespace[];
+  canRead: boolean;
   canWrite: boolean;
-  onCreated: (namespace: Namespace) => void;
-  onRenamed: (namespace: Namespace) => void;
-  onDeleted: (namespaceId: string) => void;
-  /** Refetch the list and hand back the fresh rows so a stale revision can recover. */
-  onRefetch: () => Promise<Namespace[]>;
-}) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<Draft>({ kind: "idle" });
+}): React.ReactNode {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const namespacesQuery = useQuery({
+    queryKey: ["control", "namespaces"],
+    queryFn: ({ signal }) => listNamespacesRequest(signal),
+    initialData: { namespaces: initialNamespaces },
+    enabled: canRead,
+  });
+  const namespaces = namespacesQuery.data?.namespaces ?? initialNamespaces;
+  const [createOpen, setCreateOpen] = useState(false);
+  const [rename, setRename] = useState<{ namespace: Namespace; name: string } | null>(null);
+  const [remove, setRemove] = useState<Namespace | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  function reset() {
-    setDraft({ kind: "idle" });
-    setError(null);
-    setNotice(null);
-    setPending(false);
+  async function refresh() {
+    await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true, refetchType: "none" });
+    router.refresh();
   }
 
-  /**
-   * A stale revision is recoverable without losing what the operator typed. The
-   * list is refetched, and either the row survives — in which case its fresh
-   * revision and current name are adopted and an explicit resubmit is required —
-   * or it is gone, and the dialog closes after handing the scope back to the
-   * default. Nothing is ever auto-applied after a refetch.
-   */
-  async function recoverStale(namespaceId: string, typed: string | null): Promise<void> {
-    const fresh = await onRefetch();
-    const survivor = fresh.find(({ id }) => id === namespaceId);
+  function updateNamespaces(transform: (current: Namespace[]) => Namespace[]) {
+    queryClient.setQueryData<{ namespaces: Namespace[] }>(["control", "namespaces"], (current) =>
+      current ? { namespaces: transform(current.namespaces) } : current,
+    );
+  }
+
+  async function recoverStale(namespaceId: string, typed: string | null) {
+    const fresh = await queryClient.fetchQuery({
+      queryKey: ["control", "namespaces"],
+      queryFn: ({ signal }) => listNamespacesRequest(signal),
+    });
+    const survivor = fresh.namespaces.find(({ id }) => id === namespaceId);
     if (!survivor) {
-      setDraft({ kind: "idle" });
+      setRename(null);
+      setRemove(null);
       setError(null);
-      onDeleted(namespaceId);
-      setOpen(false);
       return;
     }
-    setDraft(
-      typed === null
-        ? { kind: "delete", namespace: survivor }
-        : { kind: "rename", namespace: survivor, name: typed },
-    );
+    if (typed === null) setRemove(survivor);
+    else setRename({ namespace: survivor, name: typed });
     setError({
       message: "Namespace was changed by another request",
       detail: typed === null
@@ -107,218 +182,85 @@ export function NamespaceManager({
     });
   }
 
-  async function run(action: () => Promise<void>, staleRecovery?: () => Promise<void>): Promise<void> {
+  async function run(action: () => Promise<void>, stale?: () => Promise<void>) {
     setPending(true);
     setError(null);
     setNotice(null);
     try {
       await action();
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Could not update namespaces.";
-      if (
-        cause instanceof ApiRequestError &&
-        message === "Namespace was changed by another request" &&
-        staleRecovery
-      ) {
-        await staleRecovery();
+      if (cause instanceof ApiRequestError && cause.message === "Namespace was changed by another request" && stale) {
+        await stale();
       } else {
-        setError({
-          message,
-          ...(cause instanceof ApiRequestError ? { detail: blockedDetail(cause.details) ?? undefined } : {}),
-        });
+        setError(messageOf(cause, "Could not update namespaces."));
       }
     } finally {
       setPending(false);
     }
   }
 
-  async function create(name: string): Promise<void> {
-    await run(async () => {
-      const created = await createNamespaceRequest(name);
-      onCreated(created);
-      setDraft({ kind: "idle" });
-      setNotice(`Created namespace ${created.name}.`);
-    });
-  }
-
-  async function rename(namespace: Namespace, name: string): Promise<void> {
-    await run(
-      async () => {
-        const renamed = await renameNamespaceRequest(namespace, name);
-        onRenamed(renamed);
-        setDraft({ kind: "idle" });
-        setNotice(`Renamed namespace to ${renamed.name}.`);
+  const columns = useMemo<ColumnDef<Namespace, unknown>[]>(() => [
+    {
+      accessorKey: "name",
+      header: "Namespace",
+      cell: ({ row }) => <>{row.original.name}{row.original.isDefault ? <Badge variant="info" className="ml-2">default</Badge> : null}</>,
+    },
+    { accessorKey: "metricCount", header: "Metrics", meta: { numeric: true } },
+    { accessorKey: "derivedMetricCount", header: "Equations", meta: { numeric: true } },
+    {
+      id: "actions",
+      header: "Actions",
+      meta: { actions: true, width: "180px" },
+      cell: ({ row }) => {
+        const namespace = row.original;
+        const disabled = !canWrite || namespace.isDefault || pending;
+        return (
+          <div className="flex justify-end gap-1">
+            <Button type="button" variant="outline" size="xs" disabled={disabled} title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined} aria-label={`Rename ${namespace.name}`} onClick={() => { setError(null); setNotice(null); setRename({ namespace, name: namespace.name }); }}>Rename</Button>
+            <Button type="button" variant="destructive" size="xs" disabled={disabled} title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined} aria-label={`Delete ${namespace.name}`} onClick={() => { setError(null); setNotice(null); setRemove(namespace); }}>Delete</Button>
+          </div>
+        );
       },
-      () => recoverStale(namespace.id, name),
-    );
-  }
+    },
+  ], [canWrite, pending]);
 
-  async function remove(namespace: Namespace): Promise<void> {
-    await run(
-      async () => {
-        await deleteNamespaceRequest(namespace);
-        onDeleted(namespace.id);
-        setDraft({ kind: "idle" });
-        setNotice(`Deleted namespace ${namespace.name}.`);
-      },
-      () => recoverStale(namespace.id, null),
+  if (!canRead) {
+    return (
+      <View>
+        <ViewHeader title="Namespaces" />
+        <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
+        <Surface center label="Namespaces unavailable"><Empty><EmptyHeader><EmptyTitle>Namespaces unavailable</EmptyTitle><EmptyDescription>This session is missing definitions:read.</EmptyDescription></EmptyHeader></Empty></Surface>
+      </View>
     );
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label="Manage namespaces"
-        onClick={() => setOpen(true)}
-      >
-        Manage namespaces
-      </Button>
-      <DialogContent className="sm:max-w-lg" aria-label="Manage namespaces">
-        <DialogHeader>
-          <DialogTitle>Namespaces</DialogTitle>
-          <DialogDescription>
-            A namespace scopes metric and equation names. Renaming one never changes a saved link.
-          </DialogDescription>
-        </DialogHeader>
-
-        {notice ? <Alert variant="ok" role="status"><AlertDescription>{notice}</AlertDescription></Alert> : null}
-        {error ? (
-          <Alert variant="danger" role="alert">
-            <AlertDescription>
-              {error.message}
-              {error.detail ? <> {error.detail}</> : null}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        <ul className="grid gap-1" aria-label="Namespace list">
-          {namespaces.map((namespace) => (
-            <li key={namespace.id} className="flex items-center gap-2 rounded border px-2 py-1.5">
-              <span className="min-w-0 flex-1 truncate">
-                <strong>{namespace.name}</strong>
-                {namespace.isDefault ? <Badge variant="info" className="ml-2">default</Badge> : null}
-                {namespace.id === activeNamespaceId ? <Badge variant="ok" className="ml-2">active</Badge> : null}
-              </span>
-              <span className="text-muted-foreground font-mono tabular-nums text-xs whitespace-nowrap">
-                {namespace.metricCount} / {namespace.derivedMetricCount}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!canWrite || namespace.isDefault || pending}
-                title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined}
-                aria-label={`Rename ${namespace.name}`}
-                onClick={() => {
-                  setError(null);
-                  setNotice(null);
-                  setDraft({ kind: "rename", namespace, name: namespace.name });
-                }}
-              >
-                Rename
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="xs"
-                disabled={!canWrite || namespace.isDefault || pending}
-                title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined}
-                aria-label={`Delete ${namespace.name}`}
-                onClick={() => {
-                  setError(null);
-                  setNotice(null);
-                  setDraft({ kind: "delete", namespace });
-                }}
-              >
-                Delete…
-              </Button>
-            </li>
-          ))}
-        </ul>
-
-        {draft.kind === "create" || draft.kind === "rename" ? (
-          <form
-            className="grid gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (pending) return;
-              const name = draft.name.trim();
-              if (!name) return;
-              if (draft.kind === "create") void create(name);
-              else void rename(draft.namespace, name);
-            }}
-          >
-            <Label htmlFor="namespace-name">
-              {draft.kind === "create" ? "New namespace name" : `Rename ${draft.namespace.name}`}
-            </Label>
-            <Input
-              id="namespace-name"
-              autoFocus
-              value={draft.name}
-              maxLength={63}
-              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-            />
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setDraft({ kind: "idle" })}>
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" disabled={pending || !draft.name.trim()}>
-                {pending ? "Saving…" : draft.kind === "create" ? "Create" : "Rename"}
-              </Button>
-            </div>
+    <View>
+      <ViewHeader title="Namespaces" caption="A namespace scopes metric and equation names. Renaming one never changes a saved link." actions={canWrite ? <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>New namespace</Button> : undefined} />
+      <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{namespaces.length}</span><span className="text-muted-foreground">{namespaces.length === 1 ? "namespace" : "namespaces"}</span></Toolbar>
+      <Surface label="Namespaces">
+        {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
+        {namespacesQuery.error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{messageOf(namespacesQuery.error, "Could not load namespaces.").message}</AlertDescription></Alert> : null}
+        {error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{error.message}{error.detail ? <> {error.detail}</> : null}</AlertDescription></Alert> : null}
+        <DataTable columns={columns} rows={namespaces} getRowId={(namespace) => namespace.id} label="Namespaces" empty="No namespaces are available." />
+      </Surface>
+      <NamespaceCreateDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={async (created) => { updateNamespaces((current) => [...current, created]); await refresh(); setNotice(`Created namespace ${created.name}.`); }} />
+      <Dialog open={rename !== null} onOpenChange={(open) => { if (!pending && !open) { setRename(null); setError(null); } }}>
+        <DialogContent aria-label={rename ? `Rename ${rename.namespace.name}` : "Rename namespace"}>
+          <DialogHeader><DialogTitle>{rename ? `Rename ${rename.namespace.name}` : "Rename namespace"}</DialogTitle><DialogDescription>Renaming a namespace does not change saved links.</DialogDescription></DialogHeader>
+          <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (!rename || !rename.name.trim()) return; void run(async () => { const renamed = await renameNamespaceRequest(rename.namespace, rename.name.trim()); updateNamespaces((current) => current.map((namespace) => namespace.id === renamed.id ? renamed : namespace)); await refresh(); setRename(null); setNotice(`Renamed namespace to ${renamed.name}.`); }, () => recoverStale(rename.namespace.id, rename.name.trim())); }}>
+            <Label htmlFor="namespace-rename-name">Namespace name</Label>
+            <Input id="namespace-rename-name" autoFocus value={rename?.name ?? ""} maxLength={63} disabled={pending} onChange={(event) => rename && setRename({ ...rename, name: event.target.value })} />
+            <DialogFooter><Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setRename(null)}>Cancel</Button><Button type="submit" size="sm" disabled={pending || !rename?.name.trim()}>{pending ? "Renaming…" : "Rename namespace"}</Button></DialogFooter>
           </form>
-        ) : null}
-
-        {draft.kind === "delete" ? (
-          <div className="grid gap-2" role="group" aria-label={`Delete ${draft.namespace.name}`}>
-            <p>
-              {`Delete “${draft.namespace.name}”? It holds ${draft.namespace.metricCount} metric(s) and ${draft.namespace.derivedMetricCount} equation(s); it can only be deleted while empty.`}
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setDraft({ kind: "idle" })}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={pending}
-                onClick={() => void remove(draft.namespace)}
-              >
-                {pending ? "Deleting…" : "Delete namespace"}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        <DialogFooter>
-          {draft.kind === "idle" && canWrite ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setError(null);
-                setNotice(null);
-                setDraft({ kind: "create", name: "" });
-              }}
-            >
-              New namespace
-            </Button>
-          ) : null}
-          <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
-            Done
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={remove !== null} onOpenChange={(open) => { if (!pending && !open) { setRemove(null); setError(null); } }}>
+        <DialogContent aria-label={remove ? `Delete ${remove.name}?` : "Delete namespace"}>
+          <DialogHeader><DialogTitle>{remove ? `Delete ${remove.name}?` : "Delete namespace"}</DialogTitle><DialogDescription>{remove ? `${remove.metricCount} metric(s) and ${remove.derivedMetricCount} equation(s); a namespace can only be deleted while empty.` : ""}</DialogDescription></DialogHeader>
+          <DialogFooter><Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setRemove(null)}>Cancel</Button><Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => remove && void run(async () => { await deleteNamespaceRequest(remove); const name = remove.name; updateNamespaces((current) => current.filter((namespace) => namespace.id !== remove.id)); await refresh(); setRemove(null); setNotice(`Deleted namespace ${name}.`); }, () => recoverStale(remove.id, null))}>{pending ? "Deleting…" : "Delete namespace"}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </View>
   );
 }

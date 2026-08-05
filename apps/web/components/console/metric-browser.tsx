@@ -11,6 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { PlusIcon } from "lucide-react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -31,13 +32,12 @@ import {
 } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
-import { keyBindingLines } from "@/lib/ui/authoring-model";
 import { queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
 
 import {
@@ -51,7 +51,7 @@ import {
 } from "./api";
 import { DataTable } from "./data-table";
 import type { DerivedView } from "./derived-types";
-import { NamespaceManager } from "./namespace-manager";
+import { NamespaceCreateDialog } from "./namespace-manager";
 import { Pane, StatusDot, Surface, Toolbar, type Tone, View, ViewHeader } from "./primitives";
 
 type RowKind = "metric" | "derived_metric";
@@ -94,6 +94,7 @@ const DEPENDENCY_TEXT: Record<string, string> = {
  * rail collapses to icons and there is no room for a list beside a detail.
  */
 const TWO_PANE_QUERY = "(min-width: 901px)";
+const CREATE_NAMESPACE_VALUE = "__create_namespace__";
 
 function subscribeToViewport(onChange: () => void): () => void {
   const media = window.matchMedia(TWO_PANE_QUERY);
@@ -248,6 +249,8 @@ export function MetricBrowser({
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const emptyActionRef = useRef<HTMLAnchorElement>(null);
   const restoreFocusTo = useRef<string | null>(null);
+  const namespaceTriggerRef = useRef<HTMLButtonElement>(null);
+  const [createNamespaceOpen, setCreateNamespaceOpen] = useState(false);
   const canonicalUrl = useMemo(
     () => metricBrowserUrl({ namespaceId, kind, q, selected: requestedSelected }),
     [kind, namespaceId, q, requestedSelected],
@@ -461,14 +464,21 @@ export function MetricBrowser({
       <Toolbar>
         <Label htmlFor="browser-namespace">Namespace</Label>
         <Select
-          items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+          items={[
+            ...namespaces.map((item) => ({ value: item.id, label: item.name })),
+            ...(canWrite ? [{ value: CREATE_NAMESPACE_VALUE, label: "Add" }] : []),
+          ]}
           value={namespaceId}
           onValueChange={(value) => {
             if (!value || value === namespaceId) return;
+            if (value === CREATE_NAMESPACE_VALUE) {
+              queueMicrotask(() => setCreateNamespaceOpen(true));
+              return;
+            }
             navigate({ namespaceId: value, selected: null }, "push");
           }}
         >
-          <SelectTrigger id="browser-namespace" size="sm">
+          <SelectTrigger ref={namespaceTriggerRef} id="browser-namespace" size="sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -477,33 +487,26 @@ export function MetricBrowser({
                 {item.name}
               </SelectItem>
             ))}
+            {canWrite ? (
+              <>
+                <SelectSeparator />
+                <SelectItem value={CREATE_NAMESPACE_VALUE} className="font-medium">
+                  <PlusIcon aria-hidden="true" />
+                  Add
+                </SelectItem>
+              </>
+            ) : null}
           </SelectContent>
         </Select>
-        <NamespaceManager
-          namespaces={namespaces}
-          activeNamespaceId={namespaceId}
-          canWrite={canWrite}
-          onCreated={(created) => {
-            void queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
+        <NamespaceCreateDialog
+          open={createNamespaceOpen}
+          onOpenChange={(open) => {
+            setCreateNamespaceOpen(open);
+            if (!open) queueMicrotask(() => namespaceTriggerRef.current?.focus());
+          }}
+          onCreated={async (created) => {
+            await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
             navigate({ namespaceId: created.id, q: null, selected: null }, "push");
-          }}
-          onRenamed={() => {
-            // A rename changes no identifier, so the URL is already correct.
-            void queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
-            router.refresh();
-          }}
-          onDeleted={(deletedId) => {
-            void queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
-            if (deletedId !== namespaceId || !defaultNamespace) return;
-            // `replace`, so Back cannot reopen a scope that no longer exists.
-            navigate({ namespaceId: defaultNamespace.id, q: null, selected: null }, "replace");
-          }}
-          onRefetch={async () => {
-            const fresh = await queryClient.fetchQuery({
-              queryKey: ["control", "namespaces"],
-              queryFn: ({ signal }) => listNamespacesRequest(signal),
-            });
-            return fresh.namespaces;
           }}
         />
         <ToggleGroup
@@ -891,15 +894,34 @@ function MetricDetail({
             <section aria-label="Descriptor associations" className="grid gap-1 text-xs">
               <h3 className="font-medium">Descriptors</h3>
               {row.metric.descriptors.length ? (
-                <ul>
+                <ul className="grid gap-2">
                   {row.metric.descriptors.map((association) => (
-                    <li key={association.id}>
-                      {`${row.metric!.namespaceName}/${association.name}`}{" "}
-                      {association.keyBinding?.length ? (
-                        <code>{keyBindingLines(association.keyBinding).join(" · ")}</code>
-                      ) : (
-                        <span className="text-muted-foreground">every value</span>
-                      )}
+                    <li key={association.id} className="rounded-md border border-border bg-muted/30 px-2 py-1.5">
+                      <code className="break-all font-medium">{`${row.metric!.namespaceName}/${association.name}`}</code>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-muted-foreground">Matches</span>
+                        {association.keyBinding?.length ? (
+                          association.keyBinding.map(({ path, values }) => (
+                            <span key={path} className="inline-flex items-center gap-1">
+                              <code className="rounded-sm bg-background px-1 py-0.5">{path}</code>
+                              <span className="text-muted-foreground">=</span>
+                              <span className="flex flex-wrap gap-1">
+                                {values.map((scalar, index) => (
+                                  <Badge
+                                    key={`${scalar.type}:${scalar.type === "null" ? "" : scalar.value}:${index}`}
+                                    variant="outline"
+                                    className="font-mono font-normal"
+                                  >
+                                    {scalar.type === "null" ? "null" : String(scalar.value)}
+                                  </Badge>
+                                ))}
+                              </span>
+                            </span>
+                          ))
+                        ) : (
+                          <Badge variant="outline" className="font-normal">Every indexed event</Badge>
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ul>

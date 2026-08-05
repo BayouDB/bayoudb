@@ -8,7 +8,7 @@ BayouDB is a dark-only operator console for a data system, not a marketing site.
 
 A **namespace** is a stable UUID scope over logical base and derived metric definitions, owned by Postgres. It is not a tenant, not a descriptor property, not a ClickHouse key, not an engine-snapshot field, and not part of metric-version identity: descriptors stay global, metric versions stay the only series identity on the write path, and the engine is unaware namespaces exist. It scopes the control plane and, later, authorization — never physical storage.
 
-Visually it is one scope selector, not a new information architecture. The metric catalog is a single namespace-scoped browser whose selector, catalog-type toggle, and search sit in the view's toolbar; namespaces add no rail entry, no second chrome layer, and no theme or layout variation. A namespace name is display text and is rendered as such; the UUID stays in the URL. Where a scope is missing or gone, the surface says so in place and stays interactive rather than silently substituting another scope.
+Visually `/namespaces` is the dedicated management surface in the rail's **Shape** group. The Metrics toolbar retains one namespace scope selector beside its catalog-type toggle and search. Writers see a separated **Create namespace** action at the bottom of that selector; successful creation selects the new namespace in Metrics. A namespace name is display text and is rendered as such; the UUID stays in the URL. Where a scope is missing or gone, the surface says so in place and stays interactive rather than silently substituting another scope.
 
 ## Stack and sources of truth
 

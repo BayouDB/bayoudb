@@ -431,7 +431,19 @@
     ".next-test-local_55517_20d1482c/types/**/*.ts",
     ".next-test-local_55517_20d1482c/dev/types/**/*.ts",
     ".next-test-local_56181_c546593b/types/**/*.ts",
-    ".next-test-local_56181_c546593b/dev/types/**/*.ts"
+    ".next-test-local_56181_c546593b/dev/types/**/*.ts",
+    ".next-test-local_15017_147dc7ce/types/**/*.ts",
+    ".next-test-local_15017_147dc7ce/dev/types/**/*.ts",
+    ".next-test-local_15537_051af6d7/types/**/*.ts",
+    ".next-test-local_15537_051af6d7/dev/types/**/*.ts",
+    ".next-test-local_16231_765fc4f7/types/**/*.ts",
+    ".next-test-local_16231_765fc4f7/dev/types/**/*.ts",
+    ".next-test-local_17819_0dcc7623/types/**/*.ts",
+    ".next-test-local_17819_0dcc7623/dev/types/**/*.ts",
+    ".next-test-local_25973_5e46f98b/types/**/*.ts",
+    ".next-test-local_25973_5e46f98b/dev/types/**/*.ts",
+    ".next-test-local_26478_009bb96c/types/**/*.ts",
+    ".next-test-local_26478_009bb96c/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

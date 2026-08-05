@@ -1,36 +1,26 @@
 ## Target
 
-- `apps/web/components/console/descriptor-wizard-view.tsx`: distinguish creation-time field classification from the persisted descriptor identity shown during edits.
-- `apps/web/components/console/metric-wizard.tsx`: collapse descriptor and index-value selection into one event step, load the grounding payload automatically, and defer metric naming/value type until review.
+- `scripts/demo.mjs`: seed the demo descriptor as an `eventName` key selector and bind the demo login-duration metric to `eventName = "login"`.
 
-## Dependents (6)
+## Dependents (1)
 
-- `apps/web/app/(console)/descriptors/new/page.tsx`: mounts descriptor creation.
-- `apps/web/app/(console)/descriptors/[id]/page.tsx`: mounts descriptor editing.
-- `apps/web/app/(console)/metrics/new/page.tsx`: mounts metric creation.
-- `apps/web/app/(console)/metrics/[id]/page.tsx`: mounts metric editing.
-- `apps/web/integration/browser/phase4-authoring.pw.ts`: addresses the old metric field and step order.
-- `apps/web/integration/browser/phase7-recommendations.pw.ts`: addresses the old metric field and step order for suggestion drafts.
+- `justfile`: `just demo` invokes `scripts/demo.mjs seed` to create the out-of-box objects.
 
 ## Affected Stories
 
-- Phase 9 P9-F: ignored observed fields are creation scaffolding, not descriptor state.
-- Phase 9 P9-G/P9-J: descriptor selection, index binding, retained-payload grounding, and metric review order.
-- Phase 9 P9-I: browser acceptance must exercise the corrected console flow.
+- No release-plan or epic capsule is present for the demo seeding contract.
 
 ## Test Coverage
 
-- `apps/web/components/console/metric-wizard.test.tsx`: draft and binding model invariants.
-- `apps/web/components/console/key-combination-picker.test.tsx`: catalog value filtering, but not the revised dialog interaction.
-- `apps/web/integration/browser/phase4-authoring.pw.ts`: rendered metric creation and extraction.
-- `apps/web/integration/browser/phase7-recommendations.pw.ts`: suggestion-backed metric creation.
-- Gap: descriptor editing has no focused component test.
-- Gap: the descriptor/index dialog and automatic payload load require Chromium verification.
+- No focused automated test covers `scripts/demo.mjs` request bodies or rerun migration behavior.
+- `apps/web/lib/db/definition-commands.test.ts` covers index-binding validation and persistence.
+- `apps/web/lib/engine/snapshot-store.test.ts` covers bound association serialization to the engine snapshot.
+- Gap: the demo seed must be exercised against the running control plane and its persisted descriptor/definition inspected.
 
-## Risk: Medium
+## Risk: Low
 
-The persistence and snapshot contracts stay unchanged, but navigation gates, preview invalidation, binding selection, and two browser journeys depend on the current step order.
+The change is isolated to demo object creation and uses the existing selector and index-binding API contracts; `just demo` is its only caller.
 
 ## Recommended action
 
-Keep descriptor selectors and index-binding wire formats unchanged. Change only authoring presentation and sequencing, preserve advanced multi-descriptor scheduling, then verify focused Bun tests and the rendered create/edit flows in Chromium.
+Use the existing key-selector and association-binding representations, migrate the prior demo shape on rerun, and verify through the live control-plane API.

@@ -174,7 +174,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(metricRow).toBeVisible();
   await expect(metricRow).toContainText("metric");
   await expect(metricRow).toContainText("Browser-created numeric metric");
-  await expect(metricRow).toContainText("enabled");
+  await expect(metricRow.getByRole("img", { name: "Online" })).toBeVisible();
   await expect(metricRow).toContainText("v1");
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
@@ -293,4 +293,31 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(
     page.getByRole("status").filter({ hasText: "Descriptor deleted; associations and history were preserved." }),
   ).toBeVisible();
+
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  await expect(page.getByRole("button", { name: "Manage namespaces" })).toHaveCount(0);
+  const namespaceTrigger = page.getByRole("combobox", { name: "Namespace" });
+  await namespaceTrigger.click();
+  await expect(namespaceTrigger).toHaveAttribute("aria-controls", /.+/);
+  const namespacePopupId = await namespaceTrigger.getAttribute("aria-controls");
+  await page.locator(`[id="${namespacePopupId}"]`).getByRole("option", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Create namespace" })).toBeVisible();
+  await page.getByLabel("Namespace name").fill("Browser acceptance namespace");
+  const createResponse = page.waitForResponse((response) =>
+    response.url().includes("/api/control/namespaces") && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Create namespace", exact: true }).click();
+  const createdNamespace = await createResponse.then(async (response) => response.json() as Promise<{ id: string; name: string }>);
+  await expect(namespaceTrigger).toContainText("Browser acceptance namespace");
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(`/metrics?namespace=${createdNamespace.id}`);
+  await expect(page.getByText("No metrics in Browser acceptance namespace", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "Namespaces" }).click();
+  await expect(page.getByRole("heading", { name: "Namespaces" })).toBeVisible();
+  const namespaceRow = page.getByRole("table", { name: "Namespaces" }).getByRole("row").filter({ hasText: "Browser acceptance namespace" });
+  await expect(namespaceRow).toBeVisible();
+  await namespaceRow.getByRole("button", { name: "Delete Browser acceptance namespace" }).click();
+  await page.getByRole("button", { name: "Delete namespace", exact: true }).click();
+  await expect(namespaceRow).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Deleted namespace Browser acceptance namespace." })).toBeVisible();
 });

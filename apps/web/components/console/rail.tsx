@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  FolderTree,
   Boxes,
   Calculator,
   KeyRound,
@@ -26,6 +27,7 @@ const RAIL_ICONS = {
   boxes: Boxes,
   calculator: Calculator,
   key: KeyRound,
+  folderTree: FolderTree,
   listTree: ListTree,
   settings: Settings,
   sigma: Sigma,
