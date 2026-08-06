@@ -458,7 +458,7 @@ describe("BayouDB Grafana datasource", () => {
       kind: "metric" as const,
       namespaceId: PLATFORM,
       definitionId: "definition",
-      name: "Login latency",
+      name: "login_latency",
       description: null,
       currentVersion: 1,
       versions: [{
@@ -473,7 +473,7 @@ describe("BayouDB Grafana datasource", () => {
       kind: "derived_metric" as const,
       namespaceId: PLATFORM,
       definitionId: "derived-definition",
-      name: "Checkout error share",
+      name: "checkout_error_share",
       description: null,
       currentVersion: 2,
       status: "current" as const,

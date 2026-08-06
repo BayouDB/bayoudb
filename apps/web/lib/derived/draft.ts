@@ -16,6 +16,11 @@
 
 import { validationError, type FieldErrors } from "../errors/application-error";
 import {
+  isMetricName,
+  METRIC_NAME_FORMAT_MESSAGE,
+  normalizeMetricName,
+} from "../validation/metric-name";
+import {
   MAX_DERIVED_DIMENSIONS,
   MAX_DERIVED_FORMULA_NODES,
   MAX_DERIVED_INPUTS,
@@ -128,7 +133,7 @@ function trimmedOrNull(value: string | null): string | null {
 export function normalizeDerivedDraft(draft: DerivedMetricDraft): DerivedMetricDraft {
   return {
     namespaceId: draft.namespaceId,
-    name: draft.name.trim(),
+    name: normalizeMetricName(draft.name),
     description: trimmedOrNull(draft.description),
     enabled: draft.enabled,
     // A display hint, never a conversion instruction: blank collapses to "no
@@ -198,6 +203,7 @@ export function validateDerivedDraftShape(
   // Self-describing, because this string is rendered in a flat list of
   // blocking reasons where "must not be empty" names nothing.
   if (publishing && !draft.name) push(fields, "name", "the equation needs a name before it can be published");
+  else if (publishing && !isMetricName(draft.name)) push(fields, "name", METRIC_NAME_FORMAT_MESSAGE);
 
   const { inputs } = draft;
   if (inputs.length < MIN_DERIVED_INPUTS || inputs.length > MAX_DERIVED_INPUTS) {

@@ -48,15 +48,33 @@ describe("recommendation shape and grounding", () => {
   });
 
   test("requires compatible definition paths in real evidence", () => {
-    expect(groundProposal({ kind: "definition", name: "Duration", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] }, samples)).not.toBeNull();
-    expect(groundProposal({ kind: "definition", name: "Bad", valuePath: "platform", valueType: "numeric", labels: [] }, samples)).toBeNull();
+    expect(groundProposal({ kind: "definition", name: "duration", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] }, samples)).not.toBeNull();
+    expect(groundProposal({ kind: "definition", name: "bad", valuePath: "platform", valueType: "numeric", labels: [] }, samples)).toBeNull();
   });
 
   test("accepts one retained key combination as sufficient evidence", () => {
     expect(groundProposal(
-      { kind: "definition", name: "Duration", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] },
+      { kind: "definition", name: "duration", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "platform", path: "platform" }] },
       samples.slice(0, 1),
     )).not.toBeNull();
+  });
+
+  test("drops a provider response containing only invalid definition names", async () => {
+    const provider: RecommendationProvider = {
+      async generate() {
+        return {
+          provider: "fake",
+          model: "fake-v1",
+          proposals: [
+            { kind: "definition" as const, name: "Checkout latency", valuePath: "duration_ms", valueType: "numeric" as const, labels: [] },
+            { kind: "definition" as const, name: "checkout__latency", valuePath: "duration_ms", valueType: "numeric" as const, labels: [] },
+          ],
+        };
+      },
+    };
+
+    const result = await generateGroundedProposals(provider, "definition", context);
+    expect(result.proposals).toEqual([]);
   });
 
   test("grounds exact numeric selectors beyond JavaScript and at Decimal boundaries", () => {

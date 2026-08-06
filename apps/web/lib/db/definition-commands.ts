@@ -3,6 +3,11 @@ import "server-only";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { conflict, lifecycleConflict, notFound, validationError } from "../errors/application-error";
+import {
+  isMetricName,
+  METRIC_NAME_FORMAT_MESSAGE,
+  normalizeMetricName,
+} from "../validation/metric-name";
 import { normalizeStaticPath } from "../validation/static-path";
 import { withCatalogConstraints } from "./catalog-constraints";
 import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
@@ -155,8 +160,9 @@ function normalizeAssociation(
 
 function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   const fields: Record<string, string[]> = {};
-  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const name = typeof input.name === "string" ? normalizeMetricName(input.name) : "";
   if (!name) fields.name = ["must be a non-empty string"];
+  else if (!isMetricName(name)) fields.name = [METRIC_NAME_FORMAT_MESSAGE];
   if (!Number.isSafeInteger(input.granularitySeconds) || input.granularitySeconds <= 0) {
     fields.granularitySeconds = ["must be a positive integer"];
   }

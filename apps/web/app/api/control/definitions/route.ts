@@ -20,12 +20,14 @@ export async function GET(request: Request): Promise<Response> {
   });
 }
 
-export async function POST(request: Request): Promise<Response> {
+type Authorize = (request: Request, capability: "definitions:write" | "suggestions:write", mutation: true) => Promise<unknown>;
+
+export async function POSTUsing(request: Request, authorize: Authorize): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "definitions:write", true);
+    await authorize(request, "definitions:write", true);
     const body = await parseJsonObject(request);
     const suggestionId = optionalUuid(body.suggestionId, "suggestionId");
-    if (suggestionId) await authorizeControlRequest(request, "suggestions:write", true);
+    if (suggestionId) await authorize(request, "suggestions:write", true);
     const draft = parseDefinitionDraft(body);
     const database = getDb();
     const result = await createDefinitionAggregateUsing(database, draft, assertValidZenExpressions, suggestionId ? async (tx, saved) => {
@@ -35,9 +37,6 @@ export async function POST(request: Request): Promise<Response> {
         valuePath: saved.valueExpression,
         valueType: saved.valueType,
         labels: saved.labels,
-        // Only an explicit *field* override describes a timestamp the
-        // suggestion can be said to have proposed. An inherited policy belongs
-        // to the descriptor, and arrival time is the absence of a proposal.
         ...(saved.timestampSource?.kind === "field" ? { timestamp: {
           path: saved.timestampSource.path,
           encoding: saved.timestampSource.encoding,
@@ -46,4 +45,8 @@ export async function POST(request: Request): Promise<Response> {
     } : undefined);
     return { ...result, ...(suggestionId ? { suggestionTransition: "accepted" as const } : {}) };
   });
+}
+
+export async function POST(request: Request): Promise<Response> {
+  return POSTUsing(request, authorizeControlRequest);
 }

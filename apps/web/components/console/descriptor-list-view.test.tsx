@@ -122,7 +122,7 @@ test("a lifecycle conflict keeps the row and names the blocked metric", async ()
         error: {
           code: "lifecycle_conflict",
           message: "Deleting this descriptor would unschedule enabled metrics",
-          details: { definitions: [{ id: "d1", name: "Checkout latency" }] },
+          details: { definitions: [{ id: "d1", name: "checkout_latency" }] },
         },
       }, { status: 409 });
     }
@@ -133,7 +133,7 @@ test("a lifecycle conflict keeps the row and names the blocked metric", async ()
     await user.click(screen.getByRole("button", { name: "Delete descriptor Checkout" }));
     await user.click(await screen.findByRole("button", { name: "Delete descriptor" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Checkout latency");
+    expect(alert.textContent).toContain("checkout_latency");
     expect(screen.getByText("Delete descriptor “Checkout”?")).toBeTruthy();
     expect(screen.getAllByText("Checkout").length).toBeGreaterThan(0);
   } finally {

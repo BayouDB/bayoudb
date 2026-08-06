@@ -3,9 +3,10 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { validateDerivedDraftShape } from "@/lib/derived/draft";
 import {
   alignmentOf,
   mintsNewVersion,
@@ -79,6 +80,7 @@ export function DerivedReviewStep({
   onReviewSourceUpdate: () => void;
 }) {
   const { draft } = state;
+  const nameDiagnostic = validateDerivedDraftShape(draft, "publish").name?.[0];
   const willMint = definition ? mintsNewVersion(definition.currentVersion, draft) : false;
   const formula = readableFormula(draft);
   const previewed = previewStatus.kind === "success" ? previewStatus.result : null;
@@ -111,15 +113,19 @@ export function DerivedReviewStep({
 
       <Section title="Name and unit" step={null} onEditStep={onEditStep}>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-          <Field className="gap-1">
+          <Field data-invalid={Boolean(nameDiagnostic) || undefined} className="gap-1">
             <FieldLabel htmlFor="derived-name" className="text-xs">Name</FieldLabel>
             <Input
               id="derived-name"
-              className="h-7 text-xs"
+              className="h-7 font-mono text-xs"
               value={draft.name}
               onChange={(event) => onChange(setName(state, event.target.value))}
+              aria-invalid={Boolean(nameDiagnostic)}
+              autoCapitalize="none"
+              spellCheck={false}
             />
-            {draft.name.trim() ? null : <FieldDescription className="text-xs">Needed to publish, not to preview.</FieldDescription>}
+            <FieldError>{nameDiagnostic}</FieldError>
+            <FieldDescription className="text-xs">Lowercase letters, digits, and single underscores; for example, checkout_request_duration.</FieldDescription>
           </Field>
           <Field className="gap-1">
             <FieldLabel htmlFor="derived-description" className="text-xs">Description</FieldLabel>

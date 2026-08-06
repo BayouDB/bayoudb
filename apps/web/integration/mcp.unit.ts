@@ -96,6 +96,52 @@ describe("BayouDB MCP server", () => {
     }
   });
 
+  test("enforces canonical names on writes while leaving equation preview names permissive", async () => {
+    const server = createBayouMcpServer();
+    const client = new Client({ name: "metric-name-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    closeCurrent = async () => {
+      await client.close();
+      await server.close();
+    };
+    const draft = {
+      namespaceId: "00000000-0000-4000-8000-000000000001",
+      name: "Checkout latency",
+      description: null,
+      enabled: true,
+      outputUnit: null,
+      inputs: [{
+        slot: 0,
+        alias: "requests",
+        sourceDefinitionId: "00000000-0000-4000-8000-000000000002",
+        sourceMetricVersionId: "00000000-0000-4000-8000-000000000003",
+        aggregation: "sum",
+        percentileLevel: null,
+        aggregationConfirmed: true,
+        filters: [],
+        labelMappings: [],
+        confirmedBroadcastDimensionIds: [],
+        missingPolicy: "omit",
+      }],
+      driverSlot: 0,
+      outputDimensions: [],
+      formulaAst: { kind: "input", slot: 0 },
+    };
+
+    const create = await client.callTool({ name: "create_derived_metric", arguments: { draft } });
+    expect(create.isError).toBeTrue();
+    expect(JSON.stringify(create.content)).toContain("Use 1–63 lowercase letters");
+
+    const preview = await client.callTool({
+      name: "preview_derived_metric",
+      arguments: { draft: { ...draft, name: "" }, query: {}, stage: "alignment" },
+    });
+    expect(preview.isError).toBeTrue();
+    expect(JSON.stringify(preview.content)).not.toContain("Use 1–63 lowercase letters");
+  });
+
   test("maps every fixed-scope tool and both retained-event scope kinds", () => {
     for (const [toolName, scope] of Object.entries(MCP_TOOL_SCOPES)) {
       if (scope === null) continue;

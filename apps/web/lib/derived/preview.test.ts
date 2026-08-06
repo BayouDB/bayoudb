@@ -25,7 +25,7 @@ const ERROR_SHARE: DerivedFormulaNode = {
 function draft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
   return {
     namespaceId: NAMESPACE_ID,
-    name: "Error share",
+    name: "error_share",
     description: null,
     enabled: true,
     outputUnit: "percent",

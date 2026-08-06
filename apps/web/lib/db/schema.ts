@@ -568,6 +568,10 @@ export const metricDefinitions = pgTable(
   },
   (table) => [
     check("metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
+    check(
+      "metric_definitions_name_format_check",
+      sql`${table.name} = btrim(${table.name}) AND length(${table.name}) BETWEEN 1 AND 63 AND ${table.name} COLLATE "C" ~ '^[a-z][a-z0-9]*(_[a-z0-9]+)*$'`,
+    ),
     // A live base name is unique within its namespace. Soft-deleting a
     // definition releases the name; a derived metric may reuse it.
     uniqueIndex("metric_definitions_namespace_live_name_key")
@@ -821,7 +825,10 @@ export const derivedMetricDefinitions = pgTable(
   },
   (table) => [
     check("derived_metric_definitions_revision_positive_check", sql`${table.revision} > 0`),
-    check("derived_metric_definitions_name_present_check", sql`length(btrim(${table.name})) > 0`),
+    check(
+      "derived_metric_definitions_name_format_check",
+      sql`${table.name} = btrim(${table.name}) AND length(${table.name}) BETWEEN 1 AND 63 AND ${table.name} COLLATE "C" ~ '^[a-z][a-z0-9]*(_[a-z0-9]+)*$'`,
+    ),
     // A live derived name is unique within its namespace, independently of base
     // names: a base and a derived metric may legitimately share one name.
     uniqueIndex("derived_metric_definitions_namespace_live_name_key")

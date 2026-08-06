@@ -212,7 +212,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 		const draft = {
 			// `default` is the row the migration marked, never a written-down UUID.
 			namespaceId: (await getDefaultNamespaceUsing(database)).id,
-			name: "Metric",
+			name: "metric",
 			enabled: false,
 			descriptors: [{ descriptorId: descriptorB.value.descriptorId }],
 			valueExpression: "duration",
@@ -233,7 +233,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 						wrongKind.id,
 						{
 							kind: "definition",
-							name: "Metric",
+							name: "metric",
 							valuePath: "duration",
 							valueType: "numeric",
 							labels: [],
@@ -250,7 +250,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 			descriptorId: descriptorA.value.descriptorId,
 			proposal: {
 				kind: "definition",
-				name: "Metric",
+				name: "metric",
 				valuePath: "duration",
 				valueType: "numeric",
 				labels: [],

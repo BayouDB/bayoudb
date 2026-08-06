@@ -45,7 +45,7 @@ const version: VersionQueryMetadata = {
 const metricSource: BrowserMetricSource = {
   kind: "metric",
   definitionId: METRIC_ID,
-  name: "Latency",
+  name: "latency",
   description: null,
   currentVersion: 2,
   versions: [version],
@@ -53,7 +53,7 @@ const metricSource: BrowserMetricSource = {
 const derivedSource: BrowserDerivedSource = {
   kind: "derived_metric",
   definitionId: DERIVED_ID,
-  name: "Error share",
+  name: "error_share",
   description: null,
   currentVersion: 3,
   status: "needs_review",
@@ -117,25 +117,25 @@ describe("data browser model", () => {
   test("sorts structural catalog rows without requiring a query-browser source shape", () => {
     const ordered = sortBrowserSources([
       { definitionId: "z", kind: "metric" as const, name: "alpha", localOnly: true },
-      { definitionId: "b", kind: "metric" as const, name: "Alpha", localOnly: false },
-      { definitionId: "a", kind: "derived_metric" as const, name: "Alpha", localOnly: true },
+      { definitionId: "b", kind: "metric" as const, name: "alpha", localOnly: false },
+      { definitionId: "a", kind: "derived_metric" as const, name: "alpha", localOnly: true },
     ]);
 
     expect(ordered.map(({ definitionId, kind, name }) => ({ definitionId, kind, name }))).toEqual([
-      { definitionId: "a", kind: "derived_metric", name: "Alpha" },
-      { definitionId: "b", kind: "metric", name: "Alpha" },
+      { definitionId: "a", kind: "derived_metric", name: "alpha" },
+      { definitionId: "b", kind: "metric", name: "alpha" },
       { definitionId: "z", kind: "metric", name: "alpha" },
     ]);
   });
 
   test("sorts same-name cross-kind sources deterministically and labels kind first", () => {
-    const sameNameDerived: BrowserDerivedSource = { ...derivedSource, name: "Latency" };
+    const sameNameDerived: BrowserDerivedSource = { ...derivedSource, name: "latency" };
     const ordered = sortBrowserSources([metricSource, sameNameDerived]);
     expect(ordered.map((source) => [source.kind, source.name, source.definitionId])).toEqual([
-      ["derived_metric", "Latency", DERIVED_ID],
-      ["metric", "Latency", METRIC_ID],
+      ["derived_metric", "latency", DERIVED_ID],
+      ["metric", "latency", METRIC_ID],
     ]);
-    expect(ordered.map(sourceOptionLabel)).toEqual(["equation · Latency", "metric · Latency"]);
+    expect(ordered.map(sourceOptionLabel)).toEqual(["equation · latency", "metric · latency"]);
     // A history selection is only meaningful against versions from the active
     // namespace's catalog; a namespace reset removes it before submission.
     expect(seedSource(selectNamespace(initialBrowserQuery(namespaces, [metricSource]), TEAM_NAMESPACE_ID), [sameNameDerived]))

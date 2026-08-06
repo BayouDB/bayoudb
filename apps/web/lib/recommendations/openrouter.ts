@@ -4,6 +4,11 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { generateText, Output } from "ai";
 import { z } from "zod";
 
+import {
+  isMetricName,
+  METRIC_NAME_FORMAT_MESSAGE,
+  normalizeMetricName,
+} from "../validation/metric-name";
 import type { RecommendationContext, RecommendationProvider } from "./types";
 
 export const OPENROUTER_MODEL = "openai/gpt-4.1-mini";
@@ -39,7 +44,7 @@ const descriptorOutput = z.object({
 const definitionOutput = z.object({
   proposals: z.array(z.object({
     kind: z.literal("definition"),
-    name: z.string(),
+    name: z.string().transform(normalizeMetricName).refine(isMetricName, METRIC_NAME_FORMAT_MESSAGE),
     valuePath: z.string(),
     valueType: z.enum(["numeric", "string"]),
     labels: z.array(z.object({ name: z.string(), path: z.string() })).max(6),
@@ -50,7 +55,7 @@ const definitionOutput = z.object({
 function prompt(kind: "descriptor" | "definition", context: RecommendationContext): string {
   const task = kind === "descriptor"
     ? "Propose stable identity selectors shared by these unmatched event objects. A selector either matches one exact tagged scalar value with \"expected\", or omits \"expected\" entirely to declare that the path is part of the event's identity whatever scalar it holds. Prefer omitting \"expected\" for a field that varies across the samples but is always present and scalar, and use an exact \"expected\" only for a field that genuinely pins the event kind."
-    : "Propose useful numeric or string metrics for this descriptor. Use static paths, low-cardinality scalar labels, and no filter expression.";
+    : "Propose useful numeric or string metrics for this descriptor. Every definition name must match ^[a-z][a-z0-9]*(_[a-z0-9]+)*$ after trimming and contain at most 63 characters. Use static paths, low-cardinality scalar labels, and no filter expression.";
   return `${task}\nOnly use object-only dotted paths that occur in the samples. Do not use arrays, wildcards, bracket notation, or keys containing dots. Return no proposal when evidence is weak. ${context.samples.length} of ${context.availableCount} retained samples were selected.\nSAMPLES_JSONL:\n${context.samples.map((sample) => sample.payloadText).join("\n")}`;
 }
 

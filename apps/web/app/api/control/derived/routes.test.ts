@@ -7,6 +7,7 @@ import type { DerivedMetricAuthoringView } from "@/lib/db/derived";
 import type { DerivedFormulaNode } from "@/lib/db/metadata-types";
 import type { DerivedMetricDraft } from "@/lib/derived/draft";
 import { ApplicationError } from "@/lib/errors/application-error";
+import { METRIC_NAME_FORMAT_MESSAGE } from "@/lib/validation/metric-name";
 
 /**
  * Whether this file's module replacements are active. Off outside it, so the
@@ -58,7 +59,7 @@ const SOURCE_ROWS = [
 function draftBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     namespaceId: NAMESPACE_ID,
-    name: "Error share",
+    name: "error_share",
     outputUnit: "percent",
     driverSlot: 6,
     outputDimensions: [
@@ -223,7 +224,7 @@ const authoringView: DerivedMetricAuthoringView = {
   namespaceId: "00000000-0000-4000-8000-000000000001",
   namespaceName: "default",
   definitionId: DERIVED_ID,
-  name: "Error share",
+  name: "error_share",
   description: null,
   enabled: true,
   revision: 7,
@@ -433,6 +434,15 @@ describe("POST /api/control/derived", () => {
     expect(database.tables).toEqual([]);
   });
 
+  test("rejects noncanonical names as structured name fields after authorization", async () => {
+    for (const name of ["Checkout latency", "checkout.latency", "checkout__latency", "métrique", `a${"1".repeat(63)}`]) {
+      const response = await collection.POST(post("http://localhost/api/control/derived", draftBody({ name })));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.fields.name).toEqual([METRIC_NAME_FORMAT_MESSAGE]);
+      expect(database.tables).toEqual([]);
+    }
+  });
+
   test("a draft that fails source validation writes nothing", async () => {
     const response = await collection.POST(post("http://localhost/api/control/derived", draftBody({
       inputs: (draftBody().inputs as Record<string, unknown>[]).map((input, index) =>
@@ -506,7 +516,7 @@ describe("PATCH /api/control/derived/[id]", () => {
 
   test("a name-only edit bumps the revision without minting a version", async () => {
     database.selects = [
-      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ namespaceId: NAMESPACE_ID, name: "error_share" }],
       [{ id: NAMESPACE_ID }],
       [],
       [{ id: DERIVED_ID }],
@@ -516,7 +526,7 @@ describe("PATCH /api/control/derived/[id]", () => {
       currentInputRows,
     ];
     const response = await item.PATCH(
-      post("http://localhost/api/control/derived/x", { ...draftBody({ name: "Failure share" }), revision: 7 }),
+      post("http://localhost/api/control/derived/x", { ...draftBody({ name: "failure_share" }), revision: 7 }),
       params,
     );
     expect(response.status).toBe(200);
@@ -526,7 +536,7 @@ describe("PATCH /api/control/derived/[id]", () => {
 
   test("a formula edit mints a new immutable version in the same transaction", async () => {
     database.selects = [
-      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ namespaceId: NAMESPACE_ID, name: "error_share" }],
       [{ id: NAMESPACE_ID }],
       [],
       [{ id: DERIVED_ID }],
@@ -554,7 +564,7 @@ describe("PATCH /api/control/derived/[id]", () => {
 
   test("a stale revision surfaces as 409", async () => {
     database.selects = [
-      [{ namespaceId: NAMESPACE_ID, name: "Error share" }],
+      [{ namespaceId: NAMESPACE_ID, name: "error_share" }],
       [{ id: NAMESPACE_ID }],
       [],
       [{ id: DERIVED_ID }],

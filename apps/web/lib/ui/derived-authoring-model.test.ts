@@ -71,10 +71,10 @@ function definition(overrides: Partial<Definition> & Pick<Definition, "id" | "na
   };
 }
 
-const ERRORS_V1 = definition({ id: "def-errors", name: "Checkout errors", metricId: "ver-errors-1", version: 1 });
+const ERRORS_V1 = definition({ id: "def-errors", name: "checkout_errors", metricId: "ver-errors-1", version: 1 });
 const ERRORS_V2 = definition({
   id: "def-errors",
-  name: "Checkout errors",
+  name: "checkout_errors",
   metricId: "ver-errors-2",
   version: 2,
   granularitySeconds: 45,
@@ -82,14 +82,14 @@ const ERRORS_V2 = definition({
 });
 const SUCCESSES = definition({
   id: "def-successes",
-  name: "Checkout successes",
+  name: "checkout_successes",
   metricId: "ver-successes-1",
   version: 1,
   labels: [{ name: "region", path: "r" }, { name: "shard", path: "s" }],
 });
 const PLATFORM = definition({
   id: "def-platform",
-  name: "Platform",
+  name: "platform",
   metricId: "ver-platform-1",
   version: 1,
   valueType: "string",
@@ -136,7 +136,7 @@ function errorShare(): DerivedAuthoringState {
   state = addDimension(state, "region", "region", newId);
   state = connectInputDimension(state, 1, "dimension-1", { kind: "match", sourceLabelName: "region" });
   state = setFormulaText(state, "100 * errors / (errors + successes)");
-  return setName(state, "Checkout error share");
+  return setName(state, "checkout_error_share");
 }
 
 describe("source catalog", () => {
@@ -146,8 +146,8 @@ describe("source catalog", () => {
   });
 
   test("aliases are proposed from the source name, never collide, and are always lexable", () => {
-    expect(suggestAlias("Checkout errors", [])).toBe("checkout_errors");
-    expect(suggestAlias("Checkout errors", ["checkout_errors"])).toBe("checkout_errors_2");
+    expect(suggestAlias("checkout_errors", [])).toBe("checkout_errors");
+    expect(suggestAlias("checkout_errors", ["checkout_errors"])).toBe("checkout_errors_2");
     expect(suggestAlias("!!!", ["input"])).toBe("input_2");
     // A digit-leading name would lex as a number followed by a word.
     expect(suggestAlias("5xx errors", [])).toBe("_5xx_errors");
@@ -630,7 +630,7 @@ describe("diagnostics and publication", () => {
   test("one pinned input scaled by a constant blocks no step", () => {
     let state = addConfiguredInput(blankDerivedState("00000000-0000-4000-8000-000000000001"), editorValue("ver-errors-1", { alias: "requests" }));
     state = setFormulaText(state, "requests * 100");
-    state = setName(state, "Requests per hundred");
+    state = setName(state, "requests_per_hundred");
     expect(stepDiagnostics(state, catalog, "publish")).toEqual({ inputs: [], align: [], calculate: [], review: [] });
   });
 
@@ -655,7 +655,7 @@ const publishedView: DerivedMetricAuthoringView = {
   namespaceId: "00000000-0000-4000-8000-000000000001",
   namespaceName: "default",
   definitionId: "derived-1",
-  name: "Checkout error share",
+  name: "checkout_error_share",
   description: null,
   enabled: true,
   revision: 4,
@@ -687,7 +687,7 @@ const publishedView: DerivedMetricAuthoringView = {
         alias: "checkout_errors",
         sourceDefinitionId: "def-errors",
         sourceMetricVersionId: "ver-errors-1",
-        sourceDefinitionName: "Checkout errors",
+        sourceDefinitionName: "checkout_errors",
         sourceMetricVersion: 1,
         aggregation: "sum",
         percentileLevel: null,
@@ -700,7 +700,7 @@ const publishedView: DerivedMetricAuthoringView = {
         alias: "checkout_successes",
         sourceDefinitionId: "def-successes",
         sourceMetricVersionId: "ver-successes-1",
-        sourceDefinitionName: "Checkout successes",
+        sourceDefinitionName: "checkout_successes",
         sourceMetricVersion: 1,
         aggregation: "sum",
         percentileLevel: null,
@@ -738,7 +738,7 @@ describe("reopening a published version", () => {
   test("an untouched reopen mints nothing; a version-bearing edit says it will", () => {
     const draft = draftFromVersion(publishedView);
     expect(mintsNewVersion(publishedView.currentVersion, draft)).toBeFalse();
-    expect(mintsNewVersion(publishedView.currentVersion, { ...draft, name: "Renamed", description: "why" })).toBeFalse();
+    expect(mintsNewVersion(publishedView.currentVersion, { ...draft, name: "renamed", description: "why" })).toBeFalse();
     expect(mintsNewVersion(publishedView.currentVersion, { ...draft, outputUnit: "percent" })).toBeTrue();
     expect(mintsNewVersion(
       publishedView.currentVersion,

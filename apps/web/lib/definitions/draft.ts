@@ -1,12 +1,23 @@
 import type { DefinitionDraft } from "../db/definition-commands";
 import type { DefinitionDescriptor, KeyBindingEntry } from "../db/metadata-types";
 import { validationError } from "../errors/application-error";
+import {
+  isMetricName,
+  METRIC_NAME_FORMAT_MESSAGE,
+  normalizeMetricName,
+} from "../validation/metric-name";
 import { requiredUuid } from "../validation/request";
 import { parseTimestampSource } from "../validation/timestamp-source";
 
 function string(value: unknown, field: string, optional = false): string {
   if (typeof value !== "string" || (!optional && !value.trim())) throw validationError({ [field]: [optional ? "must be a string" : "must be a non-empty string"] });
   return value;
+}
+
+function metricName(value: unknown): string {
+  const name = string(value, "name");
+  if (!isMetricName(name)) throw validationError({ name: [METRIC_NAME_FORMAT_MESSAGE] });
+  return normalizeMetricName(name);
 }
 
 /**
@@ -55,7 +66,7 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
   const timestampSource = parseTimestampSource(body.timestampSource, { nullable: true });
   return {
     namespaceId: requiredUuid(body.namespaceId, "namespaceId"),
-    name: string(body.name, "name"),
+    name: metricName(body.name),
     description: body.description == null ? null : string(body.description, "description", true),
     enabled: body.enabled,
     descriptors: descriptorAssociations(body.descriptors),

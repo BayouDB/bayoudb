@@ -41,7 +41,7 @@ async function main(): Promise<void> {
     });
     const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       namespaceId,
-      name: "Grafana runtime numeric",
+      name: "grafana_runtime_numeric",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: "value",
@@ -57,7 +57,7 @@ async function main(): Promise<void> {
 
     const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       namespaceId,
-      name: "Z Grafana runtime errors",
+      name: "grafana_runtime_errors",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: "errors",
@@ -76,7 +76,7 @@ async function main(): Promise<void> {
     const REGION = "eeeeeeee-0000-4000-8000-00000000e001";
     const derived = await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
       namespaceId,
-      name: "Z Grafana error share",
+      name: "grafana_error_share",
       description: null,
       enabled: true,
       outputUnit: "percent",
@@ -272,7 +272,7 @@ async function main(): Promise<void> {
         ({ namespace, metric }) =>
           (document.querySelector("#bayou-namespace") as HTMLInputElement | null)?.value === namespace
           && (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === metric,
-        { namespace: defaultNamespaceName, metric: "Grafana runtime numeric · metric · v1" },
+        { namespace: defaultNamespaceName, metric: "grafana_runtime_numeric · metric · v1" },
         { timeout: 30_000 },
       );
       await page.getByText(/Group by region/).waitFor({ timeout: 30_000 });
@@ -320,14 +320,14 @@ async function main(): Promise<void> {
       await namespaceControl.click();
       await page.getByText(defaultNamespaceName, { exact: true }).click();
       await page.waitForFunction(
-        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "Grafana runtime numeric · metric · v1",
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "grafana_runtime_numeric · metric · v1",
         undefined,
         { timeout: 30_000 },
       );
 
       await fixture.mutate<{ value: { definitionId: string } }>(cookie, "/api/control/definitions", {
         namespaceId: alternateNamespace.id,
-        name: "Grafana alternate metric",
+        name: "grafana_alternate_metric",
         enabled: true,
         descriptors: [{ descriptorId: descriptor.value.descriptorId }],
         valueExpression: "value",
@@ -340,7 +340,7 @@ async function main(): Promise<void> {
       await namespaceControl.click();
       await page.getByText(alternateNamespace.name, { exact: true }).click();
       await page.waitForFunction(
-        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "Grafana alternate metric · metric · v1",
+        () => (document.querySelector("#bayou-metric") as HTMLInputElement | null)?.value === "grafana_alternate_metric · metric · v1",
         undefined,
         { timeout: 30_000 },
       );
@@ -349,7 +349,7 @@ async function main(): Promise<void> {
       if (!proxyPostStatuses.includes(200)) throw new Error(`Grafana editor namespace round trip produced no successful Query API POST: ${proxyPostStatuses.join(", ")}`);
       // The metric control's displayed selection is the end-to-end proof that
       // session seeding paired the alternate namespace with its own definition.
-      if (await page.locator("#bayou-metric").inputValue() !== "Grafana alternate metric · metric · v1") {
+      if (await page.locator("#bayou-metric").inputValue() !== "grafana_alternate_metric · metric · v1") {
         throw new Error("Grafana editor did not select the alternate namespace metric");
       }
     } finally {

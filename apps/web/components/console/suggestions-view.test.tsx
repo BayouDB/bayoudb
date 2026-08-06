@@ -13,7 +13,7 @@ const suggestion: SuggestionView = {
   descriptorId: "00000000-0000-4000-8000-000000000002",
   proposal: {
     kind: "definition",
-    name: "Login latency",
+    name: "login_latency",
     valuePath: "duration_ms",
     valueType: "numeric",
     labels: [{ name: "platform", path: "platform" }],

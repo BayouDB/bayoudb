@@ -23,7 +23,7 @@ test.beforeAll(async () => {
   });
   const draft = {
     namespaceId,
-    name: "Query acceptance amount",
+    name: "query_acceptance_amount",
     enabled: true,
     descriptors: [{ descriptorId: descriptor.value.descriptorId }],
     valueExpression: "amount",
@@ -51,7 +51,7 @@ test.beforeAll(async () => {
   // A second numeric source, so a derived metric has two real inputs to align.
   const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
     ...draft,
-    name: "Query acceptance errors",
+    name: "query_acceptance_errors",
     valueExpression: "errors",
   });
   await fixture.clickhouse(`INSERT INTO metrics_ingest
@@ -65,7 +65,7 @@ test.beforeAll(async () => {
   const REGION = "eeeeeeee-0000-4000-8000-000000000001";
   derivedDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
     namespaceId,
-    name: "Query acceptance error share",
+    name: "query_acceptance_error_share",
     description: null,
     enabled: true,
     outputUnit: "percent",
@@ -117,7 +117,7 @@ test.beforeAll(async () => {
   const SCALED_REGION = "eeeeeeee-0000-4000-8000-000000000002";
   scaledDefinitionId = (await fixture.mutate<{ definitionId: string }>(cookie, "/api/control/derived", {
     namespaceId,
-    name: "Query acceptance scaled amount",
+    name: "query_acceptance_scaled_amount",
     description: null,
     enabled: true,
     outputUnit: "cents",
@@ -174,7 +174,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   const chart = query.getByRole("img", { name: "Aggregate query chart" });
   const table = query.getByRole("table", { name: "Aggregate query values" });
 
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance amount");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "query_acceptance_amount");
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
   await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:05:00Z"));
 
@@ -272,7 +272,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   // Shape 6: a derived source. It offers no aggregation and no all-history
   // control, groups by canonical dimensions, and renders exactly the values the
   // direct API returns for the same range.
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance error share · equation");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "query_acceptance_error_share · equation");
   await expect(query.getByText("100 × (errors ÷ (amount + errors))")).toBeVisible();
   await expect(query.getByLabel("Aggregation")).toHaveCount(0);
   await expect(query.getByRole("group", { name: "Metric version" }).getByRole("button", { name: "All history" })).toHaveCount(0);
@@ -333,7 +333,7 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
   const chart = query.getByRole("img", { name: "Aggregate query chart" });
   const table = query.getByRole("table", { name: "Aggregate query values" });
 
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "Query acceptance scaled amount · equation");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "query_acceptance_scaled_amount · equation");
   await expect(query.getByText("amount × 100")).toBeVisible();
   await expect(query.getByLabel("Aggregation")).toHaveCount(0);
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));

@@ -83,7 +83,7 @@ test("the blocked-metric note appears only when metrics are attached", () => {
     expect(screen.queryByText(/blocked only if an enabled metric/i)).toBeNull();
     rerender(
       <DescriptorDeleteDialog
-        descriptor={{ ...descriptor, definitions: [{ id: "d1", namespaceId: "00000000-0000-4000-8000-000000000001", namespaceName: "default", name: "Checkout latency", enabled: true, inheritsTimestamp: false }] }}
+        descriptor={{ ...descriptor, definitions: [{ id: "d1", namespaceId: "00000000-0000-4000-8000-000000000001", namespaceName: "default", name: "checkout_latency", enabled: true, inheritsTimestamp: false }] }}
         open
         onOpenChange={() => {}}
         onDeleted={() => {}}
@@ -147,9 +147,9 @@ test("a lifecycle conflict keeps the dialog open and names only validated metric
       message: "Deleting this descriptor would unschedule enabled metrics",
       details: {
         definitions: [
-          { id: "d1", name: "Checkout latency" },
+          { id: "d1", name: "checkout_latency" },
           { id: "d2" },
-          "Login rate",
+          "login_rate",
           { id: 7, name: "Bogus" },
         ],
       },
@@ -163,8 +163,8 @@ test("a lifecycle conflict keeps the dialog open and names only validated metric
     expect(alert.textContent).toContain("Deleting this descriptor would unschedule enabled metrics");
     expect(alert.textContent).toContain("Assign another active descriptor or disable these metrics first:");
     expect(alert.querySelectorAll("li")).toHaveLength(1);
-    expect(alert.textContent).toContain("Checkout latency");
-    expect(alert.textContent).not.toContain("Login rate");
+    expect(alert.textContent).toContain("checkout_latency");
+    expect(alert.textContent).not.toContain("login_rate");
     expect(alert.textContent).not.toContain("Bogus");
     // Still open, and retrying after reassigning remains possible.
     expect(screen.getByText("Delete descriptor “Checkout”?")).toBeTruthy();

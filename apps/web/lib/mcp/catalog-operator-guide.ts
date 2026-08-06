@@ -32,6 +32,7 @@ export const catalogOperatorGuide = {
   ],
   baseMetric: {
     semantics: [
+      "name is trimmed, 1–63 characters, and must match ^[a-z][a-z0-9]*(_[a-z0-9]+)*$. Uppercase, spaces, punctuation, Unicode, repeated underscores, and trailing underscores are rejected rather than rewritten.",
       "descriptors selects the retained-event descriptor(s) that can produce the metric. keyBinding restricts a descriptor's key selector path to tagged scalar values; use it when the descriptor key already identifies the event class.",
       "valueExpression and filterExpression are Zen expressions evaluated against the event. valueExpression must produce the selected valueType. For an event count, use valueExpression '1', numeric valueType, and query with aggregation count or sum as appropriate to the requested meaning.",
       "labels declare output label names and event paths. Use no labels for a global metric.",
@@ -40,7 +41,7 @@ export const catalogOperatorGuide = {
     ],
     checkoutSuccessCountExample: {
       namespaceId: exampleIds.namespaceId,
-      name: "Checkout success events",
+      name: "checkout_success_events",
       description: "Count of checkout.success events at five-second resolution.",
       enabled: true,
       descriptors: [{
@@ -57,6 +58,7 @@ export const catalogOperatorGuide = {
   },
   equation: {
     semantics: [
+      "Published equation names use the same trimmed 1–63 character lowercase snake-case grammar as base metrics. Preview may use a blank or noncanonical draft name, but create and update cannot.",
       "An equation is a versioned query-time calculation over one to eight pinned base metric versions in the same namespace. It does not change ingestion or materialize a table.",
       "Every input chooses an aggregate. aggregationConfirmed must be true after the operator has deliberately selected it. percentile requires percentileLevel; all other aggregations use null.",
       "driverSlot owns the output rows and dimensions. With one input, it must be that input's slot and outputDimensions is empty for a global source.",
@@ -65,7 +67,7 @@ export const catalogOperatorGuide = {
     ],
     fiveSecondEventsPerSecondExample: {
       namespaceId: exampleIds.namespaceId,
-      name: "Checkout success events per second",
+      name: "checkout_success_events_per_second",
       description: "Checkout.success event rate over each five-second bucket.",
       enabled: true,
       outputUnit: "events_per_second",

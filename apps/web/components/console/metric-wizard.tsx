@@ -1196,8 +1196,9 @@ export function MetricWizard({
               <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
                 <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
                   <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>
-                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} />
+                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} autoCapitalize="none" spellCheck={false} className="font-mono" />
                   <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
+                  <FieldDescription className="text-xs">Lowercase letters, digits, and single underscores; for example, checkout_request_duration.</FieldDescription>
                 </Field>
                 <Field className="gap-1">
                   <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>

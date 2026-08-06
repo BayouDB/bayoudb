@@ -74,7 +74,7 @@ test("the namespace envelope returns that live namespace and its scoped catalog"
     kind: "metric",
     namespaceId: NAMESPACE_ID,
     definitionId: DEFINITION_ID,
-    name: "Login latency",
+    name: "login_latency",
     description: "Observed login duration",
     currentVersion: 2,
     versions: [{

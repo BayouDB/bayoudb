@@ -137,7 +137,7 @@ With **`?namespaceId=<uuid>`** it returns `{ "namespace": NamespaceSummary, "def
 {
   "kind": "derived_metric",
   "definitionId": "derived-definition-uuid",
-  "name": "Error share",
+  "name": "error_share",
   "description": null,
   "currentVersion": 3,
   "status": "needs_review",

@@ -44,8 +44,8 @@ function metric(overrides: Partial<Definition> & Pick<Definition, "id" | "name" 
 }
 
 const catalog: Definition[] = [
-  metric({ id: "def-errors", name: "Checkout errors", metricId: "ver-errors-1", version: 1 }),
-  metric({ id: "def-successes", name: "Checkout successes", metricId: "ver-successes-1", version: 1 }),
+  metric({ id: "def-errors", name: "acceptance_errors", metricId: "ver-errors-1", version: 1 }),
+  metric({ id: "def-successes", name: "acceptance_successes", metricId: "ver-successes-1", version: 1 }),
 ];
 
 const namespaces = [{
@@ -61,7 +61,7 @@ const published: DerivedView = {
   definitionId: "derived-1",
   namespaceId: "00000000-0000-4000-8000-000000000001",
   namespaceName: "default",
-  name: "Checkout error share",
+  name: "acceptance_error_share",
   description: null,
   enabled: true,
   revision: 4,
@@ -345,22 +345,30 @@ test("an edit keeps the last real table on screen but stops calling it current",
   expect(within(screen.getByRole("table", { name: "Equation preview" })).getByText("20")).toBeTruthy();
 });
 
-test("a blank name blocks publishing and nothing else", async () => {
+test("a noncanonical name blocks publishing but not preview before canonical save", async () => {
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
   await step(user, /^Review & publish$/);
 
-  await user.clear(screen.getByLabelText("Name"));
+  const name = screen.getByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Checkout error share");
 
   expect((screen.getByRole("button", { name: "Save equation" }) as HTMLButtonElement).disabled).toBeTrue();
-  expect(screen.getByText("Needed to publish, not to preview.")).toBeTruthy();
+  expect(screen.getAllByText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.").length).toBeGreaterThan(0);
   expect(screen.getByText("Publishing is blocked:")).toBeTruthy();
 
-  // "Is this calculation right" is a different question from "is it named".
   await runPreview(user);
   expect(await screen.findByRole("table", { name: "Equation preview" })).toBeTruthy();
   expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
+
+  await user.clear(name);
+  await user.type(name, "checkout_error_share");
+  const save = screen.getByRole("button", { name: "Save equation" }) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBeFalse());
+  await user.click(save);
+  await waitFor(() => expect(calls.some(({ url, body }) => url.endsWith("/api/control/derived/derived-1") && body?.name === "checkout_error_share")).toBeTrue());
 });
 
 test("review states coverage, the pinned versions, and the cost of a version-bearing edit", async () => {
@@ -372,7 +380,7 @@ test("review states coverage, the pinned versions, and the cost of a version-bea
   expect(screen.queryByText(/Publishing mints a new version/)).toBeNull();
   const pinned = within(screen.getByRole("table", { name: "Source versions" }));
   expect(pinned.getByText("errors (Base metric)")).toBeTruthy();
-  expect(pinned.getByText("Checkout errors v1")).toBeTruthy();
+  expect(pinned.getByText("acceptance_errors v1")).toBeTruthy();
   expect(pinned.getByText("decides buckets and label combinations")).toBeTruthy();
   expect(pinned.getByText("row omitted")).toBeTruthy();
   expect(screen.getByText("100 × (errors ÷ (errors + successes))")).toBeTruthy();
@@ -440,7 +448,7 @@ test("the wizard chrome is navigable and the step body is the only scrolling reg
   const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
   expect(nav.getByRole("button", { name: /^Inputs$/ })).toBeTruthy();
   expect(nav.getByRole("button", { name: /^Review & publish$/ })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Edit Checkout error share" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Edit acceptance_error_share" })).toBeTruthy();
   // Scroll containment has no accessible counterpart to assert on; the labelled
   // surface is the one place it may live, so it is checked where it is set.
   expect(screen.getByLabelText("Equation authoring wizard").className).toContain("overflow-auto");

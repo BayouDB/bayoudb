@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  isMetricName,
+  METRIC_NAME_FORMAT_MESSAGE,
+} from "../validation/metric-name";
 import { refineSampleTtlHours } from "./sampling-model";
 import type {
   DefinitionDescriptor,
@@ -267,8 +271,8 @@ export const definitionDraftSchema = z
     timestampSource: timestampSourceShape.nullable(),
   })
   .superRefine((draft, ctx) => {
-    if (!draft.name.trim()) {
-      ctx.addIssue({ code: "custom", path: ["name"], message: "Enter a definition name." });
+    if (!isMetricName(draft.name)) {
+      ctx.addIssue({ code: "custom", path: ["name"], message: METRIC_NAME_FORMAT_MESSAGE });
     }
     if (!draft.valueExpression.trim()) {
       ctx.addIssue({

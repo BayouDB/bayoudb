@@ -31,7 +31,7 @@ describe("suggestion authoring model", () => {
   test("prefills an enabled definition draft, unbound and with no generated filter", () => {
     const source = suggestion({
       kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
-      proposal: { kind: "definition", name: "Latency", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "region", path: "region" }], timestamp: { path: "at", encoding: "epochMillis" } },
+      proposal: { kind: "definition", name: "latency", valuePath: "duration_ms", valueType: "numeric", labels: [{ name: "region", path: "region" }], timestamp: { path: "at", encoding: "epochMillis" } },
     });
     const draft = definitionDraftFromSuggestion(source, namespaceId)?.draft;
     expect(draft).toMatchObject({
@@ -48,7 +48,7 @@ describe("suggestion authoring model", () => {
   test("opens a definition suggestion without a proposed timestamp as inheriting", () => {
     const source = suggestion({
       kind: "definition", scopeKey: "00000000-0000-4000-8000-000000000002", descriptorId: "00000000-0000-4000-8000-000000000002",
-      proposal: { kind: "definition", name: "Latency", valuePath: "duration_ms", valueType: "numeric", labels: [] },
+      proposal: { kind: "definition", name: "latency", valuePath: "duration_ms", valueType: "numeric", labels: [] },
     });
     // No proposal means no assertion about timestamps, so the metric takes its
     // descriptor's default rather than silently pinning arrival time.

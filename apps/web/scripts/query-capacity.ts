@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     });
     const draft = (expression: string) => ({
       namespaceId,
-      name: "Query capacity numeric",
+      name: "query_capacity_numeric",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.value.descriptorId }],
       valueExpression: expression,

@@ -54,7 +54,7 @@ const definitions: BayouDefinitionMetadata[] = [{
   kind: "metric",
   namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0987a",
-  name: "Login latency",
+  name: "login_latency",
   description: "Observed login duration",
   currentVersion: 3,
   versions: [
@@ -65,7 +65,7 @@ const definitions: BayouDefinitionMetadata[] = [{
   kind: "metric",
   namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0aaaa",
-  name: "Checkout revenue",
+  name: "checkout_revenue",
   description: "Order totals per checkout",
   currentVersion: 1,
   versions: [
@@ -78,7 +78,7 @@ const derivedDefinition: BayouDerivedDefinitionMetadata = {
   kind: "derived_metric",
   namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
   definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0cccc",
-  name: "Checkout error share",
+  name: "checkout_error_share",
   description: "Share of checkouts that failed",
   currentVersion: 2,
   status: "current",
@@ -161,7 +161,7 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(elements(tree, "input")).toHaveLength(0);
   expect(elements(tree, "textarea")).toHaveLength(0);
   const rendered = text(tree);
-  expect(rendered).toContain("Login latency");
+  expect(rendered).toContain("login_latency");
   expect(rendered).toContain("Current · v3");
   expect(rendered).toContain("Version 1");
   expect(rendered).toContain("All compatible history");
@@ -170,7 +170,7 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("UUID");
   expect(rendered).not.toContain("comma-separated");
   expect(rendered).not.toContain("JSON array");
-  expect(rendered).toContain('sum(*) "Login latency" v3 every 1m');
+  expect(rendered).toContain('sum(*) "login_latency" v3 every 1m');
 
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
@@ -251,7 +251,7 @@ test("an emptied function selection charts nothing and says so where the functio
   // No chip survives, and the expression names the hole rather than reading as
   // a query that would run.
   expect(elements(empty.tree, "button").filter((element) => String(element.props["aria-label"] ?? "").startsWith("Edit "))).toHaveLength(0);
-  expect(rendered).toContain('«choose a function» "Login latency" v3 every 1m');
+  expect(rendered).toContain('«choose a function» "login_latency" v3 every 1m');
   // The picker still offers every function, so the state is one click deep.
   expect(dropdown(empty.tree, "bayou-add-function").props.disabled).toBe(false);
   expect(dropdown(empty.tree, "bayou-add-function").props.options).toHaveLength(10);
@@ -266,7 +266,7 @@ test("switching version keeps the functions the new version supports and resurre
     kind: "metric",
     namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df0f001",
     definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0bbbb",
-    name: "Checkout outcome",
+    name: "checkout_outcome",
     description: "Whether a checkout completed",
     currentVersion: 2,
     versions: [
@@ -339,7 +339,7 @@ test("each function label authors its own percentiles and grouping keys", async 
   expect(text(scalar.tree)).toContain("max(region, platform)");
   expect(text(scalar.tree)).not.toContain("Group by region, platform");
   expect(text(scalar.tree)).not.toContain("Percentiles");
-  expect(text(scalar.tree)).toContain('max(region, platform), percentiles(0.99) "Login latency" v3 every 1m');
+  expect(text(scalar.tree)).toContain('max(region, platform), percentiles(0.99) "login_latency" v3 every 1m');
   (control(scalar.tree, "Ungroup max by region")!.props.onClick as () => void)();
   expect(scalar.patches.at(-1)).toEqual({ aggregations: [{ kind: "max", groupBy: ["platform"] }, { kind: "percentiles", values: [0.99] }] });
 
@@ -359,7 +359,7 @@ test("discovered filter values render as a removable set for the selected functi
   });
 
   const rendered = text(tree);
-  expect(rendered).toContain('percentiles(0.5, 0.99; region) "Login latency" v3 {platform in ("web")}');
+  expect(rendered).toContain('percentiles(0.5, 0.99; region) "login_latency" v3 {platform in ("web")}');
   expect(elements(tree, "input")).toHaveLength(0);
   expect(requested).toEqual([]);
 
@@ -427,10 +427,22 @@ test("the metric dropdown preserves names and places a compact kind badge in des
   // Name is the full, unprefixed value in the selected field. Its type remains
   // scannable as a compact marker on the muted description line.
   expect(metric.props.options).toEqual([
-    { value: definitions[1]!.definitionId, label: "Checkout revenue · metric · v1", description: "numeric · 1m · no labels — Order totals per checkout" },
-    { value: definitions[0]!.definitionId, label: "Login latency · metric · v3", description: "numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "checkout_revenue · metric · v1", description: "numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "login_latency · metric · v3", description: "numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
+
+  const renamed = await render({
+    query: baseQuery,
+    definitions: [{ ...definitions[0]!, name: "request_latency" }, definitions[1]!],
+  });
+  const renamedMetric = dropdown(renamed.tree, "bayou-metric");
+  expect(renamedMetric.props.value).toBe(baseQuery.definitionId);
+  expect(renamedMetric.props.options[1]).toMatchObject({
+    value: baseQuery.definitionId,
+    label: "request_latency · metric · v3",
+  });
+  expect(renamed.patches).toEqual([]);
 
   choose(metric, definitions[1]!.definitionId);
   expect(patches.at(-1)).toEqual({
@@ -486,7 +498,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(openText).toContain("2 of 2 definitions in default");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
-  expect(openText).toContain("Login latency · metric · v3 numeric · 1m · region platform");
+  expect(openText).toContain("login_latency · metric · v3 numeric · 1m · region platform");
 
   // Search covers name and description, and the needle must arrive unescaped.
   expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
@@ -494,7 +506,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   const searchedText = text(elements(searched.tree, "drawer")[0]);
   expect(searchedText).toContain("1 of 2 definitions in default");
   expect(searchedText).not.toContain("Observed login duration");
-  const match = elements(searched.tree, "button").find((element) => text(element).includes("Checkout revenue"));
+  const match = elements(searched.tree, "button").find((element) => text(element).includes("checkout_revenue"));
   (match!.props.onClick as () => void)();
   expect(searched.patches.at(-1)).toEqual({
     definitionId: definitions[1]!.definitionId,
@@ -514,7 +526,7 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   const many = Array.from({ length: 260 }, (_, index) => ({
     ...definitions[0]!,
     definitionId: `018f47a8-20cf-7af7-8f14-${String(index).padStart(12, "0")}`,
-    name: `metric ${index}`,
+    name: `metric_${index}`,
   }));
   const bounded = await render({ query: baseQuery, definitions: many, explorer: { open: true, search: "" } });
   const boundedDrawer = elements(bounded.tree, "drawer")[0];
@@ -531,7 +543,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // together on the second line.
   expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "Checkout error share · equation · current · v2",
+    label: "checkout_error_share · equation · current · v2",
     description: "1m · % · region platform — Share of checkouts that failed",
   });
 
@@ -549,7 +561,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   expect(rendered).toContain("current");
   expect(rendered).toContain("minimum granularity 1m · unit %");
   expect(elements(tree, "span").find((element) => element.props["aria-label"] === "Derived metric status")).toBeDefined();
-  expect(rendered).toContain('"Checkout error share" v2 every 1m');
+  expect(rendered).toContain('"checkout_error_share" v2 every 1m');
 
   // A derived version can change formula and dimensions outright, so charting a
   // history together is never offered — only current or one specific version.
@@ -597,7 +609,7 @@ test("derived grouping and filtering are driven by canonical dimension names", a
   expect(text(grouped.tree)).toContain("Group by");
   expect(tag(grouped, "Ungroup by region")!.props["aria-pressed"]).toBe(true);
   expect(tag(grouped, "Group by platform")!.props["aria-pressed"]).toBe(false);
-  expect(text(grouped.tree)).toContain('"Checkout error share" v2 by region every 1m');
+  expect(text(grouped.tree)).toContain('"checkout_error_share" v2 by region every 1m');
 
   // Grouping is target-wide for a derived source, so it patches `groupBy` and
   // never a per-function projection. Dimension order, not click order.
@@ -624,7 +636,7 @@ test("derived grouping and filtering are driven by canonical dimension names", a
   });
   expect(dropdown(filtered.tree, "bayou-filter-0-label").props.options)
     .toEqual([{ value: "region", label: "region" }, { value: "platform", label: "platform" }]);
-  expect(text(filtered.tree)).toContain('"Checkout error share" v2 {platform in ("web")} every 1m');
+  expect(text(filtered.tree)).toContain('"checkout_error_share" v2 {platform in ("web")} every 1m');
 
   const dimensionless = await render({
     definitions: [{ ...derivedDefinition, dimensions: [] }],
@@ -676,7 +688,7 @@ test("switching a target between kinds fixes its source kind and keeps only what
   const narrower: BayouDerivedDefinitionMetadata = {
     ...derivedDefinition,
     definitionId: "018f47a8-20cf-7af7-8f14-4fe57df0dddd",
-    name: "Checkout latency ratio",
+    name: "checkout_latency_ratio",
     dimensions: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0e002", name: "platform" }],
   };
   const narrowed = await render({

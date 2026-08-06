@@ -12,7 +12,7 @@ const NAMESPACE_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 function draft(overrides: Partial<DefinitionDraft> = {}): DefinitionDraft {
   return {
     namespaceId: NAMESPACE_ID,
-    name: "Checkout latency",
+    name: "checkout_latency",
     enabled: false,
     descriptors: [{ descriptorId: DESCRIPTOR_ID }],
     valueExpression: "payload.durationMs",
@@ -124,7 +124,7 @@ describe("namespace scope on create", () => {
     await createDefinitionAggregateUsing(fakeDatabase(descriptor, recorded), draft(), () => undefined);
     // Namespace is catalog identity, not measurement identity: a version row
     // carrying it would make a move look like a change in what a point means.
-    expect(recorded.definition).toMatchObject({ namespaceId: NAMESPACE_ID, name: "Checkout latency" });
+    expect(recorded.definition).toMatchObject({ namespaceId: NAMESPACE_ID, name: "checkout_latency" });
   });
 
   test("a namespace that is gone by write time is a not-found, not a silent default", async () => {

@@ -15,7 +15,7 @@ import {
 
 const definition: DefinitionDraftModel = {
   namespaceId: "018f47a8-20cf-7af7-8f14-4fe57df09800",
-  name: "Latency",
+  name: "latency",
   description: "",
   enabled: true,
   descriptors: [{ descriptorId: "descriptor" }],
@@ -186,6 +186,16 @@ describe("authoring form model", () => {
     expect(issues.get("labels.1.name")).toContain("unique");
     expect(issues.get("labels.1.path")).toContain("dotted");
     expect(issues.get("timestampSource.path")).toContain("dotted");
+  });
+
+  test("uses the shared metric-name message without truncating input", () => {
+    const invalidName = `a${"1".repeat(63)}`;
+    const result = definitionDraftSchema.safeParse({ ...definition, name: invalidName });
+    expect(result.success).toBeFalse();
+    expect(result.error?.issues.find(({ path }) => path.join(".") === "name")?.message).toBe(
+      "Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.",
+    );
+    expect(invalidName).toHaveLength(64);
   });
 
   test("rejects associating one descriptor twice", () => {

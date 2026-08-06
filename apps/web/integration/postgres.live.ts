@@ -118,6 +118,7 @@ async function waitForValue(read: () => Promise<number>, expected: number, timeo
 
 const migrationsDirectory = path.resolve(import.meta.dir, "../../../migrations/postgres");
 const NAMESPACE_MIGRATION = "0014_metric_namespaces.sql";
+const METRIC_NAME_POLICY_MIGRATION = "0017_metric_name_policy.sql";
 
 /**
  * Apply the migration files the caller accepts, in registered order, statement
@@ -235,14 +236,14 @@ describe("live Postgres metadata boundary", () => {
     expect(state?.snapshotVersion).toBe(BigInt(1));
   });
 
-  test("breaking edits mint an identity and direct identity reuse is rejected", async () => {
+  test("metadata renames preserve identity, breaking edits mint, and direct identity reuse is rejected", async () => {
     const validator = () => {};
     // Authored disabled and unassociated: an enabled definition requires an
     // active descriptor, and the descriptor this one ends up on is created by
     // the next test.
     const created = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "checkout amount",
+      name: "checkout_amount",
       enabled: false,
       descriptors: [],
       valueExpression: "payload.amount",
@@ -256,7 +257,7 @@ describe("live Postgres metadata boundary", () => {
 
     const nonBreaking = await editDefinitionAggregateUsing(database, created.value.definitionId, created.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "checkout amount",
+      name: "checkout_amount_renamed",
       enabled: false,
       descriptors: [],
       valueExpression: "payload.amount",
@@ -267,13 +268,14 @@ describe("live Postgres metadata boundary", () => {
       timestampSource: null,
     }, validator);
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
+    expect(nonBreaking.value.version).toBe(1);
     expect(nonBreaking.snapshotVersion).toBe("3");
 
     // Value, labels, and gaining an explicit timestamp override are each an
     // identity change; together they must still mint exactly one new version.
     const breaking = await editDefinitionAggregateUsing(database, created.value.definitionId, nonBreaking.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "checkout amount",
+      name: "checkout_amount_renamed",
       enabled: false,
       descriptors: [],
       valueExpression: "payload.total",
@@ -296,7 +298,7 @@ describe("live Postgres metadata boundary", () => {
     // a stored point means, so the series continues under the same identity.
     const policyOnly = await editDefinitionAggregateUsing(database, created.value.definitionId, breaking.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "checkout amount",
+      name: "checkout_amount_renamed",
       enabled: false,
       descriptors: [],
       valueExpression: "payload.total",
@@ -552,7 +554,7 @@ describe("live Postgres metadata boundary", () => {
       });
       const definitionDraft = {
         namespaceId,
-        name: "route-authored amount",
+        name: "route_authored_amount",
         enabled: true,
         descriptors: [{
           descriptorId: descriptor.value.descriptorId,
@@ -580,7 +582,7 @@ describe("live Postgres metadata boundary", () => {
         value: { definitionId: string; metricId: string };
       }>(cookie, "/api/control/definitions", {
         ...definitionDraft,
-        name: "route-authored platform",
+        name: "route_authored_platform",
         valueExpression: "payload.platform",
         valueType: "string",
         labels: [{ name: "region", path: "payload.region" }],
@@ -1112,7 +1114,7 @@ describe("live Postgres metadata boundary", () => {
     const validator = () => {};
     const created = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle",
+      name: "aggregate_lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
@@ -1125,7 +1127,7 @@ describe("live Postgres metadata boundary", () => {
 
     const coarsened = await editDefinitionAggregateUsing(database, created.value.definitionId, 1, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle",
+      name: "aggregate_lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
@@ -1151,7 +1153,7 @@ describe("live Postgres metadata boundary", () => {
 
     const refined = await editDefinitionAggregateUsing(database, created.value.definitionId, 2, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle",
+      name: "aggregate_lifecycle",
       enabled: true,
       descriptors: [{ descriptorId: descriptor.id }],
       valueExpression: "payload.total",
@@ -1166,7 +1168,7 @@ describe("live Postgres metadata boundary", () => {
 
     const relabeled = await editDefinitionAggregateUsing(database, created.value.definitionId, refined.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
+      name: "aggregate_lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }], timestampSource: { kind: "wallClock" },
     }, validator);
     expect(relabeled.value.breaking).toBeTrue();
@@ -1174,7 +1176,7 @@ describe("live Postgres metadata boundary", () => {
 
     const retimestamped = await editDefinitionAggregateUsing(database, created.value.definitionId, relabeled.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
+      name: "aggregate_lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.total",
       valueType: "numeric", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
     }, validator);
@@ -1183,7 +1185,7 @@ describe("live Postgres metadata boundary", () => {
 
     const retyped = await editDefinitionAggregateUsing(database, created.value.definitionId, retimestamped.value.revision, {
       namespaceId: defaultNamespaceId,
-      name: "aggregate lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.region",
+      name: "aggregate_lifecycle", enabled: true, descriptors: [{ descriptorId: descriptor.id }], valueExpression: "payload.region",
       valueType: "string", granularitySeconds: 5, labels: [{ name: "region", path: "payload.region" }],
       timestampSource: { kind: "field", path: "payload.at", encoding: "epochSeconds", onFailure: "rejectOutput" },
     }, validator);
@@ -1206,7 +1208,7 @@ describe("live Postgres metadata boundary", () => {
     const versionBeforeFailedDraft = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     await expect(createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "invalid scheduled draft",
+      name: "invalid_scheduled_draft",
       enabled: true,
       descriptors: [],
       valueExpression: "payload.total",
@@ -1219,7 +1221,7 @@ describe("live Postgres metadata boundary", () => {
 
     await expect(createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "invalid Zen draft", enabled: false, descriptors: [], valueExpression: "payload.",
+      name: "invalid_zen_draft", enabled: false, descriptors: [], valueExpression: "payload.",
       valueType: "numeric", granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" },
     }, assertValidZenExpressions)).rejects.toThrow("Request validation failed");
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(versionBeforeFailedDraft);
@@ -1234,7 +1236,7 @@ describe("live Postgres metadata boundary", () => {
       onFailure: "wallClockFallback" as const,
     };
     const primary = await createDescriptorUsing(database, {
-      name: "timestamp default primary",
+      name: "timestamp_default_primary",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
       timestampSource: epochMillis,
     });
@@ -1243,7 +1245,7 @@ describe("live Postgres metadata boundary", () => {
     // the snapshot must show the descriptor's field policy, not wall clock.
     const inheriting = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "inherits descriptor timestamp",
+      name: "inherits_descriptor_timestamp",
       enabled: true,
       descriptors: [{ descriptorId: primary.value.descriptorId }],
       valueExpression: "payload.amount",
@@ -1260,7 +1262,7 @@ describe("live Postgres metadata boundary", () => {
 
     const overriding = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "overrides descriptor timestamp",
+      name: "overrides_descriptor_timestamp",
       enabled: true,
       descriptors: [{ descriptorId: primary.value.descriptorId }],
       valueExpression: "payload.amount",
@@ -1280,13 +1282,13 @@ describe("live Postgres metadata boundary", () => {
     // inheriting metric: one metric is evaluated once and there is no
     // precedence rule, so the operator must set an override first.
     const divergent = await createDescriptorUsing(database, {
-      name: "timestamp default divergent",
+      name: "timestamp_default_divergent",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-divergent" } }],
       timestampSource: { kind: "wallClock" },
     });
     const ambiguousDraft = {
       namespaceId: defaultNamespaceId,
-      name: "inherits descriptor timestamp",
+      name: "inherits_descriptor_timestamp",
       enabled: true,
       descriptors: [
         { descriptorId: primary.value.descriptorId },
@@ -1327,14 +1329,14 @@ describe("live Postgres metadata boundary", () => {
     // pulling one of them apart is what the descriptor-side guard refuses —
     // without bumping the snapshot.
     const agreeing = await createDescriptorUsing(database, {
-      name: "timestamp default agreeing",
+      name: "timestamp_default_agreeing",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-agreeing" } }],
       timestampSource: epochMillis,
     });
     await assignDefinitionDescriptorUsing(database, inheriting.value.definitionId, agreeing.value.descriptorId);
     const beforeRefusal = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     const refusal = await editDescriptorUsing(database, agreeing.value.descriptorId, {
-      name: "timestamp default agreeing",
+      name: "timestamp_default_agreeing",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-agreeing" } }],
       timestampSource: { ...epochMillis, path: "payload.elsewhere" },
     }).catch((error: unknown) => error);
@@ -1365,7 +1367,7 @@ describe("live Postgres metadata boundary", () => {
       ));
     const beforeCascade = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     const cascaded = await editDescriptorUsing(database, primary.value.descriptorId, {
-      name: "timestamp default primary",
+      name: "timestamp_default_primary",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
       timestampSource: { ...epochMillis, encoding: "epochSeconds" },
     });
@@ -1392,7 +1394,7 @@ describe("live Postgres metadata boundary", () => {
 
     // A failure-policy-only default change mints nothing.
     const policyOnly = await editDescriptorUsing(database, primary.value.descriptorId, {
-      name: "timestamp default primary",
+      name: "timestamp_default_primary",
       selectors: [{ path: "kind", expected: { type: "string", value: "ts-primary" } }],
       timestampSource: { ...epochMillis, encoding: "epochSeconds", onFailure: "rejectOutput" },
     });
@@ -1409,13 +1411,13 @@ describe("live Postgres metadata boundary", () => {
 
   test("scheduling mutations preserve an active descriptor under direct and concurrent changes", async () => {
     const onlyDescriptor = await createDescriptorUsing(database, {
-      name: "scheduling invariant direct",
+      name: "scheduling_invariant_direct",
       selectors: [{ path: "kind", expected: { type: "string", value: "direct" } }],
       timestampSource: { kind: "wallClock" },
     });
     const directDefinition = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "direct invariant",
+      name: "direct_invariant",
       enabled: true,
       descriptors: [{ descriptorId: onlyDescriptor.value.descriptorId }],
       valueExpression: "payload.value",
@@ -1434,13 +1436,13 @@ describe("live Postgres metadata boundary", () => {
     )).rejects.toThrow("active descriptor");
 
     const raceDescriptor = await createDescriptorUsing(database, {
-      name: "scheduling invariant race",
+      name: "scheduling_invariant_race",
       selectors: [{ path: "kind", expected: { type: "string", value: "race" } }],
       timestampSource: { kind: "wallClock" },
     });
     const raceDefinition = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "race invariant",
+      name: "race_invariant",
       enabled: false,
       descriptors: [{ descriptorId: raceDescriptor.value.descriptorId }],
       valueExpression: "payload.value",
@@ -1481,14 +1483,14 @@ describe("live Postgres metadata boundary", () => {
 
   test("descriptor soft deletion preserves dependents, refuses to unschedule, and leaves the snapshot", async () => {
     const sole = await createDescriptorUsing(database, {
-      name: "soft delete sole",
+      name: "soft_delete_sole",
       selectors: [{ path: "kind", expected: { type: "string", value: "soft-delete" } }],
       timestampSource: { kind: "wallClock" },
     });
     const descriptorId = sole.value.descriptorId;
     const definition = await createDefinitionAggregateUsing(database, {
       namespaceId: defaultNamespaceId,
-      name: "soft delete metric",
+      name: "soft_delete_metric",
       enabled: true,
       descriptors: [{ descriptorId }],
       valueExpression: "payload.value",
@@ -1507,12 +1509,12 @@ describe("live Postgres metadata boundary", () => {
     expect((blocked as ApplicationError).code).toBe("lifecycle_conflict");
     expect((blocked as ApplicationError).message).toBe("Deleting this descriptor would unschedule enabled metrics");
     expect((blocked as ApplicationError).details).toEqual({
-      definitions: [{ id: definition.value.definitionId, name: "soft delete metric" }],
+      definitions: [{ id: definition.value.definitionId, name: "soft_delete_metric" }],
     });
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(blockedVersion);
 
     const alternate = await createDescriptorUsing(database, {
-      name: "soft delete alternate",
+      name: "soft_delete_alternate",
       selectors: [{ path: "kind", expected: { type: "string", value: "soft-delete-alternate" } }],
       timestampSource: { kind: "wallClock" },
     });
@@ -1584,14 +1586,14 @@ describe("live Postgres metadata boundary", () => {
       // multiple — the only window both can fill exactly — is 60s.
       const successes = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
         ...baseDraft,
-        name: "derived successes",
+        name: "derived_successes",
         valueExpression: "payload.successes",
         granularitySeconds: 5,
         labels: [{ name: "datacenter", path: "payload.dc" }],
       });
       const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
         ...baseDraft,
-        name: "derived errors",
+        name: "derived_errors",
         valueExpression: "payload.errors",
         granularitySeconds: 60,
         labels: [{ name: "region", path: "payload.region" }],
@@ -1606,7 +1608,7 @@ describe("live Postgres metadata boundary", () => {
       const soleInputId = "cccccccc-3333-4333-8333-333333333333";
       // One input is a whole derived metric: the sole input is the driver.
       await fixtureDb.transaction(async (tx) => {
-        await tx.insert(schema.derivedMetricDefinitions).values({ id: derivedDefinitionId, namespaceId, name: "one input" });
+        await tx.insert(schema.derivedMetricDefinitions).values({ id: derivedDefinitionId, namespaceId, name: "one_input" });
         await tx.insert(schema.derivedMetricVersions).values({
           id: derivedVersionId,
           definitionId: derivedDefinitionId,
@@ -1689,16 +1691,16 @@ describe("live Postgres metadata boundary", () => {
         },
       });
       const zeroPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string; version: number; revision: number; versionCreated: boolean }>(
-        cookie, "/api/control/derived", derivedDraft("zero", "error share (zero)"),
+        cookie, "/api/control/derived", derivedDraft("zero", "error_share_zero"),
       );
       expect(zeroPolicy).toMatchObject({ version: 1, revision: 1, versionCreated: true });
       const [listedZeroPolicy] = await listDerivedMetricsUsing(fixtureDb, { namespaceId });
       expect(listedZeroPolicy?.currentVersion.inputs).toEqual([
-        expect.objectContaining({ sourceDefinitionName: "derived errors", sourceMetricVersion: 1 }),
-        expect.objectContaining({ sourceDefinitionName: "derived successes", sourceMetricVersion: 1 }),
+        expect.objectContaining({ sourceDefinitionName: "derived_errors", sourceMetricVersion: 1 }),
+        expect.objectContaining({ sourceDefinitionName: "derived_successes", sourceMetricVersion: 1 }),
       ]);
       const omitPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string }>(
-        cookie, "/api/control/derived", derivedDraft("omit", "error share (omit)"),
+        cookie, "/api/control/derived", derivedDraft("omit", "error_share_omit"),
       );
 
       // Derived metadata is not engine snapshot state.
@@ -1921,6 +1923,121 @@ describe("live Postgres metadata boundary", () => {
     }
   });
 
+  test("metric-name migration gates invalid history and installs exact format checks", async () => {
+    const name = `${databaseName}_metric_name_policy`;
+    const url = new URL(maintenanceUrl);
+    url.pathname = `/${name}`;
+    await admin.unsafe(`CREATE DATABASE "${name}"`);
+    const legacy = postgres(url.toString(), { max: 1 });
+    const rows = [
+      ...Array.from({ length: 12 }, (_, index) => ({
+        kind: "equation" as const,
+        id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        name: index === 0
+          ? "Equation\nOne"
+          : index === 1
+            ? "x".repeat(90)
+            : index === 2
+              ? "Owner's Equation"
+              : `Equation ${index + 1}`,
+        deleted: index === 11,
+      })),
+      ...Array.from({ length: 12 }, (_, index) => ({
+        kind: "metric" as const,
+        id: `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        name: index === 0
+          ? "Metric\tOne"
+          : index === 1
+            ? "y".repeat(90)
+            : index === 2
+              ? "Owner's Metric"
+              : `Metric ${index + 1}`,
+        deleted: index === 11,
+      })),
+    ];
+    try {
+      await applyMigrationFiles(legacy, (file) => file < METRIC_NAME_POLICY_MIGRATION);
+      const [namespace] = await legacy<{ id: string }[]>`SELECT id::text FROM namespaces WHERE is_default AND deleted_at IS NULL`;
+      expect(namespace).toBeDefined();
+
+      for (const row of rows) {
+        if (row.kind === "equation") {
+          await legacy`
+            INSERT INTO derived_metric_definitions (id, namespace_id, name, deleted_at)
+            VALUES (${row.id}::uuid, ${namespace!.id}::uuid, ${row.name}, ${row.deleted ? new Date("2026-01-01T00:00:00Z") : null})
+          `;
+        } else {
+          await legacy`
+            INSERT INTO metric_definitions (id, namespace_id, name, deleted_at)
+            VALUES (${row.id}::uuid, ${namespace!.id}::uuid, ${row.name}, ${row.deleted ? new Date("2026-01-01T00:00:00Z") : null})
+          `;
+        }
+      }
+
+      const error = await applyMigrationFiles(
+        legacy,
+        (file) => file === METRIC_NAME_POLICY_MIGRATION,
+      ).catch((failure: unknown) => failure);
+      const quoted = (value: string) =>
+        `'${value.slice(0, 80).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").replaceAll("'", "''")}'`;
+      const firstTwenty = rows
+        .toSorted((left, right) => left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id))
+        .slice(0, 20)
+        .map((row) => `${row.kind}:${row.id}:${quoted(row.name)}`)
+        .join(", ");
+      expect(String(error)).toContain("metric name policy migration blocked by invalid names");
+      expect(error).toMatchObject({
+        detail: `invalid metric/equation names: 24; first 20: ${firstTwenty}`,
+        hint: "Rename invalid definitions to lowercase snake_case, then rerun the migration",
+      });
+      expect(Array.from(await legacy<{ conname: string }[]>`
+        SELECT conname
+        FROM pg_constraint
+        WHERE conname IN (
+          'derived_metric_definitions_name_present_check',
+          'derived_metric_definitions_name_format_check',
+          'metric_definitions_name_format_check'
+        )
+        ORDER BY conname
+      `).map(({ conname }) => conname)).toEqual(["derived_metric_definitions_name_present_check"]);
+
+      for (const [index, row] of rows.entries()) {
+        const canonical = `${row.kind}_${index + 1}`;
+        if (row.kind === "equation") {
+          await legacy`UPDATE derived_metric_definitions SET name = ${canonical} WHERE id = ${row.id}::uuid`;
+        } else {
+          await legacy`UPDATE metric_definitions SET name = ${canonical} WHERE id = ${row.id}::uuid`;
+        }
+      }
+      await applyMigrationFiles(legacy, (file) => file === METRIC_NAME_POLICY_MIGRATION);
+
+      const metricError = await legacy`
+        INSERT INTO metric_definitions (namespace_id, name)
+        VALUES (${namespace!.id}::uuid, 'Bad metric')
+      `.catch((failure: unknown) => failure);
+      expect(metricError).toMatchObject({ constraint_name: "metric_definitions_name_format_check" });
+      const equationError = await legacy`
+        INSERT INTO derived_metric_definitions (namespace_id, name)
+        VALUES (${namespace!.id}::uuid, 'bad__equation')
+      `.catch((failure: unknown) => failure);
+      expect(equationError).toMatchObject({ constraint_name: "derived_metric_definitions_name_format_check" });
+
+      await legacy`INSERT INTO metric_definitions (namespace_id, name) VALUES (${namespace!.id}::uuid, 'shared_metric')`;
+      await legacy`INSERT INTO derived_metric_definitions (namespace_id, name) VALUES (${namespace!.id}::uuid, 'shared_metric')`;
+      expect(Array.from(await legacy`
+        SELECT count(*)::text
+        FROM (
+          SELECT name FROM metric_definitions WHERE namespace_id = ${namespace!.id}::uuid AND name = 'shared_metric'
+          UNION ALL
+          SELECT name FROM derived_metric_definitions WHERE namespace_id = ${namespace!.id}::uuid AND name = 'shared_metric'
+        ) AS same_named_catalog_entries
+      `)).toEqual([{ count: "2" }]);
+    } finally {
+      await legacy.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    }
+  }, 60_000);
+
   test("namespace-scoped catalogs enforce membership, history, and lifecycle moves", async () => {
     const teamA = await createNamespaceUsing(database, `team-a-${Date.now()}`);
     const teamB = await createNamespaceUsing(database, `team-b-${Date.now()}`);
@@ -1935,8 +2052,8 @@ describe("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: null,
     });
-    const requestsA = await createDefinitionAggregateUsing(database, draft(teamA.id, "Requests"), () => {});
-    const requestsB = await createDefinitionAggregateUsing(database, draft(teamB.id, "Requests"), () => {});
+    const requestsA = await createDefinitionAggregateUsing(database, draft(teamA.id, "requests"), () => {});
+    const requestsB = await createDefinitionAggregateUsing(database, draft(teamB.id, "requests"), () => {});
     await expect(createDefinitionAggregateUsing(database, draft(teamA.id, " requests "), () => {}))
       .rejects.toThrow("A metric with this name already exists in the selected namespace");
     expect(await listDefinitionsUsing(database, { namespaceId: teamA.id })).toHaveLength(1);
@@ -1948,7 +2065,7 @@ describe("live Postgres metadata boundary", () => {
 
     const derived: DerivedMetricDraft = {
       namespaceId: teamA.id,
-      name: "Requests",
+      name: "requests",
       description: null,
       enabled: false,
       outputUnit: null,
@@ -1973,7 +2090,7 @@ describe("live Postgres metadata boundary", () => {
     expect(await listDerivedMetricsUsing(database, { namespaceId: teamA.id })).toHaveLength(1);
     const crossNamespacePin = await createDerivedMetricUsing(database, {
       ...derived,
-      name: "cross-namespace",
+      name: "cross_namespace",
       inputs: [{ ...derived.inputs[0]!, sourceDefinitionId: requestsB.value.definitionId, sourceMetricVersionId: requestsB.value.metricId }],
     }).catch((error: unknown) => error);
     expect(crossNamespacePin).toMatchObject({
@@ -1984,7 +2101,7 @@ describe("live Postgres metadata boundary", () => {
       database,
       requestsA.value.definitionId,
       requestsA.value.revision,
-      draft(teamB.id, "Requests moved"),
+      draft(teamB.id, "requests_moved"),
       () => {},
     )).rejects.toThrow("Cannot move a metric that is pinned by a derived metric");
     await expect(updateDerivedMetricUsing(database, published.definitionId, published.revision, {
@@ -1995,7 +2112,7 @@ describe("live Postgres metadata boundary", () => {
       .rejects.toMatchObject({ message: "Namespace must be empty before it can be deleted", details: { metricCount: 1, derivedMetricCount: 1 } });
 
     const catalog = await listQueryDefinitionsUsing(database, teamA.id);
-    expect(catalog.map(({ namespaceId, name }) => [namespaceId, name])).toEqual([[teamA.id, "Requests"], [teamA.id, "Requests"]]);
+    expect(catalog.map(({ namespaceId, name }) => [namespaceId, name])).toEqual([[teamA.id, "requests"], [teamA.id, "requests"]]);
     const versions = await listVersionMetadataUsing(database, teamA.id, { kind: "metric", definitionId: requestsA.value.definitionId });
     expect(versions).toHaveLength(1);
     await expect(resolveDerivedMetricVersionUsing(database, teamB.id, published.definitionId, { mode: "current" }))
@@ -2017,8 +2134,8 @@ describe("live Postgres metadata boundary", () => {
       timestampSource: null,
     });
     const sameDestination = await Promise.allSettled([
-      createDefinitionAggregateUsing(database, draft(left.id, "same destination"), () => {}),
-      createDefinitionAggregateUsing(database, draft(left.id, " same destination "), () => {}),
+      createDefinitionAggregateUsing(database, draft(left.id, "same_destination"), () => {}),
+      createDefinitionAggregateUsing(database, draft(left.id, " same_destination "), () => {}),
     ]);
     expect(sameDestination.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
     const duplicate = sameDestination.find((result): result is PromiseRejectedResult => result.status === "rejected");
@@ -2034,11 +2151,11 @@ describe("live Postgres metadata boundary", () => {
       if (result.status === "rejected") expect(result.reason).toMatchObject({ message: "A namespace with this name already exists" });
     }
 
-    const sourceLeft = await createDefinitionAggregateUsing(database, draft(left.id, "moves left"), () => {});
-    const sourceRight = await createDefinitionAggregateUsing(database, draft(right.id, "moves right"), () => {});
+    const sourceLeft = await createDefinitionAggregateUsing(database, draft(left.id, "moves_left"), () => {});
+    const sourceRight = await createDefinitionAggregateUsing(database, draft(right.id, "moves_right"), () => {});
     const moves = await Promise.allSettled([
-      editDefinitionAggregateUsing(database, sourceLeft.value.definitionId, sourceLeft.value.revision, draft(right.id, "moves left"), () => {}),
-      editDefinitionAggregateUsing(database, sourceRight.value.definitionId, sourceRight.value.revision, draft(left.id, "moves right"), () => {}),
+      editDefinitionAggregateUsing(database, sourceLeft.value.definitionId, sourceLeft.value.revision, draft(right.id, "moves_left"), () => {}),
+      editDefinitionAggregateUsing(database, sourceRight.value.definitionId, sourceRight.value.revision, draft(left.id, "moves_right"), () => {}),
     ]);
     expect(moves.every((result) => result.status === "fulfilled")).toBeTrue();
     for (const result of moves) {

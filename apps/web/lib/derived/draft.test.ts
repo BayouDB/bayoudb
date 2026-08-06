@@ -15,7 +15,7 @@ const NAMESPACE_ID = "e0000000-0000-4000-8000-000000000001";
 function body(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     namespaceId: NAMESPACE_ID,
-    name: "Error share",
+    name: "error_share",
     outputUnit: "percent",
     driverSlot: 6,
     outputDimensions: [
@@ -51,7 +51,7 @@ function body(overrides: Record<string, unknown> = {}): Record<string, unknown> 
 /** The wire body of the smallest legal metric: one input, no dimensions. */
 function singleInputBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return body({
-    name: "Requests per hundred",
+    name: "requests_per_hundred",
     driverSlot: 6,
     outputDimensions: [],
     inputs: [
@@ -98,6 +98,15 @@ describe("parseDerivedMetricDraft", () => {
     expect(draft.inputs.map((input) => input.slot)).toEqual([6]);
     expect(draft.driverSlot).toBe(6);
     expect(validateDerivedDraftShape(draft, "publish")).toEqual({});
+  });
+
+  test("permits noncanonical names in previews but blocks publication", () => {
+    const draft = parseDerivedMetricDraft(singleInputBody({ name: "Checkout latency" }));
+    expect(validateDerivedDraftShape(draft, "alignment_preview").name).toBeUndefined();
+    expect(validateDerivedDraftShape(draft, "calculation_preview").name).toBeUndefined();
+    expect(validateDerivedDraftShape(draft, "publish").name).toEqual([
+      "Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.",
+    ]);
   });
 
   test("a lone input still has to appear in the formula", () => {

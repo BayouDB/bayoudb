@@ -23,7 +23,7 @@ test.beforeAll(async () => {
     timestampSource: { kind: "wallClock" },
   });
 
-  for (const name of ["Acceptance errors", "Acceptance successes"]) {
+  for (const name of ["acceptance_errors", "acceptance_successes"]) {
     const definition = await fixture.mutate<{ value: { metricId: string } }>(cookie, "/api/control/definitions", {
       name,
       namespaceId: defaultNamespaceId,
@@ -36,7 +36,7 @@ test.beforeAll(async () => {
       labels: [{ name: "region", path: "region" }],
       timestampSource: { kind: "wallClock" as const },
     });
-    const base = name === "Acceptance errors" ? 2 : 8;
+    const base = name === "acceptance_errors" ? 2 : 8;
     await fixture.clickhouse(`INSERT INTO metrics_ingest
       (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
       ('${definition.value.metricId}', '2027-02-10 09:00:00', '2027-02-10 09:00:05', 30, ${base * 100 + 1}, map('region','us'), ${base}),
@@ -98,9 +98,9 @@ test("an administrator publishes an error share without writing SQL or an identi
   // transaction; there is no confirmation checkbox anywhere.
   await expect(page.getByText("No inputs yet")).toBeVisible();
   await page.getByRole("button", { name: "Add input" }).first().click();
-  await addInput(page, "Acceptance errors", "acceptance_errors");
+  await addInput(page, "acceptance_errors", "acceptance_errors");
   await page.getByRole("button", { name: "Add input" }).first().click();
-  await addInput(page, "Acceptance successes", "acceptance_successes");
+  await addInput(page, "acceptance_successes", "acceptance_successes");
 
   // The first input drives, so it always supplies a value and has no missing
   // policy at all. The question only exists for the other input.
@@ -189,10 +189,16 @@ test("an administrator publishes an error share without writing SQL or an identi
   // Step 4 — review and publish.
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Acceptance error share");
+  const equationName = page.getByLabel("Name", { exact: true });
+  await equationName.fill("Checkout error share");
+  await expect(page.getByText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish equation" })).toBeDisabled();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(onScreen(page.getByRole("table", { name: "Equation preview" }))).toBeVisible();
+  await equationName.fill("acceptance_error_share");
   await page.getByLabel("Output unit").fill("percent");
   const pinned = onScreen(page.getByRole("table", { name: "Source versions" }));
-  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("Acceptance errors v1");
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("acceptance_errors v1");
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("treated as zero");
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("matched on region");
   await expect(page.getByText("30 seconds")).toBeVisible();
@@ -201,9 +207,9 @@ test("an administrator publishes an error share without writing SQL or an identi
   await page.getByRole("button", { name: "Publish equation" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
-  await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
-  await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
-  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_errors", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_successes", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_error_share", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Show metrics,/ })).toHaveAttribute("aria-pressed", "true");
   const derivedToggle = page.getByRole("button", { name: /^Show equations,/ });
   await expect(derivedToggle).toHaveAttribute("aria-pressed", "true");
@@ -213,20 +219,20 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.locator("header").getByRole("link", { name: "New equation", exact: true })).toHaveCount(0);
 
   await derivedToggle.click();
-  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toHaveCount(0);
-  await expect(metricsPane.getByText("Acceptance errors", { exact: true })).toBeVisible();
-  await expect(metricsPane.getByText("Acceptance successes", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_error_share", { exact: true })).toHaveCount(0);
+  await expect(metricsPane.getByText("acceptance_errors", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_successes", { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+&kind=metrics$`));
 
   await derivedToggle.click();
-  await expect(metricsPane.getByText("Acceptance error share", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_error_share", { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+$`));
 
-  await metricsPane.getByText("Acceptance error share", { exact: true }).click();
+  await metricsPane.getByText("acceptance_error_share", { exact: true }).click();
   const inputs = page.locator('section[aria-label="Input dependencies"]');
   await expect(inputs.getByRole("heading", { name: "Inputs" })).toBeVisible();
-  await expect(inputs.getByText("acceptance_errors = sum(Acceptance errors · v1)", { exact: true })).toBeVisible();
-  await expect(inputs.getByText("acceptance_successes = sum(Acceptance successes · v1)", { exact: true })).toBeVisible();
+  await expect(inputs.getByText("acceptance_errors = sum(acceptance_errors · v1)", { exact: true })).toBeVisible();
+  await expect(inputs.getByText("acceptance_successes = sum(acceptance_successes · v1)", { exact: true })).toBeVisible();
   await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_errors" }).getByText("Base metric", { exact: true })).toBeVisible();
   await expect(inputs.getByRole("listitem").filter({ hasText: "acceptance_successes" }).getByText("Base metric", { exact: true })).toHaveCount(0);
 });

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { normalizeStaticPath } from "../validation/static-path";
+import { isMetricName, normalizeMetricName } from "../validation/metric-name";
 import { isCanonicalDecimal } from "../db/descriptors";
 import { isKeySelector, type DescriptorSelector, type TaggedScalar } from "../db/metadata-types";
 import type { DescriptorProposal, DefinitionProposal, RecommendationProposal, RecommendationSample } from "./types";
@@ -96,6 +97,8 @@ function groundDescriptor(proposal: DescriptorProposal, samples: readonly Recomm
 }
 
 function groundDefinition(proposal: DefinitionProposal, samples: readonly RecommendationSample[]): DefinitionProposal | null {
+  const name = normalizeMetricName(proposal.name);
+  if (!isMetricName(name)) return null;
   const valuePath = normalizeStaticPath(proposal.valuePath, "valuePath");
   const compatibleValue = (value: unknown) => proposal.valueType === "numeric"
     ? exactNumberText(value) !== null
@@ -111,7 +114,7 @@ function groundDefinition(proposal: DefinitionProposal, samples: readonly Recomm
     path: normalizeStaticPath(proposal.timestamp.path, "timestamp.path"),
   };
   if (timestamp && !enough(samples.filter((sample) => validTimestamp(resolve(sample.value, timestamp.path), timestamp.encoding)).length, samples.length)) return null;
-  return { kind: "definition", name: proposal.name.trim() || "Suggested metric", valuePath, valueType: proposal.valueType, labels, ...(timestamp ? { timestamp } : {}) };
+  return { kind: "definition", name, valuePath, valueType: proposal.valueType, labels, ...(timestamp ? { timestamp } : {}) };
 }
 
 function stable(value: unknown): string {

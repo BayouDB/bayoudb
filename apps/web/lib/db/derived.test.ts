@@ -56,7 +56,7 @@ const ERROR_SHARE: DerivedFormulaNode = {
 function draft(overrides: Partial<DerivedMetricDraft> = {}): DerivedMetricDraft {
   return {
     namespaceId: NAMESPACE_ID,
-    name: "Error share",
+    name: "error_share",
     description: null,
     enabled: true,
     outputUnit: "percent",
@@ -486,8 +486,8 @@ describe("validateDerivedDraftShape", () => {
 
 describe("normalizeDerivedDraft", () => {
   test("trims names and collapses a blank output unit and description to null", () => {
-    const normalized = normalizeDerivedDraft(draft({ name: "  Error share  ", description: "   ", outputUnit: "" }));
-    expect(normalized.name).toBe("Error share");
+    const normalized = normalizeDerivedDraft(draft({ name: "  error_share  ", description: "   ", outputUnit: "" }));
+    expect(normalized.name).toBe("error_share");
     expect(normalized.description).toBeNull();
     expect(normalized.outputUnit).toBeNull();
   });
@@ -600,7 +600,7 @@ describe("version-bearing comparison", () => {
   });
 
   test("name, description, and enabled are metadata-only", () => {
-    const edited = normalizeDerivedDraft(draft({ name: "Failure share", description: "why", enabled: false }));
+    const edited = normalizeDerivedDraft(draft({ name: "failure_share", description: "why", enabled: false }));
     expect(derivedVersionSignature(edited)).toBe(persistedVersionSignature(PERSISTED));
   });
 
@@ -779,7 +779,7 @@ describe("createDerivedMetricUsing", () => {
     await createDerivedMetricUsing(fakeDatabase([SOURCE_ROWS], recorded), draft());
     // Namespace is catalog identity: it belongs on the logical row and never
     // on the immutable version, which is what a stored point means.
-    expect(recorded.definitionRow).toMatchObject({ namespaceId: NAMESPACE_ID, name: "Error share" });
+    expect(recorded.definitionRow).toMatchObject({ namespaceId: NAMESPACE_ID, name: "error_share" });
     expect(recorded.versionRow).not.toHaveProperty("namespaceId");
   });
 
@@ -820,18 +820,18 @@ describe("updateDerivedMetricUsing", () => {
     derivedVersionId: "version-1",
   }));
   /** The persisted owner row that decides which name lock the edit takes. */
-  const ownerRows = [{ namespaceId: NAMESPACE_ID, name: "Error share" }];
+  const ownerRows = [{ namespaceId: NAMESPACE_ID, name: "error_share" }];
   /** The edited row itself, locked `FOR UPDATE` by the shared lock protocol. */
   const lockedRow = [{ id: "derived-1" }];
 
   test("a metadata-only edit bumps the revision without minting", async () => {
     const recorded = recorder();
     const database = fakeDatabase([ownerRows, lockedRow, SOURCE_ROWS, [currentVersionRow], currentInputRows], recorded);
-    const result = await updateDerivedMetricUsing(database, "derived-1", 1, draft({ name: "Renamed", enabled: false }));
+    const result = await updateDerivedMetricUsing(database, "derived-1", 1, draft({ name: "renamed", enabled: false }));
 
     expect(result).toMatchObject({ version: 3, revision: 2, versionCreated: false, sourceVersionId: "version-1" });
     expect(recorded.tables).toEqual(["update:derived_metric_definitions"]);
-    expect(recorded.updates[0]).toMatchObject({ name: "Renamed", enabled: false });
+    expect(recorded.updates[0]).toMatchObject({ name: "renamed", enabled: false });
   });
 
   test("a version-bearing edit flips the old current row and inserts a complete new version", async () => {

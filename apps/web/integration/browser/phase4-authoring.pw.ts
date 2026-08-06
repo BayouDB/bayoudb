@@ -47,8 +47,13 @@ test("an administrator authors a metric and visibly observes collection", async 
   // Plain language, not Key/Match: the rule is chosen from what the example
   // actually carries.
   await expect(page.getByRole("button", { name: "Match", exact: true })).toHaveCount(0);
-  await page.getByLabel("Identity rule for acceptance").click();
-  await page.getByRole("option", { name: "Require true", exact: false }).click();
+  const identityRule = page.getByLabel("Identity rule for acceptance");
+  await identityRule.click();
+  await expect(identityRule).toHaveAttribute("aria-controls", /.+/);
+  const identityPopupId = await identityRule.getAttribute("aria-controls");
+  await page.locator(`[id="${identityPopupId}"]`)
+    .getByRole("option", { name: "Require true", exact: false })
+    .click();
   await page.getByRole("button", { name: "Continue" }).click();
   // Creation leaves the new Timestamp step on its arrival-time default; the
   // edit pass below is what switches this descriptor to the event field.
@@ -161,7 +166,10 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
-  await page.getByLabel("Metric name").fill("Browser amount");
+  await page.getByLabel("Metric name").fill("Checkout latency");
+  await expect(page.getByLabel("Metric authoring wizard").getByRole("alert")).toHaveText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.");
+  await expect(page.getByRole("button", { name: "Create definition" })).toBeDisabled();
+  await page.getByLabel("Metric name").fill("browser_amount");
   await page.getByLabel("Description").fill("Browser-created numeric metric");
   await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
   await expect(page.getByLabel("Enabled")).toBeChecked();
@@ -170,7 +178,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Create definition" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
-  let metricRow = metricsPane.getByRole("link").filter({ hasText: "Browser amount" });
+  let metricRow = metricsPane.getByRole("link").filter({ hasText: "browser_amount" });
   await expect(metricRow).toBeVisible();
   await expect(metricRow).toContainText("metric");
   await expect(metricRow).toContainText("Browser-created numeric metric");
@@ -188,7 +196,7 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await fixture.ingestWhenReady(apiKey!);
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await expect(metricRow).toBeVisible();
   await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
 
@@ -202,11 +210,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(keyRow).toContainText("Revoked");
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await metricRow.click();
   await expect(pageErrors).toEqual([]);
-  await page.getByRole("link", { name: "Edit Browser amount" }).click();
-  await expect(page.getByRole("heading", { name: "Edit Browser amount" })).toBeVisible();
+  await page.getByRole("link", { name: "Edit browser_amount" }).click();
+  await expect(page.getByRole("heading", { name: "Edit browser_amount" })).toBeVisible();
   let catalogRequests = 0;
   let releaseCatalogRefresh: (() => void) | undefined;
   let resolveCatalogRefreshHandled: (() => void) | undefined;
@@ -256,11 +264,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("status").filter({ hasText: "49.5 (numeric)" })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Save definition" }).click();
-  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await expect(metricRow).toBeVisible();
   await expect(page.locator('section[aria-label="Metrics"]').getByText("v2", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Disable Browser amount" }).click();
-  await expect(page.getByRole("button", { name: "Enable Browser amount" })).toBeVisible();
+  await page.getByRole("button", { name: "Disable browser_amount" }).click();
+  await expect(page.getByRole("button", { name: "Enable browser_amount" })).toBeVisible();
 
   await page.getByRole("link", { name: "Descriptors" }).click();
   descriptorRow = page
@@ -272,12 +280,12 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(descriptorRow.getByRole("img", { name: "Disabled descriptor" })).toBeVisible();
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page.locator('section[aria-label="Metrics"]').getByText("Browser amount", { exact: true });
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await metricRow.click();
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Soft-delete Browser amount" }).click();
+  await page.getByRole("button", { name: "Soft-delete browser_amount" }).click();
   await expect(metricRow).toHaveCount(0);
-  await expect(page.getByRole("status").filter({ hasText: "Browser amount soft-deleted" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "browser_amount soft-deleted" })).toBeVisible();
 
   // The metric is disabled and soft-deleted, so nothing would be unscheduled:
   // the descriptor deletes and its history is explicitly preserved.
