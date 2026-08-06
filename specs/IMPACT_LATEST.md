@@ -1,30 +1,22 @@
 ## Target
+MCP server instructions and tool metadata in `apps/web/lib/mcp/server.ts`, `apps/web/lib/mcp/tools/read.ts`, and `apps/web/lib/mcp/tools/write.ts`.
 
-- Demo MCP bootstrap: `just demo`, `.env.example`, `scripts/demo.mjs`, Better Auth OAuth discovery, and the MCP transport.
-
-## Dependents (4)
-
-- `justfile`: writes/loads the demo origin, derives the Next.js port, and starts the control plane.
-- `scripts/demo.mjs`: retains or migrates generated demo environment values.
-- `apps/web/lib/auth/better-auth.ts`: advertises OAuth authorization-server metadata and accepts or rejects client registration.
-- `apps/web/app/api/mcp/route.ts`: selects stateless legacy handling only in demo mode.
-- `README.md`: documents the out-of-box demo endpoint.
+## Dependents (3)
+- `apps/web/lib/mcp/server.ts`: creates the server and publishes the server-wide instructions to every MCP client.
+- `apps/web/lib/mcp/tools/read.ts`: registers 8 read/query tools consumed through the MCP `tools/list` contract.
+- `apps/web/lib/mcp/tools/write.ts`: registers 17 authoring/mutation tools consumed through the MCP `tools/list` contract.
 
 ## Affected Stories
-
-- No release plan or epic capsule covers the demo MCP bootstrap contract.
+- No `specs/release-plan.yaml` or epic capsules are present in this repository.
+- Existing MCP integration coverage is the applicable ownership boundary.
 
 ## Test Coverage
+- `apps/web/integration/mcp.unit.ts`: checks the 25-tool allowlist and selected annotations.
+- `apps/web/integration/mcp.live.ts`: checks authenticated `tools/list` transport and selected tool calls.
+- Gap: no test asserts that server instructions and tool descriptions give standalone clients an actionable authoring workflow; generic passthrough output schemas do not describe response shapes.
 
-- `scripts/demo.test.mjs`: verifies demo environment migration and explicit configuration preservation.
-- `apps/web/integration/mcp.live.ts`: exercises authorization, consent, token issuance, discovery, Dynamic Client Registration, the demo metadata workaround, and production registration rejection.
-- `apps/web/integration/mcp-route.unit.ts`: verifies Codex's 2025 protocol initializes through the demo transport while deployments reject it.
-- Gap closed: demo discovery omits only Codex's issuer-requirement metadata flag, authorization callbacks retain `iss`, and the demo accepts Codex's stateless legacy protocol.
-
-## Risk: Medium
-
-The OAuth provider and MCP transport are shared security boundaries. The change preserves production registration rejection, RFC 9207 metadata, and 2026-only transport while enabling only the local demo's public-client registration and scoped workarounds for Codex's known callback and protocol limitations.
+## Risk: High
+The target is the shared public MCP discovery surface for all 25 tools; unclear guidance can cause unsafe, invalid, or incomplete client operations even when transport and handlers are correct.
 
 ## Recommended action
-
-Proceed with the demo-only 3100 origin, Dynamic Client Registration, Codex metadata workaround, and stateless 2025 transport; retain RFC 9207 `iss` in callbacks and remove Codex compatibility behavior when the client adopts the modern protocol.
+Define a concise server-wide workflow plus exact per-tool semantics and examples for opaque request/draft shapes. Add discovery-contract tests covering instructions, tool descriptions, and public schemas before relying on the MCP surface as standalone documentation.

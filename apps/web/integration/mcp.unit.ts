@@ -15,6 +15,7 @@ const EXPECTED_TOOLS = [
   "create_descriptor",
   "create_namespace",
   "discover_events",
+  "get_catalog_operator_guide",
   "get_event",
   "get_metric",
   "get_sampling_settings",
@@ -61,6 +62,11 @@ describe("BayouDB MCP server", () => {
     expect(result.tools.every((tool) => tool.outputSchema !== undefined)).toBeTrue();
     expect(Object.keys(MCP_TOOL_SCOPES).sort()).toEqual(EXPECTED_TOOLS);
     const toolsByName = new Map(result.tools.map((tool) => [tool.name, tool]));
+    expect(toolsByName.get("get_catalog_operator_guide")).toMatchObject({
+      annotations: { readOnlyHint: true },
+      description: expect.stringContaining("self-contained client guide"),
+    });
+    expect(toolsByName.get("query_metric")?.description).toContain("get_catalog_operator_guide");
     expect(toolsByName.get("preview_base_metric")?.annotations?.readOnlyHint).toBeTrue();
     expect(toolsByName.get("preview_derived_metric")?.annotations?.readOnlyHint).toBeTrue();
     expect(toolsByName.get("create_base_metric")?.annotations?.destructiveHint).toBeFalse();
@@ -70,6 +76,7 @@ describe("BayouDB MCP server", () => {
 
   test("rejects missing required inputs for every parameterized tool before execution", async () => {
     const parameterizedTools = EXPECTED_TOOLS.filter((name) => ![
+      "get_catalog_operator_guide",
       "list_descriptors",
       "list_metrics",
       "list_namespaces",
@@ -137,7 +144,7 @@ describe("BayouDB MCP server", () => {
       "Query complete.",
       () => ({ ok: true }),
     )).resolves.toEqual({
-      content: [{ type: "text", text: "Query complete." }],
+      content: [{ type: "text", text: "Query complete.\n{\"ok\":true}" }],
       structuredContent: { ok: true },
     });
   });
@@ -173,6 +180,9 @@ describe("BayouDB MCP server", () => {
         },
       },
     });
+    expect(invalid.content[0]?.text).toBe(
+      `validation: Request validation failed\n${JSON.stringify(invalid.structuredContent)}`,
+    );
   });
 
   test("returns a stable error instead of serializing an oversized tool result", async () => {
@@ -180,7 +190,7 @@ describe("BayouDB MCP server", () => {
       { http: { authInfo: { scopes: ["queries:read"] } } },
       "queries:read",
       "unused",
-      () => ({ payload: "x".repeat(512 * 1024) }),
+      () => ({ payload: "x".repeat(300 * 1024) }),
     );
     expect(result).toMatchObject({
       isError: true,
@@ -193,6 +203,12 @@ describe("BayouDB MCP server", () => {
         },
       },
     });
+    expect(result.structuredContent.error.details.guidance).toBe(
+      "Narrow the time range, filters, series limit, or page size and retry.",
+    );
+    expect(result.content[0]?.text).toBe(
+      `validation: Tool result exceeds the MCP context budget\n${JSON.stringify(result.structuredContent)}`,
+    );
   });
   test("rejects query budgets before execution at both MCP caps", () => {
     expect(() => assertMcpQueryBudget({

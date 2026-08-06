@@ -68,12 +68,13 @@ The initial MCP surface can read/query and author base and derived metrics, mana
 
 Revision-bearing writes preserve the existing optimistic-concurrency contract. Create operations mutate but do not destroy existing state. Updates, enable/disable operations, derived source review, and sampling changes are conservatively described as destructive to MCP clients. Read and preview operations are read-only.
 
-Tools call shared domain/application services directly, never internal HTTP routes. Transport input is validated with Zod and the existing canonical parsers. Application errors map to stable public MCP error results without logging payloads or tokens. Results contain concise text plus bounded structured content.
+Tools call shared domain/application services directly, never internal HTTP routes. Transport input is validated with Zod and the existing canonical parsers. Application errors map to stable public MCP error results without logging payloads or tokens. Successful and tool-execution-error results retain bounded `structuredContent`; their first `TextContent` item is exactly `<summary>\n<compact JSON serialization of structuredContent>`. Both the [MCP 2025-06-18 tools specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) used by demo compatibility and the [MCP 2026-07-28 tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content) used by deployments say structured results should also serialize JSON into text for backward compatibility. OAuth and transport failures remain protocol responses; the expected pre-auth `401` challenges and stateless `GET` `405` responses are outside this result contract. The read-only `get_catalog_operator_guide` tool is the canonical client-facing authoring guide: its workflow, examples, result/error conventions, and opaque query shapes must let an authenticated client operate without source-code access. Each registered tool description supplements that guide with operation-specific constraints.
 
 The exact first-release registry is:
 
 | Tool | Required scope | Contract |
 | --- | --- | --- |
+| `get_catalog_operator_guide` | `definitions:read` | Versioned, self-contained client workflow and authoring examples |
 | `list_namespaces` | `definitions:read` | Bounded namespace summaries |
 | `list_metrics` | `queries:read` | Namespace-scoped base/derived summaries with opaque cursor |
 | `get_metric` | `definitions:read` | Base or derived current authoring view |
@@ -109,7 +110,7 @@ MCP adds context budgets on top of existing server limits:
 - Event catalog pages default to 10 and allow at most 25 entries.
 - A raw payload larger than 256 KiB is not truncated. The result reports `oversized`, encoded size, key hash, and guidance to narrow the request or use the console.
 - Metric queries allow at most 50 series and 10,000 theoretical cells (`series limit × bucket count`) and reject before ClickHouse execution when the request can exceed that bound.
-- A serialized tool result larger than 512 KiB fails with stable code `result_too_large` and narrowing guidance; partial data is never returned.
+- A complete serialized `CallToolResult` larger than 512 KiB fails with stable code `result_too_large` and narrowing guidance. The budget includes both `structuredContent` and its duplicated JSON text; partial data is never returned.
 - Paged metric and descriptor reads use stable `(name, id)` ordering with opaque cursors, default 25 and maximum 100.
 
 These budgets do not alter `label_hash`, event/extraction encoding, ClickHouse sketch accuracy, query SQL semantics, namespace ownership, or the REST Query API's independent limits.

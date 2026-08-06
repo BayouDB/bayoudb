@@ -72,9 +72,9 @@ function batch(size) {
   const now = Date.now();
   for (let i = 0; i < size; i += 1) {
     events[i] = {
-      eventName: "checkout.completed",
+      eventName: "checkout.success",
       appName: "storefront",
-      duration_ms: 20 + Math.floor(Math.random() * 200),
+      duration: 20 + Math.floor(Math.random() * 200),
       timestamp: now,
     };
   }

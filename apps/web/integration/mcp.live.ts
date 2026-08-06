@@ -429,8 +429,43 @@ describe("hosted MCP auth foundation", () => {
           tools: z.array(z.object({ name: z.string() }).passthrough()),
         }).passthrough(),
       }).passthrough().parse(await tools.json());
-      expect(toolsBody.result.tools).toHaveLength(25);
+      expect(toolsBody.result.tools).toHaveLength(26);
       expect(toolsBody.result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
+      const guide = await modernRequest(
+        firstToken.access_token,
+        "tools/call",
+        { name: "get_catalog_operator_guide", arguments: {} },
+        3,
+      );
+      expect(guide.status).toBe(200);
+      const guideResponse = z.object({
+        result: z.object({
+          content: z.array(z.object({ type: z.literal("text"), text: z.string() })).nonempty(),
+          structuredContent: z.record(z.string(), z.unknown()),
+        }).passthrough(),
+      }).passthrough().parse(await guide.json());
+      z.object({
+        version: z.literal(1),
+        workflow: z.array(z.string()).min(7),
+        baseMetric: z.object({
+          checkoutSuccessCountExample: z.object({
+            valueExpression: z.literal("1"),
+            granularitySeconds: z.literal(5),
+          }),
+        }),
+        equation: z.object({
+          fiveSecondEventsPerSecondExample: z.object({
+            formulaAst: z.object({
+              kind: z.literal("binary"),
+              op: z.literal("/"),
+            }),
+          }),
+        }),
+      }).parse(guideResponse.result.structuredContent.guide);
+      expect(guideResponse.result.content[0].text).toBe(
+        `Catalog Operator guide returned.\n${JSON.stringify(guideResponse.result.structuredContent)}`,
+      );
+
 
       const namespaces = await modernRequest(
         firstToken.access_token,
@@ -441,13 +476,21 @@ describe("hosted MCP auth foundation", () => {
       if (namespaces.status !== 200) {
         throw new Error(`MCP tool call failed (${namespaces.status}): ${await namespaces.text()}`);
       }
-      expect(await namespaces.json()).toMatchObject({
-        result: {
-          structuredContent: {
-            page: { items: expect.any(Array) },
-          },
-        },
-      });
+      const namespacesBody = z.object({
+        result: z.object({
+          content: z.array(z.object({
+            type: z.literal("text"),
+            text: z.string(),
+          })).nonempty(),
+          structuredContent: z.object({
+            page: z.object({ items: z.array(z.unknown()) }).passthrough(),
+          }).passthrough(),
+        }).passthrough(),
+      }).passthrough().parse(await namespaces.json());
+      expect(namespacesBody.result.structuredContent.page.items).toEqual(expect.any(Array));
+      expect(namespacesBody.result.content[0].text).toBe(
+        `Namespace page returned.\n${JSON.stringify(namespacesBody.result.structuredContent)}`,
+      );
 
       const createdNamespaceName = `mcp-live-${runId}`;
       const createdNamespace = await modernRequest(

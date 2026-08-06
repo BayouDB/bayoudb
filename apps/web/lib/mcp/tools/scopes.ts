@@ -1,4 +1,5 @@
 export const MCP_TOOL_SCOPES = {
+  get_catalog_operator_guide: "definitions:read",
   list_namespaces: "definitions:read",
   list_metrics: "queries:read",
   get_metric: "definitions:read",

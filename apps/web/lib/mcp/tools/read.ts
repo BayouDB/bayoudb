@@ -3,6 +3,7 @@ import "server-only";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
+import { catalogOperatorGuide } from "../catalog-operator-guide";
 import {
   listDescriptorSamples,
   listUnmatchedSamples,
@@ -69,10 +70,27 @@ function annotations(readOnly = true) {
 
 export function registerReadTools(server: Server): void {
   server.registerTool(
+    "get_catalog_operator_guide",
+    {
+      title: "Get Catalog Operator guide",
+      description: "Read the versioned, self-contained client guide before authoring or querying. It documents discovery, safe retained-event handling, canonical base metric and equation drafts, opaque query shapes, examples, result conventions, and recovery paths.",
+      inputSchema: z.object({}),
+      outputSchema,
+      annotations: annotations(),
+    },
+    async (_input, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:read",
+      "Catalog Operator guide returned.",
+      () => ({ guide: catalogOperatorGuide }),
+    ),
+  );
+
+  server.registerTool(
     "list_namespaces",
     {
       title: "List metric namespaces",
-      description: "List bounded namespace summaries. Use returned IDs; never invent IDs.",
+      description: "List bounded namespace summaries. Start discovery here; use returned IDs exactly in metric and equation drafts. Read get_catalog_operator_guide for the complete workflow.",
       inputSchema: z.object(pageInput),
       outputSchema,
       annotations: annotations(),
@@ -196,7 +214,7 @@ export function registerReadTools(server: Server): void {
     "query_metric",
     {
       title: "Query metric",
-      description: "Run the canonical metric query contract with MCP limits: at most 50 series and 10,000 theoretical cells.",
+      description: "Query a base metric or equation. request is the canonical shape documented by get_catalog_operator_guide: namespaceId, source, UTC from/to, optional bucketSeconds, groupBy, filters, limits, and excludeInProgress. Base sources choose aggregation; equations do not. MCP limits are 50 series and 10,000 theoretical cells.",
       inputSchema: z.object({ request: z.record(z.string(), z.unknown()) }),
       outputSchema,
       annotations: annotations(),

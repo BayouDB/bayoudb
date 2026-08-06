@@ -7,6 +7,8 @@ import { registerWriteTools } from "./tools/write";
 
 const INSTRUCTIONS = `BayouDB Catalog Operator controls metric and event-catalog configuration for one deployment.
 
+Start by calling get_catalog_operator_guide. It is the self-contained authoring contract for clients without repository or source-code access: it documents the discovery-to-query workflow, opaque query shapes, base metric and equation semantics, examples, result conventions, and recovery paths.
+
 Workflow:
 1. Discover namespaces, metrics, descriptors, retained-event shapes, and current revisions with list/get tools.
 2. Use only IDs returned by those tools. Never invent namespace, definition, version, descriptor, sample-scope, or key-hash IDs.

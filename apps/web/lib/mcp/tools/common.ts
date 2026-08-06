@@ -18,6 +18,21 @@ export type McpToolContext = {
 
 type Structured = Record<string, unknown>;
 
+function buildResult(
+  summary: string,
+  structuredContent: Structured,
+  isError = false,
+) {
+  return {
+    ...(isError ? { isError: true as const } : {}),
+    content: [{
+      type: "text" as const,
+      text: `${summary}\n${JSON.stringify(structuredContent)}`,
+    }],
+    structuredContent,
+  };
+}
+
 function errorResult(error: ApplicationError) {
   const structuredContent = {
     error: {
@@ -27,29 +42,32 @@ function errorResult(error: ApplicationError) {
       ...(error.details ? { details: error.details } : {}),
     },
   };
-  return {
-    isError: true as const,
-    content: [{ type: "text" as const, text: `${error.code}: ${error.message}` }],
-    structuredContent,
-  };
+  return boundedResult(structuredContent, `${error.code}: ${error.message}`, true);
 }
 
-function boundedResult(output: Structured, summary: string) {
-  if (Buffer.byteLength(JSON.stringify(output)) > MAX_MCP_RESULT_BYTES) {
-    return errorResult(new ApplicationError(
-      "validation",
-      "Tool result exceeds the MCP context budget",
-      undefined,
-      {
-        code: "result_too_large",
-        guidance: "Narrow the time range, filters, series limit, or page size and retry.",
+function resultTooLargeError() {
+  return buildResult(
+    "validation: Tool result exceeds the MCP context budget",
+    {
+      error: {
+        code: "validation",
+        message: "Tool result exceeds the MCP context budget",
+        details: {
+          code: "result_too_large",
+          guidance: "Narrow the time range, filters, series limit, or page size and retry.",
+        },
       },
-    ));
+    },
+    true,
+  );
+}
+
+function boundedResult(output: Structured, summary: string, isError = false) {
+  const candidate = buildResult(summary, output, isError);
+  if (Buffer.byteLength(JSON.stringify(candidate)) > MAX_MCP_RESULT_BYTES) {
+    return resultTooLargeError();
   }
-  return {
-    content: [{ type: "text" as const, text: summary }],
-    structuredContent: output,
-  };
+  return candidate;
 }
 
 export async function runMcpTool(
