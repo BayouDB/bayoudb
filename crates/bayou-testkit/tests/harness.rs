@@ -10,6 +10,7 @@
 //! stack, so it is covered by the plain `cargo test` CI job too.
 
 use std::time::Duration;
+use bayou_clickhouse::AsyncInsertMode;
 
 use bayou_core::{Granularity, LabelSet, MetricId, MetricRow};
 
@@ -91,7 +92,13 @@ async fn two_handles_in_one_process_do_not_see_each_other() {
         LabelSet::new(),
         1.0,
     );
-    assert!(first.client().write(&[row]).await.is_complete_success());
+    assert!(
+        first
+            .client()
+            .write(&[row], AsyncInsertMode::WaitForFlush)
+            .await
+            .is_complete_success()
+    );
 
     assert_eq!(
         first
@@ -132,7 +139,12 @@ async fn drop_really_removes_the_database_from_the_server() {
             LabelSet::new(),
             1.0,
         );
-        assert!(db.client().write(&[row]).await.is_complete_success());
+        assert!(
+            db.client()
+                .write(&[row], AsyncInsertMode::WaitForFlush)
+                .await
+                .is_complete_success()
+        );
         name
     };
 

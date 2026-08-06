@@ -712,9 +712,10 @@ that they agree — check both.
 - Assert against ClickHouse by reading back through the same query shape the
   product uses (`-Merge` over the aggregate states), not by peeking at raw
   parts. Aggregate-state columns are not meaningfully comparable pre-merge.
-- ClickHouse inserts use `async_insert` with `wait_for_async_insert=1`, so a
-  successful insert is already durable and queryable — do not add sleeps or
-  retry loops to "wait for" a row. If a test seems to need one, the write path
-  has a bug and the test is hiding it.
+- Default inserts and explicit `ack=committed` use `async_insert` with
+  `wait_for_async_insert=1`, so a successful insert is durable and queryable —
+  do not add sleeps or retry loops to wait for a row. Explicit `ack=buffered`
+  fixtures instead poll or run `SYSTEM FLUSH ASYNC INSERT QUEUE` before reading
+  storage: their successful response proves only ClickHouse buffering.
 - Never `--test-threads=1` to fix a flake. A flake under parallelism means two
   tests are sharing state they should not be; find the shared thing.

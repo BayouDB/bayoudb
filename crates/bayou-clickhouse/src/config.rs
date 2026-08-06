@@ -73,11 +73,13 @@ pub struct ClickHouseConfig {
     pub max_bytes_per_group: usize,
     /// Per-request ceiling.
     ///
-    /// Covers the whole round trip including the server-side wait that
-    /// `wait_for_async_insert=1` imposes, so it must comfortably exceed
+    /// `WaitForFlush` must cover the server-side
+    /// `wait_for_async_insert=1` wait and comfortably exceed
     /// `async_insert_busy_timeout_max_ms` (200 ms by default).
+    /// `ReturnAfterBuffer` usually returns sooner but keeps the same transport
+    /// timeout ceiling.
     pub request_timeout: Duration,
-    /// How many `MetricWriter::write` acknowledgements may be in flight at
+    /// How many `MetricWriter::write` HTTP submissions may be in flight at
     /// once.
     ///
     /// This is the acknowledged-write concurrency, **decoupled from the

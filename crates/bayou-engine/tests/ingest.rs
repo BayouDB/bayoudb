@@ -14,7 +14,7 @@
 
 mod support;
 
-use bayou_clickhouse::{ClickHouseConfig, WriteError};
+use bayou_clickhouse::{AsyncInsertMode, ClickHouseConfig, WriteError};
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
@@ -85,6 +85,28 @@ async fn a_posted_event_becomes_an_aggregate_row_readable_from_clickhouse() {
         .then_p50_between(42.5, 42.5)
         .then_gauges_are(42.5, 42.5)
         .then_variance_is(0.0);
+}
+
+#[tokio::test]
+#[ignore = "requires the local stack: just up"]
+async fn ack_buffered_returns_after_clickhouse_buffers() {
+    let db = bayou_testkit::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
+
+    let (status, body) = engine
+        .post(
+            "/ingest?ack=buffered",
+            br#"{"eventName":"checkout","value":42.5}"#.to_vec(),
+        )
+        .await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["groups"][0]["committed"], false);
+    assert_eq!(body["groups"][0]["buffered"], true);
+    assert!(body.get("retry").is_none(), "{body}");
+
+    db.query("SYSTEM FLUSH ASYNC INSERT QUEUE").await;
+    Aggregates::read(&db).await.assert_is(1, 42.5, 42.5, 42.5, 42.5);
 }
 
 #[tokio::test]
@@ -601,7 +623,7 @@ async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_e
         row(FEB_2026, 2.0),
         row(JAN_2026 + 60, 3.0),
     ];
-    let mut outcome = writer.write(&rows).await;
+    let mut outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
 
     assert_eq!(outcome.groups.len(), 2, "expected one group per partition");
     assert!(

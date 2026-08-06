@@ -12,7 +12,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bayou_clickhouse::{MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
+use bayou_clickhouse::{
+    AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind, SampleWriter,
+};
 use bayou_core::{DescriptorId, MetricId, descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -236,9 +238,9 @@ async fn ingest(
     RawQuery(raw_query): RawQuery,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let diagnostic_request = match parse_diagnostic_request(raw_query.as_deref()) {
-        Ok(request) => request,
-        Err((code, message)) => return diagnostic_request_rejection(code, message),
+    let ingest_options = match parse_ingest_options(raw_query.as_deref()) {
+        Ok(options) => options,
+        Err((code, message)) => return ingest_option_rejection(code, message),
     };
     let emit_telemetry = should_emit_telemetry(dogfood.is_some());
     let body = match body {
@@ -289,19 +291,22 @@ async fn ingest(
     // per request are unconditional — timing cannot be started conditionally
     // and stopped otherwise — and are nothing beside the round trip they wrap.
     let started = Instant::now();
-    let outcome = state.writer.write(&extracted.rows).await;
+    let outcome = state
+        .writer
+        .write(&extracted.rows, ingest_options.async_insert_mode)
+        .await;
     let write_elapsed = started.elapsed();
 
     // A batch with no rows makes no request. Recording its ~0 ms would pull the
     // latency distribution toward zero in proportion to how many events miss
     // the rule, which says nothing about ClickHouse.
     if emit_telemetry && !extracted.rows.is_empty() {
-        telemetry::record_write(&outcome, write_elapsed);
+        telemetry::record_write(&outcome, write_elapsed, ingest_options.async_insert_mode);
     }
 
 
     let mut report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
-    if let Some(request) = diagnostic_request {
+    if let Some(request) = ingest_options.diagnostics {
         report.diagnostics = Some(build_ingest_diagnostics(
             &snapshot,
             &extracted,
@@ -331,7 +336,7 @@ async fn ingest(
             error_kind = error.kind(),
             retryable = error.is_retryable(),
             error = %error,
-            "write group did not commit"
+            "write group did not reach its requested acknowledgement point"
         );
     }
 
@@ -344,13 +349,20 @@ struct DiagnosticRequest {
     descriptor_id: Option<DescriptorId>,
 }
 
-fn parse_diagnostic_request(
+#[derive(Debug)]
+struct IngestOptions {
+    diagnostics: Option<DiagnosticRequest>,
+    async_insert_mode: AsyncInsertMode,
+}
+
+fn parse_ingest_options(
     raw_query: Option<&str>,
-) -> Result<Option<DiagnosticRequest>, (&'static str, &'static str)> {
+) -> Result<IngestOptions, (&'static str, &'static str)> {
     let mut diagnostics = None;
     let mut definition_id = None;
     let mut metric_id = None;
     let mut descriptor_id = None;
+    let mut ack = None;
     for pair in raw_query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         match name {
@@ -366,49 +378,61 @@ fn parse_diagnostic_request(
             "target_descriptor_id" if descriptor_id.replace(value).is_some() => {
                 return Err(("invalid_target", "target parameters must occur once"));
             }
+            "ack" if ack.replace(value).is_some() => {
+                return Err(("invalid_ack", "ack must occur once"));
+            }
             _ => {}
         }
     }
-    if diagnostics.is_none() {
-        return if definition_id.is_some() || metric_id.is_some() || descriptor_id.is_some() {
-            Err(("diagnostics_required", "target parameters require diagnostics=summary"))
-        } else {
-            Ok(None)
-        };
-    }
-    if diagnostics != Some("summary") {
-        return Err(("invalid_diagnostics", "diagnostics must be summary"));
-    }
-    if definition_id.is_some() != metric_id.is_some() {
-        return Err((
-            "invalid_target",
-            "target_definition_id and target_metric_id must be provided together",
-        ));
-    }
-    let target = match (definition_id, metric_id) {
-        (Some(definition), Some(metric)) => Some((
-            definition.parse().map_err(|_| {
-                ("invalid_target_definition_id", "target_definition_id must be a UUID")
-            })?,
-            metric.parse().map_err(|_| {
-                ("invalid_target_metric_id", "target_metric_id must be a UUID")
-            })?,
-        )),
-        _ => None,
+    let async_insert_mode = match ack {
+        None | Some("committed") => AsyncInsertMode::WaitForFlush,
+        Some("buffered") => AsyncInsertMode::ReturnAfterBuffer,
+        Some(_) => return Err(("invalid_ack", "ack must be committed or buffered")),
     };
-    let descriptor_id = descriptor_id
-        .map(|value| value.parse::<uuid::Uuid>().map(DescriptorId::from_uuid))
-        .transpose()
-        .map_err(|_| {
-            ("invalid_target_descriptor_id", "target_descriptor_id must be a UUID")
-        })?;
-    Ok(Some(DiagnosticRequest {
-        target,
-        descriptor_id,
-    }))
+    let diagnostics = if diagnostics.is_none() {
+        if definition_id.is_some() || metric_id.is_some() || descriptor_id.is_some() {
+            return Err(("diagnostics_required", "target parameters require diagnostics=summary"));
+        }
+        None
+    } else {
+        if diagnostics != Some("summary") {
+            return Err(("invalid_diagnostics", "diagnostics must be summary"));
+        }
+        if definition_id.is_some() != metric_id.is_some() {
+            return Err((
+                "invalid_target",
+                "target_definition_id and target_metric_id must be provided together",
+            ));
+        }
+        let target = match (definition_id, metric_id) {
+            (Some(definition), Some(metric)) => Some((
+                definition.parse().map_err(|_| {
+                    ("invalid_target_definition_id", "target_definition_id must be a UUID")
+                })?,
+                metric.parse().map_err(|_| {
+                    ("invalid_target_metric_id", "target_metric_id must be a UUID")
+                })?,
+            )),
+            _ => None,
+        };
+        let descriptor_id = descriptor_id
+            .map(|value| value.parse::<uuid::Uuid>().map(DescriptorId::from_uuid))
+            .transpose()
+            .map_err(|_| {
+                ("invalid_target_descriptor_id", "target_descriptor_id must be a UUID")
+            })?;
+        Some(DiagnosticRequest {
+            target,
+            descriptor_id,
+        })
+    };
+    Ok(IngestOptions {
+        diagnostics,
+        async_insert_mode,
+    })
 }
 
-fn diagnostic_request_rejection(code: &'static str, message: &'static str) -> Response {
+fn ingest_option_rejection(code: &'static str, message: &'static str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(RequestRejection {
@@ -489,6 +513,7 @@ fn build_ingest_diagnostics(
                 outcome: TargetOutcome::NotLoaded,
                 rows_planned: 0,
                 rows_committed: 0,
+                rows_buffered: 0,
                 rows_failed: 0,
                 rows_unwritable: 0,
             };
@@ -505,6 +530,11 @@ fn build_ingest_diagnostics(
         let rows_planned = target_rows.iter().filter(|&&target| target).count();
         let rows_committed = outcome
             .committed()
+            .flat_map(|group| group.row_indices.iter())
+            .filter(|&&index| target_rows.get(index).copied().unwrap_or(false))
+            .count();
+        let rows_buffered = outcome
+            .buffered()
             .flat_map(|group| group.row_indices.iter())
             .filter(|&&index| target_rows.get(index).copied().unwrap_or(false))
             .count();
@@ -531,6 +561,7 @@ fn build_ingest_diagnostics(
             outcome: target_outcome,
             rows_planned,
             rows_committed,
+            rows_buffered,
             rows_failed,
             rows_unwritable,
         }
@@ -1355,6 +1386,34 @@ mod tests {
         // Nothing here may be mistaken for a per-element result.
         assert!(json.get("rejected").is_none());
         assert!(json.get("groups").is_none());
+    }
+
+    #[test]
+    fn ingest_options_parse_ack_modes_and_diagnostics_together() {
+        let absent = parse_ingest_options(None).unwrap();
+        assert_eq!(absent.async_insert_mode, AsyncInsertMode::WaitForFlush);
+        assert!(absent.diagnostics.is_none());
+
+        let committed = parse_ingest_options(Some("ack=committed")).unwrap();
+        assert_eq!(committed.async_insert_mode, AsyncInsertMode::WaitForFlush);
+
+        let buffered = parse_ingest_options(Some("ack=buffered&diagnostics=summary")).unwrap();
+        assert_eq!(buffered.async_insert_mode, AsyncInsertMode::ReturnAfterBuffer);
+        assert!(buffered.diagnostics.is_some());
+    }
+
+    #[test]
+    fn ingest_options_reject_invalid_ack_values() {
+        assert_eq!(
+            parse_ingest_options(Some("ack=buffered&ack=committed")).unwrap_err(),
+            ("invalid_ack", "ack must occur once")
+        );
+        for query in ["ack=", "ack=other"] {
+            assert_eq!(
+                parse_ingest_options(Some(query)).unwrap_err(),
+                ("invalid_ack", "ack must be committed or buffered")
+            );
+        }
     }
 
     #[test]

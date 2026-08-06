@@ -21,6 +21,7 @@ export type IngestDiagnostics = {
     outcome: "not_loaded" | "not_candidate" | "filter_skipped" | "filter_failed" | "extraction_missed" | "extraction_failed" | "row_planned";
     rows_planned: number;
     rows_committed: number;
+    rows_buffered: number;
     rows_failed: number;
     rows_unwritable: number;
   };
@@ -29,7 +30,6 @@ export type IngestDiagnostics = {
 export type IngestReport = {
   accepted: number;
   rejected: Array<{ index: number; code: string }>;
-  rows: number;
-  groups: Array<{ committed: boolean; row_count: number }>;
+  groups: Array<{ committed: boolean; buffered: boolean; row_count: number }>;
   diagnostics?: IngestDiagnostics;
 };

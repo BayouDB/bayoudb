@@ -10,7 +10,7 @@
 //   VUS          concurrent loops in max mode (default 50)
 //   BATCH_SIZE   events per request       (default 50 → 10k events/s at the default rate)
 //   DURATION     how long to run          (default 30s)
-//
+//   ACK          optional acknowledgement mode: committed or buffered
 // `MODE=max` does not pace requests: every VU sends the next batch as soon as
 // the prior response arrives. Increase VUS until the client or endpoint
 // saturates; watch `http_req_failed`, `checks_failed`, and latency.
@@ -29,12 +29,16 @@ const RATE = Number(__ENV.RATE || 200);
 const VUS = Number(__ENV.VUS || 50);
 const BATCH_SIZE = Number(__ENV.BATCH_SIZE || 50);
 const DURATION = __ENV.DURATION || "30s";
+const ACK = __ENV.ACK || "";
 
 if (!API_KEY) {
   throw new Error("Set BAYOU_INGEST_KEY to an ingest API key (k6 run -e BAYOU_INGEST_KEY=byu_… …).");
 }
 if (MODE !== "rate" && MODE !== "max") {
   throw new Error(`MODE must be "rate" or "max", received ${MODE}.`);
+}
+if (ACK && ACK !== "committed" && ACK !== "buffered") {
+  throw new Error(`ACK must be "committed" or "buffered", received ${ACK}.`);
 }
 
 const blast = MODE === "max"
@@ -67,6 +71,8 @@ const params = {
   timeout: "30s",
 };
 
+const ingestUrl = `${BASE_URL}/ingest${ACK ? `?ack=${ACK}` : ""}`;
+
 function batch(size) {
   const events = new Array(size);
   const now = Date.now();
@@ -82,7 +88,7 @@ function batch(size) {
 }
 
 export default function () {
-  const response = http.post(`${BASE_URL}/ingest`, batch(BATCH_SIZE), params);
+  const response = http.post(ingestUrl, batch(BATCH_SIZE), params);
 
   const ok = check(response, {
     "status 200": (r) => r.status === 200,

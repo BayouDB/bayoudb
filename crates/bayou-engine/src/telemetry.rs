@@ -57,7 +57,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bayou_clickhouse::{WriteError, WriteOutcome};
+use bayou_clickhouse::{AsyncInsertMode, WriteError, WriteOutcome};
 use tracing::Level;
 
 use crate::batch::RejectedEvent;
@@ -300,34 +300,21 @@ pub fn record_request_rejected(code: &'static str) {
 
 /// Record what the ClickHouse write did.
 ///
-/// `rows.written` counts rows in **committed** groups only — rows ClickHouse
-/// acknowledged as stored. Rows in a failed group are not written by any useful
-/// definition of the word, and counting them would make the metric agree with
-/// the engine's optimism rather than with the database.
-///
-/// `elapsed` must bracket [`bayou_clickhouse::MetricWriter::write`] and nothing
-/// else, so the histogram measures ClickHouse and the network rather than the
-/// engine's own parsing.
-///
-/// The caller must skip this when the batch produced no rows — see
-/// [`crate::app`]. A zero-row write makes no request, and letting its ~0 ms
-/// land in the histogram would drag the latency distribution toward zero in
-/// proportion to how many events miss the rule, which is not a fact about
-/// ClickHouse.
-pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
+/// `rows.written` and `groups_committed` count confirmed flushes only.
+/// Buffered acknowledgements are separate counters, so they cannot be mistaken
+/// for durable storage.
+pub fn record_write(outcome: &WriteOutcome, elapsed: Duration, mode: AsyncInsertMode) {
     if !enabled() {
         return;
     }
 
     let rows_written: usize = outcome.committed().map(|g| g.row_indices.len()).sum();
+    let rows_buffered: usize = outcome.buffered().map(|g| g.row_indices.len()).sum();
     let groups_attempted = outcome.groups.len();
     let groups_committed = outcome.committed().count();
+    let groups_buffered = outcome.buffered().count();
     let groups_failed = outcome.failed().count();
-    let rows_attempted: usize = outcome
-        .groups
-        .iter()
-        .map(|group| group.row_indices.len())
-        .sum();
+    let rows_attempted: usize = outcome.groups.iter().map(|group| group.row_indices.len()).sum();
     let largest_group_rows = outcome
         .groups
         .iter()
@@ -341,20 +328,22 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
         .map(|group| group.encoded_bytes)
         .max()
         .unwrap_or(0);
-    let mut partitions: Vec<_> = outcome
-        .groups
-        .iter()
-        .map(|group| &group.partition)
-        .collect();
+    let mut partitions: Vec<_> = outcome.groups.iter().map(|group| &group.partition).collect();
     partitions.sort_unstable();
     partitions.dedup();
+    let async_insert_mode = match mode {
+        AsyncInsertMode::WaitForFlush => "wait_for_flush",
+        AsyncInsertMode::ReturnAfterBuffer => "return_after_buffer",
+    };
 
     tracing::event!(
         target: "bayou::metrics",
         tracing::Level::INFO,
         monotonic_counter.bayou.clickhouse.rows.written = rows_written as u64,
+        monotonic_counter.bayou.clickhouse.rows.buffered = rows_buffered as u64,
         monotonic_counter.bayou.clickhouse.write.groups_attempted = groups_attempted as u64,
         monotonic_counter.bayou.clickhouse.write.groups_committed = groups_committed as u64,
+        monotonic_counter.bayou.clickhouse.write.groups_buffered = groups_buffered as u64,
         monotonic_counter.bayou.clickhouse.write.groups_failed = groups_failed as u64,
         histogram.bayou.clickhouse.write.rows_per_request = rows_attempted as u64,
         histogram.bayou.clickhouse.write.largest_group_rows = largest_group_rows as u64,
@@ -362,6 +351,7 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration) {
         histogram.bayou.clickhouse.write.largest_group_bytes = largest_group_bytes as u64,
         histogram.bayou.clickhouse.write.partition_fanout = partitions.len() as u64,
         histogram.bayou.clickhouse.write.duration_ms = elapsed.as_secs_f64() * 1_000.0,
+        async_insert_mode,
         "clickhouse write finished",
     );
 
@@ -455,11 +445,14 @@ pub(crate) mod capture {
     pub(crate) const REJECTED: &str = "monotonic_counter.bayou.ingest.events.rejected";
     pub(crate) const REQUESTS_REJECTED: &str = "monotonic_counter.bayou.ingest.requests.rejected";
     pub(crate) const ROWS_WRITTEN: &str = "monotonic_counter.bayou.clickhouse.rows.written";
+    pub(crate) const ROWS_BUFFERED: &str = "monotonic_counter.bayou.clickhouse.rows.buffered";
     pub(crate) const WRITE_DURATION: &str = "histogram.bayou.clickhouse.write.duration_ms";
     pub(crate) const WRITE_GROUPS_ATTEMPTED: &str =
         "monotonic_counter.bayou.clickhouse.write.groups_attempted";
     pub(crate) const WRITE_GROUPS_COMMITTED: &str =
         "monotonic_counter.bayou.clickhouse.write.groups_committed";
+    pub(crate) const WRITE_GROUPS_BUFFERED: &str =
+        "monotonic_counter.bayou.clickhouse.write.groups_buffered";
     pub(crate) const WRITE_GROUPS_FAILED: &str =
         "monotonic_counter.bayou.clickhouse.write.groups_failed";
     pub(crate) const WRITE_ROWS_PER_REQUEST: &str =
@@ -488,15 +481,17 @@ pub(crate) mod capture {
     pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
     pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 27] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 29] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
         REQUESTS_REJECTED,
         ROWS_WRITTEN,
+        ROWS_BUFFERED,
         WRITE_DURATION,
         WRITE_GROUPS_ATTEMPTED,
         WRITE_GROUPS_COMMITTED,
+        WRITE_GROUPS_BUFFERED,
         WRITE_GROUPS_FAILED,
         WRITE_ROWS_PER_REQUEST,
         WRITE_LARGEST_GROUP_ROWS,
@@ -676,12 +671,12 @@ mod tests {
     use super::capture::{
         ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
         FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
-        REQUESTS_REJECTED, ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS,
+        REQUESTS_REJECTED, ROWS_BUFFERED, ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS,
         SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS, SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN,
         UNMATCHED_EVENTS, WRITE_DURATION, WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES,
-        WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED,
-        WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT,
-        WRITE_ROWS_PER_REQUEST,
+        WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_BUFFERED, WRITE_GROUPS_COMMITTED,
+        WRITE_GROUPS_FAILED, WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS,
+        WRITE_PARTITION_FANOUT, WRITE_ROWS_PER_REQUEST,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -895,6 +890,7 @@ mod tests {
             partition: Partition::of(bucket_ts).unwrap(),
             row_indices: rows.to_vec(),
             encoded_bytes: bytes,
+            mode: AsyncInsertMode::WaitForFlush,
             outcome,
         }
     }
@@ -926,7 +922,7 @@ mod tests {
             rejected: Vec::new(),
         };
         assert_write_values(
-            &capture(|| record_write(&success, Duration::from_millis(12))),
+            &capture(|| record_write(&success, Duration::from_millis(12), AsyncInsertMode::WaitForFlush)),
             [3, 2, 2, 0, 3, 2, 70, 40, 2],
         );
 
@@ -937,7 +933,7 @@ mod tests {
             ],
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&partial, Duration::from_millis(12)));
+        let recorded = capture(|| record_write(&partial, Duration::from_millis(12), AsyncInsertMode::WaitForFlush));
         assert_write_values(&recorded, [2, 2, 1, 1, 3, 2, 70, 40, 2]);
         assert_eq!(recorded.u64(WRITE_GROUP_FAILURES), Some(1));
 
@@ -945,9 +941,43 @@ mod tests {
             groups: vec![group(0, 1_767_225_600, &[0, 1], 55, Err(failure()))],
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&failed, Duration::from_millis(12)));
+        let recorded = capture(|| {
+            record_write(
+                &failed,
+                Duration::from_millis(12),
+                AsyncInsertMode::WaitForFlush,
+            )
+        });
         assert_write_values(&recorded, [0, 1, 0, 1, 2, 2, 55, 55, 1]);
         assert_eq!(recorded.u64(WRITE_GROUP_FAILURES), Some(1));
+    }
+
+    #[test]
+    fn buffered_acknowledgements_have_distinct_counters_and_mode() {
+        let mut buffered = group(0, 1_767_225_600, &[0, 1], 30, Ok(()));
+        buffered.mode = AsyncInsertMode::ReturnAfterBuffer;
+        let outcome = WriteOutcome {
+            groups: vec![buffered],
+            rejected: Vec::new(),
+        };
+        let recorded = capture(|| {
+            record_write(
+                &outcome,
+                Duration::from_millis(12),
+                AsyncInsertMode::ReturnAfterBuffer,
+            )
+        });
+        assert_eq!(recorded.u64(ROWS_WRITTEN), Some(0));
+        assert_eq!(recorded.u64(ROWS_BUFFERED), Some(2));
+        assert_eq!(recorded.u64(WRITE_GROUPS_COMMITTED), Some(0));
+        assert_eq!(recorded.u64(WRITE_GROUPS_BUFFERED), Some(1));
+        assert_eq!(recorded.u64(WRITE_GROUPS_FAILED), Some(0));
+        let event = recorded
+            .events()
+            .into_iter()
+            .find(|fields| fields.contains_key(ROWS_BUFFERED))
+            .unwrap();
+        assert_eq!(event["async_insert_mode"].as_str(), Some("return_after_buffer"));
     }
 
     #[test]
@@ -956,7 +986,7 @@ mod tests {
             groups: Vec::new(),
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&outcome, Duration::from_millis(12)));
+        let recorded = capture(|| record_write(&outcome, Duration::from_millis(12), AsyncInsertMode::WaitForFlush));
         assert_eq!(recorded.u64(ROWS_WRITTEN), Some(0));
     }
 
@@ -966,7 +996,7 @@ mod tests {
             groups: Vec::new(),
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&outcome, Duration::from_micros(1_500)));
+        let recorded = capture(|| record_write(&outcome, Duration::from_micros(1_500), AsyncInsertMode::WaitForFlush));
 
         let ms = recorded
             .value(WRITE_DURATION)
@@ -1045,7 +1075,7 @@ mod tests {
             );
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(5));
+            record_write(&outcome, Duration::from_millis(5), AsyncInsertMode::WaitForFlush);
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);
@@ -1120,7 +1150,7 @@ mod tests {
         let recorded = capture(|| {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(1));
+            record_write(&outcome, Duration::from_millis(1), AsyncInsertMode::WaitForFlush);
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);
@@ -1165,7 +1195,7 @@ mod tests {
         let recorded = capture(|| {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(1));
+            record_write(&outcome, Duration::from_millis(1), AsyncInsertMode::WaitForFlush);
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);

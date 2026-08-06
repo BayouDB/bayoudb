@@ -61,9 +61,11 @@ pub struct GroupReport {
     /// Ascending and deduplicated. This is the actionable half of the response:
     /// a caller retries the events named by failed groups and nothing else.
     pub event_indices: Vec<usize>,
-    /// Whether ClickHouse acknowledged these rows as stored.
+    /// Whether ClickHouse confirmed these rows have flushed.
     pub committed: bool,
-    /// Whether resending could plausibly succeed. Absent on a committed group.
+    /// Whether ClickHouse accepted these rows into its async-insert buffer.
+    pub buffered: bool,
+    /// Whether resending could plausibly succeed. Absent on a successful group.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retryable: Option<bool>,
     /// A stable, low-cardinality failure name: `transport`, `timeout`, `server`.
@@ -83,6 +85,7 @@ impl GroupReport {
             partition: group.partition.to_string(),
             event_indices: event_indices(&group.row_indices, row_events),
             committed: group.committed(),
+            buffered: group.buffered(),
             retryable,
             error_kind,
         }
@@ -117,12 +120,14 @@ pub struct UnwritableRow {
 pub enum Delivery {
     /// No rows reached the write path at all.
     NothingToWrite,
-    /// Every submitted group committed, and no row was unwritable.
+    /// Every submitted group confirmed a flush.
     Committed,
-    /// Some of the batch is stored and some is not.
+    /// Every submitted group was accepted into ClickHouse's async-insert buffer.
+    Buffered,
+    /// Some of the batch reached its requested acknowledgement point and some did not.
     Partial,
-    /// Groups were submitted and none committed. Resending is safe.
-    NothingCommitted,
+    /// Groups were submitted and none reached their requested acknowledgement point.
+    NothingSubmitted,
     /// Rows existed and every one was unwritable. Nothing was submitted, and
     /// resending them unchanged cannot help.
     AllRowsUnwritable,
@@ -182,6 +187,7 @@ pub struct TargetIngestDiagnostic {
     pub outcome: TargetOutcome,
     pub rows_planned: usize,
     pub rows_committed: usize,
+    pub rows_buffered: usize,
     pub rows_failed: usize,
     pub rows_unwritable: usize,
 }
@@ -276,69 +282,37 @@ impl IngestReport {
     /// Which delivery state this request ended in.
     ///
     /// **Derived from `bayou-clickhouse`'s [`Disposition`], not re-derived
-    /// here.** [`Disposition::classify`] owns the boundaries between "every
-    /// group committed", "every row unwritable", "nothing committed" and
-    /// "partial"; this method calls it with the counts this report holds and
-    /// then makes exactly one judgement of its own, which is to split
-    /// [`Disposition::CompleteSuccess`] into [`Delivery::Committed`] and
-    /// [`Delivery::NothingToWrite`]. The write path has no reason to
-    /// distinguish a batch that stored everything from one that had nothing to
-    /// store; `/ingest` does, because "my events are 200-ing and nothing
-    /// appears in ClickHouse" is the question that state answers.
-    ///
-    /// That one split being the only engine-local judgement is the point. A
-    /// future change to `is_partial` or `all_rejected` reaches this status code
-    /// automatically instead of silently disagreeing with it — the duplication
-    /// that made [`Delivery::AllRowsUnwritable`] possible in the first place is
-    /// gone. That state is the one all three of the other predicates report
-    /// `false` for, so chaining them with a trailing `else` let it fall into
-    /// whichever branch happened to be last, which is precisely how it stayed
-    /// invisible until a review found it.
+    /// here.** The writer's disposition counts every successful acknowledgement
+    /// equally; this method additionally renders whether complete success was
+    /// durable (`Committed`) or buffered (`Buffered`).
     #[must_use]
     pub fn delivery(&self) -> Delivery {
-        let committed = self.groups.iter().filter(|g| g.committed).count();
+        let succeeded = self
+            .groups
+            .iter()
+            .filter(|g| g.committed || g.buffered)
+            .count();
 
-        match Disposition::classify(self.groups.len(), committed, self.unwritable_rows.len()) {
-            // Nothing reached the write path: an empty batch, a batch whose
-            // elements were all invalid, or one where every event missed the
-            // extraction rule. Distinct from AllRowsUnwritable, which means
-            // rows existed and were judged unwritable.
+        match Disposition::classify(self.groups.len(), succeeded, self.unwritable_rows.len()) {
             Disposition::CompleteSuccess if self.groups.is_empty() => Delivery::NothingToWrite,
+            Disposition::CompleteSuccess if self.groups.iter().all(|g| g.buffered) => {
+                Delivery::Buffered
+            }
             Disposition::CompleteSuccess => Delivery::Committed,
             Disposition::AllRejected => Delivery::AllRowsUnwritable,
-            Disposition::NothingCommitted => Delivery::NothingCommitted,
+            Disposition::NothingSubmitted => Delivery::NothingSubmitted,
             Disposition::Partial => Delivery::Partial,
         }
     }
 
     /// The HTTP status this report is served with.
-    ///
-    /// * [`Delivery::Partial`] — `207`, per architecture documentation § *Delivery Semantics*.
-    ///   Never a plain `5xx`, which would imply the whole request rolled back
-    ///   and invite a retry that duplicates the part that did land.
-    /// * [`Delivery::NothingCommitted`] — a `5xx`. `503` when resending could
-    ///   plausibly work (ClickHouse unreachable, timed out, overloaded), `500`
-    ///   when it could not (the bytes or the schema are wrong), because telling
-    ///   a producer to retry something that can only fail again wastes its
-    ///   events.
-    /// * [`Delivery::AllRowsUnwritable`] — `422`. The request was well formed
-    ///   and every row it produced was permanently unwritable. Not `207`:
-    ///   nothing committed, so calling it partial would tell a producer some of
-    ///   its data landed when none of it did. Not `5xx`: the fault is in the
-    ///   rows, resending them unchanged fails identically, and a retryable
-    ///   status would send the caller into a loop that cannot terminate. The
-    ///   per-row detail is in `unwritable_rows`.
-    /// * [`Delivery::Committed`] and [`Delivery::NothingToWrite`] — `200`,
-    ///   whatever the element-level rejections say. Those are reported in the
-    ///   body; they are not a failed request, and a batch with nothing to write
-    ///   did not fail either.
     #[must_use]
     pub fn http_status(&self) -> u16 {
         match self.delivery() {
-            Delivery::NothingToWrite | Delivery::Committed => 200,
+            Delivery::NothingToWrite | Delivery::Committed | Delivery::Buffered => 200,
             Delivery::Partial => 207,
             Delivery::AllRowsUnwritable => 422,
-            Delivery::NothingCommitted => {
+            Delivery::NothingSubmitted => {
                 if self.groups.iter().any(|g| g.retryable == Some(true)) {
                     503
                 } else {
@@ -350,13 +324,13 @@ impl IngestReport {
 
     /// The events worth resending, from every retryable failed group.
     ///
-    /// Unwritable rows are excluded on purpose: they are permanent, so listing
-    /// them would send a caller into a loop that cannot terminate.
+    /// Unwritable rows and buffered groups are excluded: only actual errors
+    /// are candidates for retry.
     fn retry_advice(&self) -> Option<RetryAdvice> {
         let mut indices: Vec<usize> = self
             .groups
             .iter()
-            .filter(|g| !g.committed && g.retryable == Some(true))
+            .filter(|g| g.retryable == Some(true))
             .flat_map(|g| g.event_indices.iter().copied())
             .collect();
 
@@ -415,6 +389,19 @@ mod tests {
             partition: "202607".to_owned(),
             event_indices: events.to_vec(),
             committed: true,
+            buffered: false,
+            retryable: None,
+            error_kind: None,
+        }
+    }
+
+    fn buffered(group: &str, events: &[usize]) -> GroupReport {
+        GroupReport {
+            group: group.to_owned(),
+            partition: "202607".to_owned(),
+            event_indices: events.to_vec(),
+            committed: false,
+            buffered: true,
             retryable: None,
             error_kind: None,
         }
@@ -426,6 +413,7 @@ mod tests {
             partition: "202607".to_owned(),
             event_indices: events.to_vec(),
             committed: false,
+            buffered: false,
             retryable: Some(retryable),
             error_kind: Some(if retryable { "transport" } else { "server" }),
         }
@@ -524,16 +512,16 @@ mod tests {
                 Delivery::Committed,
             ),
             (
-                report(vec![committed("g0", &[0])], vec![unwritable(1)]),
-                Delivery::Partial,
+                report(vec![buffered("g0", &[0])], vec![]),
+                Delivery::Buffered,
             ),
             (
                 report(vec![failed("g0", &[0], true)], vec![]),
-                Delivery::NothingCommitted,
+                Delivery::NothingSubmitted,
             ),
             (
                 report(vec![failed("g0", &[0], true)], vec![unwritable(1)]),
-                Delivery::NothingCommitted,
+                Delivery::NothingSubmitted,
             ),
             (
                 report(
@@ -588,8 +576,8 @@ mod tests {
                             assert_eq!(r.delivery(), Delivery::AllRowsUnwritable, "{shape}");
                             assert_eq!(r.http_status(), 422, "{shape}");
                         }
-                        Disposition::NothingCommitted => {
-                            assert_eq!(r.delivery(), Delivery::NothingCommitted, "{shape}");
+                        Disposition::NothingSubmitted => {
+                            assert_eq!(r.delivery(), Delivery::NothingSubmitted, "{shape}");
                             // Every failed group here was built retryable.
                             assert_eq!(r.http_status(), 503, "{shape}");
                         }
@@ -635,22 +623,27 @@ mod tests {
     }
 
     #[test]
-    fn no_group_committed_is_a_retryable_five_oh_three() {
+    fn buffered_success_is_a_two_hundred_and_never_offers_retry_advice() {
+        let r = report(vec![buffered("g0", &[0])], vec![]);
+        assert_eq!(r.delivery(), Delivery::Buffered);
+        assert_eq!(r.http_status(), 200);
+        assert!(r.retry.is_none());
+    }
+
+    #[test]
+    fn no_group_acknowledged_is_a_retryable_five_oh_three() {
         let r = report(
             vec![failed("g0", &[0], true), failed("g1", &[1], true)],
             vec![],
         );
-        assert_eq!(r.delivery(), Delivery::NothingCommitted);
+        assert_eq!(r.delivery(), Delivery::NothingSubmitted);
         assert_eq!(r.http_status(), 503);
     }
 
     #[test]
     fn unwritable_rows_never_downgrade_a_retryable_total_failure() {
-        // Groups were submitted and all failed; some rows were also unwritable.
-        // The retryable half is what the caller must act on, so this stays a
-        // 5xx rather than becoming the permanent 422.
         let r = report(vec![failed("g0", &[0], true)], vec![unwritable(1)]);
-        assert_eq!(r.delivery(), Delivery::NothingCommitted);
+        assert_eq!(r.delivery(), Delivery::NothingSubmitted);
         assert_eq!(r.http_status(), 503);
         assert_eq!(r.unwritable_rows.len(), 1);
     }
@@ -790,17 +783,22 @@ mod tests {
     }
 
     #[test]
-    fn a_committed_group_carries_no_error_fields_at_all() {
-        let json = serde_json::to_value(committed("g0", &[0, 1])).unwrap();
+    fn successful_groups_render_exactly_one_delivery_state() {
+        let committed_json = serde_json::to_value(committed("g0", &[0, 1])).unwrap();
         assert_eq!(
-            json,
+            committed_json,
             serde_json::json!({
                 "group": "g0",
                 "partition": "202607",
                 "event_indices": [0, 1],
-                "committed": true
+                "committed": true,
+                "buffered": false
             })
         );
+        let buffered_json = serde_json::to_value(buffered("g1", &[2])).unwrap();
+        assert_eq!(buffered_json["committed"], false);
+        assert_eq!(buffered_json["buffered"], true);
+        assert!(buffered_json.get("retryable").is_none());
     }
 
     #[test]

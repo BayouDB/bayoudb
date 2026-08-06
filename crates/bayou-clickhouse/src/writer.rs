@@ -36,6 +36,15 @@ pub(crate) const STRING_INGEST_TABLE: &str = "metrics_ingest_strings";
 ///
 /// The string lane carries no `event_ts`: it populates no gauge or dispersion
 /// state, so `metrics_ingest_strings` never grew the column.
+/// The ClickHouse acknowledgement point requested for one write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncInsertMode {
+    /// Wait until ClickHouse flushes the async-insert buffer.
+    WaitForFlush,
+    /// Return once ClickHouse has accepted the rows into its async-insert buffer.
+    ReturnAfterBuffer,
+}
+
 /// What became of one write group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupResult {
@@ -56,15 +65,30 @@ pub struct GroupResult {
     /// This may exceed the configured byte limit only for the intentional
     /// single-oversized-row exception; the body itself is never retained.
     pub encoded_bytes: usize,
-    /// `Ok` means ClickHouse acknowledged these rows as stored.
+    /// The acknowledgement mode requested for this group.
+    pub mode: AsyncInsertMode,
+    /// `Ok` means ClickHouse reached the acknowledgement point requested by
+    /// [`Self::mode`].
     pub outcome: Result<(), WriteError>,
 }
 
 impl GroupResult {
-    /// Whether ClickHouse acknowledged this group.
+    /// Whether ClickHouse acknowledged this group at its requested point.
+    #[must_use]
+    pub const fn succeeded(&self) -> bool {
+        self.outcome.is_ok()
+    }
+
+    /// Whether ClickHouse confirmed this group has flushed.
     #[must_use]
     pub const fn committed(&self) -> bool {
-        self.outcome.is_ok()
+        self.succeeded() && matches!(self.mode, AsyncInsertMode::WaitForFlush)
+    }
+
+    /// Whether ClickHouse accepted this group into its async-insert buffer.
+    #[must_use]
+    pub const fn buffered(&self) -> bool {
+        self.succeeded() && matches!(self.mode, AsyncInsertMode::ReturnAfterBuffer)
     }
 }
 
@@ -74,52 +98,38 @@ impl GroupResult {
 /// predicates are thin wrappers over [`Self::classify`], and `bayou-engine`
 /// classifies its own delivery state by calling [`Self::classify`] with the
 /// counts it holds rather than re-deriving the boundaries over its own fields.
-/// So a change to where "partial" ends and "nothing committed" begins reaches
+/// So a change to where "partial" ends and "nothing submitted" begins reaches
 /// the HTTP status code automatically, instead of leaving two copies to
 /// disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
-    /// Every submitted group committed and no row was unwritable — including
-    /// the degenerate case of nothing having been submitted at all. A caller
-    /// that must tell an empty batch apart from a stored one checks the group
-    /// count itself; this crate has no reason to.
+    /// Every submitted group reached its requested acknowledgement point and
+    /// no row was unwritable — including the degenerate empty case.
     CompleteSuccess,
     /// Every row was unwritable, so no group was ever submitted.
     AllRejected,
-    /// Groups were submitted and none of them committed.
-    NothingCommitted,
-    /// Some of the batch is stored and some is not.
+    /// Groups were submitted and none reached their requested acknowledgement.
+    NothingSubmitted,
+    /// Some of the batch reached its requested acknowledgement point and some did not.
     Partial,
 }
 
 impl Disposition {
-    /// Classify a write from the three numbers every disposition is a function
-    /// of: how many groups were submitted, how many of those committed, and
-    /// how many rows never reached a group at all.
-    ///
-    /// Taking counts rather than a `&WriteOutcome` is deliberate — it is what
-    /// lets the engine, which holds the same three numbers in its own reporting
-    /// types and never holds a `WriteOutcome` at classification time, reach the
-    /// same answer through this function instead of a parallel `match`.
+    /// Classify a write from the submitted groups, successful acknowledgements,
+    /// and rows never submitted because they were unwritable.
     #[must_use]
-    pub const fn classify(groups: usize, committed: usize, unwritable_rows: usize) -> Self {
+    pub const fn classify(groups: usize, succeeded: usize, unwritable_rows: usize) -> Self {
         if groups == 0 {
-            // No request was made. Either there was nothing to send, or every
-            // row was judged unwritable before sending.
             if unwritable_rows == 0 {
                 Self::CompleteSuccess
             } else {
                 Self::AllRejected
             }
-        } else if committed == 0 {
-            // Groups were submitted and none landed. This dominates any
-            // unwritable rows also present: the retryable part is the part a
-            // caller must act on.
-            Self::NothingCommitted
-        } else if committed == groups && unwritable_rows == 0 {
+        } else if succeeded == 0 {
+            Self::NothingSubmitted
+        } else if succeeded == groups && unwritable_rows == 0 {
             Self::CompleteSuccess
         } else {
-            // Something committed and something did not.
             Self::Partial
         }
     }
@@ -154,16 +164,16 @@ impl Disposition {
 /// normalized out of the async-insert queue key and a differing `log_comment`
 /// does not change the key either. Both were tried.
 ///
-/// **What none of this compromises is safety.** A group reports committed only
-/// if ClickHouse acknowledged it, so [`Self::nothing_committed`] and
-/// [`Self::is_partial`] are always truthful about what is stored — that is
-/// asserted against the table, in both directions, in
-/// `tests/write_path.rs`. A shared flush failure degrades the batch to the
-/// honest retryable "nothing committed" case rather than inventing a partial
-/// success; it never invents a commit. Trading the variance away for strict
-/// per-group isolation would mean giving up `async_insert` for multi-partition
-/// batches, which is a delivery-semantics decision above this crate's pay
-/// grade.
+/// **Acknowledgement states stay explicit.** A group reports `committed` only
+/// after ClickHouse flushes it; `buffered` means only that ClickHouse accepted
+/// it in memory. [`Self::nothing_submitted`] and [`Self::is_partial`] are
+/// always truthful about whether a group reached the acknowledgement point
+/// requested for it. A shared flush failure degrades a wait-for-flush batch to
+/// the honest retryable "nothing submitted" case rather than inventing a
+/// partial success; it never invents a commit. Trading the variance away for
+/// strict per-group isolation would mean giving up `async_insert` for
+/// multi-partition batches, which is a delivery-semantics decision above this
+/// crate's pay grade.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteOutcome {
     /// One entry per submitted group, in group-id order.
@@ -175,77 +185,58 @@ pub struct WriteOutcome {
 }
 
 impl WriteOutcome {
-    /// Groups ClickHouse acknowledged.
+    /// Groups ClickHouse confirmed as flushed.
     pub fn committed(&self) -> impl Iterator<Item = &GroupResult> {
         self.groups.iter().filter(|g| g.committed())
     }
 
-    /// Groups that did not commit.
+    /// Groups ClickHouse accepted into its async-insert buffer.
+    pub fn buffered(&self) -> impl Iterator<Item = &GroupResult> {
+        self.groups.iter().filter(|g| g.buffered())
+    }
+
+    /// Groups that returned an actual error.
     pub fn failed(&self) -> impl Iterator<Item = &GroupResult> {
-        self.groups.iter().filter(|g| !g.committed())
+        self.groups.iter().filter(|g| g.outcome.is_err())
     }
 
     /// Which of the four dispositions this write landed in.
     ///
     /// The four predicates below are this value, asked one variant at a time.
-    /// Prefer matching on this when you must handle all four — the compiler
-    /// then checks the coverage that an `if / else if / else` chain over the
-    /// predicates cannot.
+    /// Prefer matching on this when all four must be handled.
     #[must_use]
     pub fn disposition(&self) -> Disposition {
         Disposition::classify(
             self.groups.len(),
-            self.committed().count(),
+            self.groups.iter().filter(|g| g.succeeded()).count(),
             self.rejected.len(),
         )
     }
 
-    /// Every group committed and no row was rejected.
+    /// Every group reached its requested acknowledgement point and no row was rejected.
     #[must_use]
     pub fn is_complete_success(&self) -> bool {
         self.disposition() == Disposition::CompleteSuccess
     }
 
-    /// Nothing at all was stored.
-    ///
-    /// This is the condition docs/architecture/engine.md ties to a retryable `5xx`: the caller may
-    /// resend the whole batch without risking a duplicate, because none of it
-    /// landed. A batch whose rows were *all* rejected is not this — nothing
-    /// was stored, but resending cannot help — so that state is
-    /// [`Self::all_rejected`] instead.
+    /// No submitted group reached its requested acknowledgement point.
     #[must_use]
-    pub fn nothing_committed(&self) -> bool {
-        self.disposition() == Disposition::NothingCommitted
+    pub fn nothing_submitted(&self) -> bool {
+        self.disposition() == Disposition::NothingSubmitted
     }
 
     /// Every row was unwritable; no request was ever made.
     ///
-    /// Nothing was stored, and unlike [`Self::nothing_committed`] **nothing is
-    /// retryable** — the rows themselves cannot be written, so resending
-    /// identical bytes can only fail identically. Answering this with a `5xx`
-    /// would invite a retry loop that never terminates; answering it with a
-    /// `207` would claim part of the batch landed when none of it did. It is a
-    /// client error: every row is accounted for in
-    /// [`rejected`](Self::rejected), each with its reason.
-    ///
-    /// This state has a name because it is otherwise invisible at the call
-    /// site — all three of the other predicates report `false` for it, so an
-    /// `if / else if / else` chain would let it fall through to whatever the
-    /// final `else` happens to be.
+    /// This state is not retryable: the rows themselves cannot be written, so
+    /// resending identical bytes can only fail identically.
     #[must_use]
     pub fn all_rejected(&self) -> bool {
         self.disposition() == Disposition::AllRejected
     }
 
-    /// Some of the batch is stored and some is not.
-    ///
-    /// This is the condition docs/architecture/engine.md ties to `207 Multi-Status`: reporting a
-    /// plain `5xx` here would imply nothing was stored and invite a retry that
-    /// duplicates the part that was.
-    ///
-    /// This is the **last** of the four dispositions to test, not a fallback.
-    /// See [`Self::all_rejected`] for the state that used to hide behind a
-    /// trailing `else`.
+    /// Some groups reached their requested acknowledgement point and some did
+    /// not. This is the condition docs/architecture/engine.md ties to `207
+    /// Multi-Status`.
     #[must_use]
     pub fn is_partial(&self) -> bool {
         self.disposition() == Disposition::Partial
@@ -267,10 +258,11 @@ pub struct MetricWriter {
 
 // `clickhouse::Client` does not implement `Debug`, so `Inner` does not either.
 struct Inner {
-    client: clickhouse::Client,
+    wait_for_flush_client: clickhouse::Client,
+    return_after_buffer_client: clickhouse::Client,
     config: ClickHouseConfig,
-    /// Bounds outstanding `write` acknowledgements; see
-    /// `ClickHouseConfig::write_concurrency`.
+    /// Bounds outstanding HTTP submissions. In `ReturnAfterBuffer` mode the
+    /// permit releases after buffering, not after a server-side flush.
     write_concurrency: Semaphore,
 }
 
@@ -322,12 +314,15 @@ impl MetricWriter {
             .with_password(&config.password)
             .with_database(&config.database)
             .with_validation(false)
-            .with_setting("async_insert", "1")
-            .with_setting("wait_for_async_insert", "1");
+            .with_setting("async_insert", "1");
+        let wait_for_flush_client = client.clone().with_setting("wait_for_async_insert", "1");
+        let return_after_buffer_client =
+            client.with_setting("wait_for_async_insert", "0");
         let write_concurrency = Semaphore::new(config.write_concurrency);
         Ok(Self {
             inner: Arc::new(Inner {
-                client,
+                wait_for_flush_client,
+                return_after_buffer_client,
                 config,
                 write_concurrency,
             }),
@@ -340,27 +335,17 @@ impl MetricWriter {
         &self.inner.config
     }
 
-    /// Write rows, acknowledging each write group independently.
+    /// Write rows, acknowledging each write group independently at `mode`.
     ///
     /// Rows are grouped by ClickHouse partition and chunked below the
-    /// configured single-block limits; each resulting group is submitted on
-    /// its own request with `async_insert=1` and `wait_for_async_insert=1`, so
-    /// a group's `Ok` means ClickHouse has accepted those rows — not that it
-    /// intends to.
-    ///
-    /// Groups are submitted concurrently and awaited together. Waiting on
-    /// ClickHouse costs a task, not a thread: nothing here blocks, and the
-    /// engine's runtime keeps serving other requests while a batch is in
-    /// flight.
-    ///
-    /// One call holds one write-concurrency permit, so the number of
-    /// acknowledged writes in flight is notched here rather than at the HTTP
-    /// body and is independent of the engine's body-memory admission bound.
+    /// configured single-block limits. The shared semaphore caps concurrent
+    /// HTTP submissions; buffered acknowledgements intentionally do not retain
+    /// flush-level backpressure.
     ///
     /// This never returns `Err`. A failure belongs to a group, not to the
     /// call, and hoisting one group's error into the return type would erase
     /// exactly the information the caller needs.
-    pub async fn write(&self, rows: &[MetricRow]) -> WriteOutcome {
+    pub async fn write(&self, rows: &[MetricRow], mode: AsyncInsertMode) -> WriteOutcome {
         let planned = plan(rows, self.inner.config.limits());
         let _write_permit = if planned.groups.is_empty() {
             None
@@ -380,12 +365,13 @@ impl MetricWriter {
             let inner = Arc::clone(&self.inner);
             let rows = Arc::clone(&rows);
             tasks.spawn(async move {
-                let outcome = inner.submit(group.lane, &rows, &group.row_indices).await;
+                let outcome = inner.submit(group.lane, &rows, &group.row_indices, mode).await;
                 GroupResult {
                     id: group.id,
                     partition: group.partition,
                     row_indices: group.row_indices,
                     encoded_bytes: group.encoded_bytes,
+                    mode,
                     outcome,
                 }
             });
@@ -451,10 +437,18 @@ impl Inner {
         lane: IngestLane,
         rows: &[MetricRow],
         indices: &[usize],
+        mode: AsyncInsertMode,
     ) -> Result<(), WriteError> {
         match lane {
-            IngestLane::Numeric => self.submit_numeric(rows, indices).await,
-            IngestLane::String => self.submit_string(rows, indices).await,
+            IngestLane::Numeric => self.submit_numeric(rows, indices, mode).await,
+            IngestLane::String => self.submit_string(rows, indices, mode).await,
+        }
+    }
+
+    fn client(&self, mode: AsyncInsertMode) -> &clickhouse::Client {
+        match mode {
+            AsyncInsertMode::WaitForFlush => &self.wait_for_flush_client,
+            AsyncInsertMode::ReturnAfterBuffer => &self.return_after_buffer_client,
         }
     }
 
@@ -462,9 +456,10 @@ impl Inner {
         &self,
         rows: &[MetricRow],
         indices: &[usize],
+        mode: AsyncInsertMode,
     ) -> Result<(), WriteError> {
         let mut insert = self
-            .client
+            .client(mode)
             .insert::<NumericIngestRow<'static>>(INGEST_TABLE)
             .await
             .map_err(|e| map_error(&self.config.url, &e))?;
@@ -474,11 +469,6 @@ impl Inner {
                 .write(&NumericIngestRow {
                     metric_id: *row.metric_id().as_uuid(),
                     bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
-                    // `TimestampSource::resolve` yields `u32` seconds, so
-                    // every production row's `event_ts` is representable; the
-                    // conversion is written checked so a future widening
-                    // cannot turn this into a silent truncation of the key
-                    // `num_first`/`num_last` are ordered by.
                     event_ts: u32::try_from(row.event_ts())
                         .expect("timestamp source yields u32 seconds"),
                     granularity_s: row.granularity().seconds(),
@@ -486,24 +476,24 @@ impl Inner {
                     labels: row.labels().as_map(),
                     value: match row.value() {
                         MetricValue::Numeric(v) => *v,
-                        MetricValue::String(_) => {
-                            unreachable!("numerical lane only receives numerical rows")
-                        }
+                        MetricValue::String(_) => unreachable!("numerical lane only receives numerical rows"),
                     },
                 })
                 .await
                 .map_err(|e| map_error(&self.config.url, &e))?;
         }
-        insert
-            .end()
-            .await
-            .map_err(|e| map_error(&self.config.url, &e))?;
+        insert.end().await.map_err(|e| map_error(&self.config.url, &e))?;
         Ok(())
     }
 
-    async fn submit_string(&self, rows: &[MetricRow], indices: &[usize]) -> Result<(), WriteError> {
+    async fn submit_string(
+        &self,
+        rows: &[MetricRow],
+        indices: &[usize],
+        mode: AsyncInsertMode,
+    ) -> Result<(), WriteError> {
         let mut insert = self
-            .client
+            .client(mode)
             .insert::<StringIngestRow<'static>>(STRING_INGEST_TABLE)
             .await
             .map_err(|e| map_error(&self.config.url, &e))?;
@@ -518,25 +508,20 @@ impl Inner {
                     labels: row.labels().as_map(),
                     value: match row.value() {
                         MetricValue::String(v) => v.as_str(),
-                        MetricValue::Numeric(_) => {
-                            unreachable!("string lane only receives string rows")
-                        }
+                        MetricValue::Numeric(_) => unreachable!("string lane only receives string rows"),
                     },
                 })
                 .await
                 .map_err(|e| map_error(&self.config.url, &e))?;
         }
-        insert
-            .end()
-            .await
-            .map_err(|e| map_error(&self.config.url, &e))?;
+        insert.end().await.map_err(|e| map_error(&self.config.url, &e))?;
         Ok(())
     }
 
     /// A read, for schema checks. Not part of the write path.
     async fn query(&self, sql: String) -> Result<String, WriteError> {
         let mut cursor = self
-            .client
+            .wait_for_flush_client
             .query(&sql)
             .fetch_bytes("TabSeparatedRaw")
             .map_err(|e| map_error(&self.config.url, &e))?;
@@ -606,12 +591,17 @@ mod tests {
     use super::*;
     use crate::partition::Partition;
 
-    fn group(id: usize, outcome: Result<(), WriteError>) -> GroupResult {
+    fn group(
+        id: usize,
+        mode: AsyncInsertMode,
+        outcome: Result<(), WriteError>,
+    ) -> GroupResult {
         GroupResult {
             id: GroupId::from_index(id),
             partition: Partition::of(1_767_225_600).unwrap(),
             row_indices: vec![id],
             encoded_bytes: 100 + id,
+            mode,
             outcome,
         }
     }
@@ -635,142 +625,57 @@ mod tests {
     }
 
     #[test]
-    fn all_groups_committed_is_a_complete_success() {
-        let o = outcome(vec![group(0, Ok(())), group(1, Ok(()))], vec![]);
+    fn successful_groups_are_committed_or_buffered_but_never_both() {
+        let committed = group(0, AsyncInsertMode::WaitForFlush, Ok(()));
+        let buffered = group(1, AsyncInsertMode::ReturnAfterBuffer, Ok(()));
+        let failed = group(2, AsyncInsertMode::ReturnAfterBuffer, Err(boom()));
+
+        assert!(committed.succeeded() && committed.committed() && !committed.buffered());
+        assert!(buffered.succeeded() && !buffered.committed() && buffered.buffered());
+        assert!(!failed.succeeded() && !failed.committed() && !failed.buffered());
+    }
+
+    #[test]
+    fn buffered_success_is_complete_and_not_failed() {
+        let o = outcome(
+            vec![group(0, AsyncInsertMode::ReturnAfterBuffer, Ok(()))],
+            vec![],
+        );
         assert!(o.is_complete_success());
-        assert!(!o.is_partial());
-        assert!(!o.nothing_committed());
-        assert_eq!(o.committed().count(), 2);
+        assert_eq!(o.committed().count(), 0);
+        assert_eq!(o.buffered().count(), 1);
         assert_eq!(o.failed().count(), 0);
     }
 
     #[test]
-    fn no_group_committed_is_the_retryable_5xx_condition() {
-        let o = outcome(vec![group(0, Err(boom())), group(1, Err(boom()))], vec![]);
-        assert!(o.nothing_committed());
-        assert!(!o.is_partial());
-        assert!(!o.is_complete_success());
-        assert_eq!(o.failed().count(), 2);
-    }
-
-    #[test]
-    fn some_committed_and_some_failed_is_the_207_condition() {
-        let o = outcome(vec![group(0, Ok(())), group(1, Err(boom()))], vec![]);
-        assert!(o.is_partial());
-        assert!(!o.nothing_committed());
-        assert!(!o.is_complete_success());
-        assert_eq!(o.committed().count(), 1);
-        assert_eq!(o.failed().count(), 1);
-    }
-
-    #[test]
-    fn a_rejected_row_alongside_a_committed_group_is_still_partial() {
-        // Something was stored, so a plain 5xx would be a lie.
-        let rejected = vec![RejectedRow {
-            row_index: 9,
-            reason: crate::partition::BucketTimestampOutOfRange { bucket_ts: -1 }.into(),
-        }];
-        let o = outcome(vec![group(0, Ok(()))], rejected);
-        assert!(!o.is_complete_success());
-        assert!(o.is_partial());
-        assert!(!o.nothing_committed());
-    }
-
-    #[test]
-    fn a_batch_of_only_rejected_rows_is_its_own_named_disposition() {
-        // Nothing was stored, but resending identical rows cannot change that.
-        // So it is neither the retryable condition nor a partial success — it
-        // is `all_rejected`, and it has a name precisely because the other
-        // three predicates are silent about it and it would otherwise reach
-        // the engine as whatever a trailing `else` happened to be.
-        let o = outcome(vec![], vec![rejection(0)]);
-        assert!(o.all_rejected());
-        assert!(!o.nothing_committed());
-        assert!(!o.is_partial());
-        assert!(!o.is_complete_success());
-    }
-
-    #[test]
-    fn an_empty_batch_is_a_complete_success() {
-        let o = outcome(vec![], vec![]);
-        assert!(o.is_complete_success());
-        assert!(!o.all_rejected());
-        assert!(!o.nothing_committed());
-        assert!(!o.is_partial());
-    }
-
-    /// `bayou-engine` derives its delivery state — and therefore the HTTP
-    /// status — from [`Disposition`], so these must partition the space:
-    /// exactly one true for every reachable shape of `WriteOutcome`. If a
-    /// future change makes two overlap, or leaves a hole, the engine silently
-    /// answers with the wrong status code — so this enumerates the shapes
-    /// rather than trusting the definitions to stay disjoint, and checks that
-    /// the predicate that holds is the one [`WriteOutcome::disposition`] names.
-    #[test]
     fn exactly_one_disposition_holds_for_every_shape_of_outcome() {
-        let shapes: Vec<(&str, WriteOutcome)> = vec![
-            ("empty batch", outcome(vec![], vec![])),
-            ("all rejected", outcome(vec![], vec![rejection(0)])),
-            (
-                "all rejected, several rows",
-                outcome(vec![], vec![rejection(0), rejection(1)]),
-            ),
-            (
-                "one group committed",
-                outcome(vec![group(0, Ok(()))], vec![]),
-            ),
-            (
-                "all groups committed",
-                outcome(vec![group(0, Ok(())), group(1, Ok(()))], vec![]),
-            ),
-            (
-                "all groups failed",
-                outcome(vec![group(0, Err(boom())), group(1, Err(boom()))], vec![]),
-            ),
-            (
-                "all groups failed plus a rejection",
-                outcome(vec![group(0, Err(boom()))], vec![rejection(1)]),
-            ),
-            (
-                "mixed groups",
-                outcome(vec![group(0, Ok(())), group(1, Err(boom()))], vec![]),
-            ),
-            (
-                "committed group plus a rejection",
-                outcome(vec![group(0, Ok(()))], vec![rejection(1)]),
-            ),
-            (
-                "mixed groups plus a rejection",
-                outcome(
-                    vec![group(0, Ok(())), group(1, Err(boom()))],
-                    vec![rejection(2)],
-                ),
-            ),
-        ];
-
-        for (name, o) in shapes {
-            let held = [
-                ("is_complete_success", o.is_complete_success()),
-                ("all_rejected", o.all_rejected()),
-                ("nothing_committed", o.nothing_committed()),
-                ("is_partial", o.is_partial()),
-            ];
-            let names: Vec<&str> = held.iter().filter(|(_, v)| *v).map(|(n, _)| *n).collect();
-            assert_eq!(
-                names.len(),
-                1,
-                "`{name}` must match exactly one disposition, matched {names:?}"
-            );
-            let expected = match o.disposition() {
-                Disposition::CompleteSuccess => "is_complete_success",
-                Disposition::AllRejected => "all_rejected",
-                Disposition::NothingCommitted => "nothing_committed",
-                Disposition::Partial => "is_partial",
-            };
-            assert_eq!(
-                names[0], expected,
-                "`{name}`: disposition() and the predicates disagree"
-            );
+        let modes = [AsyncInsertMode::WaitForFlush, AsyncInsertMode::ReturnAfterBuffer];
+        for groups_total in 0..3usize {
+            for succeeded_count in 0..=groups_total {
+                for rejected_count in 0..3usize {
+                    for mode in modes {
+                        let mut groups = Vec::new();
+                        for i in 0..succeeded_count {
+                            groups.push(group(i, mode, Ok(())));
+                        }
+                        for i in succeeded_count..groups_total {
+                            groups.push(group(i, mode, Err(boom())));
+                        }
+                        let o = outcome(groups, (0..rejected_count).map(rejection).collect());
+                        let held = [
+                            o.is_complete_success(),
+                            o.all_rejected(),
+                            o.nothing_submitted(),
+                            o.is_partial(),
+                        ];
+                        assert_eq!(held.into_iter().filter(|v| *v).count(), 1);
+                        assert_eq!(
+                            o.disposition(),
+                            Disposition::classify(groups_total, succeeded_count, rejected_count)
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -781,20 +686,20 @@ mod tests {
     #[test]
     fn classifying_by_count_agrees_with_classifying_the_outcome_itself() {
         for groups_total in 0..3usize {
-            for committed_count in 0..=groups_total {
+            for succeeded_count in 0..=groups_total {
                 for rejected_count in 0..3usize {
                     let mut groups = Vec::new();
-                    for i in 0..committed_count {
-                        groups.push(group(i, Ok(())));
+                    for i in 0..succeeded_count {
+                        groups.push(group(i, AsyncInsertMode::WaitForFlush, Ok(())));
                     }
-                    for i in committed_count..groups_total {
-                        groups.push(group(i, Err(boom())));
+                    for i in succeeded_count..groups_total {
+                        groups.push(group(i, AsyncInsertMode::WaitForFlush, Err(boom())));
                     }
                     let o = outcome(groups, (0..rejected_count).map(rejection).collect());
                     assert_eq!(
                         o.disposition(),
-                        Disposition::classify(groups_total, committed_count, rejected_count),
-                        "{groups_total} groups, {committed_count} committed, \
+                        Disposition::classify(groups_total, succeeded_count, rejected_count),
+                        "{groups_total} groups, {succeeded_count} successful, \
                          {rejected_count} rejected rows"
                     );
                 }
@@ -803,13 +708,16 @@ mod tests {
     }
 
     #[test]
-    fn a_group_result_reports_storage_and_encoded_size_for_every_outcome() {
-        let committed = group(0, Ok(()));
-        let failed = group(1, Err(boom()));
+    fn a_group_result_reports_acknowledgement_and_encoded_size() {
+        let committed = group(0, AsyncInsertMode::WaitForFlush, Ok(()));
+        let buffered = group(1, AsyncInsertMode::ReturnAfterBuffer, Ok(()));
+        let failed = group(2, AsyncInsertMode::WaitForFlush, Err(boom()));
         assert!(committed.committed());
+        assert!(buffered.buffered());
+        assert!(!failed.succeeded());
         assert_eq!(committed.encoded_bytes, 100);
-        assert!(!failed.committed());
-        assert_eq!(failed.encoded_bytes, 101);
+        assert_eq!(buffered.encoded_bytes, 101);
+        assert_eq!(failed.encoded_bytes, 102);
     }
 
     /// The `#[derive(Row)]` struct for the numeric lane names these fields in

@@ -20,14 +20,13 @@
 //!
 //! # What a caller gets back
 //!
-//! Rows are grouped by ClickHouse partition and chunked below the configured
 //! single-block limits. Each single-partition, single-block chunk is a **write
-//! group**, submitted with `async_insert=1` and `wait_for_async_insert=1` and
-//! acknowledged on its own. A write group is atomic; a set of them is not. So
-//! [`MetricWriter::write`] returns a [`WriteOutcome`] carrying every group's
-//! fate separately, which is what lets the engine answer with the `207
-//! Multi-Status` the plan specifies rather than implying that nothing was
-//! stored.
+//! group**, submitted with `async_insert=1` and an explicit [`AsyncInsertMode`].
+//! `WaitForFlush` reports only persisted, queryable rows; `ReturnAfterBuffer`
+//! reports ClickHouse in-memory buffering and may lose later flush errors. A
+//! write group is atomic; a set of them is not. So [`MetricWriter::write`]
+//! returns a [`WriteOutcome`] carrying every group's fate separately, which is
+//! what lets the engine answer with truthful per-group delivery state.
 //!
 //! A batch lands in exactly one of **four** [`Disposition`]s. They are mutually
 //! exclusive and they cover every outcome, so handle all four by name — none
@@ -45,22 +44,20 @@
 //! chain below does not.
 //!
 //! ```no_run
-//! use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
+//! use bayou_clickhouse::{AsyncInsertMode, ClickHouseConfig, MetricWriter};
 //! # async fn example(rows: &[bayou_core::MetricRow]) -> Result<(), Box<dyn std::error::Error>> {
 //! let writer = MetricWriter::new(ClickHouseConfig::from_env()?)?;
-//! let outcome = writer.write(rows).await;
+//! let outcome = writer.write(rows, AsyncInsertMode::WaitForFlush).await;
 //!
 //! if outcome.is_complete_success() {
-//!     // 200 — every row stored.
+//!     // 200 — every row reached its requested acknowledgement point.
 //! } else if outcome.all_rejected() {
-//!     // 4xx — nothing was sent and nothing is retryable. Every row is in
-//!     // `outcome.rejected`, each with its reason; a 5xx here would invite a
-//!     // retry loop that can only fail the same way.
-//! } else if outcome.nothing_committed() {
-//!     // Retryable 5xx — none of it landed, so resending duplicates nothing.
+//!     // 4xx — no row was sent and none is retryable.
+//! } else if outcome.nothing_submitted() {
+//!     // Retryable 5xx — no submitted group was acknowledged.
 //! } else if outcome.is_partial() {
-//!     // 207 — report outcome.committed(), outcome.failed() and
-//!     // outcome.rejected() per group; a 5xx would imply nothing was stored.
+//!     // 207 — report outcome.committed(), outcome.buffered(), outcome.failed()
+//!     // and outcome.rejected() per group.
 //! } else {
 //!     unreachable!("the four dispositions are exhaustive");
 //! }
@@ -90,4 +87,6 @@ pub use error::WriteError;
 pub use group::{GroupId, RejectedRow, RowRejection};
 pub use partition::{BucketTimestampOutOfRange, Partition};
 pub use sample::{SampleRow, SampleScopeKind, SampleWriteError, SampleWriter};
-pub use writer::{Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome};
+pub use writer::{
+    AsyncInsertMode, Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome,
+};
