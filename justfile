@@ -158,6 +158,7 @@ demo *args: check-tools
     node scripts/demo.mjs env
     set -a; source .env; set +a
     export BAYOU_CONTROL_PLANE_URL="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3000}"
+    export BAYOU_PUBLIC_URL="${BAYOU_PUBLIC_URL:-$BAYOU_CONTROL_PLANE_URL}"
     export BAYOU_ENGINE_ADDR="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
     control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3000")')"
     grafana_port="${GRAFANA_PORT:-3001}"
@@ -197,6 +198,7 @@ demo *args: check-tools
     (cd {{web_dir}} && bun install --frozen-lockfile)
     (cd apps/grafana-datasource && bun install --frozen-lockfile)
     just migrate
+    just auth-bootstrap
 
     # Migrations are CREATE-only, so a database created before the Phase 2 UUID
     # cutover survives `just migrate` with the old column types and then fails
@@ -451,6 +453,7 @@ build-web:
 test:
     cargo test --workspace --locked
     cd {{web_dir}} && bun run test
+    bun test scripts/demo.test.mjs
 
 # Run integration tests against the running stack. See docs/testing.md.
 test-integration:

@@ -14,6 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
 const envPath = path.join(root, ".env");
@@ -70,22 +71,37 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+export function ensureDemoAuthEnvironment(text, generatedAuthSecret) {
+  const controlPlaneUrl = readAssignment(text, "BAYOU_CONTROL_PLANE_URL") ?? "http://127.0.0.1:3000";
+  const demoValues = {
+    BAYOU_ADMIN_USERNAME: "admin",
+    BAYOU_ADMIN_PASSWORD: "bayoudb-demo-admin",
+    BAYOU_AUTH_SECRET: generatedAuthSecret,
+    BAYOU_PUBLIC_URL: controlPlaneUrl,
+    BAYOU_ENGINE_SYNC_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
+  };
+  for (const [key, value] of Object.entries(demoValues)) {
+    const current = readAssignment(text, key);
+    const legacyDemoPassword = key === "BAYOU_ADMIN_PASSWORD" && current === "admin";
+    const legacyDefaultOrigin = key === "BAYOU_PUBLIC_URL"
+      && current === "http://127.0.0.1:3000"
+      && current !== controlPlaneUrl;
+    if (isPlaceholder(current) || legacyDemoPassword || legacyDefaultOrigin) {
+      text = setAssignment(text, key, value);
+    }
+  }
+  return text;
+}
+
 async function ensureEnv() {
   const existing = await readFile(envPath, "utf8").catch(() => null);
   let text = existing ?? `${await readFile(path.join(root, ".env.example"), "utf8")}`;
   const created = existing === null;
 
-  // Only placeholders and absent keys are touched: a developer who set a real
-  // password keeps it, and `just demo` reports whatever is actually in force.
-  const demoValues = {
-    BAYOU_ADMIN_USERNAME: "admin",
-    BAYOU_ADMIN_PASSWORD: "admin",
-    BAYOU_AUTH_SECRET: randomBytes(32).toString("base64url"),
-    BAYOU_ENGINE_SYNC_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
-  };
-  for (const [key, value] of Object.entries(demoValues)) {
-    if (isPlaceholder(readAssignment(text, key))) text = setAssignment(text, key, value);
-  }
+  // Migrate the known legacy demo password because Better Auth refuses to
+  // bootstrap a new account with it. Custom non-placeholder credentials remain
+  // untouched.
+  text = ensureDemoAuthEnvironment(text, randomBytes(32).toString("base64url"));
 
   // The raw query key lives here rather than in .demo/ so that it and the
   // digest the control plane authorizes can never drift apart.
@@ -100,7 +116,9 @@ async function ensureEnv() {
   if (!digests.includes(digest)) text = setAssignment(text, "BAYOU_QUERY_KEY_SHA256", [...digests, digest].join(","));
 
   await writeFile(envPath, text, { mode: 0o600 });
-  console.log(created ? "==> Wrote .env with demo credentials" : "==> Reused .env (only placeholder values were filled in)");
+  console.log(created
+    ? "==> Wrote .env with demo credentials"
+    : "==> Reused .env (filled placeholders and migrated known legacy demo defaults)");
 }
 
 // ---------------------------------------------------------------------------
@@ -511,9 +529,13 @@ async function traffic() {
 }
 
 const commands = { env: ensureEnv, seed, traffic };
-const command = commands[process.argv[2]];
-if (!command) {
-  console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}>`);
-  process.exit(2);
+const invokedAsScript = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedAsScript) {
+  const command = commands[process.argv[2]];
+  if (!command) {
+    console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}>`);
+    process.exit(2);
+  }
+  await command();
 }
-await command();

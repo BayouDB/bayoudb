@@ -53,7 +53,7 @@ Three layers, three homes, three commands.
 | --- | --- | --- | --- |
 | Rust unit tests | `#[cfg(test)]` modules inside `crates/*/src/**` | No | `cargo test --workspace` |
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
-| Web unit tests | `apps/web/**/*.test.ts(x)` plus isolated `apps/web/integration/*.unit.ts` | No | `cd apps/web && bun run test` |
+| Web and demo unit tests | `apps/web/**/*.test.ts(x)`, isolated `apps/web/integration/*.unit.ts`, and `scripts/demo.test.mjs` | No | `just test` |
 | Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 | Phase 4 + 5 + 6 + 7 + derived-authoring Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
 | Phase 6 aggregate route/live + Grafana frame acceptance | `apps/web/integration/postgres.live.ts` | Yes | `cd apps/web && bun run test:integration` |
