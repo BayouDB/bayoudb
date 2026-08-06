@@ -9,9 +9,11 @@ BayouDB exposes one hosted Model Context Protocol resource for catalog operators
 - MCP protected resource: `${BAYOU_PUBLIC_URL}/api/mcp`.
 - JSON Web Key Set: `${BAYOU_PUBLIC_URL}/api/auth/jwks`.
 - Transport: stateless Streamable HTTP at `POST /api/mcp`.
-- Protocol version: `2026-07-28` only.
+- Protocol version: deployments accept `2026-07-28` only. The local `just demo`
+  process additionally serves the stateless `2025-06-18` compatibility transport
+  required by Codex CLI 0.146.1.
 
-Production origins must use HTTPS. Plain HTTP is permitted only when the configured host is a loopback address for local development. The handler rejects legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE.
+Production origins must use HTTPS. Plain HTTP is permitted only when the configured host is a loopback address for local development. Deployments reject legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE.
 
 The MCP endpoint is the only BayouDB route that accepts OAuth bearer access tokens. Browser cookies and MCP bearer tokens are deliberately non-interchangeable. The existing REST Query API continues to accept either the administrator's browser session or a dedicated `byq_` machine key; it never accepts MCP OAuth tokens. Conversely, `/api/mcp` never accepts browser cookies, `byq_` keys, query-string tokens, or body tokens.
 
@@ -50,7 +52,11 @@ The authorization server implements OAuth 2.1 with:
 - durable administrator consent;
 - short-lived JWT access tokens and rotating refresh tokens.
 
-Dynamic Client Registration is disabled. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
+Dynamic Client Registration is disabled in deployments. The local `just demo` process alone enables unauthenticated Dynamic Client Registration so a generic MCP client can obtain its client ID; it remains loopback-only, requires the administrator's explicit consent, and is never enabled by the application without `BAYOU_DEMO_MODE=1`. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
+
+Better Auth correctly emits RFC 9207 `iss` in authorization callbacks. Codex CLI 0.143.0 through at least 0.146.1 discards that callback parameter while requiring it when discovery advertises `authorization_response_iss_parameter_supported`; [openai/codex#31573](https://github.com/openai/codex/issues/31573) tracks the client defect. `just demo` suppresses only that metadata flag, preserving the callback parameter and production RFC 9207 metadata while allowing the affected local client to complete authorization.
+
+Codex CLI 0.146.1 initializes MCP servers with protocol version `2025-06-18`. `just demo` therefore enables the SDK's stateless legacy transport only while `BAYOU_DEMO_MODE=1`; it has no sessions, applies the same bearer and exact-scope checks, and never ships in a deployment.
 
 Access tokens expire after 5 minutes. Refresh tokens expire after 30 days and rotate with the MCP plugin's 30-second retry window. Disconnecting a grant transactionally revokes matching access/refresh-token rows and removes consent immediately. A JWT issued before disconnect can remain valid until its expiry, for at most 5 minutes.
 

@@ -72,7 +72,19 @@ function sha256(value) {
 }
 
 export function ensureDemoAuthEnvironment(text, generatedAuthSecret) {
-  const controlPlaneUrl = readAssignment(text, "BAYOU_CONTROL_PLANE_URL") ?? "http://127.0.0.1:3000";
+  const configuredControlPlaneUrl = readAssignment(text, "BAYOU_CONTROL_PLANE_URL");
+  const configuredPublicUrl = readAssignment(text, "BAYOU_PUBLIC_URL");
+  const legacyDefaultOrigin = "http://127.0.0.1:3000";
+  const defaultControlPlaneUrl = "http://127.0.0.1:3100";
+  const migrateLegacyDefault =
+    configuredControlPlaneUrl === legacyDefaultOrigin
+    && (configuredPublicUrl === undefined || configuredPublicUrl === legacyDefaultOrigin);
+  const controlPlaneUrl = migrateLegacyDefault
+    ? defaultControlPlaneUrl
+    : configuredControlPlaneUrl ?? defaultControlPlaneUrl;
+  if (migrateLegacyDefault) {
+    text = setAssignment(text, "BAYOU_CONTROL_PLANE_URL", controlPlaneUrl);
+  }
   const demoValues = {
     BAYOU_ADMIN_USERNAME: "admin",
     BAYOU_ADMIN_PASSWORD: "bayoudb-demo-admin",
@@ -83,10 +95,10 @@ export function ensureDemoAuthEnvironment(text, generatedAuthSecret) {
   for (const [key, value] of Object.entries(demoValues)) {
     const current = readAssignment(text, key);
     const legacyDemoPassword = key === "BAYOU_ADMIN_PASSWORD" && current === "admin";
-    const legacyDefaultOrigin = key === "BAYOU_PUBLIC_URL"
-      && current === "http://127.0.0.1:3000"
+    const legacyDefaultPublicOrigin = key === "BAYOU_PUBLIC_URL"
+      && current === legacyDefaultOrigin
       && current !== controlPlaneUrl;
-    if (isPlaceholder(current) || legacyDemoPassword || legacyDefaultOrigin) {
+    if (isPlaceholder(current) || legacyDemoPassword || legacyDefaultPublicOrigin) {
       text = setAssignment(text, key, value);
     }
   }

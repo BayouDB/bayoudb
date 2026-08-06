@@ -82,13 +82,17 @@ control plane still runs in dev mode.
 
 | | |
 | --- | --- |
-| Control plane | <http://localhost:3000> — `admin` / `admin` |
+| Control plane | <http://localhost:3100> — `admin` / `admin` |
 | Grafana | <http://localhost:3001> — `admin` / `admin`, dashboard *BayouDB demo — login duration* |
 | Ingest engine | `http://127.0.0.1:8080/ingest` |
 
+The demo MCP resource is <http://127.0.0.1:3100/api/mcp>. It enables local-only
+Dynamic Client Registration, so an MCP client can register and begin the
+administrator consent flow without a preconfigured client ID.
+
 Ctrl-C stops the control plane, engine, and traffic generator; the containers
-keep running so a re-run is fast. `just demo-down` stops those too while
-preserving Postgres and ClickHouse data. `just demo-down --volumes` also
+keep running so a re-run is fast. `just demo-down` stops only the containers
+while preserving Postgres and ClickHouse data. `just demo-down --volumes` also
 permanently deletes their storage under `docker/data`; `-v` is the short form.
 Process logs are in `.demo/logs/`, and the demo's authored IDs and ingestion key
 in `.demo/state.json` (both git-ignored). Re-running reuses the demo descriptor,
@@ -142,7 +146,7 @@ forward-only.
 ```sh
 just demo         # everything, with sample data and Grafana
 just demo --release # same demo, with the Rust engine's release build
-just dev-web      # Next.js control plane → http://localhost:3000
+just dev-web      # Next.js control plane → http://localhost:3100
 just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
 just migrate      # apply Postgres + ClickHouse migrations
 just up           # stack only

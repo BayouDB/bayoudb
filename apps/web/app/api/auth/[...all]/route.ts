@@ -1,5 +1,6 @@
 import { toNextJsHandler } from "better-auth/next-js";
 
+import { omitDemoIssuerResponseRequirement } from "@/lib/auth/better-auth";
 import { getAuth } from "@/lib/auth/runtime";
 
 type AuthHandlers = ReturnType<typeof toNextJsHandler>;
@@ -39,7 +40,10 @@ async function dispatch(
       { status: 404, headers: { "Cache-Control": "private, no-store" } },
     );
   }
-  const response = await handler(request);
+  const response = await omitDemoIssuerResponseRequirement(
+    new URL(request.url).pathname,
+    await handler(request),
+  );
   response.headers.set("Cache-Control", "private, no-store");
   return response;
 }

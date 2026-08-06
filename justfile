@@ -30,14 +30,15 @@ web_dir := "apps/web"
 dev_env := '''
 : "${DATABASE_URL:=postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/bayoudb}"
 : "${BAYOU_ENGINE_SYNC_TOKEN:=bayoudb-local-development-sync-token}"
-: "${BAYOU_CONTROL_PLANE_URL:=http://127.0.0.1:3000}"
-: "${BAYOU_PUBLIC_URL:=http://127.0.0.1:3000}"
+: "${BAYOU_CONTROL_PLANE_URL:=http://127.0.0.1:3100}"
+: "${BAYOU_PUBLIC_URL:=http://127.0.0.1:3100}"
 : "${BAYOU_AUTH_SECRET:=bayoudb-local-auth-secret-at-least-32-bytes}"
 : "${BAYOU_ADMIN_USERNAME:=admin}"
 : "${BAYOU_ADMIN_PASSWORD:=admin}"
 : "${BAYOU_SESSION_SECONDS:=28800}"
 export DATABASE_URL BAYOU_ENGINE_SYNC_TOKEN BAYOU_CONTROL_PLANE_URL
 export BAYOU_PUBLIC_URL BAYOU_AUTH_SECRET BAYOU_ADMIN_USERNAME BAYOU_ADMIN_PASSWORD BAYOU_SESSION_SECONDS
+control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3100")')"
 '''
 
 # ---------------------------------------------------------------------------
@@ -157,10 +158,10 @@ demo *args: check-tools
     # this recipe could have created the file on a fresh clone.
     node scripts/demo.mjs env
     set -a; source .env; set +a
-    export BAYOU_CONTROL_PLANE_URL="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3000}"
+    export BAYOU_CONTROL_PLANE_URL="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3100}"
     export BAYOU_PUBLIC_URL="${BAYOU_PUBLIC_URL:-$BAYOU_CONTROL_PLANE_URL}"
     export BAYOU_ENGINE_ADDR="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
-    control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3000")')"
+    control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3100")')"
     grafana_port="${GRAFANA_PORT:-3001}"
     export BAYOU_DEMO_MODE=1
     export BAYOU_GRAFANA_URL="http://127.0.0.1:${grafana_port}"
@@ -407,12 +408,12 @@ migrate:
             "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "@$f" >/dev/null
     done
 
-# Run the Next.js control plane in dev mode (http://localhost:3000)
+# Run the Next.js control plane in dev mode (http://localhost:3100 by default)
 dev-web:
     #!/usr/bin/env bash
     set -euo pipefail
     {{dev_env}}
-    cd {{web_dir}} && bun run dev
+    cd {{web_dir}} && bun run dev -- --port "$control_port"
 
 # Run the Rust ingest engine
 dev-engine:

@@ -12,3 +12,4 @@ function singleton<T>(create: () => T) {
 
 export const getAuth = singleton(createBayouAuth);
 export const getSessionAuth = singleton(createBayouSessionAuth);
+

@@ -8,7 +8,10 @@ import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import postgres, { type Sql } from "postgres";
 import { z } from "zod";
 
-import { createBayouAuth } from "../lib/auth/better-auth";
+import {
+  createBayouAuth,
+  omitDemoIssuerResponseRequirement,
+} from "../lib/auth/better-auth";
 import {
   disconnectConnectedClientUsing,
   listConnectedClientsUsing,
@@ -566,5 +569,117 @@ describe("hosted MCP auth foundation", () => {
       },
     ));
     expect(registration.status).toBe(403);
+  });
+
+  test("demo metadata avoids Codex's issuer callback regression", async () => {
+    const metadata = () => Response.json({
+      issuer: "http://127.0.0.1:3000/api/auth",
+      authorization_response_iss_parameter_supported: true,
+    });
+
+    const productionMetadata = await omitDemoIssuerResponseRequirement(
+      "/.well-known/oauth-authorization-server/api/auth",
+      metadata(),
+    );
+    expect(await productionMetadata.json()).toMatchObject({
+      authorization_response_iss_parameter_supported: true,
+    });
+
+    process.env.BAYOU_DEMO_MODE = "1";
+    try {
+      const demoMetadata = await omitDemoIssuerResponseRequirement(
+        "/.well-known/oauth-authorization-server/api/auth",
+        metadata(),
+      );
+      expect(await demoMetadata.json()).not.toHaveProperty(
+        "authorization_response_iss_parameter_supported",
+      );
+    } finally {
+      delete process.env.BAYOU_DEMO_MODE;
+    }
+  });
+
+  test("demo mode advertises and accepts Dynamic Client Registration", async () => {
+    process.env.BAYOU_DEMO_MODE = "1";
+    try {
+      const demoAuth = createBayouAuth({ database });
+      const metadata = await demoAuth.handler(new Request(
+        "http://127.0.0.1:3000/api/auth/.well-known/oauth-authorization-server",
+      ));
+      const document = z.object({
+        registration_endpoint: z.string().url(),
+      }).parse(await metadata.json());
+      expect(document.registration_endpoint).toBe(
+        "http://127.0.0.1:3000/api/auth/oauth2/register",
+      );
+
+      const registration = await demoAuth.handler(new Request(
+        "http://127.0.0.1:3000/api/auth/oauth2/register",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: "Demo MCP client",
+            redirect_uris: ["http://localhost:3000/callback"],
+            application_type: "native",
+            token_endpoint_auth_method: "none",
+          }),
+        },
+      ));
+      expect(registration.status).toBe(201);
+      const client = z.object({
+        client_id: z.string(),
+        redirect_uris: z.array(z.string()),
+      }).parse(await registration.json());
+      expect(client.redirect_uris).toEqual(["http://localhost:3000/callback"]);
+
+      const signIn = await demoAuth.api.signInEmail({
+        body: {
+          email: "deployment-admin@bayoudb.invalid",
+          password: "mcp-live-password",
+        },
+        returnHeaders: true,
+      });
+      const cookie = signIn.headers.getSetCookie()
+        .map((value) => value.split(";", 1)[0])
+        .join("; ");
+      const verifier = "demo-mcp-verifier-abcdefghijklmnopqrstuvwxyz0123456789";
+      const authorization = new URL("http://127.0.0.1:3000/api/auth/oauth2/authorize");
+      authorization.search = new URLSearchParams({
+        response_type: "code",
+        client_id: client.client_id,
+        redirect_uri: "http://localhost:3000/callback",
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        scope: "queries:read",
+        resource: "http://127.0.0.1:3000/api/mcp",
+        state: "demo-mcp-state",
+      }).toString();
+      const authorize = await demoAuth.handler(new Request(authorization, {
+        headers: { cookie },
+      }));
+      const consentLocation = authorize.headers.get("location");
+      if (!consentLocation) throw new Error("Demo authorization did not reach consent");
+      const consentQuery = new URL(
+        consentLocation,
+        authEnvironment.BAYOU_PUBLIC_URL,
+      ).search.slice(1);
+      const consent = await demoAuth.handler(new Request(
+        "http://127.0.0.1:3000/api/auth/oauth2/consent",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ accept: true, oauth_query: consentQuery }),
+        },
+      ));
+      const callback = new URL(
+        z.object({ url: z.string() }).parse(await consent.json()).url,
+      );
+      expect(callback.searchParams.get("iss")).toBe(
+        "http://127.0.0.1:3000/api/auth",
+      );
+    } finally {
+      delete process.env.BAYOU_DEMO_MODE;
+    }
   });
 });

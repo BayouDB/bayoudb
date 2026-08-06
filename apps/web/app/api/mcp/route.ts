@@ -18,11 +18,15 @@ function singleton<T>(create: () => T) {
   };
 }
 
-const mcpHandler = createMcpHandler(
-  () => createBayouMcpServer(),
-  {
-    legacy: "reject",
-  },
+export function createMcpTransportHandler(legacy: "stateless" | "reject") {
+  return createMcpHandler(
+    () => createBayouMcpServer(),
+    { legacy },
+  );
+}
+
+const mcpHandler = createMcpTransportHandler(
+  process.env.BAYOU_DEMO_MODE === "1" ? "stateless" : "reject",
 );
 
 function rejectedRequest(message: string, status = 403): Response {

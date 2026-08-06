@@ -42,6 +42,11 @@ export const MCP_SCOPE_DESCRIPTIONS: Record<McpScope, string> = {
   "sampling:write": "Change retained-event sampling settings.",
 };
 
+const DEMO_AUTHORIZATION_METADATA_PATHS: Record<string, true> = {
+  [`${AUTH_BASE_PATH}/.well-known/oauth-authorization-server`]: true,
+  [`/.well-known/oauth-authorization-server${AUTH_BASE_PATH}`]: true,
+};
+
 export const ENV_PASSWORD_SENTINEL = "bayou-env-password-v1";
 const DEFAULT_SESSION_SECONDS = 8 * 60 * 60;
 const ACCESS_TOKEN_SECONDS = 5 * 60;
@@ -124,6 +129,33 @@ export function readBayouAuthConfig(): BayouAuthConfig {
   };
 }
 
+export async function omitDemoIssuerResponseRequirement(
+  pathname: string,
+  response: Response,
+): Promise<Response> {
+  if (
+    process.env.BAYOU_DEMO_MODE !== "1"
+    || DEMO_AUTHORIZATION_METADATA_PATHS[pathname] !== true
+  ) {
+    return response;
+  }
+
+  const metadata: unknown = await response.clone().json().catch(() => undefined);
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return response;
+  }
+
+  const {
+    authorization_response_iss_parameter_supported: _issuerResponseSupported,
+    ...rest
+  } = metadata as Record<string, unknown>;
+  return new Response(JSON.stringify(rest), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 function passwordMatchesEnvironment(password: string, expectedPassword: string): boolean {
   const actual = createHash("sha256").update(password).digest();
   const expected = createHash("sha256").update(expectedPassword).digest();
@@ -150,6 +182,7 @@ export function createBayouSessionAuth(database: Database = getDb()) {
 
 export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
   const config = readBayouAuthConfig();
+  const allowDemoClientRegistration = process.env.BAYOU_DEMO_MODE === "1";
   const allowBootstrapSignUp = dependencies.allowBootstrapSignUp === true;
 
   return betterAuth({
@@ -208,9 +241,8 @@ export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
         scopes: [...ALL_MCP_SCOPES, "offline_access"],
         accessTokenExpiresIn: dependencies.accessTokenExpiresIn ?? ACCESS_TOKEN_SECONDS,
         refreshTokenExpiresIn: dependencies.refreshTokenExpiresIn ?? REFRESH_TOKEN_SECONDS,
-        allowDynamicClientRegistration: false,
-        silenceWarnings: { oauthAuthServerConfig: true },
-        allowUnauthenticatedClientRegistration: false,
+        allowDynamicClientRegistration: allowDemoClientRegistration,
+        allowUnauthenticatedClientRegistration: allowDemoClientRegistration,
       }),
       cimd({
         fetchClientMetadataResource:

@@ -1,26 +1,30 @@
 ## Target
 
-- `scripts/demo.mjs`: seed the demo descriptor as an `eventName` key selector and bind the demo login-duration metric to `eventName = "login"`.
+- Demo MCP bootstrap: `just demo`, `.env.example`, `scripts/demo.mjs`, Better Auth OAuth discovery, and the MCP transport.
 
-## Dependents (1)
+## Dependents (4)
 
-- `justfile`: `just demo` invokes `scripts/demo.mjs seed` to create the out-of-box objects.
+- `justfile`: writes/loads the demo origin, derives the Next.js port, and starts the control plane.
+- `scripts/demo.mjs`: retains or migrates generated demo environment values.
+- `apps/web/lib/auth/better-auth.ts`: advertises OAuth authorization-server metadata and accepts or rejects client registration.
+- `apps/web/app/api/mcp/route.ts`: selects stateless legacy handling only in demo mode.
+- `README.md`: documents the out-of-box demo endpoint.
 
 ## Affected Stories
 
-- No release-plan or epic capsule is present for the demo seeding contract.
+- No release plan or epic capsule covers the demo MCP bootstrap contract.
 
 ## Test Coverage
 
-- No focused automated test covers `scripts/demo.mjs` request bodies or rerun migration behavior.
-- `apps/web/lib/db/definition-commands.test.ts` covers index-binding validation and persistence.
-- `apps/web/lib/engine/snapshot-store.test.ts` covers bound association serialization to the engine snapshot.
-- Gap: the demo seed must be exercised against the running control plane and its persisted descriptor/definition inspected.
+- `scripts/demo.test.mjs`: verifies demo environment migration and explicit configuration preservation.
+- `apps/web/integration/mcp.live.ts`: exercises authorization, consent, token issuance, discovery, Dynamic Client Registration, the demo metadata workaround, and production registration rejection.
+- `apps/web/integration/mcp-route.unit.ts`: verifies Codex's 2025 protocol initializes through the demo transport while deployments reject it.
+- Gap closed: demo discovery omits only Codex's issuer-requirement metadata flag, authorization callbacks retain `iss`, and the demo accepts Codex's stateless legacy protocol.
 
-## Risk: Low
+## Risk: Medium
 
-The change is isolated to demo object creation and uses the existing selector and index-binding API contracts; `just demo` is its only caller.
+The OAuth provider and MCP transport are shared security boundaries. The change preserves production registration rejection, RFC 9207 metadata, and 2026-only transport while enabling only the local demo's public-client registration and scoped workarounds for Codex's known callback and protocol limitations.
 
 ## Recommended action
 
-Use the existing key-selector and association-binding representations, migrate the prior demo shape on rerun, and verify through the live control-plane API.
+Proceed with the demo-only 3100 origin, Dynamic Client Registration, Codex metadata workaround, and stateless 2025 transport; retain RFC 9207 `iss` in callbacks and remove Codex compatibility behavior when the client adopts the modern protocol.

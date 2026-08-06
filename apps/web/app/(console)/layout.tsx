@@ -76,6 +76,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
       items: [
         { href: "/keys", label: "Ingestion keys", icon: "key" },
         { href: "/settings", label: "Retention & AI", icon: "settings" },
+        { href: "/mcp", label: "MCP", icon: "plug" },
       ],
     },
   ];

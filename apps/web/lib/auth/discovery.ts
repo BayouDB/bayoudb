@@ -1,6 +1,11 @@
 import "server-only";
 
-import { AUTH_BASE_PATH, MCP_PATH, readBayouAuthConfig } from "./better-auth";
+import {
+  AUTH_BASE_PATH,
+  MCP_PATH,
+  omitDemoIssuerResponseRequirement,
+  readBayouAuthConfig,
+} from "./better-auth";
 import { getAuth } from "./runtime";
 
 async function forwardMetadata(request: Request, internalPath: string): Promise<Response> {
@@ -9,8 +14,12 @@ async function forwardMetadata(request: Request, internalPath: string): Promise<
     method: request.method,
     headers: request.headers,
   }));
-  response.headers.set("Cache-Control", "private, no-store");
-  return response;
+  const normalized = await omitDemoIssuerResponseRequirement(
+    target.pathname,
+    response,
+  );
+  normalized.headers.set("Cache-Control", "private, no-store");
+  return normalized;
 }
 
 export function authorizationServerMetadata(request: Request): Promise<Response> {
