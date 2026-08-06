@@ -1,15 +1,12 @@
 import "server-only";
 
+import { readBayouAuthConfig } from "./better-auth";
 import { ApplicationError } from "../errors/application-error";
 import { requireSession, type Capability, type Principal } from "./session";
 
 export function requireSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
-  const configured = process.env.BAYOU_PUBLIC_ORIGIN;
-  if (process.env.NODE_ENV === "production" && !configured) {
-    throw new Error("BAYOU_PUBLIC_ORIGIN is required in production");
-  }
-  const expected = configured ? new URL(configured).origin : new URL(request.url).origin;
+  const expected = readBayouAuthConfig().publicUrl.origin;
   if (!origin || origin !== expected) {
     throw new ApplicationError("forbidden", "Same-origin request required");
   }

@@ -2,11 +2,17 @@ import Image from "next/image";
 import { redirect } from "next/navigation";
 
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { signedOAuthQuery, type OAuthSearchParams } from "@/lib/auth/oauth-query";
 import { getSession } from "@/lib/auth/session";
 import { LoginForm } from "./login-form";
 
-export default async function LoginPage() {
+type LoginPageProps = {
+  searchParams: Promise<OAuthSearchParams>;
+};
+
+export default async function LoginPage({ searchParams }: LoginPageProps) {
   if (await getSession()) redirect("/");
+  const oauthQuery = signedOAuthQuery(await searchParams) ?? undefined;
   return (
     <main className="grid h-dvh place-items-center p-4">
       <Card className="w-full max-w-[22rem] [--card-spacing:--spacing(5)]">
@@ -28,7 +34,7 @@ export default async function LoginPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <LoginForm />
+          <LoginForm oauthQuery={oauthQuery} />
         </CardContent>
       </Card>
     </main>

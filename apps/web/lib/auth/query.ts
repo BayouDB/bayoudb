@@ -3,7 +3,12 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import { ApplicationError } from "../errors/application-error";
-import { requireSession, type Principal } from "./session";
+import {
+  requireSession,
+  requireSessionUsing,
+  type Principal,
+  type ReadBrowserAuthSession,
+} from "./session";
 
 const QUERY_KEY = /^byq_[A-Za-z0-9_-]{43}$/;
 
@@ -19,11 +24,24 @@ function machinePrincipal(request: Request): Principal | null {
   return { subject: `query-key:${digest.toString("hex").slice(0, 12)}`, capabilities: ["queries:read"], expiresAt: new Date(8640000000000000) };
 }
 
+function authorizeMachineRequest(request: Request): Principal | undefined {
+  if (!request.headers.has("authorization")) return undefined;
+  const principal = machinePrincipal(request);
+  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
+  return principal;
+}
+
+export async function authorizeQueryRequestUsing(
+  readSession: ReadBrowserAuthSession,
+  request: Request,
+): Promise<Principal> {
+  const machine = authorizeMachineRequest(request);
+  if (machine) return machine;
+  return requireSessionUsing(readSession, request, "queries:read");
+}
+
 export async function authorizeQueryRequest(request: Request): Promise<Principal> {
-  if (request.headers.has("authorization")) {
-    const principal = machinePrincipal(request);
-    if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
-    return principal;
-  }
+  const machine = authorizeMachineRequest(request);
+  if (machine) return machine;
   return requireSession(request, "queries:read");
 }

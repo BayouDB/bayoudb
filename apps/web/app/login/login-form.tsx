@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
-export function LoginForm() {
+export function LoginForm({ oauthQuery }: { oauthQuery?: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -22,10 +22,23 @@ export function LoginForm() {
       const response = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: data.get("username"), password: data.get("password") }),
+        body: JSON.stringify({
+          username: data.get("username"),
+          password: data.get("password"),
+          ...(oauthQuery ? { oauth_query: oauthQuery } : {}),
+        }),
       });
       if (!response.ok) {
         setError(response.status === 401 ? "Invalid username or password" : "Sign-in service is unavailable. Try again.");
+        return;
+      }
+      const result: unknown = await response.json();
+      const continuation =
+        result && typeof result === "object" && "url" in result && typeof result.url === "string"
+          ? result.url
+          : null;
+      if (continuation) {
+        window.location.assign(continuation);
         return;
       }
       router.replace("/");

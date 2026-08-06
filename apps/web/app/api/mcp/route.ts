@@ -1,0 +1,133 @@
+import { requireMcpAuth } from "@better-auth/mcp";
+import { createInsufficientScopeError } from "@better-auth/core/oauth2";
+import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
+
+import { getAuth } from "@/lib/auth/runtime";
+import { ALL_MCP_SCOPES, readBayouAuthConfig } from "@/lib/auth/better-auth";
+import { createBayouMcpServer } from "@/lib/mcp/server";
+import { requiredMcpToolScope } from "@/lib/mcp/tools/scopes";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function singleton<T>(create: () => T) {
+  let value: T | undefined;
+  return () => {
+    value ??= create();
+    return value;
+  };
+}
+
+const mcpHandler = createMcpHandler(
+  () => createBayouMcpServer(),
+  {
+    legacy: "reject",
+  },
+);
+
+function rejectedRequest(message: string, status = 403): Response {
+  return Response.json(
+    {
+      jsonrpc: "2.0",
+      error: { code: -32000, message },
+      id: null,
+    },
+    {
+      status,
+      headers: { "Cache-Control": "private, no-store" },
+    },
+  );
+}
+
+function validateOriginAndHost(request: Request, resource: URL): Response | null {
+  if (request.headers.get("host") !== resource.host) {
+    return rejectedRequest("Host is not allowed");
+  }
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== resource.origin) {
+    return rejectedRequest("Origin is not allowed");
+  }
+  return null;
+}
+
+function bearerToken(request: Request): string {
+  const authorization = request.headers.get("authorization") ?? "";
+  return authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+}
+
+function scopesFromClaim(value: unknown): string[] {
+  if (typeof value === "string") return value.split(" ").filter(Boolean);
+  return Array.isArray(value) ? value.filter((scope): scope is string => typeof scope === "string") : [];
+}
+
+
+async function requiredScopeFromRequest(request: Request): Promise<string | null> {
+  try {
+    const body: unknown = await request.clone().json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    const message = body as {
+      method?: unknown;
+      params?: { name?: unknown; arguments?: unknown };
+    };
+    return message.method === "tools/call"
+      ? requiredMcpToolScope(message.params?.name, message.params?.arguments)
+      : null;
+  } catch {
+    return null;
+  }
+}
+function createProtectedMcpEndpoint() {
+  const config = readBayouAuthConfig();
+  const resource = new URL(config.resource);
+  const handler = requireMcpAuth(
+    getAuth(),
+    async (request, claims) => {
+      const clientId = claims.client_id ?? claims.azp;
+      if (typeof clientId !== "string" || !clientId) {
+        return rejectedRequest("Access token has no client identifier", 401);
+      }
+      const scopes = scopesFromClaim(claims.scope);
+      const requiredScope = await requiredScopeFromRequest(request);
+      if (requiredScope && !scopes.includes(requiredScope)) {
+        throw createInsufficientScopeError([requiredScope]);
+      }
+      const authInfo: AuthInfo = {
+        token: bearerToken(request),
+        clientId,
+        scopes,
+        expiresAt: typeof claims.exp === "number" ? claims.exp : undefined,
+        resource,
+        extra: { subject: claims.sub },
+      };
+      return mcpHandler.fetch(request, { authInfo });
+    },
+    {
+      resource: config.resource,
+      issuer: config.issuer,
+      jwksUrl: config.jwksUrl,
+      challengeScopes: ALL_MCP_SCOPES,
+    },
+  );
+  return { resource, handler };
+}
+
+const getProtectedMcpEndpoint = singleton(createProtectedMcpEndpoint);
+
+async function privateNoStore(responsePromise: Promise<Response>): Promise<Response> {
+  const response = await responsePromise;
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "private, no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+export function POST(request: Request): Promise<Response> {
+  const endpoint = getProtectedMcpEndpoint();
+  const rejected = validateOriginAndHost(request, endpoint.resource);
+  return rejected
+    ? Promise.resolve(rejected)
+    : privateNoStore(endpoint.handler(request));
+}

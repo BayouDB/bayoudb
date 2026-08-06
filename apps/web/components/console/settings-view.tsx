@@ -9,6 +9,7 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 
 import { AiConsentControl } from "@/components/console/ai-consent-control";
+import type { ConnectedClient } from "@/lib/auth/connected-clients";
 import { api, type UnmatchedSamplingConfig } from "@/components/console/api";
 import { DataTable } from "@/components/console/data-table";
 import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
@@ -146,12 +147,17 @@ function RetentionEditor({
 
       const result = await api<UnmatchedSamplingResponse>("/api/control/sampling/unmatched", {
         method: "PATCH",
-        body: JSON.stringify({ enabled: values.enabled, ttlHours: Number(values.ttlHours) }),
+        body: JSON.stringify({
+          enabled: values.enabled,
+          ttlHours: Number(values.ttlHours),
+          revision: scope.revision,
+        }),
       });
       return {
         ...scope,
         enabled: result.value.enabled,
         ttlHours: result.value.ttlHours,
+        revision: result.value.revision,
       };
     },
     onSuccess: async (updated) => {
@@ -159,7 +165,12 @@ function RetentionEditor({
         queryClient.setQueryData<UnmatchedSamplingConfig>(
           ["control", "sampling", "unmatched"],
           (current) => current
-            ? { ...current, enabled: updated.enabled, ttlHours: updated.ttlHours }
+            ? {
+              ...current,
+              enabled: updated.enabled,
+              ttlHours: updated.ttlHours,
+              revision: updated.revision!,
+            }
             : current,
         );
       }
@@ -291,18 +302,112 @@ function RetentionEditor({
   );
 }
 
+function ConnectedClients({
+  initialClients,
+}: {
+  initialClients: ConnectedClient[];
+}) {
+  const [clients, setClients] = useState(initialClients);
+  const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function disconnect(client: ConnectedClient) {
+    if (!window.confirm(`Disconnect ${client.clientName ?? client.clientId}?`)) return;
+    setDisconnecting(client.consentId);
+    setMessage(null);
+    try {
+      await api<{ disconnected: true }>(
+        `/api/control/oauth-clients/${encodeURIComponent(client.consentId)}/disconnect`,
+        { method: "POST" },
+      );
+      setClients((current) => current.filter(({ consentId }) => consentId !== client.consentId));
+      setMessage("Client disconnected. Existing access tokens can remain valid for up to five minutes.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not disconnect the client.");
+    } finally {
+      setDisconnecting(null);
+    }
+  }
+
+  return (
+    <Surface label="Connected MCP clients">
+      <Pane
+        title="Connected MCP clients"
+        aside={<span className="font-mono tabular-nums">{clients.length}</span>}
+        pad
+      >
+        <div className="grid gap-3">
+          <p className="text-xs text-muted-foreground">
+            Disconnecting revokes refresh and stored access-token records and removes consent.
+            Already-issued JWT access tokens can remain valid for up to five minutes.
+          </p>
+          {clients.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No connected MCP clients</EmptyTitle>
+                <EmptyDescription>Clients appear here after OAuth consent is granted.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <ul className="grid gap-2">
+              {clients.map((client) => (
+                <li key={client.consentId} className="grid gap-2 rounded-lg border p-3">
+                  <div className="flex items-start gap-3">
+                    <div className="min-w-0 flex-1">
+                      <strong className="block truncate text-xs">
+                        {client.clientName ?? client.clientId}
+                      </strong>
+                      <code className="block truncate font-mono text-[11px] text-muted-foreground">
+                        {client.clientId}
+                      </code>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disconnecting === client.consentId}
+                      onClick={() => disconnect(client)}
+                    >
+                      {disconnecting === client.consentId ? "Disconnecting…" : "Disconnect"}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {client.scopes.map((scope) => (
+                      <Badge key={scope} variant="off">{scope}</Badge>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground">
+                    Updated {client.updatedAt ?? client.createdAt ?? "unknown"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {message ? (
+            <Alert>
+              <AlertDescription>{message}</AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+      </Pane>
+    </Surface>
+  );
+}
+
 export function SettingsView({
   initialDescriptors,
   initialUnmatched,
   canReadUnmatched,
   canWriteSampling,
   canManageAi,
+  initialConnectedClients,
 }: {
   initialDescriptors: RetentionDescriptor[];
   initialUnmatched: UnmatchedSamplingConfig | null;
   canReadUnmatched: boolean;
   canWriteSampling: boolean;
   canManageAi: boolean;
+  initialConnectedClients: ConnectedClient[];
 }) {
   const unmatchedQuery = useQuery({
     queryKey: ["control", "sampling", "unmatched"],
@@ -318,7 +423,7 @@ export function SettingsView({
           name: "Unmatched events",
           enabled: initialUnmatched.enabled,
           ttlHours: initialUnmatched.ttlHours,
-          revision: null,
+          revision: initialUnmatched.revision,
         }]
       : []),
     ...initialDescriptors.map((descriptor) => ({
@@ -332,7 +437,12 @@ export function SettingsView({
   ]);
   const currentScopes = useMemo(
     () => scopes.map((scope) => scope.kind === "unmatched" && unmatchedQuery.data
-      ? { ...scope, enabled: unmatchedQuery.data.enabled, ttlHours: unmatchedQuery.data.ttlHours }
+      ? {
+        ...scope,
+        enabled: unmatchedQuery.data.enabled,
+        ttlHours: unmatchedQuery.data.ttlHours,
+        revision: unmatchedQuery.data.revision,
+      }
       : scope),
     [scopes, unmatchedQuery.data],
   );
@@ -384,8 +494,8 @@ export function SettingsView({
   return (
     <View>
       <ViewHeader
-        title="Retention & AI"
-        caption="Raw payload retention and separate third-party processing consent"
+        title="Settings"
+        caption="Retention, external processing consent, and connected MCP clients"
       />
       <Toolbar>
         <span className="text-muted-foreground">Scopes</span>
@@ -447,6 +557,7 @@ export function SettingsView({
           </Split>
         )}
       </Surface>
+      <ConnectedClients initialClients={initialConnectedClients} />
     </View>
   );
 }

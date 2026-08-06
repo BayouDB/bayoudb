@@ -14,6 +14,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const U128_DECIMAL = /^(?:0|[1-9][0-9]{0,38})$/;
 const U128_MAX = BigInt("340282366920938463463374607431768211455");
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
 export const DEFAULT_CATALOG_LIMIT = 50;
 export const MAX_CATALOG_LIMIT = 200;
@@ -218,7 +219,11 @@ export async function queryCatalogUsing(
   clickhouse: ClickHouseConnection,
   kind: CatalogScopeKind,
   scopeId: string,
-  options: { limit?: number; filters?: readonly CatalogFilter[] } = {},
+  options: {
+    limit?: number;
+    filters?: readonly CatalogFilter[];
+    after?: { lastSeenAt: string; keyHash: string };
+  } = {},
 ): Promise<CatalogPage> {
   validateCatalogScopeId(scopeId);
   const limit = boundedLimit(options.limit);
@@ -239,6 +244,17 @@ export async function queryCatalogUsing(
     });
     return `latest_key_values[{f${index}p:String}] IN (${placeholders.join(", ")})`;
   });
+  if (options.after) {
+    if (!ISO_UTC.test(options.after.lastSeenAt) || !Number.isFinite(Date.parse(options.after.lastSeenAt))) {
+      throw validationError({ cursor: ["contains an invalid sample timestamp"] });
+    }
+    validateCatalogKeyHash(options.after.keyHash, "cursor");
+    parameters.cursor_time = { type: "DateTime64(3, 'UTC')", value: options.after.lastSeenAt };
+    parameters.cursor_hash = { type: "UInt128", value: options.after.keyHash };
+    predicates.push(
+      "(last_seen_at < {cursor_time:DateTime64(3, 'UTC')} OR (last_seen_at = {cursor_time:DateTime64(3, 'UTC')} AND key_hash < {cursor_hash:UInt128}))",
+    );
+  }
   const having = predicates.length ? `\n  HAVING ${predicates.join("\n    AND ")}` : "";
 
   const text = await executeClickHouseQueryUsing(fetcher, clickhouse, `SELECT
@@ -275,6 +291,14 @@ FORMAT JSONEachRow`, parameters, CATALOG_PAGE_READ_BYTES);
   return { entries, facets: facetsFrom(entries), limit, truncated: rows.length > limit };
 }
 
+function validateCatalogKeyHash(value: unknown, field = "keyHash"): asserts value is string {
+  if (typeof value !== "string" || !U128_DECIMAL.test(value) || BigInt(value) > U128_MAX) {
+    throw validationError({
+      [field]: ["must be an unsigned 128-bit integer in canonical decimal form"],
+    });
+  }
+}
+
 /**
  * The newest retained payload for one combination. `toUInt128` WRAPS silently
  * on overflow rather than failing — `toUInt128('4' + 38 zeros)` returns a
@@ -289,9 +313,7 @@ export async function queryCatalogPayloadUsing(
   keyHash: string,
 ): Promise<CatalogPayload | { oversized: { keyHash: string; encodedBytes: number } }> {
   validateCatalogScopeId(scopeId);
-  if (typeof keyHash !== "string" || !U128_DECIMAL.test(keyHash) || BigInt(keyHash) > U128_MAX) {
-    throw validationError({ keyHash: ["must be an unsigned 128-bit integer in canonical decimal form"] });
-  }
+  validateCatalogKeyHash(keyHash);
 
   const text = await executeClickHouseQueryUsing(fetcher, clickhouse, `SELECT
   toString(key_hash) AS key_hash_text,
@@ -348,7 +370,11 @@ FORMAT JSONEachRow`, {
 export function queryCatalog(
   kind: CatalogScopeKind,
   scopeId: string,
-  options?: { limit?: number; filters?: readonly CatalogFilter[] },
+  options?: {
+    limit?: number;
+    filters?: readonly CatalogFilter[];
+    after?: { lastSeenAt: string; keyHash: string };
+  },
 ): Promise<CatalogPage> {
   return queryCatalogUsing(fetch, clickHouseConnectionFromEnvironment(), kind, scopeId, options);
 }

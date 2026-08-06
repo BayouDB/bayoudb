@@ -306,7 +306,7 @@ export async function dependencyStatusUsing(
     .from(derivedMetricVersions)
     .innerJoin(derivedMetricDefinitions, eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId))
     .where(eq(derivedMetricVersions.id, derivedVersionId));
-  if (!definition) throw notFound("Equation version");
+  if (!definition) throw notFound("Derived metric version");
   const probes = (await probeDependencies(database, [derivedVersionId])).get(derivedVersionId) ?? [];
   const issues = probes.map(classifyDependency).filter((issue): issue is DerivedDependencyIssue => issue !== null);
   return { status: derivedStatusFrom(definition.enabled, issues), issues };
@@ -554,7 +554,7 @@ export async function listDerivedVersionsUsing(
       eq(derivedMetricDefinitions.id, definitionId),
       eq(derivedMetricDefinitions.namespaceId, namespaceId),
     ));
-  if (!definition) throw notFound("Equation");
+  if (!definition) throw notFound("Derived metric");
   const versions = await database
     .select(VERSION_COLUMNS)
     .from(derivedMetricVersions)
@@ -578,7 +578,7 @@ export async function getDerivedMetricUsing(
   includeHistory = false,
 ): Promise<DerivedMetricAuthoringView> {
   const [view] = await authoringViews(database, { definitionIds: [definitionId] }, includeHistory);
-  if (!view) throw notFound("Equation");
+  if (!view) throw notFound("Derived metric");
   return view;
 }
 
@@ -615,7 +615,7 @@ export async function resolveDerivedMetricVersionUsing(
     .innerJoin(derivedMetricDefinitions, eq(derivedMetricDefinitions.id, derivedMetricVersions.definitionId))
     .innerJoin(namespaces, eq(namespaces.id, derivedMetricDefinitions.namespaceId))
     .where(and(...conditions));
-  if (!version) throw notFound("Equation version");
+  if (!version) throw notFound("Derived metric version");
 
   const rows = await database
     .select({
@@ -636,7 +636,7 @@ export async function resolveDerivedMetricVersionUsing(
       eq(derivedMetricDefinitions.id, definitionId),
       eq(derivedMetricDefinitions.namespaceId, namespaceId),
     ));
-  if (!definition) throw notFound("Equation");
+  if (!definition) throw notFound("Derived metric");
 
   const probes = (await probeDependencies(database, [version.id])).get(version.id) ?? [];
   const issues = probes.map(classifyDependency).filter((issue): issue is DerivedDependencyIssue => issue !== null);
@@ -878,7 +878,7 @@ export async function createDerivedMetricUsing(
           enabled: draft.enabled,
         })
         .returning({ id: derivedMetricDefinitions.id, revision: derivedMetricDefinitions.revision });
-      if (!definition) throw new Error("failed to create equation definition");
+      if (!definition) throw new Error("failed to create derived metric definition");
       const sourceVersionId = await insertVersion(tx, definition.id, 1, draft);
       return {
         definitionId: definition.id,
@@ -964,13 +964,13 @@ export async function updateDerivedMetricUsing(
         .select({ namespaceId: derivedMetricDefinitions.namespaceId, name: derivedMetricDefinitions.name })
         .from(derivedMetricDefinitions)
         .where(and(eq(derivedMetricDefinitions.id, definitionId), isNull(derivedMetricDefinitions.deletedAt)));
-      if (!owner) throw notFound("Equation");
+      if (!owner) throw notFound("Derived metric");
       // A published derived metric cannot move. Its retained versions pin base
       // versions in the old namespace, and the accepted policy neither rewrites
       // those pins nor cascades the move, so there is no legal one-object move to
       // perform — the request is refused rather than silently ignored.
       if (draft.namespaceId !== owner.namespaceId) {
-        throw lifecycleConflict("Published equations cannot move between namespaces");
+        throw lifecycleConflict("Published derived metrics cannot move between namespaces");
       }
       await lockNamespaceMutationScopeUsing(tx, {
         nameLocks: [
@@ -1001,8 +1001,8 @@ export async function updateDerivedMetricUsing(
           .select({ id: derivedMetricDefinitions.id })
           .from(derivedMetricDefinitions)
           .where(and(eq(derivedMetricDefinitions.id, definitionId), isNull(derivedMetricDefinitions.deletedAt)));
-        if (!exists) throw notFound("Equation");
-        throw conflict("Equation was changed by another request");
+        if (!exists) throw notFound("Derived metric");
+        throw conflict("Derived metric was changed by another request");
       }
 
       const currentInputs = await tx
@@ -1033,7 +1033,7 @@ export async function updateDerivedMetricUsing(
         })
         .where(and(eq(derivedMetricDefinitions.id, definitionId), eq(derivedMetricDefinitions.revision, expectedRevision)))
         .returning({ revision: derivedMetricDefinitions.revision });
-      if (!definition) throw conflict("Equation was changed by another request");
+      if (!definition) throw conflict("Derived metric was changed by another request");
 
       if (!versionCreated) {
         return {
@@ -1078,7 +1078,7 @@ async function updateMetadataUsing(
         ),
       )
       .returning({ revision: derivedMetricDefinitions.revision });
-    if (!definition) throw conflict("Equation is missing, stale, or already deleted");
+    if (!definition) throw conflict("Derived metric is missing, stale, or already deleted");
     const [current] = await tx
       .select({ id: derivedMetricVersions.id, version: derivedMetricVersions.version })
       .from(derivedMetricVersions)

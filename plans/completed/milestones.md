@@ -125,6 +125,16 @@ subqueries are the measured shape; the 512-MiB derived budget and spill
 thresholds ship. The shipping-capacity harness remains an optional diagnostic,
 not a representative-hardware release gate. Complete.
 
+## Hosted MCP control plane
+
+Better Auth browser sessions and OAuth 2.1 authorization; CIMD client metadata,
+S256 PKCE, resource-bound five-minute JWT access tokens, rotating refresh
+tokens, durable consent, discovery, and connected-client revocation. One
+stateless `2026-07-28` Streamable HTTP endpoint publishes 25 scope-gated Catalog
+Operator tools for bounded reads, queries, previews, and revision-checked
+base/derived/descriptor/sampling writes. Legacy MCP, delete operations, DCR,
+ingestion keys, AI controls, resources, and prompts are absent. Complete.
+
 ## Cross-cutting — observability and performance
 
 OTel `MetricsLayer` seam (off unless `OTEL_EXPORTER_OTLP_ENDPOINT` set);

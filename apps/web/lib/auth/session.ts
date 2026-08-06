@@ -1,13 +1,11 @@
 import "server-only";
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
-import { SignJWT, jwtVerify } from "jose";
+import { headers as nextHeaders } from "next/headers";
 
+import { DEPLOYMENT_ADMIN_USER_ID } from "./better-auth";
+import { getSessionAuth } from "./runtime";
 import { ApplicationError } from "../errors/application-error";
-
-export const SESSION_COOKIE = "bayou_session";
-export const SESSION_TTL_SECONDS = 8 * 60 * 60;
 
 export type Capability =
   | "descriptors:read"
@@ -30,7 +28,7 @@ export type Principal = {
   expiresAt: Date;
 };
 
-const ADMIN_CAPABILITIES: readonly Capability[] = [
+export const ADMIN_CAPABILITIES: readonly Capability[] = [
   "descriptors:read",
   "descriptors:write",
   "definitions:read",
@@ -46,66 +44,61 @@ const ADMIN_CAPABILITIES: readonly Capability[] = [
   "queries:read",
 ];
 
-function sessionKey(): Uint8Array {
-  const secret = process.env.BAYOU_SESSION_SECRET;
-  if (!secret || Buffer.byteLength(secret) < 32) {
-    throw new Error("BAYOU_SESSION_SECRET must contain at least 32 bytes");
-  }
-  return new TextEncoder().encode(secret);
+export type BrowserAuthSession = {
+  user: { id: string };
+  session: { expiresAt: Date | string };
+};
+
+export type ReadBrowserAuthSession = (headers: Headers) => Promise<BrowserAuthSession | null>;
+
+async function requestHeaders(request?: Request): Promise<Headers> {
+  return request ? new Headers(request.headers) : new Headers(await nextHeaders());
 }
 
-export async function createSessionToken(now = new Date()): Promise<string> {
-  return new SignJWT({ capabilities: ADMIN_CAPABILITIES })
-    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-    .setSubject("deployment-admin")
-    .setIssuedAt(Math.floor(now.getTime() / 1000))
-    .setExpirationTime(Math.floor(now.getTime() / 1000) + SESSION_TTL_SECONDS)
-    .sign(sessionKey());
+function hasSessionCookie(headers: Headers): boolean {
+  const cookie = headers.get("cookie");
+  return cookie !== null && /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/.test(cookie);
 }
 
-export async function sessionFromToken(token: string | undefined): Promise<Principal | null> {
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, sessionKey(), { algorithms: ["HS256"] });
-    if (
-      payload.sub !== "deployment-admin" ||
-      typeof payload.exp !== "number" ||
-      !Array.isArray(payload.capabilities) ||
-      !payload.capabilities.every((item) => ADMIN_CAPABILITIES.includes(item as Capability))
-    ) {
-      return null;
-    }
-    return {
-      subject: payload.sub,
-      capabilities: payload.capabilities as Capability[],
-      expiresAt: new Date(payload.exp * 1000),
-    };
-  } catch {
-    return null;
-  }
+async function principalFromHeaders(
+  readSession: ReadBrowserAuthSession,
+  requestHeaders: Headers,
+): Promise<Principal | null> {
+  const authSession = await readSession(requestHeaders);
+  if (!authSession || authSession.user.id !== DEPLOYMENT_ADMIN_USER_ID) return null;
+
+  const expiresAt = new Date(authSession.session.expiresAt);
+  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) return null;
+  return {
+    subject: DEPLOYMENT_ADMIN_USER_ID,
+    capabilities: ADMIN_CAPABILITIES,
+    expiresAt,
+  };
 }
 
-function requestCookie(request: Request): string | undefined {
-  const header = request.headers.get("cookie");
-  for (const part of header?.split(";") ?? []) {
-    const [name, ...value] = part.trim().split("=");
-    if (name === SESSION_COOKIE) return decodeURIComponent(value.join("="));
-  }
-  return undefined;
+export async function getSessionUsing(
+  readSession: ReadBrowserAuthSession,
+  request?: Request,
+): Promise<Principal | null> {
+  return principalFromHeaders(readSession, await requestHeaders(request));
 }
 
 export async function getSession(request?: Request): Promise<Principal | null> {
-  const token = request
-    ? requestCookie(request)
-    : (await cookies()).get(SESSION_COOKIE)?.value;
-  return sessionFromToken(token);
+  const headers = await requestHeaders(request);
+  if (!hasSessionCookie(headers)) return null;
+  const auth = getSessionAuth();
+  return principalFromHeaders(
+    (requestHeaders) => auth.api.getSession({ headers: requestHeaders }),
+    headers,
+  );
 }
 
-export async function requireSession(
+export async function requireSessionUsing(
+  readSession: ReadBrowserAuthSession,
   request?: Request,
   capability?: Capability,
 ): Promise<Principal> {
-  const principal = await getSession(request);
+  const principal = await getSessionUsing(readSession, request);
   if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
   if (capability && !principal.capabilities.includes(capability)) {
     throw new ApplicationError("forbidden", "Capability required");
@@ -113,15 +106,24 @@ export async function requireSession(
   return principal;
 }
 
-export function sessionCookieOptions(expires: Date) {
-  return {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax" as const,
-    path: "/",
-    expires,
-    priority: "high" as const,
-  };
+export async function requireSession(
+  request?: Request,
+  capability?: Capability,
+): Promise<Principal> {
+  const headers = await requestHeaders(request);
+  if (!hasSessionCookie(headers)) {
+    throw new ApplicationError("unauthenticated", "Authentication required");
+  }
+  const auth = getSessionAuth();
+  const principal = await principalFromHeaders(
+    (requestHeaders) => auth.api.getSession({ headers: requestHeaders }),
+    headers,
+  );
+  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
+  if (capability && !principal.capabilities.includes(capability)) {
+    throw new ApplicationError("forbidden", "Capability required");
+  }
+  return principal;
 }
 
 export function verifyAdminCredential(username: unknown, password: unknown): boolean {
@@ -130,7 +132,7 @@ export function verifyAdminCredential(username: unknown, password: unknown): boo
   if (!expectedUsername || !expectedPassword || typeof username !== "string" || typeof password !== "string") {
     return false;
   }
-  const left = createHash("sha256").update(`${username}\0${password}`).digest();
-  const right = createHash("sha256").update(`${expectedUsername}\0${expectedPassword}`).digest();
-  return timingSafeEqual(left, right);
+  const actual = createHash("sha256").update(`${username}\0${password}`).digest();
+  const expected = createHash("sha256").update(`${expectedUsername}\0${expectedPassword}`).digest();
+  return timingSafeEqual(actual, expected);
 }

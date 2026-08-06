@@ -1,0 +1,510 @@
+import "server-only";
+
+import type { McpServer } from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
+
+import { previewBaseMetric } from "../../definitions/preview";
+import { parseDefinitionDraft } from "../../definitions/draft";
+import {
+  createDefinitionAggregateUsing,
+  editDefinitionAggregateUsing,
+} from "../../db/definition-commands";
+import { setDefinitionEnabledUsing } from "../../db/definition-lifecycle";
+import {
+  createDerivedMetricUsing,
+  setDerivedMetricEnabledUsing,
+  updateDerivedMetricUsing,
+} from "../../db/derived";
+import {
+  createDescriptor,
+  editDescriptorUsing,
+  setDescriptorEnabledUsing,
+} from "../../db/descriptors";
+import { createNamespaceUsing, renameNamespaceUsing } from "../../db/namespaces";
+import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../../db/sampling";
+import { getDb } from "../../db/client";
+import { normalizeDerivedDraft, type DerivedMetricDraft } from "../../derived/draft";
+import {
+  previewDerivedMetric,
+  reviewDerivedMetricSources,
+} from "../../derived/workflows";
+import { assertValidZenExpressions } from "../../zen/adapter";
+import { runMcpTool, type McpToolContext } from "./common";
+
+const outputSchema = z.object({}).passthrough();
+const revision = z.number().int().positive();
+const jsonValue: z.ZodType<unknown> = z.lazy(() => z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(jsonValue),
+  z.record(z.string(), jsonValue),
+]));
+const taggedScalar = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("string"), value: z.string() }),
+  z.object({ type: z.literal("number"), value: z.string() }),
+  z.object({ type: z.literal("boolean"), value: z.boolean() }),
+  z.object({ type: z.literal("null") }),
+]);
+const timestampSource = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wallClock") }),
+  z.object({
+    kind: z.literal("field"),
+    path: z.string(),
+    encoding: z.enum(["epochSeconds", "epochMillis", "iso8601"]),
+    onFailure: z.enum(["wallClockFallback", "rejectOutput"]),
+  }),
+]);
+const selector = z.object({ path: z.string(), expected: taggedScalar.optional() });
+const baseDraft = z.object({
+  namespaceId: z.uuid(),
+  name: z.string(),
+  description: z.string().nullable(),
+  enabled: z.boolean(),
+  descriptors: z.array(z.object({
+    descriptorId: z.uuid(),
+    keyBinding: z.array(z.object({
+      path: z.string(),
+      values: z.array(taggedScalar),
+    })).optional(),
+  })),
+  valueExpression: z.string(),
+  filterExpression: z.string().nullable(),
+  valueType: z.enum(["numeric", "string"]),
+  granularitySeconds: z.number().int().positive(),
+  labels: z.array(z.object({ name: z.string(), path: z.string() })),
+  timestampSource: timestampSource.nullable(),
+});
+const formula: z.ZodType<unknown> = z.lazy(() => z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("input"), slot: z.number().int().min(0).max(7) }),
+  z.object({ kind: z.literal("constant"), value: z.number().finite() }),
+  z.object({
+    kind: z.literal("binary"),
+    op: z.enum(["+", "-", "*", "/"]),
+    left: formula,
+    right: formula,
+  }),
+  z.object({ kind: z.literal("negate"), operand: formula }),
+]));
+const equationDraft = z.object({
+  namespaceId: z.uuid(),
+  name: z.string(),
+  description: z.string().nullable(),
+  enabled: z.boolean(),
+  outputUnit: z.string().nullable(),
+  inputs: z.array(z.object({
+    slot: z.number().int().min(0).max(7),
+    alias: z.string(),
+    sourceDefinitionId: z.uuid(),
+    sourceMetricVersionId: z.uuid(),
+    aggregation: z.enum(["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct", "percentile"]),
+    percentileLevel: z.number().min(0).max(1).nullable(),
+    aggregationConfirmed: z.boolean(),
+    filters: z.array(z.object({
+      label: z.string(),
+      op: z.enum(["in", "not_in", "not_like"]),
+      values: z.array(z.string()),
+    })),
+    labelMappings: z.array(z.object({
+      outputDimensionId: z.uuid(),
+      sourceLabelName: z.string(),
+    })),
+    confirmedBroadcastDimensionIds: z.array(z.uuid()),
+    missingPolicy: z.enum(["omit", "zero"]),
+  })).min(1).max(8),
+  driverSlot: z.number().int().min(0).max(7),
+  outputDimensions: z.array(z.object({
+    id: z.uuid(),
+    name: z.string(),
+    driverSourceLabelName: z.string().nullable(),
+    driverMappingConfirmed: z.boolean(),
+  })).max(32),
+  formulaAst: formula,
+});
+const queryDraft = z.record(z.string(), z.unknown());
+const descriptorDraft = z.object({
+  name: z.string(),
+  selectors: z.array(selector),
+  timestampSource,
+});
+
+type Server = McpServer;
+
+function mutationAnnotations(readOnly = false, destructive = false) {
+  return { readOnlyHint: readOnly, destructiveHint: destructive };
+}
+
+export function registerWriteTools(server: Server): void {
+  server.registerTool(
+    "create_namespace",
+    {
+      title: "Create namespace",
+      description: "Create a metric namespace. This is additive and does not delete existing catalog state.",
+      inputSchema: z.object({ name: z.string().min(1).max(200) }),
+      outputSchema,
+      annotations: mutationAnnotations(),
+    },
+    async ({ name }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Namespace created.",
+      async () => ({ namespace: await createNamespaceUsing(getDb(), name) }),
+    ),
+  );
+
+  server.registerTool(
+    "rename_namespace",
+    {
+      title: "Rename namespace",
+      description: "Rename a discovered namespace with optimistic concurrency.",
+      inputSchema: z.object({ namespaceId: z.uuid(), revision, name: z.string().min(1).max(200) }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ namespaceId, revision: expectedRevision, name }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Namespace renamed.",
+      async () => ({
+        namespace: await renameNamespaceUsing(getDb(), namespaceId, expectedRevision, name),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "create_base_metric",
+    {
+      title: "Create base metric",
+      description: "Create a base metric from the canonical full draft after previewing it.",
+      inputSchema: z.object({ draft: baseDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(),
+    },
+    async ({ draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Base metric created.",
+      async () => ({
+        result: await createDefinitionAggregateUsing(
+          getDb(),
+          parseDefinitionDraft(draft),
+          assertValidZenExpressions,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "update_base_metric",
+    {
+      title: "Update base metric",
+      description: "Replace a base metric draft using the current revision. A meaning change may mint a new version.",
+      inputSchema: z.object({ definitionId: z.uuid(), revision, draft: baseDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Base metric updated.",
+      async () => ({
+        result: await editDefinitionAggregateUsing(
+          getDb(),
+          definitionId,
+          expectedRevision,
+          parseDefinitionDraft(draft),
+          assertValidZenExpressions,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "set_base_metric_enabled",
+    {
+      title: "Enable or disable base metric",
+      description: "Enable or disable a discovered base metric using its current revision.",
+      inputSchema: z.object({
+        definitionId: z.uuid(),
+        revision,
+        enabled: z.boolean(),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Base metric enabled state updated.",
+      async () => ({
+        result: await setDefinitionEnabledUsing(
+          getDb(),
+          definitionId,
+          enabled,
+          expectedRevision,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "preview_base_metric",
+    {
+      title: "Preview base metric",
+      description: "Preview extraction from an unpersisted base metric draft against one untrusted event.",
+      inputSchema: z.object({
+        draft: baseDraft,
+        event: jsonValue,
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(true),
+    },
+    async ({ draft, event }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Base metric preview completed against untrusted event data.",
+      async () => ({
+        untrusted: true,
+        preview: await previewBaseMetric({
+          draft,
+          eventJson: JSON.stringify(event),
+        }),
+      }),
+    ),
+  );
+
+
+  server.registerTool(
+    "create_derived_metric",
+    {
+      title: "Create derived metric",
+      description: "Create a derived metric from a fully confirmed canonical draft after previewing it.",
+      inputSchema: z.object({ draft: equationDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(),
+    },
+    async ({ draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Equation created.",
+      async () => ({
+        result: await createDerivedMetricUsing(
+          getDb(),
+          normalizeDerivedDraft(draft as DerivedMetricDraft),
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "update_derived_metric",
+    {
+      title: "Update derived metric",
+      description: "Replace an equation draft using the current revision. A meaning change may mint a new version.",
+      inputSchema: z.object({ definitionId: z.uuid(), revision, draft: equationDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Equation updated.",
+      async () => ({
+        result: await updateDerivedMetricUsing(
+          getDb(),
+          definitionId,
+          expectedRevision,
+          normalizeDerivedDraft(draft as DerivedMetricDraft),
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "set_derived_metric_enabled",
+    {
+      title: "Enable or disable derived metric",
+      description: "Enable or disable a discovered derived metric using its current revision.",
+      inputSchema: z.object({
+        definitionId: z.uuid(),
+        revision,
+        enabled: z.boolean(),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Derived metric enabled state updated.",
+      async () => ({
+        result: await setDerivedMetricEnabledUsing(
+          getDb(),
+          definitionId,
+          enabled,
+          expectedRevision,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "preview_derived_metric",
+    {
+      title: "Preview derived metric",
+      description: "Preview alignment or calculation for an unpersisted equation draft without saving it.",
+      inputSchema: z.object({
+        draft: equationDraft,
+        query: queryDraft,
+        stage: z.enum(["alignment", "calculation"]),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(true),
+    },
+    async ({ draft, query, stage }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Equation preview completed.",
+      async () => ({ preview: await previewDerivedMetric({ draft, query, stage }) }),
+    ),
+  );
+
+  server.registerTool(
+    "review_derived_metric_sources",
+    {
+      title: "Review derived metric sources",
+      description: "Re-pin changed equation inputs to current source versions and return an unpersisted draft for review.",
+      inputSchema: z.object({ definitionId: z.uuid(), revision }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ definitionId, revision: expectedRevision }, context) => runMcpTool(
+      context as McpToolContext,
+      "definitions:write",
+      "Source-update review draft returned; nothing was persisted.",
+      async () => ({
+        draft: await reviewDerivedMetricSources(definitionId, expectedRevision),
+        persisted: false,
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "create_descriptor",
+    {
+      title: "Create descriptor",
+      description: "Create an event descriptor from canonical selectors and timestamp policy.",
+      inputSchema: z.object({ draft: descriptorDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(),
+    },
+    async ({ draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "descriptors:write",
+      "Descriptor created.",
+      async () => ({ result: await createDescriptor(draft) }),
+    ),
+  );
+
+  server.registerTool(
+    "update_descriptor",
+    {
+      title: "Update descriptor",
+      description: "Replace a descriptor using the current revision. Inheriting metrics may mint versions atomically.",
+      inputSchema: z.object({ descriptorId: z.uuid(), revision, draft: descriptorDraft }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ descriptorId, revision: expectedRevision, draft }, context) => runMcpTool(
+      context as McpToolContext,
+      "descriptors:write",
+      "Descriptor updated.",
+      async () => ({ result: await editDescriptorUsing(getDb(), descriptorId, draft, expectedRevision) }),
+    ),
+  );
+
+  server.registerTool(
+    "set_descriptor_enabled",
+    {
+      title: "Enable or disable descriptor",
+      description: "Enable or disable a discovered descriptor using its current revision.",
+      inputSchema: z.object({
+        descriptorId: z.uuid(),
+        revision,
+        enabled: z.boolean(),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ descriptorId, revision: expectedRevision, enabled }, context) => runMcpTool(
+      context as McpToolContext,
+      "descriptors:write",
+      "Descriptor enabled state updated.",
+      async () => ({
+        result: await setDescriptorEnabledUsing(
+          getDb(),
+          descriptorId,
+          enabled,
+          expectedRevision,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "set_descriptor_sampling",
+    {
+      title: "Set descriptor sampling",
+      description: "Change one discovered descriptor's sampling using its current revision.",
+      inputSchema: z.object({
+        descriptorId: z.uuid(),
+        revision,
+        enabled: z.boolean(),
+        ttlHours: z.number().int().min(1).max(720),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ descriptorId, revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(
+      context as McpToolContext,
+      "sampling:write",
+      "Descriptor sampling settings updated.",
+      async () => ({
+        result: await setDescriptorSamplingUsing(
+          getDb(),
+          descriptorId,
+          { enabled, ttlHours },
+          expectedRevision,
+        ),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "set_unmatched_sampling",
+    {
+      title: "Set unmatched-event sampling",
+      description: "Change deployment unmatched-event sampling using its current revision.",
+      inputSchema: z.object({
+        revision,
+        enabled: z.boolean(),
+        ttlHours: z.number().int().min(1).max(720),
+      }),
+      outputSchema,
+      annotations: mutationAnnotations(false, true),
+    },
+    async ({ revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(
+      context as McpToolContext,
+      "sampling:write",
+      "Unmatched-event sampling settings updated.",
+      async () => ({
+        result: await setUnmatchedSamplingUsing(
+          getDb(),
+          { enabled, ttlHours },
+          expectedRevision,
+        ),
+      }),
+    ),
+  );
+}

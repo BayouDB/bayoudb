@@ -1,0 +1,218 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+
+import { ApplicationError } from "../lib/errors/application-error";
+import { createBayouMcpServer } from "../lib/mcp/server";
+import { runMcpTool } from "../lib/mcp/tools/common";
+import { assertMcpQueryBudget } from "../lib/mcp/tools/read";
+import { MCP_TOOL_SCOPES, requiredMcpToolScope } from "../lib/mcp/tools/scopes";
+import { QueryValidationError } from "../lib/query/contract";
+
+const EXPECTED_TOOLS = [
+  "create_base_metric",
+  "create_derived_metric",
+  "create_descriptor",
+  "create_namespace",
+  "discover_events",
+  "get_event",
+  "get_metric",
+  "get_sampling_settings",
+  "list_descriptors",
+  "list_metric_versions",
+  "list_metrics",
+  "list_namespaces",
+  "preview_base_metric",
+  "preview_derived_metric",
+  "query_metric",
+  "rename_namespace",
+  "review_derived_metric_sources",
+  "set_base_metric_enabled",
+  "set_derived_metric_enabled",
+  "set_descriptor_enabled",
+  "set_descriptor_sampling",
+  "set_unmatched_sampling",
+  "update_base_metric",
+  "update_derived_metric",
+  "update_descriptor",
+].sort();
+
+let closeCurrent: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await closeCurrent?.();
+  closeCurrent = undefined;
+});
+
+describe("BayouDB MCP server", () => {
+  test("publishes only the Catalog Operator tool allowlist", async () => {
+    const server = createBayouMcpServer();
+    const client = new Client({ name: "registry-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    closeCurrent = async () => {
+      await client.close();
+      await server.close();
+    };
+
+    const result = await client.listTools();
+    expect(result.tools.map(({ name }) => name).sort()).toEqual(EXPECTED_TOOLS);
+    expect(result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
+    expect(result.tools.every((tool) => tool.outputSchema !== undefined)).toBeTrue();
+    expect(Object.keys(MCP_TOOL_SCOPES).sort()).toEqual(EXPECTED_TOOLS);
+    const toolsByName = new Map(result.tools.map((tool) => [tool.name, tool]));
+    expect(toolsByName.get("preview_base_metric")?.annotations?.readOnlyHint).toBeTrue();
+    expect(toolsByName.get("preview_derived_metric")?.annotations?.readOnlyHint).toBeTrue();
+    expect(toolsByName.get("create_base_metric")?.annotations?.destructiveHint).toBeFalse();
+    expect(toolsByName.get("update_base_metric")?.annotations?.destructiveHint).toBeTrue();
+    expect(toolsByName.get("set_unmatched_sampling")?.annotations?.destructiveHint).toBeTrue();
+  });
+
+  test("rejects missing required inputs for every parameterized tool before execution", async () => {
+    const parameterizedTools = EXPECTED_TOOLS.filter((name) => ![
+      "list_descriptors",
+      "list_metrics",
+      "list_namespaces",
+    ].includes(name));
+    const server = createBayouMcpServer();
+    const client = new Client({ name: "parser-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    closeCurrent = async () => {
+      await client.close();
+      await server.close();
+    };
+    for (const name of parameterizedTools) {
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.isError, name).toBeTrue();
+    }
+  });
+
+  test("maps every fixed-scope tool and both retained-event scope kinds", () => {
+    for (const [toolName, scope] of Object.entries(MCP_TOOL_SCOPES)) {
+      if (scope === null) continue;
+      expect(requiredMcpToolScope(toolName, {})).toBe(scope);
+    }
+    for (const toolName of ["discover_events", "get_event", "get_sampling_settings"]) {
+      expect(requiredMcpToolScope(toolName, {
+        scope: { kind: "descriptor" },
+      })).toBe("descriptor_samples:read");
+      expect(requiredMcpToolScope(toolName, {
+        scope: { kind: "unmatched" },
+      })).toBe("unmatched_samples:read");
+    }
+  });
+
+  test("maps sample tools to their scope kind without guessing malformed input", () => {
+    expect(requiredMcpToolScope("discover_events", {
+      scope: { kind: "descriptor", descriptorId: "ignored-here" },
+    })).toBe("descriptor_samples:read");
+    expect(requiredMcpToolScope("get_event", {
+      scope: { kind: "unmatched" },
+    })).toBe("unmatched_samples:read");
+    expect(requiredMcpToolScope("get_event", {
+      scope: { kind: "invalid" },
+    })).toBeNull();
+  });
+
+  test("checks scope before invoking a handler", async () => {
+    let invoked = false;
+    await expect(runMcpTool(
+      { http: { authInfo: { scopes: ["queries:read"] } } },
+      "definitions:write",
+      "should not run",
+      () => {
+        invoked = true;
+        return { ok: true };
+      },
+    )).rejects.toThrow();
+    expect(invoked).toBeFalse();
+  });
+
+  test("returns bounded structured success results", async () => {
+    await expect(runMcpTool(
+      { http: { authInfo: { scopes: ["queries:read"] } } },
+      "queries:read",
+      "Query complete.",
+      () => ({ ok: true }),
+    )).resolves.toEqual({
+      content: [{ type: "text", text: "Query complete." }],
+      structuredContent: { ok: true },
+    });
+  });
+
+  test("maps public domain and query validation failures without leaking exceptions", async () => {
+    const auth = { http: { authInfo: { scopes: ["queries:read"] } } };
+    const conflict = await runMcpTool(
+      auth,
+      "queries:read",
+      "unused",
+      () => {
+        throw new ApplicationError("conflict", "Revision is stale");
+      },
+    );
+    expect(conflict).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "conflict", message: "Revision is stale" } },
+    });
+    const invalid = await runMcpTool(
+      auth,
+      "queries:read",
+      "unused",
+      () => {
+        throw new QueryValidationError({ range: ["must be bounded"] });
+      },
+    );
+    expect(invalid).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "validation",
+          fields: { range: ["must be bounded"] },
+        },
+      },
+    });
+  });
+
+  test("returns a stable error instead of serializing an oversized tool result", async () => {
+    const result = await runMcpTool(
+      { http: { authInfo: { scopes: ["queries:read"] } } },
+      "queries:read",
+      "unused",
+      () => ({ payload: "x".repeat(512 * 1024) }),
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "validation",
+          details: {
+            code: "result_too_large",
+          },
+        },
+      },
+    });
+  });
+  test("rejects query budgets before execution at both MCP caps", () => {
+    expect(() => assertMcpQueryBudget({
+      seriesLimit: 51,
+      bucketSeconds: 60,
+      from: "2026-01-01T00:00:00Z",
+      to: "2026-01-01T01:00:00Z",
+    })).toThrow("Request validation failed");
+    expect(() => assertMcpQueryBudget({
+      seriesLimit: 50,
+      bucketSeconds: 1,
+      from: "2026-01-01T00:00:00Z",
+      to: "2026-01-01T00:03:21Z",
+    })).toThrow("Request validation failed");
+    expect(() => assertMcpQueryBudget({
+      seriesLimit: 50,
+      bucketSeconds: 1,
+      from: "2026-01-01T00:00:00Z",
+      to: "2026-01-01T00:03:20Z",
+    })).not.toThrow();
+  });
+
+});

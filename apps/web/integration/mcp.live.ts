@@ -1,0 +1,570 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+
+import { drizzle } from "drizzle-orm/postgres-js";
+import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
+import postgres, { type Sql } from "postgres";
+import { z } from "zod";
+
+import { createBayouAuth } from "../lib/auth/better-auth";
+import {
+  disconnectConnectedClientUsing,
+  listConnectedClientsUsing,
+} from "../lib/auth/connected-clients";
+import { protectedResourceMetadata } from "../lib/auth/discovery";
+import * as schema from "../lib/db/schema";
+
+const maintenanceUrl =
+  process.env.BAYOU_TEST_POSTGRES_URL ??
+  "postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres";
+const runId = (process.env.BAYOU_TEST_RUN_ID ?? `${process.pid}`).replace(/[^a-z0-9_]/g, "_");
+const databaseName = `bayou_mcp_${runId}_${Date.now().toString(36)}`;
+const databaseUrl = new URL(maintenanceUrl);
+databaseUrl.pathname = `/${databaseName}`;
+const admin = postgres(maintenanceUrl, { max: 1 });
+const sql = postgres(databaseUrl.toString(), { max: 2 });
+const database = drizzle(sql, { schema });
+const migrationsDirectory = path.resolve(import.meta.dir, "../../../migrations/postgres");
+const webDirectory = path.resolve(import.meta.dir, "..");
+const authEnvironment = {
+  DATABASE_URL: databaseUrl.toString(),
+  BAYOU_PUBLIC_URL: "http://127.0.0.1:3000",
+  BAYOU_AUTH_SECRET: "mcp-live-auth-secret-at-least-32-bytes",
+  BAYOU_ADMIN_USERNAME: "admin",
+  BAYOU_ADMIN_PASSWORD: "mcp-live-password",
+  BAYOU_SESSION_SECONDS: "3600",
+} as const;
+
+const tokenResponseSchema = z.object({
+  access_token: z.string(),
+  refresh_token: z.string(),
+  token_type: z.literal("Bearer"),
+  expires_in: z.number(),
+  scope: z.string(),
+});
+
+type AuthHandler = {
+  handler(request: Request): Promise<Response>;
+};
+
+async function formRequest(
+  auth: AuthHandler,
+  pathname: string,
+  values: Record<string, string>,
+): Promise<Response> {
+  return auth.handler(new Request(`http://127.0.0.1:3000/api/auth${pathname}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(values),
+  }));
+}
+
+async function applyMigrations(client: Sql) {
+  const files = (await readdir(migrationsDirectory)).filter((file) => file.endsWith(".sql")).sort();
+  for (const file of files) {
+    const migration = await readFile(path.join(migrationsDirectory, file), "utf8");
+    for (const statement of migration.split("--> statement-breakpoint")) {
+      if (statement.trim()) await client.unsafe(statement);
+    }
+  }
+}
+
+async function runBootstrap() {
+  const child = Bun.spawn(["bun", "run", "auth:bootstrap"], {
+    cwd: webDirectory,
+    env: {
+      ...process.env,
+      ...authEnvironment,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if (exitCode !== 0) throw new Error(`auth:bootstrap failed:\n${stderr}`);
+  return stdout;
+}
+
+beforeAll(async () => {
+  await admin.unsafe(`CREATE DATABASE "${databaseName}"`);
+  await applyMigrations(sql);
+  Object.assign(process.env, authEnvironment);
+});
+
+afterAll(async () => {
+  await sql.end();
+  await admin.unsafe(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+  await admin.end();
+});
+
+describe("hosted MCP auth foundation", () => {
+  test("fresh bootstrap creates one fixed credential account and is idempotent", async () => {
+    expect(await runBootstrap()).toContain("Deployment administrator created");
+    expect(await runBootstrap()).toContain("Deployment administrator already exists");
+
+    const users = await sql<{ id: string; email: string }[]>`
+      SELECT id, email FROM "user" ORDER BY id
+    `;
+    const accounts = await sql<{
+      user_id: string;
+      issuer: string;
+      account_id: string;
+      provider_id: string;
+      password: string | null;
+    }[]>`
+      SELECT user_id, issuer, account_id, provider_id, password
+      FROM account
+      ORDER BY id
+    `;
+
+    expect([...users]).toEqual([
+      { id: "deployment-admin", email: "deployment-admin@bayoudb.invalid" },
+    ]);
+    expect([...accounts]).toEqual([
+      {
+        user_id: "deployment-admin",
+        issuer: "local:credential",
+        account_id: "deployment-admin",
+        provider_id: "credential",
+        password: "bayou-env-password-v1",
+      },
+    ]);
+  });
+
+  test("browser login creates a Better Auth session and logout revokes it", async () => {
+    await runBootstrap();
+    const [{ POST: login }, { POST: logout }, { getSession }] = await Promise.all([
+      import("../app/api/auth/login/route"),
+      import("../app/api/auth/logout/route"),
+      import("../lib/auth/session"),
+    ]);
+    const loginResponse = await login(new Request(
+      "http://127.0.0.1:3000/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://127.0.0.1:3000",
+        },
+        body: JSON.stringify({
+          username: "admin",
+          password: "mcp-live-password",
+        }),
+      },
+    ));
+    expect(loginResponse.status).toBe(200);
+    const cookie = loginResponse.headers.getSetCookie()
+      .map((value) => value.split(";", 1)[0])
+      .join("; ");
+    expect(cookie).toContain("session_token=");
+    const sessionRequest = new Request(
+      "http://127.0.0.1:3000/api/control/descriptors",
+      { headers: { cookie } },
+    );
+    expect((await getSession(sessionRequest))?.subject).toBe("deployment-admin");
+
+    const logoutResponse = await logout(new Request(
+      "http://127.0.0.1:3000/api/auth/logout",
+      {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: "http://127.0.0.1:3000",
+        },
+      },
+    ));
+    expect(logoutResponse.status).toBe(200);
+    expect(await getSession(sessionRequest)).toBeNull();
+  });
+
+  test("CIMD authorization issues, refreshes, discovers, and revokes an MCP token", async () => {
+    await runBootstrap();
+    const clientId = "https://client.example/mcp.json";
+    const redirectUri = "https://client.example/callback";
+    const verifier = "mcp-live-verifier-abcdefghijklmnopqrstuvwxyz0123456789";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const auth = createBayouAuth({
+      database,
+      fetchClientMetadataResource: async (input) => {
+        expect(input.toString()).toBe(clientId);
+        return Response.json({
+          client_id: clientId,
+          client_name: "MCP live client",
+          client_uri: "https://client.example",
+          redirect_uris: [redirectUri],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        });
+      },
+    });
+    const signIn = await auth.api.signInEmail({
+      body: {
+        email: "deployment-admin@bayoudb.invalid",
+        password: "mcp-live-password",
+      },
+      returnHeaders: true,
+    });
+    const cookie = signIn.headers.getSetCookie()
+      .map((value) => value.split(";", 1)[0])
+      .join("; ");
+
+    const authorizationParams = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      scope: "queries:read definitions:read definitions:write offline_access",
+      resource: "http://127.0.0.1:3000/api/mcp",
+      state: "mcp-live-state",
+    });
+    const authorize = async (
+      overrides: Record<string, string | null> = {},
+      sessionCookie = cookie,
+    ) => {
+      const params = new URLSearchParams(authorizationParams);
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === null) params.delete(key);
+        else params.set(key, value);
+      }
+      const url = new URL("http://127.0.0.1:3000/api/auth/oauth2/authorize");
+      url.search = params.toString();
+      return auth.handler(new Request(url, {
+        headers: sessionCookie ? { cookie: sessionCookie } : undefined,
+      }));
+    };
+
+    const missingSession = await authorize({}, "");
+    expect(missingSession.status).toBe(302);
+    expect(missingSession.headers.get("location")).toContain("/login?");
+
+    const plainPkce = await authorize({ code_challenge_method: "plain" });
+    expect(plainPkce.status).toBe(302);
+    expect(plainPkce.headers.get("location")).toContain("error=invalid_request");
+
+    const missingResource = await authorize({ resource: null });
+    expect(missingResource.status).toBe(400);
+
+    const badResource = await authorize({ resource: "https://untrusted.example/api/mcp" });
+    expect(badResource.status).toBe(400);
+
+    const redirectMismatch = await authorize({
+      redirect_uri: "https://untrusted.example/callback",
+    });
+    expect(redirectMismatch.status).toBe(302);
+    expect(redirectMismatch.headers.get("location")).not.toContain("untrusted.example");
+    expect(redirectMismatch.headers.get("location")).toContain("error=invalid_redirect");
+
+    const unsignedConsent = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          accept: true,
+          oauth_query: authorizationParams.toString(),
+        }),
+      },
+    ));
+    expect(unsignedConsent.status).toBe(400);
+
+    const deniedAuthorization = await authorize({ state: "mcp-denied-state" });
+    const deniedLocation = deniedAuthorization.headers.get("location");
+    if (!deniedLocation) throw new Error("Denied authorization did not reach consent");
+    const deniedQuery = new URL(
+      deniedLocation,
+      authEnvironment.BAYOU_PUBLIC_URL,
+    ).search.slice(1);
+    const deniedConsent = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ accept: false, oauth_query: deniedQuery }),
+      },
+    ));
+    expect(deniedConsent.status).toBe(200);
+    const deniedCallback = z.object({ url: z.string() }).parse(await deniedConsent.json());
+    const deniedUrl = new URL(deniedCallback.url);
+    expect(deniedUrl.searchParams.get("error")).toBe("access_denied");
+    expect(deniedUrl.searchParams.get("state")).toBe("mcp-denied-state");
+
+    const authorizeResponse = await authorize();
+    expect(authorizeResponse.status).toBe(302);
+    const consentLocation = authorizeResponse.headers.get("location");
+    expect(consentLocation).toContain("/oauth/consent?");
+    if (!consentLocation) throw new Error("Authorization did not redirect to consent");
+    const oauthQuery = new URL(consentLocation, authEnvironment.BAYOU_PUBLIC_URL).search.slice(1);
+    const consentResponse = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+        },
+        body: JSON.stringify({ accept: true, oauth_query: oauthQuery }),
+      },
+    ));
+    expect(consentResponse.status).toBe(200);
+    const consent = z.object({ url: z.string() }).parse(await consentResponse.json());
+    const callback = new URL(consent.url);
+    expect(callback.origin + callback.pathname).toBe(redirectUri);
+    expect(callback.searchParams.get("state")).toBe("mcp-live-state");
+    const code = callback.searchParams.get("code");
+    if (!code) throw new Error("Consent did not issue an authorization code");
+
+    const tokenResponse = await formRequest(auth, "/oauth2/token", {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      code,
+      code_verifier: verifier,
+      redirect_uri: redirectUri,
+      resource: "http://127.0.0.1:3000/api/mcp",
+    });
+    expect(tokenResponse.status).toBe(200);
+    const firstToken = tokenResponseSchema.parse(await tokenResponse.json());
+    expect(firstToken.expires_in).toBeLessThanOrEqual(300);
+    expect(firstToken.scope.split(" ").sort()).toEqual([
+      "definitions:read",
+      "definitions:write",
+      "offline_access",
+      "queries:read",
+    ]);
+    const claims = decodeJwt(firstToken.access_token);
+    expect(claims.sub).toBe("deployment-admin");
+    expect(claims.aud).toBe("http://127.0.0.1:3000/api/mcp");
+    expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBeLessThanOrEqual(300);
+    const jwksResponse = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/jwks",
+    ));
+    expect(jwksResponse.status).toBe(200);
+    const jwks = z.object({ keys: z.array(z.record(z.string(), z.unknown())) })
+      .parse(await jwksResponse.json());
+    await expect(jwtVerify(
+      firstToken.access_token,
+      createLocalJWKSet(jwks),
+      {
+        issuer: "http://127.0.0.1:3000/api/auth",
+        audience: "http://127.0.0.1:3000/api/mcp",
+      },
+    )).resolves.toBeDefined();
+    const { POST: mcpPost } = await import("../app/api/mcp/route");
+    const endpointServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 3000,
+      fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/api/mcp") return mcpPost(request);
+        if (pathname.startsWith("/api/auth/")) return auth.handler(request);
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    const modernRequest = (
+      token: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: number,
+    ) => fetch("http://127.0.0.1:3000/api/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": method,
+        ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              name: "bayou-live-test",
+              version: "1.0.0",
+            },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    try {
+      const discover = await modernRequest(
+        firstToken.access_token,
+        "server/discover",
+        {},
+        1,
+      );
+      if (discover.status !== 200) {
+        throw new Error(`MCP discover failed (${discover.status}): ${await discover.text()}`);
+      }
+      expect(await discover.json()).toMatchObject({
+        jsonrpc: "2.0",
+        result: {
+          supportedVersions: ["2026-07-28"],
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": {
+              name: "bayoudb-catalog-operator",
+            },
+          },
+        },
+      });
+
+      const tools = await modernRequest(firstToken.access_token, "tools/list", {}, 2);
+      expect(tools.status).toBe(200);
+      const toolsBody = z.object({
+        result: z.object({
+          tools: z.array(z.object({ name: z.string() }).passthrough()),
+        }).passthrough(),
+      }).passthrough().parse(await tools.json());
+      expect(toolsBody.result.tools).toHaveLength(25);
+      expect(toolsBody.result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
+
+      const namespaces = await modernRequest(
+        firstToken.access_token,
+        "tools/call",
+        { name: "list_namespaces", arguments: { limit: 5 } },
+        3,
+      );
+      if (namespaces.status !== 200) {
+        throw new Error(`MCP tool call failed (${namespaces.status}): ${await namespaces.text()}`);
+      }
+      expect(await namespaces.json()).toMatchObject({
+        result: {
+          structuredContent: {
+            page: { items: expect.any(Array) },
+          },
+        },
+      });
+
+      const createdNamespaceName = `mcp-live-${runId}`;
+      const createdNamespace = await modernRequest(
+        firstToken.access_token,
+        "tools/call",
+        { name: "create_namespace", arguments: { name: createdNamespaceName } },
+        4,
+      );
+      expect(createdNamespace.status).toBe(200);
+      expect(await createdNamespace.json()).toMatchObject({
+        result: {
+          structuredContent: {
+            namespace: { name: createdNamespaceName },
+          },
+        },
+      });
+
+      const missingScope = await modernRequest(
+        firstToken.access_token,
+        "tools/call",
+        { name: "create_descriptor", arguments: {} },
+        5,
+      );
+      expect(missingScope.status).toBe(403);
+      expect(missingScope.headers.get("www-authenticate")).toContain("insufficient_scope");
+      expect(missingScope.headers.get("www-authenticate")).toContain("descriptors:write");
+
+      const legacy = await fetch("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${firstToken.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 6,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "legacy", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(legacy.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      endpointServer.stop(true);
+    }
+
+    const refreshResponse = await formRequest(auth, "/oauth2/token", {
+      grant_type: "refresh_token",
+      client_id: clientId,
+      refresh_token: firstToken.refresh_token,
+      resource: "http://127.0.0.1:3000/api/mcp",
+    });
+    expect(refreshResponse.status).toBe(200);
+    const refreshedToken = tokenResponseSchema.parse(await refreshResponse.json());
+    expect(refreshedToken.refresh_token).not.toBe(firstToken.refresh_token);
+    const connectedClients = await listConnectedClientsUsing(database);
+    expect(connectedClients).toHaveLength(1);
+    expect(connectedClients[0]).toMatchObject({
+      clientId,
+      clientName: "MCP live client",
+      scopes: ["queries:read", "definitions:read", "definitions:write", "offline_access"],
+    });
+    await disconnectConnectedClientUsing(
+      database,
+      connectedClients[0]!.consentId,
+    );
+    expect(await listConnectedClientsUsing(database)).toEqual([]);
+    const revokedRefresh = await formRequest(auth, "/oauth2/token", {
+      grant_type: "refresh_token",
+      client_id: clientId,
+      refresh_token: refreshedToken.refresh_token,
+      resource: "http://127.0.0.1:3000/api/mcp",
+    });
+    expect(revokedRefresh.status).toBe(400);
+
+    const authorizationMetadata = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/.well-known/oauth-authorization-server",
+    ));
+    expect(authorizationMetadata.status).toBe(200);
+    const authorizationDocument = z.object({
+      issuer: z.string(),
+      scopes_supported: z.array(z.string()),
+    }).passthrough().parse(await authorizationMetadata.json());
+    expect(authorizationDocument.issuer).toBe(
+      "http://127.0.0.1:3000/api/auth",
+    );
+    expect(authorizationDocument.scopes_supported).toContain("queries:read");
+    expect("registration_endpoint" in authorizationDocument).toBeFalse();
+    const resourceMetadata = await protectedResourceMetadata(new Request(
+      "http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/mcp",
+    ));
+    expect(resourceMetadata.status).toBe(200);
+    expect(await resourceMetadata.json()).toMatchObject({
+      resource: "http://127.0.0.1:3000/api/mcp",
+      authorization_servers: ["http://127.0.0.1:3000/api/auth"],
+    });
+    const [{ GET: authorizationAlias }, { GET: resourceAlias }] = await Promise.all([
+      import("../app/.well-known/oauth-authorization-server/api/auth/route"),
+      import("../app/.well-known/oauth-protected-resource/api/mcp/route"),
+    ]);
+    expect((await authorizationAlias(new Request(
+      "http://127.0.0.1:3000/.well-known/oauth-authorization-server/api/auth",
+    ))).status).toBe(200);
+    expect((await resourceAlias(new Request(
+      "http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/mcp",
+    ))).status).toBe(200);
+    const registration = await auth.handler(new Request(
+      "http://127.0.0.1:3000/api/auth/oauth2/register",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Untrusted client",
+          redirect_uris: ["https://untrusted.example/callback"],
+        }),
+      },
+    ));
+    expect(registration.status).toBe(403);
+  });
+});

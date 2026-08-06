@@ -80,7 +80,7 @@ async function ensureEnv() {
   const demoValues = {
     BAYOU_ADMIN_USERNAME: "admin",
     BAYOU_ADMIN_PASSWORD: "admin",
-    BAYOU_SESSION_SECRET: randomBytes(32).toString("base64url"),
+    BAYOU_AUTH_SECRET: randomBytes(32).toString("base64url"),
     BAYOU_ENGINE_SYNC_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
   };
   for (const [key, value] of Object.entries(demoValues)) {

@@ -1,0 +1,121 @@
+# Hosted MCP control plane
+
+## Boundary and protocol
+
+BayouDB exposes one hosted Model Context Protocol resource for catalog operators:
+
+- Canonical deployment origin: required `BAYOU_PUBLIC_URL`.
+- OAuth issuer and authorization server: `${BAYOU_PUBLIC_URL}/api/auth`.
+- MCP protected resource: `${BAYOU_PUBLIC_URL}/api/mcp`.
+- JSON Web Key Set: `${BAYOU_PUBLIC_URL}/api/auth/jwks`.
+- Transport: stateless Streamable HTTP at `POST /api/mcp`.
+- Protocol version: `2026-07-28` only.
+
+Production origins must use HTTPS. Plain HTTP is permitted only when the configured host is a loopback address for local development. The handler rejects legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE.
+
+The MCP endpoint is the only BayouDB route that accepts OAuth bearer access tokens. Browser cookies and MCP bearer tokens are deliberately non-interchangeable. The existing REST Query API continues to accept either the administrator's browser session or a dedicated `byq_` machine key; it never accepts MCP OAuth tokens. Conversely, `/api/mcp` never accepts browser cookies, `byq_` keys, query-string tokens, or body tokens.
+
+## Identity and authorization
+
+A deployment has one administrator identity. Better Auth owns browser sessions, OAuth authorization state, client metadata, grants, authorization codes, access and refresh tokens, and signing keys. BayouDB retains its application-level `Principal` and `Capability` contract for browser and REST authorization.
+
+The fixed administrator account has user ID `deployment-admin`. Its password remains deployment configuration rather than mutable database state. Public sign-up, direct email sign-in, password reset/change, and profile mutation are not product surfaces; the custom login route preserves same-origin enforcement and deployment-wide progressive lockout.
+
+OAuth scopes map exactly and one-to-one to existing BayouDB capabilities:
+
+| OAuth scope | BayouDB capability | Permitted MCP surface |
+| --- | --- | --- |
+| `queries:read` | `queries:read` | Query metric data and read public version metadata |
+| `definitions:read` | `definitions:read` | Read namespaces and base/derived definitions |
+| `definitions:write` | `definitions:write` | Create and revision-check base/derived definitions and namespaces |
+| `descriptors:read` | `descriptors:read` | Read descriptor metadata |
+| `descriptors:write` | `descriptors:write` | Create and revision-check descriptors |
+| `descriptor_samples:read` | `descriptor_samples:read` | Discover/fetch retained events for one descriptor and read its sampling state |
+| `unmatched_samples:read` | `unmatched_samples:read` | Discover/fetch unmatched retained events and read unmatched sampling state |
+| `sampling:write` | `sampling:write` | Revision-check descriptor or unmatched sampling changes |
+
+Tools enforce their exact scope individually. Authorization does not infer broader access from a write scope, combine scopes, or translate OAuth scopes into browser-session capabilities. Insufficient scope produces the OAuth standards challenge naming the missing scope.
+
+Base and derived metric definitions remain namespace-owned. Descriptors remain namespace-free, while descriptor-to-definition associations are namespace-scoped through the definitions they reference. MCP reads and writes use the same ownership, membership, validation, and optimistic-concurrency checks as the console and REST routes. IDs come from discovery; a caller-supplied namespace never overrides ownership derived from a definition row.
+
+## OAuth profile
+
+The authorization server implements OAuth 2.1 with:
+
+- S256 PKCE only;
+- exact redirect URI matching;
+- RFC 8707 resource binding to `${BAYOU_PUBLIC_URL}/api/mcp`;
+- RFC 8414 authorization-server and RFC 9728 protected-resource discovery, including path-inserted well-known aliases for the `/api/auth` issuer and `/api/mcp` resource;
+- CIMD draft-00 client metadata, fetched only through `@better-auth/cimd/node` transport controls;
+- durable administrator consent;
+- short-lived JWT access tokens and rotating refresh tokens.
+
+Dynamic Client Registration is disabled. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
+
+Access tokens expire after 5 minutes. Refresh tokens expire after 30 days and rotate with the MCP plugin's 30-second retry window. Disconnecting a grant transactionally revokes matching access/refresh-token rows and removes consent immediately. A JWT issued before disconnect can remain valid until its expiry, for at most 5 minutes.
+
+The browser authorization journey is: connect an MCP client to the resource URL, discover the issuer, open the signed authorization continuation, authenticate through BayouDB's custom login, inspect every requested scope, accept or deny, and return an authorization code only to the exact registered redirect URI. Consent displays validated client name/ID and BayouDB-authored scope descriptions; it never renders remote HTML or logos and never derives a redirect from arbitrary page parameters.
+
+## Catalog Operator tool surface
+
+The initial MCP surface can read/query and author base and derived metrics, manage namespaces and descriptors, inspect retained descriptor or unmatched samples, and change sampling. It exposes no delete or soft-delete operations, ingestion-key operations, AI settings or suggestions, schema/migration operations, resources, or prompts.
+
+Revision-bearing writes preserve the existing optimistic-concurrency contract. Create operations mutate but do not destroy existing state. Updates, enable/disable operations, derived source review, and sampling changes are conservatively described as destructive to MCP clients. Read and preview operations are read-only.
+
+Tools call shared domain/application services directly, never internal HTTP routes. Transport input is validated with Zod and the existing canonical parsers. Application errors map to stable public MCP error results without logging payloads or tokens. Results contain concise text plus bounded structured content.
+
+The exact first-release registry is:
+
+| Tool | Required scope | Contract |
+| --- | --- | --- |
+| `list_namespaces` | `definitions:read` | Bounded namespace summaries |
+| `list_metrics` | `queries:read` | Namespace-scoped base/derived summaries with opaque cursor |
+| `get_metric` | `definitions:read` | Base or derived current authoring view |
+| `list_metric_versions` | `queries:read` | Public version metadata |
+| `query_metric` | `queries:read` | Existing canonical query contract |
+| `list_descriptors` | `descriptors:read` | Current descriptor summaries with opaque cursor |
+| `discover_events` | Sample-read scope selected by `scope.kind` | Bounded retained-event catalog page |
+| `get_event` | Sample-read scope selected by `scope.kind` | One retained raw event marked untrusted |
+| `get_sampling_settings` | Sample-read scope selected by `scope.kind` | Current descriptor or unmatched sampling state |
+| `preview_base_metric` | `definitions:write` | Unpersisted typed extraction preview |
+| `create_base_metric` | `definitions:write` | Canonical base definition draft |
+| `update_base_metric` | `definitions:write` | Definition ID, expected revision, and canonical draft |
+| `set_base_metric_enabled` | `definitions:write` | Definition ID, expected revision, and enabled state |
+| `preview_derived_metric` | `definitions:write` | Unpersisted alignment or calculation preview |
+| `create_derived_metric` | `definitions:write` | Canonical derived definition draft |
+| `update_derived_metric` | `definitions:write` | Definition ID, expected revision, and canonical draft |
+| `review_derived_metric_sources` | `definitions:write` | Re-pin changed inputs into an unpersisted draft |
+| `set_derived_metric_enabled` | `definitions:write` | Definition ID, expected revision, and enabled state |
+| `create_namespace` | `definitions:write` | Canonical namespace name |
+| `rename_namespace` | `definitions:write` | Namespace ID, expected revision, and name |
+| `create_descriptor` | `descriptors:write` | Canonical descriptor draft |
+| `update_descriptor` | `descriptors:write` | Descriptor ID, expected revision, and canonical draft |
+| `set_descriptor_enabled` | `descriptors:write` | Descriptor ID, expected revision, and enabled state |
+| `set_descriptor_sampling` | `sampling:write` | Descriptor ID, expected revision, and retention settings |
+| `set_unmatched_sampling` | `sampling:write` | Expected revision and retention settings |
+
+## Untrusted event data and output limits
+
+Retained event payloads are untrusted observability data and possible prompt-injection material. Every tool response containing event fields labels them as untrusted. BayouDB does not interpret event instructions; the MCP client remains responsible for model isolation and human/tool confirmation.
+
+MCP adds context budgets on top of existing server limits:
+
+- Event catalog pages default to 10 and allow at most 25 entries.
+- A raw payload larger than 256 KiB is not truncated. The result reports `oversized`, encoded size, key hash, and guidance to narrow the request or use the console.
+- Metric queries allow at most 50 series and 10,000 theoretical cells (`series limit × bucket count`) and reject before ClickHouse execution when the request can exceed that bound.
+- A serialized tool result larger than 512 KiB fails with stable code `result_too_large` and narrowing guidance; partial data is never returned.
+- Paged metric and descriptor reads use stable `(name, id)` ordering with opaque cursors, default 25 and maximum 100.
+
+These budgets do not alter `label_hash`, event/extraction encoding, ClickHouse sketch accuracy, query SQL semantics, namespace ownership, or the REST Query API's independent limits.
+
+## Endpoint validation and caching
+
+`POST /api/mcp` creates a fresh official `McpServer` per request and rejects legacy protocol operation. Before dispatch, the resource validates `Host` against `BAYOU_PUBLIC_URL.host` and validates `Origin`, when present, against `BAYOU_PUBLIC_URL.origin`. Production does not use permissive localhost validation.
+
+Better Auth verifies bearer signature, issuer, audience, expiry, and resource binding against the configured issuer/resource/JWKS. The verified claims and raw bearer token are converted to the official MCP `AuthInfo`; individual tools then enforce exact scopes. Authentication and MCP responses use `Cache-Control: private, no-store`.
+
+No token or an invalid token receives `401` plus `WWW-Authenticate` pointing to RFC 9728 protected-resource metadata. A valid token missing a tool scope receives `403` plus a challenge naming the missing scope. Unsupported protocol initialization returns `UnsupportedProtocolVersionError` (`-32022`) listing only `2026-07-28`; discovery advertises only that version.
+
+## Independence from recommendations
+
+The OpenRouter recommendation worker and `apps/web/lib/recommendations/*` remain separate. They are neither an MCP runtime nor part of OAuth authorization, and the Vercel AI SDK does not serve MCP requests.

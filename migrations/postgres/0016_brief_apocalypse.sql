@@ -1,0 +1,2 @@
+ALTER TABLE "unmatched_sampling_config" ADD COLUMN "revision" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "unmatched_sampling_config" ADD CONSTRAINT "unmatched_sampling_config_revision_positive_check" CHECK ("unmatched_sampling_config"."revision" > 0);

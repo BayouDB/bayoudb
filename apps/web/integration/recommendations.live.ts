@@ -6,7 +6,10 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
-import { createSessionToken, SESSION_COOKIE } from "../lib/auth/session";
+import {
+	createBayouAuth,
+	DEPLOYMENT_ADMIN_EMAIL,
+} from "../lib/auth/better-auth";
 import * as schema from "../lib/db/schema";
 import { createDescriptorUsing } from "../lib/db/descriptors";
 import { getDefaultNamespaceUsing } from "../lib/db/namespaces";
@@ -66,13 +69,38 @@ async function descriptorSuggestion(name: string, path = "eventName") {
 	});
 }
 
+let browserCookie = "";
+
 beforeAll(async () => {
 	await admin.unsafe(`CREATE DATABASE "${databaseName}"`);
 	await applyMigrations();
 	process.env.DATABASE_URL = databaseUrl.toString();
-	process.env.BAYOU_SESSION_SECRET =
-		"recommendation-live-session-secret-32-bytes";
-	process.env.BAYOU_PUBLIC_ORIGIN = "http://localhost";
+	process.env.BAYOU_AUTH_SECRET =
+		"recommendation-live-auth-secret-at-least-32-bytes";
+	process.env.BAYOU_PUBLIC_URL = "http://localhost";
+	process.env.BAYOU_ADMIN_USERNAME = "admin";
+	process.env.BAYOU_ADMIN_PASSWORD = "recommendation-live-password";
+	const bootstrapAuth = createBayouAuth({
+		database,
+		allowBootstrapSignUp: true,
+	});
+	await bootstrapAuth.api.signUpEmail({
+		body: {
+			name: "Deployment administrator",
+			email: DEPLOYMENT_ADMIN_EMAIL,
+			password: process.env.BAYOU_ADMIN_PASSWORD,
+		},
+	});
+	const signIn = await bootstrapAuth.api.signInEmail({
+		body: {
+			email: DEPLOYMENT_ADMIN_EMAIL,
+			password: process.env.BAYOU_ADMIN_PASSWORD,
+		},
+		returnHeaders: true,
+	});
+	browserCookie = signIn.headers.getSetCookie()
+		.map((cookie) => cookie.split(";", 1)[0])
+		.join("; ");
 });
 
 afterAll(async () => {
@@ -82,18 +110,15 @@ afterAll(async () => {
 });
 
 function authoringRequest(body: Record<string, unknown>) {
-	return createSessionToken().then(
-		(token) =>
-			new Request("http://localhost/api/control/descriptors", {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					origin: "http://localhost",
-					cookie: `${SESSION_COOKIE}=${token}`,
-				},
-				body: JSON.stringify(body),
-			}),
-	);
+	return new Request("http://localhost/api/control/descriptors", {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			origin: "http://localhost",
+			cookie: browserCookie,
+		},
+		body: JSON.stringify(body),
+	});
 }
 
 async function storageState() {

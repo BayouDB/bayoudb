@@ -875,7 +875,7 @@ describe("updateDerivedMetricUsing", () => {
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({
       code: "lifecycle_conflict",
-      message: "Published equations cannot move between namespaces",
+      message: "Published derived metrics cannot move between namespaces",
     });
     expect(recorded.tables).toEqual([]);
     expect(recorded.committed).toBe(false);

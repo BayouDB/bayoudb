@@ -4,7 +4,7 @@ Reviewed against [the architecture query contract](architecture/storage.md#query
 
 ## Principals and ordering
 
-`POST /api/query/v1` and metadata authenticate before parsing request bodies or reading Postgres/ClickHouse. Browser callers require a valid signed cookie principal with `queries:read`; machine callers use only revocable `byq_` credentials whose SHA-256 digest is configured server-side. Ingestion and engine-sync keys are not accepted. Anonymous, revoked, and capability-denied callers receive the stable private/no-store error envelope and cannot reach metadata or ClickHouse.
+`POST /api/query/v1` and metadata authenticate before parsing request bodies or reading Postgres/ClickHouse. Browser callers require a valid Better Auth session mapped to a BayouDB principal with `queries:read`; machine callers use only revocable `byq_` credentials whose SHA-256 digest is configured server-side. MCP OAuth bearer tokens, ingestion keys, and engine-sync keys are not accepted. Anonymous, revoked, and capability-denied callers receive the stable private/no-store error envelope and cannot reach metadata or ClickHouse.
 
 ## Query shapes and data boundaries
 

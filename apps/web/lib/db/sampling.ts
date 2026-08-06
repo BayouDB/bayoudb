@@ -46,18 +46,24 @@ export function setDescriptorSamplingUsing(
 export function setUnmatchedSamplingUsing(
   database: Database,
   input: SamplingSettings,
-): Promise<SnapshotMutationResult<SamplingSettings & { sampleScopeId: string }>> {
+  expectedRevision: number,
+): Promise<SnapshotMutationResult<SamplingSettings & { sampleScopeId: string; revision: number }>> {
   const settings = validate(input);
   return withSnapshotMutationUsing(database, async (tx) => {
     const [row] = await tx.update(unmatchedSamplingConfig).set({
       enabled: settings.enabled,
       ttlHours: settings.ttlHours,
-    }).where(eq(unmatchedSamplingConfig.singleton, true)).returning({
+      revision: sql`${unmatchedSamplingConfig.revision} + 1`,
+    }).where(and(
+      eq(unmatchedSamplingConfig.singleton, true),
+      eq(unmatchedSamplingConfig.revision, expectedRevision),
+    )).returning({
       enabled: unmatchedSamplingConfig.enabled,
       ttlHours: unmatchedSamplingConfig.ttlHours,
       sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
+      revision: unmatchedSamplingConfig.revision,
     });
-    if (!row) throw new Error("unmatched_sampling_config singleton is missing");
+    if (!row) throw conflict("Unmatched sampling settings were changed by another request");
     return row;
   });
 }

@@ -53,7 +53,7 @@ Three layers, three homes, three commands.
 | --- | --- | --- | --- |
 | Rust unit tests | `#[cfg(test)]` modules inside `crates/*/src/**` | No | `cargo test --workspace` |
 | Rust integration tests | `crates/*/tests/*.rs`, each test marked `#[ignore]` | Yes | `cargo test --workspace -- --include-ignored` |
-| Web unit tests | `apps/web/**/*.test.ts(x)` | No | `cd apps/web && bun run test` |
+| Web unit tests | `apps/web/**/*.test.ts(x)` plus isolated `apps/web/integration/*.unit.ts` | No | `cd apps/web && bun run test` |
 | Web live metadata acceptance | `apps/web/integration/*.live.ts` | Yes | `cd apps/web && bun run test:integration` |
 | Phase 4 + 5 + 6 + 7 + derived-authoring Chromium acceptance | `apps/web/integration/browser/*.pw.ts` | Yes | `cd apps/web && bun run test:browser` |
 | Phase 6 aggregate route/live + Grafana frame acceptance | `apps/web/integration/postgres.live.ts` | Yes | `cd apps/web && bun run test:integration` |
@@ -86,12 +86,18 @@ able to silently stop testing anything without turning red.
 
 **Web tests** run under `bun test`. Bun is the package manager and test runner;
 the Next.js app itself builds and serves on the Node runtime. Never `bun --bun`.
+Bun's `mock.module` registry is process-global. Auth and MCP registry/perimeter
+tests that must load the real session or MCP module graph live as
+`integration/*.unit.ts`; `test:node` runs them in isolated Bun processes after
+the main `lib app scripts` group so a real module cached in one suite cannot
+invalidate another suite's authorization mocks.
+
 Database-backed tests live under `apps/web/integration/*.live.ts`, outside Bun's
 unit-test discovery, and run explicitly with `bun run test:integration`. That
-script runs `postgres.live.ts` and `recommendations.live.ts` sequentially:
-both mutate process-wide connection environment and share the Compose stack,
-so wildcard multi-file execution is intentionally forbidden. They create
-uniquely named Postgres and ClickHouse databases, apply the shipped
+script runs `postgres.live.ts`, `recommendations.live.ts`, and `mcp.live.ts`
+sequentially. They mutate process-wide connection environment and share the
+Compose stack, so wildcard multi-file execution is intentionally forbidden.
+They create uniquely named Postgres and ClickHouse databases, apply the shipped
 migrations, and fail loudly when the shared stack is unavailable. The Phase 3
 Track A coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the

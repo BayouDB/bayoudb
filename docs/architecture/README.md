@@ -7,6 +7,7 @@ This directory is the durable source for the system's design decisions and contr
 | Product boundaries, topology, tenancy | [Overview](overview.md) |
 | Control plane and authoring | [Control plane](control-plane.md) |
 | Visual system and UI components | [Design](DESIGN.md) |
+| Hosted MCP, OAuth, consent, and Catalog Operator tools | [MCP](mcp.md) |
 | Ingestion, authentication, and sync | [Engine](engine.md) |
 | Postgres, ClickHouse, and query contract | [Storage](storage.md) |
 | Schema and definition lifecycle | [Definitions](definitions.md) |

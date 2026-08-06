@@ -113,7 +113,11 @@ just bootstrap
 That checks your toolchains, starts ClickHouse and Postgres via
 `docker/compose.yaml`, waits on their Compose health checks (no sleeps), installs
 the web app's dependencies, applies both databases' ordered migrations, and
-prints the endpoints. Run `just` on its own for the full recipe list.
+idempotently creates the fixed Better Auth deployment-administrator account
+before printing the endpoints. Run `just` on its own for the full recipe list.
+Deployments that do not use `just` must run `bun run db:migrate` and then
+`bun run auth:bootstrap` from `apps/web`; an existing valid fixed account is
+success, while partial or unexpected auth state is fatal.
 
 Defaults: ClickHouse on `8123`/`9000`, Postgres on `5432`, user/password/db all
 `bayoudb` / `bayoudb_dev_password` / `bayoudb`. To change them, copy

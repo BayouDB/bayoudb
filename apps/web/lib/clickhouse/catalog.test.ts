@@ -136,6 +136,33 @@ describe("catalog reads", () => {
     expect(seen.form?.get("param_f1v0")).toBe('"web"');
   });
 
+  test("applies an opaque-page continuation as parameterized stable ordering", async () => {
+    const { seen, respond } = capture();
+    await queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {
+      after: {
+        lastSeenAt: "2027-01-15T08:00:00.000Z",
+        keyHash: "3",
+      },
+    });
+    expect(seen.sql).toContain(
+      "last_seen_at < {cursor_time:DateTime64(3, 'UTC')}",
+    );
+    expect(seen.sql).toContain("key_hash < {cursor_hash:UInt128}");
+    expect(seen.sql).not.toContain("2027-01-15T08:00:00.000Z");
+    expect(seen.form?.get("param_cursor_time")).toBe("2027-01-15T08:00:00.000Z");
+    expect(seen.form?.get("param_cursor_hash")).toBe("3");
+  });
+
+  test("rejects malformed continuation coordinates before ClickHouse", async () => {
+    const { respond } = capture();
+    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {
+      after: { lastSeenAt: "not-a-time", keyHash: "3" },
+    })).rejects.toThrow("Request validation failed");
+    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {
+      after: { lastSeenAt: "2027-01-15T08:00:00.000Z", keyHash: "03" },
+    })).rejects.toThrow("Request validation failed");
+  });
+
   test("omits the HAVING clause entirely when nothing is filtered", async () => {
     const { seen, respond } = capture();
     await queryCatalogUsing(respond(""), connection, "descriptor", scopeId);

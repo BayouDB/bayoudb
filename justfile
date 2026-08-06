@@ -31,7 +31,13 @@ dev_env := '''
 : "${DATABASE_URL:=postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/bayoudb}"
 : "${BAYOU_ENGINE_SYNC_TOKEN:=bayoudb-local-development-sync-token}"
 : "${BAYOU_CONTROL_PLANE_URL:=http://127.0.0.1:3000}"
+: "${BAYOU_PUBLIC_URL:=http://127.0.0.1:3000}"
+: "${BAYOU_AUTH_SECRET:=bayoudb-local-auth-secret-at-least-32-bytes}"
+: "${BAYOU_ADMIN_USERNAME:=admin}"
+: "${BAYOU_ADMIN_PASSWORD:=admin}"
+: "${BAYOU_SESSION_SECONDS:=28800}"
 export DATABASE_URL BAYOU_ENGINE_SYNC_TOKEN BAYOU_CONTROL_PLANE_URL
+export BAYOU_PUBLIC_URL BAYOU_AUTH_SECRET BAYOU_ADMIN_USERNAME BAYOU_ADMIN_PASSWORD BAYOU_SESSION_SECONDS
 '''
 
 # ---------------------------------------------------------------------------
@@ -107,6 +113,7 @@ bootstrap: check-tools
     @echo "==> Installing web dependencies ({{web_dir}})"
     cd {{web_dir}} && bun install --frozen-lockfile
     @just migrate
+    @just auth-bootstrap
     @echo ""
     @just status
 
@@ -327,6 +334,13 @@ observability-down:
 # Install web dependencies
 install:
     cd {{web_dir}} && bun install --frozen-lockfile
+
+# Create the fixed Better Auth administrator after Postgres migrations.
+auth-bootstrap:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{dev_env}}
+    (cd {{web_dir}} && bun run auth:bootstrap)
 
 # Apply Postgres and ClickHouse migrations to the development databases
 migrate:

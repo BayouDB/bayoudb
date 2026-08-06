@@ -1,6 +1,7 @@
 import { asc, eq, isNull } from "drizzle-orm";
 
 import { SettingsView } from "@/components/console/settings-view";
+import { listConnectedClientsUsing } from "@/lib/auth/connected-clients";
 import { getSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
 import { descriptors, unmatchedSamplingConfig } from "@/lib/db/schema";
@@ -12,7 +13,7 @@ export default async function SettingsPage() {
   const canManageAi = session?.capabilities.includes("ai_settings:write") ?? false;
   const database = getDb();
 
-  const [descriptorRows, unmatchedRows] = await Promise.all([
+  const [descriptorRows, unmatchedRows, connectedClients] = await Promise.all([
     database
       .select({
         id: descriptors.id,
@@ -30,10 +31,14 @@ export default async function SettingsPage() {
             enabled: unmatchedSamplingConfig.enabled,
             ttlHours: unmatchedSamplingConfig.ttlHours,
             sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
+            revision: unmatchedSamplingConfig.revision,
           })
           .from(unmatchedSamplingConfig)
           .where(eq(unmatchedSamplingConfig.singleton, true))
           .limit(1)
+      : Promise.resolve([]),
+    session
+      ? listConnectedClientsUsing(database, session.subject)
       : Promise.resolve([]),
   ]);
 
@@ -44,6 +49,7 @@ export default async function SettingsPage() {
       canReadUnmatched={canReadUnmatched}
       canWriteSampling={canWriteSampling}
       canManageAi={canManageAi}
+      initialConnectedClients={connectedClients}
     />
   );
 }

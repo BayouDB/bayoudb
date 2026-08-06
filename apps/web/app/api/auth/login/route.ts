@@ -1,22 +1,21 @@
+import { APIError } from "better-auth";
 import { NextResponse } from "next/server";
 
+import { DEPLOYMENT_ADMIN_EMAIL, DEPLOYMENT_ADMIN_USER_ID, readBayouAuthConfig } from "@/lib/auth/better-auth";
 import { applyLoginAttempt } from "@/lib/auth/login-throttle";
 import { requireSameOrigin } from "@/lib/auth/request";
-import {
-  createSessionToken,
-  SESSION_COOKIE,
-  SESSION_TTL_SECONDS,
-  sessionCookieOptions,
-  verifyAdminCredential,
-} from "@/lib/auth/session";
+import { getAuth } from "@/lib/auth/runtime";
+import { verifyAdminCredential } from "@/lib/auth/session";
 import { errorResponse } from "@/lib/errors/http";
 
 export async function POST(request: Request): Promise<Response> {
   try {
     requireSameOrigin(request);
     const body: unknown = await request.json().catch(() => null);
-    const username = body && typeof body === "object" ? (body as Record<string, unknown>).username : undefined;
-    const password = body && typeof body === "object" ? (body as Record<string, unknown>).password : undefined;
+    const fields = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    const username = fields.username;
+    const password = fields.password;
+    const oauthQuery = typeof fields.oauth_query === "string" ? fields.oauth_query : undefined;
     const attempt = await applyLoginAttempt(verifyAdminCredential(username, password));
     if (attempt.outcome === "limited") {
       return NextResponse.json(
@@ -36,14 +35,38 @@ export async function POST(request: Request): Promise<Response> {
         { status: 401, headers: { "Cache-Control": "private, no-store" } },
       );
     }
-    const expires = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
+    const config = readBayouAuthConfig();
+    const auth = getAuth();
+    const result = await auth.api.signInEmail({
+      headers: request.headers,
+      returnHeaders: true,
+      body: {
+        email: DEPLOYMENT_ADMIN_EMAIL,
+        password: password as string,
+        ...(oauthQuery ? { oauth_query: oauthQuery } : {}),
+      },
+    });
+    const signIn = result.response;
     const response = NextResponse.json(
-      { principal: { subject: "deployment-admin", expiresAt: expires.toISOString() } },
+      {
+        principal: {
+          subject: DEPLOYMENT_ADMIN_USER_ID,
+          expiresAt: new Date(Date.now() + config.sessionSeconds * 1000).toISOString(),
+        },
+        redirect: signIn.redirect,
+        url: signIn.url,
+      },
       { headers: { "Cache-Control": "private, no-store" } },
     );
-    response.cookies.set(SESSION_COOKIE, await createSessionToken(), sessionCookieOptions(expires));
+    for (const cookie of result.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
     return response;
   } catch (error) {
+    if (error instanceof APIError) {
+      return NextResponse.json(
+        { error: { code: "auth_request_invalid", message: "Authentication request is invalid" } },
+        { status: error.statusCode, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
     return errorResponse(error);
   }
 }

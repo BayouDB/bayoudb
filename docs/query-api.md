@@ -4,7 +4,7 @@
 
 ## Authentication
 
-Use either the administrator browser session (`queries:read`) or a dedicated machine bearer key. Machine keys have format `byq_` plus 32 random base64url bytes. Store only their lowercase SHA-256 digest in the comma-separated `BAYOU_QUERY_KEY_SHA256` deployment secret. Removing a digest revokes that key after the Next.js process configuration is reloaded. Query keys are deliberately not accepted for ingestion or engine snapshot sync.
+Use either the administrator Better Auth browser session (`queries:read`) or a dedicated machine bearer key. Machine keys have format `byq_` plus 32 random base64url bytes. Store only their lowercase SHA-256 digest in the comma-separated `BAYOU_QUERY_KEY_SHA256` deployment secret. Removing a digest revokes that key after the Next.js process configuration is reloaded. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API.
 
 Example provisioning:
 

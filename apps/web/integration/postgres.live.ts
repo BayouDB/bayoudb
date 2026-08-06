@@ -44,6 +44,10 @@ import {
   addIngestionApiKeyUsing,
   revokeIngestionApiKeyUsing,
 } from "../lib/db/ingestion-api-keys";
+import {
+  createBayouAuth,
+  DEPLOYMENT_ADMIN_EMAIL,
+} from "../lib/auth/better-auth";
 import { applyLoginAttemptUsing, LOGIN_FAILURES_BEFORE_LOCKOUT } from "../lib/auth/login-throttle";
 import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../lib/db/sampling";
 import { readSnapshotUsing } from "../lib/engine/snapshot-store";
@@ -193,8 +197,19 @@ describe("live Postgres metadata boundary", () => {
     await applyLoginAttemptUsing(database, true, new Date());
     process.env.BAYOU_ADMIN_USERNAME = "admin";
     process.env.BAYOU_ADMIN_PASSWORD = "correct-password";
-    process.env.BAYOU_SESSION_SECRET = "integration-session-secret-at-least-32-bytes";
-    process.env.BAYOU_PUBLIC_ORIGIN = "http://localhost";
+    process.env.BAYOU_AUTH_SECRET = "integration-auth-secret-at-least-32-bytes";
+    process.env.BAYOU_PUBLIC_URL = "http://localhost";
+    const bootstrapAuth = createBayouAuth({
+      database,
+      allowBootstrapSignUp: true,
+    });
+    await bootstrapAuth.api.signUpEmail({
+      body: {
+        name: "Deployment administrator",
+        email: DEPLOYMENT_ADMIN_EMAIL,
+        password: "correct-password",
+      },
+    });
     const { POST: login } = await import("../app/api/auth/login/route");
     const attempt = (password: string) => login(new Request("http://localhost/api/auth/login", {
       method: "POST",
@@ -482,10 +497,17 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(enabled.snapshotVersion));
 
     const unmatchedBefore = (await database.select().from(snapshotState))[0]!.snapshotVersion;
-    const unmatched = await setUnmatchedSamplingUsing(database, { enabled: true, ttlHours: 36 });
+    const unmatched = await setUnmatchedSamplingUsing(
+      database,
+      { enabled: true, ttlHours: 36 },
+      1,
+    );
     expect(BigInt(unmatched.snapshotVersion)).toBe(unmatchedBefore + BigInt(1));
-    expect(() => setUnmatchedSamplingUsing(database, { enabled: true, ttlHours: 1.5 }))
-      .toThrow("Request validation failed");
+    expect(() => setUnmatchedSamplingUsing(
+      database,
+      { enabled: true, ttlHours: 1.5 },
+    unmatched.value.revision,
+    )).toThrow("Request validation failed");
     const [unmatchedRow] = await database.select().from(unmatchedSamplingConfig);
     expect(unmatchedRow).toMatchObject({ enabled: true, ttlHours: 36 });
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(unmatched.snapshotVersion));
@@ -633,12 +655,12 @@ describe("live Postgres metadata boundary", () => {
       const unauthorizedDescriptor = await fetch(descriptorCatalogBase);
       expect(unauthorizedDescriptor.status).toBe(401);
       expect(unauthorizedDescriptor.headers.get("cache-control")).toBe("private, no-store");
-      const unmatchedOnlyCookie = await fixture.restrictedSessionCookie(["unmatched_samples:read"]);
-      const forbiddenDescriptor = await fetch(descriptorCatalogBase, {
-        headers: { cookie: unmatchedOnlyCookie },
+      const invalidCookie = "better-auth.session_token=invalid";
+      const invalidDescriptor = await fetch(descriptorCatalogBase, {
+        headers: { cookie: invalidCookie },
       });
-      expect(forbiddenDescriptor.status).toBe(403);
-      expect(forbiddenDescriptor.headers.get("cache-control")).toBe("private, no-store");
+      expect(invalidDescriptor.status).toBe(401);
+      expect(invalidDescriptor.headers.get("cache-control")).toBe("private, no-store");
       const catalogResponse = await fetch(descriptorCatalogBase, { headers: { cookie } });
       expect(catalogResponse.status).toBe(200);
       expect(catalogResponse.headers.get("cache-control")).toBe("private, no-store");
@@ -656,11 +678,11 @@ describe("live Postgres metadata boundary", () => {
       const unauthorizedDescriptorPayload = await fetch(descriptorPayloadUrl);
       expect(unauthorizedDescriptorPayload.status).toBe(401);
       expect(unauthorizedDescriptorPayload.headers.get("cache-control")).toBe("private, no-store");
-      const forbiddenDescriptorPayload = await fetch(descriptorPayloadUrl, {
-        headers: { cookie: unmatchedOnlyCookie },
+      const invalidDescriptorPayload = await fetch(descriptorPayloadUrl, {
+        headers: { cookie: invalidCookie },
       });
-      expect(forbiddenDescriptorPayload.status).toBe(403);
-      expect(forbiddenDescriptorPayload.headers.get("cache-control")).toBe("private, no-store");
+      expect(invalidDescriptorPayload.status).toBe(401);
+      expect(invalidDescriptorPayload.headers.get("cache-control")).toBe("private, no-store");
       const descriptorPayloadResponse = await fetch(descriptorPayloadUrl, { headers: { cookie } });
       expect(descriptorPayloadResponse.status).toBe(200);
       expect(descriptorPayloadResponse.headers.get("cache-control")).toBe("private, no-store");
@@ -684,10 +706,20 @@ describe("live Postgres metadata boundary", () => {
         { name: "platform", value: "pc" },
       ]);
 
+      const unmatchedBeforeResponse = await fetch(
+        `${fixture.controlOrigin}/api/control/sampling/unmatched`,
+        { headers: { cookie } },
+      );
+      expect(unmatchedBeforeResponse.status).toBe(200);
+      const unmatchedBefore = await unmatchedBeforeResponse.json() as { revision: number };
       const unmatched = await fixture.request<{
         snapshotVersion: string;
         value: { sampleScopeId: string };
-      }>(cookie, "PATCH", "/api/control/sampling/unmatched", { enabled: true, ttlHours: 24 });
+      }>(cookie, "PATCH", "/api/control/sampling/unmatched", {
+        enabled: true,
+        ttlHours: 24,
+        revision: unmatchedBefore.revision,
+      });
       await fixture.waitForEngineSnapshot(unmatched.snapshotVersion);
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"first"}');
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"quota-skipped"}');
@@ -699,21 +731,20 @@ describe("live Postgres metadata boundary", () => {
       const unauthorizedUnmatched = await fetch(unmatchedCatalogBase);
       expect(unauthorizedUnmatched.status).toBe(401);
       expect(unauthorizedUnmatched.headers.get("cache-control")).toBe("private, no-store");
-      const descriptorOnlyCookie = await fixture.restrictedSessionCookie(["descriptor_samples:read"]);
-      const forbiddenUnmatched = await fetch(unmatchedCatalogBase, {
-        headers: { cookie: descriptorOnlyCookie },
+      const invalidUnmatched = await fetch(unmatchedCatalogBase, {
+        headers: { cookie: invalidCookie },
       });
-      expect(forbiddenUnmatched.status).toBe(403);
-      expect(forbiddenUnmatched.headers.get("cache-control")).toBe("private, no-store");
-      const forbiddenSamplingMutation = await fetch(
+      expect(invalidUnmatched.status).toBe(401);
+      expect(invalidUnmatched.headers.get("cache-control")).toBe("private, no-store");
+      const invalidSamplingMutation = await fetch(
         `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/sampling`,
         {
           method: "PATCH",
-          headers: { "content-type": "application/json", cookie: descriptorOnlyCookie, origin: fixture.controlOrigin },
+          headers: { "content-type": "application/json", cookie: invalidCookie, origin: fixture.controlOrigin },
           body: JSON.stringify({ enabled: false, ttlHours: 48, revision: enabled.value.revision }),
         },
       );
-      expect(forbiddenSamplingMutation.status).toBe(403);
+      expect(invalidSamplingMutation.status).toBe(401);
       const unmatchedResponse = await fetch(unmatchedCatalogBase, { headers: { cookie } });
       expect(unmatchedResponse.status).toBe(200);
       expect(unmatchedResponse.headers.get("cache-control")).toBe("private, no-store");
@@ -729,11 +760,11 @@ describe("live Postgres metadata boundary", () => {
       const unauthorizedUnmatchedPayload = await fetch(unmatchedPayloadUrl);
       expect(unauthorizedUnmatchedPayload.status).toBe(401);
       expect(unauthorizedUnmatchedPayload.headers.get("cache-control")).toBe("private, no-store");
-      const forbiddenUnmatchedPayload = await fetch(unmatchedPayloadUrl, {
-        headers: { cookie: descriptorOnlyCookie },
+      const invalidUnmatchedPayload = await fetch(unmatchedPayloadUrl, {
+        headers: { cookie: invalidCookie },
       });
-      expect(forbiddenUnmatchedPayload.status).toBe(403);
-      expect(forbiddenUnmatchedPayload.headers.get("cache-control")).toBe("private, no-store");
+      expect(invalidUnmatchedPayload.status).toBe(401);
+      expect(invalidUnmatchedPayload.headers.get("cache-control")).toBe("private, no-store");
       const unmatchedPayloadResponse = await fetch(unmatchedPayloadUrl, { headers: { cookie } });
       expect(unmatchedPayloadResponse.status).toBe(200);
       expect(unmatchedPayloadResponse.headers.get("cache-control")).toBe("private, no-store");
@@ -1034,7 +1065,7 @@ describe("live Postgres metadata boundary", () => {
         expect(JSON.parse(text)).toHaveProperty("error.code");
       };
       await assertPrivateError(await query({}), 401);
-      await assertPrivateError(await query({ cookie: await fixture.restrictedSessionCookie(["definitions:read"]) }), 403);
+      await assertPrivateError(await query({ cookie: invalidCookie }), 401);
       await assertPrivateError(await query({ cookie }, { definitionId: "018f47a8-20cf-7af7-8f14-4fe57df09999" }), 404);
       // A namespace-less or malformed scope is a caller bug, never a silent
       // fallback to the default.
@@ -1663,8 +1694,8 @@ describe("live Postgres metadata boundary", () => {
       expect(zeroPolicy).toMatchObject({ version: 1, revision: 1, versionCreated: true });
       const [listedZeroPolicy] = await listDerivedMetricsUsing(fixtureDb, { namespaceId });
       expect(listedZeroPolicy?.currentVersion.inputs).toEqual([
-        expect.objectContaining({ sourceDefinitionName: "derived successes", sourceMetricVersion: 1 }),
         expect.objectContaining({ sourceDefinitionName: "derived errors", sourceMetricVersion: 1 }),
+        expect.objectContaining({ sourceDefinitionName: "derived successes", sourceMetricVersion: 1 }),
       ]);
       const omitPolicy = await fixture.mutate<{ definitionId: string; sourceVersionId: string }>(
         cookie, "/api/control/derived", derivedDraft("omit", "error share (omit)"),

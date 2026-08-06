@@ -132,7 +132,12 @@ export type CatalogPayload = {
   payloadBase64: string;
 };
 
-export type UnmatchedSamplingConfig = { enabled: boolean; ttlHours: number; sampleScopeId: string };
+export type UnmatchedSamplingConfig = {
+  enabled: boolean;
+  ttlHours: number;
+  sampleScopeId: string;
+  revision: number;
+};
 
 export type ZenDiagnostic = {
   code: string;

@@ -4,13 +4,12 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
-import { SignJWT } from "jose";
 import postgres, { type Sql } from "postgres";
 
 const root = path.resolve(process.cwd(), "../..");
 const webRoot = path.join(root, "apps/web");
 const sharedEventJson = '{"acceptance":true,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
-const sessionSecret = "acceptance-session-secret-at-least-32-bytes";
+const authSecret = "acceptance-auth-secret-at-least-32-bytes";
 
 export const PHASE4_EVENT_JSON = sharedEventJson;
 export const PHASE4_ADMIN = { username: "acceptance-admin", password: "acceptance-password" } as const;
@@ -94,6 +93,8 @@ export class FullStackFixture {
     const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort);
     try {
       await fixture.initializeDatabases();
+      fixture.configureProcessEnvironment();
+      await fixture.bootstrapAuth();
       fixture.startProcesses();
       await fixture.waitForWeb();
       return fixture;
@@ -133,22 +134,41 @@ export class FullStackFixture {
     }
   }
 
-  private startProcesses(): void {
-    const common = {
+  private configureProcessEnvironment(): void {
+    this.processEnvironment = {
       ...process.env,
       DATABASE_URL: this.databaseUrl.toString(),
       BAYOU_ENGINE_SYNC_TOKEN: "live-test-sync-token",
       BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
-      BAYOU_SESSION_SECRET: sessionSecret,
-      BAYOU_PUBLIC_ORIGIN: this.controlOrigin,
+      BAYOU_AUTH_SECRET: authSecret,
+      BAYOU_PUBLIC_URL: this.controlOrigin,
       CLICKHOUSE_URL: this.clickhouseBase,
       CLICKHOUSE_DB: this.clickhouseDatabase,
       CLICKHOUSE_USER: this.clickhouseUser,
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
       BAYOU_NEXT_DIST_DIR: this.nextDistDir,
     };
-    this.processEnvironment = common;
+  }
+
+  private async bootstrapAuth(): Promise<void> {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
+    const child = spawn(
+      "bun",
+      ["run", "auth:bootstrap"],
+      { cwd: webRoot, env: this.processEnvironment, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const output: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
+    const exitCode = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    if (exitCode !== 0) {
+      throw new Error(`Auth bootstrap failed:\n${Buffer.concat(output).toString()}`);
+    }
+  }
+
+  private startProcesses(): void {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
     this.startWeb();
     this.startEngine();
   }
@@ -200,16 +220,6 @@ export class FullStackFixture {
     return cookie;
   }
 
-  async restrictedSessionCookie(capabilities: string[]): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({ capabilities })
-      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-      .setSubject("deployment-admin")
-      .setIssuedAt(now)
-      .setExpirationTime(now + 3_600)
-      .sign(new TextEncoder().encode(sessionSecret));
-    return `bayou_session=${token}`;
-  }
 
   async request<T>(cookie: string, method: "POST" | "PATCH", pathname: string, body: unknown): Promise<T> {
     const response = await fetch(`${this.controlOrigin}${pathname}`, {
