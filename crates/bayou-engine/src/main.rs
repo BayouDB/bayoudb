@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
 use bayou_engine::{
     DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, SnapshotClient,
-    SyncConfig, router, validate_ingress_bind,
+    SyncConfig, router, validate_ingress_bind, validation_ingest_token_from_env,
 };
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -38,6 +38,8 @@ async fn main() -> anyhow::Result<()> {
     let sync_config = SyncConfig::from_env().context("read engine sync configuration")?;
     let snapshot_url = sync_config.snapshot_url.clone();
     let snapshot_client = SnapshotClient::new(sync_config);
+    let validation_ingest_token =
+        validation_ingest_token_from_env().context("read validation ingestion configuration")?;
 
     let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
     let clickhouse_url = config.url.clone();
@@ -58,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind {addr}"))?;
 
-    let state = EngineState::new(writer);
+    let state = EngineState::new(writer).with_validation_ingest_token(validation_ingest_token);
     let snapshot_state = state.snapshot_state();
     tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 

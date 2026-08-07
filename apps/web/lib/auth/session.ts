@@ -14,6 +14,7 @@ export type Capability =
   | "definitions:write"
   | "ingestion_keys:read"
   | "ingestion_keys:write"
+  | "validation:write"
   | "descriptor_samples:read"
   | "unmatched_samples:read"
   | "sampling:write"
@@ -35,6 +36,7 @@ export const ADMIN_CAPABILITIES: readonly Capability[] = [
   "definitions:write",
   "ingestion_keys:read",
   "ingestion_keys:write",
+  "validation:write",
   "descriptor_samples:read",
   "unmatched_samples:read",
   "sampling:write",

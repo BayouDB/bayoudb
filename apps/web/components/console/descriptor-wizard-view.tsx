@@ -754,7 +754,6 @@ export function DescriptorWizardView({
         journey.setSeed({
           ...(journey.seed ?? {
             eventJson: onboardingEventJson,
-            apiKey: null,
             descriptorName: null,
             keyHash: null,
             requiredSnapshotVersion: null,

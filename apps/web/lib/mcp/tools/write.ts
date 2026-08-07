@@ -28,6 +28,7 @@ import {
   previewDerivedMetric,
   reviewDerivedMetricSources,
 } from "../../derived/workflows";
+import { publishValidationEvent } from "../../ingestion/validation-event";
 import {
   isMetricName,
   METRIC_NAME_FORMAT_MESSAGE,
@@ -49,6 +50,17 @@ const jsonValue: z.ZodType<unknown> = z.lazy(() => z.union([
   z.array(jsonValue),
   z.record(z.string(), jsonValue),
 ]));
+const canonicalSnapshotVersion = z.string().regex(/^(?:0|[1-9]\d*)$/);
+const validationTarget = z.strictObject({
+  definitionId: z.uuid(),
+  metricId: z.uuid(),
+});
+const validationEventInput = z.strictObject({
+  event: z.record(z.string(), jsonValue),
+  requiredSnapshotVersion: canonicalSnapshotVersion.nullable().optional(),
+  descriptorId: z.uuid().nullable().optional(),
+  target: validationTarget.nullable().optional(),
+});
 const taggedScalar = z.discriminatedUnion("type", [
   z.object({ type: z.literal("string"), value: z.string() }),
   z.object({ type: z.literal("number"), value: z.string() }),
@@ -180,6 +192,35 @@ export function registerWriteTools(server: Server): void {
       }),
     ),
   );
+  server.registerTool(
+    "publish_validation_event",
+    {
+      title: "Publish validation event",
+      description: "Publish one JSON object as a real ingest through the authenticated validation path and return collection diagnostics. Matching metric rows and enabled retained samples are written. When validating a new or updated metric, supply snapshotVersion, definitionId, and metricId from that mutation so BayouDB waits for engine propagation. This never creates or accepts an ingestion key and never retries the event automatically.",
+      inputSchema: validationEventInput,
+      outputSchema,
+      annotations: mutationAnnotations(),
+    },
+    async ({
+      event,
+      requiredSnapshotVersion,
+      descriptorId,
+      target,
+    }, context) => runMcpTool(
+      context as McpToolContext,
+      "validation:write",
+      "Validation event submission completed.",
+      async () => ({
+        result: await publishValidationEvent({
+          event,
+          requiredSnapshotVersion: requiredSnapshotVersion ?? null,
+          descriptorId: descriptorId ?? null,
+          target: target ?? null,
+        }),
+      }),
+    ),
+  );
+
 
   server.registerTool(
     "create_base_metric",

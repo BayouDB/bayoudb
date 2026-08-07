@@ -15,6 +15,27 @@ use crate::app::EngineState;
 use crate::snapshot::RuntimeSnapshot;
 
 pub const UNAUTHORIZED_CODE: &str = "invalid_api_key";
+pub const INVALID_VALIDATION_CREDENTIAL_CODE: &str = "invalid_validation_credential";
+
+#[derive(Clone)]
+pub(crate) struct ValidationIngestToken(Arc<[u8]>);
+
+impl ValidationIngestToken {
+    pub(crate) fn new(token: String) -> Self {
+        Self(Arc::from(token.into_bytes()))
+    }
+
+    fn matches(&self, presented: &str) -> bool {
+        let presented = presented.as_bytes();
+        self.0.len() == presented.len() && bool::from(self.0.as_ref().ct_eq(presented))
+    }
+}
+
+impl std::fmt::Debug for ValidationIngestToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
 
 /// Authenticated marker for the one credential allowed to suppress recursive
 /// dogfood telemetry. A request header alone never creates this marker.
@@ -120,6 +141,45 @@ pub(crate) async fn require_ingestion_api_key(
     next.run(request).await
 }
 
+/// Authenticate the private validation route before extracting its body, then
+/// pin the request to the snapshot current at authentication time.
+pub(crate) async fn require_validation_ingest_token(
+    State(state): State<EngineState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let snapshot = state.snapshot_state().load();
+    let presented = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| !value.is_empty());
+    let valid = state
+        .validation_ingest_token
+        .as_ref()
+        .zip(presented)
+        .is_some_and(|(expected, presented)| expected.matches(presented));
+
+    if !valid {
+        tracing::warn!("validation ingest request rejected by credential authentication");
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(AuthRejection {
+                error: AuthError {
+                    code: INVALID_VALIDATION_CREDENTIAL_CODE,
+                    message: "a valid validation ingestion credential is required",
+                },
+            }),
+        )
+            .into_response();
+    }
+
+    request.extensions_mut().insert(snapshot);
+    next.run(request).await
+}
+
 fn validates(snapshot: &Arc<RuntimeSnapshot>, api_key: &str) -> bool {
     let presented = IngestionApiKeyHash::hash(api_key);
     let mut matched = Choice::from(0_u8);
@@ -149,5 +209,17 @@ mod tests {
     #[test]
     fn an_empty_snapshot_accepts_no_key() {
         assert!(!validates(&Arc::new(RuntimeSnapshot::empty()), "anything"));
+    }
+
+    #[test]
+    fn validation_token_matches_exactly_and_debug_is_redacted() {
+        let secret = "validation-secret-that-must-not-leak";
+        let token = ValidationIngestToken::new(secret.to_owned());
+        assert!(token.matches(secret));
+        assert!(!token.matches("validation-secret-that-must-not"));
+        assert!(!token.matches("validation-secret-that-must-not-leak!"));
+        let rendered = format!("{token:?}");
+        assert_eq!(rendered, "[REDACTED]");
+        assert!(!rendered.contains(secret));
     }
 }

@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import {
   createBayouAuth,
+  MCP_SCOPE_DESCRIPTIONS,
   omitDemoIssuerResponseRequirement,
 } from "../lib/auth/better-auth";
 import {
@@ -223,10 +224,13 @@ describe("hosted MCP auth foundation", () => {
       redirect_uri: redirectUri,
       code_challenge: challenge,
       code_challenge_method: "S256",
-      scope: "queries:read definitions:read definitions:write offline_access",
+      scope: "queries:read definitions:read definitions:write validation:write offline_access",
       resource: "http://127.0.0.1:3000/api/mcp",
       state: "mcp-live-state",
     });
+    expect(MCP_SCOPE_DESCRIPTIONS["validation:write"]).toBe(
+      "Publish one bounded event to validate metric collection.",
+    );
     const authorize = async (
       overrides: Record<string, string | null> = {},
       sessionCookie = cookie,
@@ -339,7 +343,35 @@ describe("hosted MCP auth foundation", () => {
       "definitions:write",
       "offline_access",
       "queries:read",
+      "validation:write",
     ]);
+    const limitedVerifier = "mcp-live-limited-verifier-abcdefghijklmnopqrstuvwxyz";
+    const limitedChallenge = createHash("sha256")
+      .update(limitedVerifier)
+      .digest("base64url");
+    const limitedAuthorization = await authorize({
+      scope: "queries:read offline_access",
+      code_challenge: limitedChallenge,
+      state: "mcp-live-limited-state",
+    });
+    expect(limitedAuthorization.status).toBe(302);
+    const limitedLocation = limitedAuthorization.headers.get("location");
+    if (!limitedLocation) throw new Error("Limited authorization did not issue a redirect");
+    const limitedCallback = new URL(limitedLocation, authEnvironment.BAYOU_PUBLIC_URL);
+    expect(limitedCallback.origin + limitedCallback.pathname).toBe(redirectUri);
+    const limitedCode = limitedCallback.searchParams.get("code");
+    if (!limitedCode) throw new Error("Limited authorization did not issue a code");
+    const limitedTokenResponse = await formRequest(auth, "/oauth2/token", {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      code: limitedCode,
+      code_verifier: limitedVerifier,
+      redirect_uri: redirectUri,
+      resource: "http://127.0.0.1:3000/api/mcp",
+    });
+    expect(limitedTokenResponse.status).toBe(200);
+    const limitedToken = tokenResponseSchema.parse(await limitedTokenResponse.json());
+    expect(limitedToken.scope.split(" ").sort()).toEqual(["offline_access", "queries:read"]);
     const claims = decodeJwt(firstToken.access_token);
     expect(claims.sub).toBe("deployment-admin");
     expect(claims.aud).toBe("http://127.0.0.1:3000/api/mcp");
@@ -429,7 +461,7 @@ describe("hosted MCP auth foundation", () => {
           tools: z.array(z.object({ name: z.string() }).passthrough()),
         }).passthrough(),
       }).passthrough().parse(await tools.json());
-      expect(toolsBody.result.tools).toHaveLength(26);
+      expect(toolsBody.result.tools).toHaveLength(27);
       expect(toolsBody.result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
       const guide = await modernRequest(
         firstToken.access_token,
@@ -445,8 +477,8 @@ describe("hosted MCP auth foundation", () => {
         }).passthrough(),
       }).passthrough().parse(await guide.json());
       z.object({
-        version: z.literal(1),
-        workflow: z.array(z.string()).min(7),
+        version: z.literal(2),
+        workflow: z.array(z.string()).min(8),
         baseMetric: z.object({
           checkoutSuccessCountExample: z.object({
             valueExpression: z.literal("1"),
@@ -507,16 +539,15 @@ describe("hosted MCP auth foundation", () => {
           },
         },
       });
-
       const missingScope = await modernRequest(
-        firstToken.access_token,
+        limitedToken.access_token,
         "tools/call",
-        { name: "create_descriptor", arguments: {} },
+        { name: "publish_validation_event", arguments: { event: { amount: 49.5 } } },
         5,
       );
       expect(missingScope.status).toBe(403);
       expect(missingScope.headers.get("www-authenticate")).toContain("insufficient_scope");
-      expect(missingScope.headers.get("www-authenticate")).toContain("descriptors:write");
+      expect(missingScope.headers.get("www-authenticate")).toContain("validation:write");
 
       const legacy = await fetch("http://127.0.0.1:3000/api/mcp", {
         method: "POST",
@@ -554,7 +585,7 @@ describe("hosted MCP auth foundation", () => {
     expect(connectedClients[0]).toMatchObject({
       clientId,
       clientName: "MCP live client",
-      scopes: ["queries:read", "definitions:read", "definitions:write", "offline_access"],
+      scopes: ["queries:read", "definitions:read", "definitions:write", "validation:write", "offline_access"],
     });
     await disconnectConnectedClientUsing(
       database,
@@ -581,6 +612,7 @@ describe("hosted MCP auth foundation", () => {
       "http://127.0.0.1:3000/api/auth",
     );
     expect(authorizationDocument.scopes_supported).toContain("queries:read");
+    expect(authorizationDocument.scopes_supported).toContain("validation:write");
     expect("registration_endpoint" in authorizationDocument).toBeFalse();
     const resourceMetadata = await protectedResourceMetadata(new Request(
       "http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/mcp",

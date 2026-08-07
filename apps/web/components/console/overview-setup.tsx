@@ -66,7 +66,7 @@ export function OverviewSetup({
     state = "BayouDB accepted the event but no descriptor claimed it.";
   } else {
     primary = <Button onClick={() => journey.openSender()}>Send a sample event</Button>;
-    state = "Start with one editable event. The event and plaintext key remain in memory only.";
+    state = "Start with one editable event. The event remains in memory only.";
   }
 
   return (

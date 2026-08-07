@@ -316,8 +316,7 @@ impl MetricWriter {
             .with_validation(false)
             .with_setting("async_insert", "1");
         let wait_for_flush_client = client.clone().with_setting("wait_for_async_insert", "1");
-        let return_after_buffer_client =
-            client.with_setting("wait_for_async_insert", "0");
+        let return_after_buffer_client = client.with_setting("wait_for_async_insert", "0");
         let write_concurrency = Semaphore::new(config.write_concurrency);
         Ok(Self {
             inner: Arc::new(Inner {
@@ -365,7 +364,9 @@ impl MetricWriter {
             let inner = Arc::clone(&self.inner);
             let rows = Arc::clone(&rows);
             tasks.spawn(async move {
-                let outcome = inner.submit(group.lane, &rows, &group.row_indices, mode).await;
+                let outcome = inner
+                    .submit(group.lane, &rows, &group.row_indices, mode)
+                    .await;
                 GroupResult {
                     id: group.id,
                     partition: group.partition,
@@ -476,13 +477,18 @@ impl Inner {
                     labels: row.labels().as_map(),
                     value: match row.value() {
                         MetricValue::Numeric(v) => *v,
-                        MetricValue::String(_) => unreachable!("numerical lane only receives numerical rows"),
+                        MetricValue::String(_) => {
+                            unreachable!("numerical lane only receives numerical rows")
+                        }
                     },
                 })
                 .await
                 .map_err(|e| map_error(&self.config.url, &e))?;
         }
-        insert.end().await.map_err(|e| map_error(&self.config.url, &e))?;
+        insert
+            .end()
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
         Ok(())
     }
 
@@ -508,13 +514,18 @@ impl Inner {
                     labels: row.labels().as_map(),
                     value: match row.value() {
                         MetricValue::String(v) => v.as_str(),
-                        MetricValue::Numeric(_) => unreachable!("string lane only receives string rows"),
+                        MetricValue::Numeric(_) => {
+                            unreachable!("string lane only receives string rows")
+                        }
                     },
                 })
                 .await
                 .map_err(|e| map_error(&self.config.url, &e))?;
         }
-        insert.end().await.map_err(|e| map_error(&self.config.url, &e))?;
+        insert
+            .end()
+            .await
+            .map_err(|e| map_error(&self.config.url, &e))?;
         Ok(())
     }
 
@@ -591,11 +602,7 @@ mod tests {
     use super::*;
     use crate::partition::Partition;
 
-    fn group(
-        id: usize,
-        mode: AsyncInsertMode,
-        outcome: Result<(), WriteError>,
-    ) -> GroupResult {
+    fn group(id: usize, mode: AsyncInsertMode, outcome: Result<(), WriteError>) -> GroupResult {
         GroupResult {
             id: GroupId::from_index(id),
             partition: Partition::of(1_767_225_600).unwrap(),
@@ -649,7 +656,10 @@ mod tests {
 
     #[test]
     fn exactly_one_disposition_holds_for_every_shape_of_outcome() {
-        let modes = [AsyncInsertMode::WaitForFlush, AsyncInsertMode::ReturnAfterBuffer];
+        let modes = [
+            AsyncInsertMode::WaitForFlush,
+            AsyncInsertMode::ReturnAfterBuffer,
+        ];
         for groups_total in 0..3usize {
             for succeeded_count in 0..=groups_total {
                 for rejected_count in 0..3usize {

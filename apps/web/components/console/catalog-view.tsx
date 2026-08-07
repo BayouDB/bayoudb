@@ -88,6 +88,8 @@ export function CatalogView({
     queryKey: ["control", "catalog", scopeBase, 200],
     queryFn: () => api<CatalogPage>(`${scopeBase}?limit=200`),
     enabled: Boolean(scopeBase) && canReadScope,
+    refetchInterval: 1_000,
+    refetchIntervalInBackground: false,
   });
   const page = catalogQuery.data ?? null;
 

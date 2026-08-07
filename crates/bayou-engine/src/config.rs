@@ -6,6 +6,7 @@ use reqwest::Url;
 
 pub const ENV_CONTROL_PLANE_URL: &str = "BAYOU_CONTROL_PLANE_URL";
 pub const ENV_SYNC_TOKEN: &str = "BAYOU_ENGINE_SYNC_TOKEN";
+pub const ENV_VALIDATION_INGEST_TOKEN: &str = "BAYOU_VALIDATION_INGEST_TOKEN";
 pub const ENV_TRUSTED_TLS_PROXY: &str = "BAYOU_TRUSTED_TLS_PROXY";
 pub const POLL_MIN: Duration = Duration::from_secs(5);
 pub const POLL_MAX: Duration = Duration::from_secs(10);
@@ -34,6 +35,12 @@ pub enum SyncConfigError {
     #[error("{ENV_CONTROL_PLANE_URL} must use HTTPS outside loopback development")]
     TlsRequired,
     #[error("{ENV_SYNC_TOKEN} is required and must not be empty")]
+    MissingToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ValidationIngestConfigError {
+    #[error("{ENV_VALIDATION_INGEST_TOKEN} is required and must not be empty")]
     MissingToken,
 }
 
@@ -67,6 +74,13 @@ impl SyncConfig {
             token,
         })
     }
+}
+
+pub fn validation_ingest_token_from_env() -> Result<String, ValidationIngestConfigError> {
+    std::env::var(ENV_VALIDATION_INGEST_TOKEN)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or(ValidationIngestConfigError::MissingToken)
 }
 
 fn is_loopback(url: &Url) -> bool {

@@ -27,6 +27,7 @@ export const ALL_MCP_SCOPES = [
   "descriptor_samples:read",
   "unmatched_samples:read",
   "sampling:write",
+  "validation:write",
 ] as const;
 
 export type McpScope = (typeof ALL_MCP_SCOPES)[number];
@@ -40,6 +41,7 @@ export const MCP_SCOPE_DESCRIPTIONS: Record<McpScope, string> = {
   "descriptor_samples:read": "Inspect retained samples for a descriptor.",
   "unmatched_samples:read": "Inspect retained unmatched event samples.",
   "sampling:write": "Change retained-event sampling settings.",
+  "validation:write": "Publish one bounded event to validate metric collection.",
 };
 
 const DEMO_AUTHORIZATION_METADATA_PATHS: Record<string, true> = {

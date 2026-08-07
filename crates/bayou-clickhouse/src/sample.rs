@@ -73,6 +73,12 @@ impl SampleWriter {
     pub fn new(config: ClickHouseConfig) -> Result<Self, SampleWriteError> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
+            // Sample traffic is sparse enough to outlive ClickHouse's
+            // deployment-configurable HTTP keep-alive timeout. Reusing that
+            // half-closed socket drops the first best-effort write after idle.
+            .pool_max_idle_per_host(0)
+            // A timed-out POST may already have committed; never replay it.
+            .retry(reqwest::retry::never())
             .build()
             .map_err(|error| SampleWriteError::Client(error.to_string()))?;
         Ok(Self {
@@ -159,5 +165,77 @@ impl SampleWriter {
         // Never retain the response body: parser diagnostics may echo the raw
         // payload, which samples must not place in logs or client errors.
         Err(SampleWriteError::Server { status })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn row() -> SampleRow {
+        SampleRow {
+            scope_kind: SampleScopeKind::Descriptor,
+            scope_id: Uuid::from_u128(1),
+            key_hash: 2,
+            key_values: BTreeMap::new(),
+            sampled_at_millis: 1,
+            sample_id: Uuid::from_u128(3),
+            payload: "{}".to_owned(),
+            expires_at_millis: 2,
+        }
+    }
+
+    async fn read_headers(stream: &mut tokio::net::TcpStream) {
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 512];
+        while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0, "client closed before sending request headers");
+            request.extend_from_slice(&chunk[..read]);
+        }
+    }
+
+    #[tokio::test]
+    async fn sample_writer_does_not_reuse_idle_connections() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let server_accepted = accepted.clone();
+        let server = tokio::spawn(async move {
+            let mut held_connections = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                server_accepted.fetch_add(1, Ordering::SeqCst);
+                read_headers(&mut stream).await;
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                // Keep each connection open but stop serving it. A pooled
+                // client will reuse this unusable socket and time out; a
+                // no-idle-pool client establishes the next connection.
+                held_connections.push(stream);
+            }
+            std::future::pending::<()>().await;
+        });
+        let writer = SampleWriter::new(ClickHouseConfig {
+            url: format!("http://{address}"),
+            request_timeout: Duration::from_millis(250),
+            ..ClickHouseConfig::default()
+        })
+        .unwrap();
+
+        writer.write(&[row()]).await.unwrap();
+        let second = writer.write(&[row()]).await;
+        server.abort();
+
+        second.expect("second sample write reused an unusable idle connection");
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
     }
 }

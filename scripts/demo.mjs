@@ -91,6 +91,8 @@ export function ensureDemoAuthEnvironment(text, generatedAuthSecret) {
     BAYOU_AUTH_SECRET: generatedAuthSecret,
     BAYOU_PUBLIC_URL: controlPlaneUrl,
     BAYOU_ENGINE_SYNC_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
+    BAYOU_VALIDATION_INGEST_TOKEN: `demo-${randomBytes(24).toString("base64url")}`,
+    BAYOU_VALIDATION_INGEST_URL: "http://127.0.0.1:8080/ingest/validation",
   };
   for (const [key, value] of Object.entries(demoValues)) {
     const current = readAssignment(text, key);

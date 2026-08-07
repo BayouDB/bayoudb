@@ -139,6 +139,8 @@ export class FullStackFixture {
       ...process.env,
       DATABASE_URL: this.databaseUrl.toString(),
       BAYOU_ENGINE_SYNC_TOKEN: "live-test-sync-token",
+      BAYOU_VALIDATION_INGEST_TOKEN: "live-test-validation-ingest-token",
+      BAYOU_VALIDATION_INGEST_URL: `${this.engineOrigin}/ingest/validation`,
       BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
       BAYOU_AUTH_SECRET: authSecret,

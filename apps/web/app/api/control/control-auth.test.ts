@@ -14,6 +14,7 @@ import { POST as derivedPreviewPost } from "./derived/preview/route";
 import { GET as derivedListGet, POST as derivedCreatePost } from "./derived/route";
 import { POST as derivedValidatePost } from "./derived/validate/route";
 import { GET as keysGet } from "./ingestion-keys/route";
+import { POST as testEventPost } from "./test-event/route";
 
 const descriptorId = "11111111-1111-1111-1111-111111111111";
 const derivedId = "cccccccc-3333-4333-8333-333333333333";
@@ -26,6 +27,7 @@ const handlers: ((request: Request) => Promise<Response>)[] = [
   descriptorsGet,
   definitionsGet,
   keysGet,
+  testEventPost,
   (request) => descriptorDelete(request, { params: Promise.resolve({ id: descriptorId }) }),
   derivedListGet,
   derivedCreatePost,

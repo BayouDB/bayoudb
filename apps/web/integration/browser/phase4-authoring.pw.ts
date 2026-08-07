@@ -184,6 +184,22 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(metricRow).toContainText("Browser-created numeric metric");
   await expect(metricRow.getByRole("img", { name: "Online" })).toBeVisible();
   await expect(metricRow).toContainText("v1");
+  await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
+
+
+  await page.getByRole("link", { name: "Overview" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.getByRole("button", { name: "Send event after activation" }).click();
+  await expect(page.getByRole("button", { name: "Create an ingestion key" })).toHaveCount(0);
+  await expect(page.getByLabel("Paste an ingestion key")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send event", exact: true }).click();
+  await expect(page.getByText("Accepted 1", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText("1 target rows committed", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).first().click();
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
+  await metricRow.click();
+  await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
   await expect(page.getByRole("heading", { name: "Ingestion keys" })).toBeVisible();
@@ -191,16 +207,8 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Generate key" }).click();
   const secretPanel = page.getByRole("alert").filter({ hasText: "Copy this key now" });
   await expect(secretPanel).toContainText("Copy this key now");
-  const apiKey = (await secretPanel.getByText(/^byu_/).textContent())?.trim();
-  expect(apiKey).toMatch(/^byu_/);
+  expect((await secretPanel.getByText(/^byu_/).textContent())?.trim()).toMatch(/^byu_/);
 
-  await fixture.ingestWhenReady(apiKey!);
-  await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
-  await expect(metricRow).toBeVisible();
-  await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
-
-  await page.getByRole("link", { name: "Ingestion keys" }).click();
   const keyRow = page
     .getByRole("table", { name: "Ingestion API keys" })
     .getByRole("row")

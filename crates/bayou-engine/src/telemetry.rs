@@ -314,7 +314,11 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration, mode: AsyncInsert
     let groups_committed = outcome.committed().count();
     let groups_buffered = outcome.buffered().count();
     let groups_failed = outcome.failed().count();
-    let rows_attempted: usize = outcome.groups.iter().map(|group| group.row_indices.len()).sum();
+    let rows_attempted: usize = outcome
+        .groups
+        .iter()
+        .map(|group| group.row_indices.len())
+        .sum();
     let largest_group_rows = outcome
         .groups
         .iter()
@@ -328,7 +332,11 @@ pub fn record_write(outcome: &WriteOutcome, elapsed: Duration, mode: AsyncInsert
         .map(|group| group.encoded_bytes)
         .max()
         .unwrap_or(0);
-    let mut partitions: Vec<_> = outcome.groups.iter().map(|group| &group.partition).collect();
+    let mut partitions: Vec<_> = outcome
+        .groups
+        .iter()
+        .map(|group| &group.partition)
+        .collect();
     partitions.sort_unstable();
     partitions.dedup();
     let async_insert_mode = match mode {
@@ -674,9 +682,9 @@ mod tests {
         REQUESTS_REJECTED, ROWS_BUFFERED, ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS,
         SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS, SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN,
         UNMATCHED_EVENTS, WRITE_DURATION, WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES,
-        WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_BUFFERED, WRITE_GROUPS_COMMITTED,
-        WRITE_GROUPS_FAILED, WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS,
-        WRITE_PARTITION_FANOUT, WRITE_ROWS_PER_REQUEST,
+        WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_BUFFERED, WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED,
+        WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT,
+        WRITE_ROWS_PER_REQUEST,
     };
     use super::*;
     use crate::batch::{Batch, EVENT_MUST_BE_OBJECT};
@@ -922,7 +930,13 @@ mod tests {
             rejected: Vec::new(),
         };
         assert_write_values(
-            &capture(|| record_write(&success, Duration::from_millis(12), AsyncInsertMode::WaitForFlush)),
+            &capture(|| {
+                record_write(
+                    &success,
+                    Duration::from_millis(12),
+                    AsyncInsertMode::WaitForFlush,
+                )
+            }),
             [3, 2, 2, 0, 3, 2, 70, 40, 2],
         );
 
@@ -933,7 +947,13 @@ mod tests {
             ],
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&partial, Duration::from_millis(12), AsyncInsertMode::WaitForFlush));
+        let recorded = capture(|| {
+            record_write(
+                &partial,
+                Duration::from_millis(12),
+                AsyncInsertMode::WaitForFlush,
+            )
+        });
         assert_write_values(&recorded, [2, 2, 1, 1, 3, 2, 70, 40, 2]);
         assert_eq!(recorded.u64(WRITE_GROUP_FAILURES), Some(1));
 
@@ -977,7 +997,10 @@ mod tests {
             .into_iter()
             .find(|fields| fields.contains_key(ROWS_BUFFERED))
             .unwrap();
-        assert_eq!(event["async_insert_mode"].as_str(), Some("return_after_buffer"));
+        assert_eq!(
+            event["async_insert_mode"].as_str(),
+            Some("return_after_buffer")
+        );
     }
 
     #[test]
@@ -986,7 +1009,13 @@ mod tests {
             groups: Vec::new(),
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&outcome, Duration::from_millis(12), AsyncInsertMode::WaitForFlush));
+        let recorded = capture(|| {
+            record_write(
+                &outcome,
+                Duration::from_millis(12),
+                AsyncInsertMode::WaitForFlush,
+            )
+        });
         assert_eq!(recorded.u64(ROWS_WRITTEN), Some(0));
     }
 
@@ -996,7 +1025,13 @@ mod tests {
             groups: Vec::new(),
             rejected: Vec::new(),
         };
-        let recorded = capture(|| record_write(&outcome, Duration::from_micros(1_500), AsyncInsertMode::WaitForFlush));
+        let recorded = capture(|| {
+            record_write(
+                &outcome,
+                Duration::from_micros(1_500),
+                AsyncInsertMode::WaitForFlush,
+            )
+        });
 
         let ms = recorded
             .value(WRITE_DURATION)
@@ -1075,7 +1110,11 @@ mod tests {
             );
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(5), AsyncInsertMode::WaitForFlush);
+            record_write(
+                &outcome,
+                Duration::from_millis(5),
+                AsyncInsertMode::WaitForFlush,
+            );
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);
@@ -1150,7 +1189,11 @@ mod tests {
         let recorded = capture(|| {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(1), AsyncInsertMode::WaitForFlush);
+            record_write(
+                &outcome,
+                Duration::from_millis(1),
+                AsyncInsertMode::WaitForFlush,
+            );
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);
@@ -1195,7 +1238,11 @@ mod tests {
         let recorded = capture(|| {
             record_batch(1, &rejected);
             record_request_rejected("body_not_json");
-            record_write(&outcome, Duration::from_millis(1), AsyncInsertMode::WaitForFlush);
+            record_write(
+                &outcome,
+                Duration::from_millis(1),
+                AsyncInsertMode::WaitForFlush,
+            );
             record_definitions(&[definition_stats()]);
             record_index_age(Duration::from_secs(5));
             record_samples_written(2);

@@ -12,14 +12,14 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bayou_clickhouse::{
-    AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind, SampleWriter,
-};
+use bayou_clickhouse::{AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
 use bayou_core::{DescriptorId, MetricId, descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::auth::require_ingestion_api_key;
+use crate::auth::{
+    ValidationIngestToken, require_ingestion_api_key, require_validation_ingest_token,
+};
 use crate::batch::{Batch, BatchError};
 use crate::report::{
     DiagnosticSampleScopeKind, IngestDiagnostics, IngestReport, PlannedSampleDiagnostic,
@@ -81,6 +81,7 @@ pub struct EngineState {
     sample_queue: SampleQueue,
     sample_limiter: SamplingLimiter,
     snapshot: SnapshotState,
+    pub(crate) validation_ingest_token: Option<ValidationIngestToken>,
     /// Permits bounding body-buffering concurrency (`× MAX_BODY_BYTES`).
     /// Released before the ClickHouse write; see [`body_admission`].
     body_admission: Arc<Semaphore>,
@@ -99,6 +100,7 @@ impl EngineState {
             sample_queue,
             sample_limiter,
             snapshot: SnapshotState::empty(),
+            validation_ingest_token: None,
             body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
     }
@@ -107,6 +109,13 @@ impl EngineState {
     #[must_use]
     pub fn snapshot_state(&self) -> SnapshotState {
         self.snapshot.clone()
+    }
+
+    /// Install the deployment credential accepted only by `/ingest/validation`.
+    #[must_use]
+    pub fn with_validation_ingest_token(mut self, token: String) -> Self {
+        self.validation_ingest_token = Some(ValidationIngestToken::new(token));
+        self
     }
 
     #[cfg(test)]
@@ -120,6 +129,7 @@ impl EngineState {
             sample_queue,
             sample_limiter,
             snapshot: SnapshotState::empty(),
+            validation_ingest_token: None,
             body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
     }
@@ -170,17 +180,22 @@ async fn body_admission(
     next.run(request).await
 }
 
-/// The router. `/health` is public; `/ingest` authenticates before its body
-/// extractor runs. The body-memory admission layer and the body cap cover
-/// both routes.
+/// The router. `/health` is public; `/ingest` and `/ingest/validation`
+/// authenticate with disjoint credentials before the shared body extractor
+/// runs. The body-memory admission layer and body cap cover both routes.
 pub fn router(state: EngineState) -> Router {
-    let ingest = post(ingest).route_layer(middleware::from_fn_with_state(
+    let producer_ingest = post(ingest).route_layer(middleware::from_fn_with_state(
         state.clone(),
         require_ingestion_api_key,
     ));
+    let validation_ingest = post(ingest).route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_validation_ingest_token,
+    ));
     Router::new()
         .route("/health", get(health))
-        .route("/ingest", ingest)
+        .route("/ingest", producer_ingest)
+        .route("/ingest/validation", validation_ingest)
         // Not a rejecting layer: it only marks the request with the limit, and
         // the `Bytes` extractor in `ingest` is what enforces it. That is why
         // the oversized-body counter lives in the handler — see
@@ -304,15 +319,10 @@ async fn ingest(
         telemetry::record_write(&outcome, write_elapsed, ingest_options.async_insert_mode);
     }
 
-
     let mut report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
     if let Some(request) = ingest_options.diagnostics {
         report.diagnostics = Some(build_ingest_diagnostics(
-            &snapshot,
-            &extracted,
-            &samples,
-            &outcome,
-            request,
+            &snapshot, &extracted, &samples, &outcome, request,
         ));
     }
     // Sample storage is independent of producer acknowledgement. The bounded
@@ -363,7 +373,11 @@ fn parse_ingest_options(
     let mut metric_id = None;
     let mut descriptor_id = None;
     let mut ack = None;
-    for pair in raw_query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
+    for pair in raw_query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+    {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         match name {
             "diagnostics" if diagnostics.replace(value).is_some() => {
@@ -391,7 +405,10 @@ fn parse_ingest_options(
     };
     let diagnostics = if diagnostics.is_none() {
         if definition_id.is_some() || metric_id.is_some() || descriptor_id.is_some() {
-            return Err(("diagnostics_required", "target parameters require diagnostics=summary"));
+            return Err((
+                "diagnostics_required",
+                "target parameters require diagnostics=summary",
+            ));
         }
         None
     } else {
@@ -407,10 +424,16 @@ fn parse_ingest_options(
         let target = match (definition_id, metric_id) {
             (Some(definition), Some(metric)) => Some((
                 definition.parse().map_err(|_| {
-                    ("invalid_target_definition_id", "target_definition_id must be a UUID")
+                    (
+                        "invalid_target_definition_id",
+                        "target_definition_id must be a UUID",
+                    )
                 })?,
                 metric.parse().map_err(|_| {
-                    ("invalid_target_metric_id", "target_metric_id must be a UUID")
+                    (
+                        "invalid_target_metric_id",
+                        "target_metric_id must be a UUID",
+                    )
                 })?,
             )),
             _ => None,
@@ -419,7 +442,10 @@ fn parse_ingest_options(
             .map(|value| value.parse::<uuid::Uuid>().map(DescriptorId::from_uuid))
             .transpose()
             .map_err(|_| {
-                ("invalid_target_descriptor_id", "target_descriptor_id must be a UUID")
+                (
+                    "invalid_target_descriptor_id",
+                    "target_descriptor_id must be a UUID",
+                )
             })?;
         Some(DiagnosticRequest {
             target,
@@ -459,7 +485,10 @@ fn build_ingest_diagnostics(
             *extraction_failures.entry(kind).or_insert(0) += count;
         }
     }
-    let event_index = extracted.resolutions.first().map_or(0, |resolution| resolution.event_index);
+    let event_index = extracted
+        .resolutions
+        .first()
+        .map_or(0, |resolution| resolution.event_index);
     let planned_sample_count = samples.len();
     let planned_samples = samples
         .iter()
@@ -474,9 +503,10 @@ fn build_ingest_diagnostics(
         })
         .collect();
     let target_sample = request.descriptor_id.map(|descriptor_id| {
-        let matched = extracted.resolutions.iter().any(|resolution| {
-            resolution.descriptor_ids.contains(&descriptor_id)
-        });
+        let matched = extracted
+            .resolutions
+            .iter()
+            .any(|resolution| resolution.descriptor_ids.contains(&descriptor_id));
         if !matched {
             return TargetSampleDiagnostic {
                 outcome: TargetSampleOutcome::NotMatched,
@@ -490,8 +520,7 @@ fn build_ingest_diagnostics(
             };
         }
         let planned = samples.iter().find(|(row, _)| {
-            row.scope_kind == SampleScopeKind::Descriptor
-                && row.scope_id == descriptor_id.as_uuid()
+            row.scope_kind == SampleScopeKind::Descriptor && row.scope_id == descriptor_id.as_uuid()
         });
         planned.map_or(
             TargetSampleDiagnostic {
@@ -578,10 +607,26 @@ fn build_ingest_diagnostics(
             .iter()
             .map(|resolution| resolution.descriptor_ids.len())
             .sum(),
-        candidate_evaluations: extracted.definitions.iter().map(|stats| stats.evaluated).sum(),
-        filter_passed: extracted.definitions.iter().map(|stats| stats.filter_passed).sum(),
-        filter_skipped: extracted.definitions.iter().map(|stats| stats.filter_skipped).sum(),
-        filter_failed: extracted.definitions.iter().map(|stats| stats.filter_failed).sum(),
+        candidate_evaluations: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.evaluated)
+            .sum(),
+        filter_passed: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.filter_passed)
+            .sum(),
+        filter_skipped: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.filter_skipped)
+            .sum(),
+        filter_failed: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.filter_failed)
+            .sum(),
         extraction_missed: extracted
             .definitions
             .iter()
@@ -595,7 +640,6 @@ fn build_ingest_diagnostics(
         target,
     }
 }
-
 
 fn should_emit_telemetry(authenticated_dogfood: bool) -> bool {
     !authenticated_dogfood
@@ -882,6 +926,15 @@ mod tests {
         body: Vec<u8>,
         api_key: Option<&str>,
     ) -> (Recorder, StatusCode, serde_json::Value) {
+        post_route_under_with_auth(filter, "/ingest", body, api_key)
+    }
+
+    fn post_route_under_with_auth(
+        filter: EnvFilter,
+        uri: &str,
+        body: Vec<u8>,
+        credential: Option<&str>,
+    ) -> (Recorder, StatusCode, serde_json::Value) {
         let writer = bayou_clickhouse::MetricWriter::new(ClickHouseConfig {
             // Refused immediately rather than hanging.
             url: "http://127.0.0.1:1".to_owned(),
@@ -889,7 +942,8 @@ mod tests {
             ..ClickHouseConfig::default()
         })
         .expect("build a writer");
-        let state = EngineState::new(writer);
+        let state = EngineState::new(writer)
+            .with_validation_ingest_token("unit-test-validation-token".into());
         state
             .snapshot_state()
             .swap(crate::snapshot::RuntimeSnapshot::new_with_api_keys(
@@ -917,10 +971,9 @@ mod tests {
 
         let (recorded, (status, json)) = capture_with(filter, || {
             runtime.block_on(async {
-                let mut request =
-                    Request::post("/ingest").header("content-type", "application/json");
-                if let Some(api_key) = api_key {
-                    request = request.header("authorization", format!("Bearer {api_key}"));
+                let mut request = Request::post(uri).header("content-type", "application/json");
+                if let Some(credential) = credential {
+                    request = request.header("authorization", format!("Bearer {credential}"));
                 }
                 let request = request.body(Body::from(body)).expect("build the request");
                 let response = service
@@ -938,6 +991,237 @@ mod tests {
         });
 
         (recorded, status, json)
+    }
+
+    #[test]
+    fn producer_and_validation_credentials_are_route_scoped() {
+        let filter = || EnvFilter::new("bayou::metrics=off");
+
+        let (_, producer_status, producer) = post_route_under_with_auth(
+            filter(),
+            "/ingest?diagnostics=summary",
+            b"{}".to_vec(),
+            Some("unit-test-api-key"),
+        );
+        assert_eq!(producer_status, StatusCode::OK);
+        assert_eq!(producer["accepted"], 1);
+        assert_eq!(producer["diagnostics"]["snapshot_version"], "1");
+
+        let (_, validation_on_public_status, validation_on_public) = post_route_under_with_auth(
+            filter(),
+            "/ingest",
+            b"{}".to_vec(),
+            Some("unit-test-validation-token"),
+        );
+        assert_eq!(validation_on_public_status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            validation_on_public["error"]["code"],
+            crate::auth::UNAUTHORIZED_CODE
+        );
+
+        let (_, validation_status, validation) = post_route_under_with_auth(
+            filter(),
+            "/ingest/validation?diagnostics=summary",
+            b"{}".to_vec(),
+            Some("unit-test-validation-token"),
+        );
+        assert_eq!(validation_status, StatusCode::OK);
+        assert_eq!(validation["accepted"], 1);
+        assert_eq!(validation["diagnostics"]["snapshot_version"], "1");
+
+        for credential in [Some("unit-test-api-key"), Some("wrong"), None] {
+            let (_, status, response) = post_route_under_with_auth(
+                filter(),
+                "/ingest/validation",
+                b"{}".to_vec(),
+                credential,
+            );
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                response["error"]["code"],
+                crate::auth::INVALID_VALIDATION_CREDENTIAL_CODE
+            );
+        }
+        assert!(
+            !validation_on_public
+                .to_string()
+                .contains("unit-test-validation-token")
+        );
+    }
+
+    #[test]
+    fn both_ingest_routes_authenticate_before_parsing_a_malformed_body() {
+        let filter = || EnvFilter::new("bayou::metrics=off");
+        let (_, public_status, public) =
+            post_route_under_with_auth(filter(), "/ingest", b"{".to_vec(), None);
+        assert_eq!(public_status, StatusCode::UNAUTHORIZED);
+        assert_eq!(public["error"]["code"], crate::auth::UNAUTHORIZED_CODE);
+
+        let (_, validation_status, validation) =
+            post_route_under_with_auth(filter(), "/ingest/validation", b"{".to_vec(), None);
+        assert_eq!(validation_status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            validation["error"]["code"],
+            crate::auth::INVALID_VALIDATION_CREDENTIAL_CODE
+        );
+        assert!(
+            !validation
+                .to_string()
+                .contains("unit-test-validation-token")
+        );
+    }
+
+    #[test]
+    fn unconfigured_validation_route_returns_the_exact_bearer_challenge() {
+        let writer = MetricWriter::new(ClickHouseConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            ..ClickHouseConfig::default()
+        })
+        .expect("build a writer");
+        let state = EngineState::new(writer);
+        let mut service = router(state).into_service::<Body>();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let response = runtime.block_on(async {
+            service
+                .call(
+                    Request::post("/ingest/validation")
+                        .header("authorization", "Bearer any-presented-secret")
+                        .body(Body::from("{"))
+                        .expect("build request"),
+                )
+                .await
+                .expect("router is infallible")
+        });
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(axum::http::header::WWW_AUTHENTICATE),
+            Some(&axum::http::HeaderValue::from_static("Bearer"))
+        );
+        let json = runtime.block_on(async {
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("read response");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("JSON response")
+        });
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "error": {
+                    "code": "invalid_validation_credential",
+                    "message": "a valid validation ingestion credential is required"
+                }
+            })
+        );
+        assert!(!json.to_string().contains("any-presented-secret"));
+    }
+
+    async fn refresh_snapshot_after_authentication(
+        State(state): State<EngineState>,
+        request: axum::extract::Request,
+        next: Next,
+    ) -> Response {
+        let pinned = request
+            .extensions()
+            .get::<std::sync::Arc<crate::snapshot::RuntimeSnapshot>>()
+            .expect("authentication pins a snapshot before the refresh");
+        let pinned_version = pinned
+            .version
+            .to_string()
+            .parse::<u64>()
+            .expect("snapshot version is canonical decimal");
+        state
+            .snapshot_state()
+            .swap(RuntimeSnapshot::new_with_api_keys(
+                pinned_version + 1,
+                vec![],
+                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+            ));
+        next.run(request).await
+    }
+
+    #[test]
+    fn both_routes_pass_the_snapshot_pinned_by_authentication_to_ingest() {
+        let writer = MetricWriter::new(ClickHouseConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            request_timeout: std::time::Duration::from_secs(5),
+            ..ClickHouseConfig::default()
+        })
+        .expect("build a writer");
+        let state = EngineState::new(writer)
+            .with_validation_ingest_token("unit-test-validation-token".into());
+        let snapshot_state = state.snapshot_state();
+        snapshot_state.swap(RuntimeSnapshot::new_with_api_keys(
+            1,
+            vec![],
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+        ));
+
+        let producer = post(ingest)
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                refresh_snapshot_after_authentication,
+            ))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_ingestion_api_key,
+            ));
+        let validation = post(ingest)
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                refresh_snapshot_after_authentication,
+            ))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_validation_ingest_token,
+            ));
+        let mut service = Router::new()
+            .route("/ingest", producer)
+            .route("/ingest/validation", validation)
+            .with_state(state.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+
+        for (expected_version, path, credential) in [
+            ("1", "/ingest?diagnostics=summary", "unit-test-api-key"),
+            (
+                "2",
+                "/ingest/validation?diagnostics=summary",
+                "unit-test-validation-token",
+            ),
+        ] {
+            let response = runtime.block_on(async {
+                service
+                    .call(
+                        Request::post(path)
+                            .header("authorization", format!("Bearer {credential}"))
+                            .header("content-type", "application/json")
+                            .body(Body::from("{}"))
+                            .expect("build request"),
+                    )
+                    .await
+                    .expect("router is infallible")
+            });
+            assert_eq!(response.status(), StatusCode::OK);
+            let response = runtime.block_on(async {
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("read response");
+                serde_json::from_slice::<serde_json::Value>(&bytes).expect("JSON response")
+            });
+            assert_eq!(
+                response["diagnostics"]["snapshot_version"],
+                expected_version
+            );
+            assert_eq!(
+                snapshot_state.load().version.to_string(),
+                (expected_version.parse::<u64>().expect("known version") + 1).to_string()
+            );
+        }
     }
 
     #[test]
@@ -1398,7 +1682,10 @@ mod tests {
         assert_eq!(committed.async_insert_mode, AsyncInsertMode::WaitForFlush);
 
         let buffered = parse_ingest_options(Some("ack=buffered&diagnostics=summary")).unwrap();
-        assert_eq!(buffered.async_insert_mode, AsyncInsertMode::ReturnAfterBuffer);
+        assert_eq!(
+            buffered.async_insert_mode,
+            AsyncInsertMode::ReturnAfterBuffer
+        );
         assert!(buffered.diagnostics.is_some());
     }
 

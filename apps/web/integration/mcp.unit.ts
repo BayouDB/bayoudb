@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 
 import { ApplicationError } from "../lib/errors/application-error";
+import { catalogOperatorGuide } from "../lib/mcp/catalog-operator-guide";
 import { createBayouMcpServer } from "../lib/mcp/server";
 import { runMcpTool } from "../lib/mcp/tools/common";
 import { assertMcpQueryBudget } from "../lib/mcp/tools/read";
@@ -25,6 +26,7 @@ const EXPECTED_TOOLS = [
   "list_namespaces",
   "preview_base_metric",
   "preview_derived_metric",
+  "publish_validation_event",
   "query_metric",
   "rename_namespace",
   "review_derived_metric_sources",
@@ -57,6 +59,7 @@ describe("BayouDB MCP server", () => {
     };
 
     const result = await client.listTools();
+    expect(result.tools).toHaveLength(27);
     expect(result.tools.map(({ name }) => name).sort()).toEqual(EXPECTED_TOOLS);
     expect(result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
     expect(result.tools.every((tool) => tool.outputSchema !== undefined)).toBeTrue();
@@ -72,6 +75,51 @@ describe("BayouDB MCP server", () => {
     expect(toolsByName.get("create_base_metric")?.annotations?.destructiveHint).toBeFalse();
     expect(toolsByName.get("update_base_metric")?.annotations?.destructiveHint).toBeTrue();
     expect(toolsByName.get("set_unmatched_sampling")?.annotations?.destructiveHint).toBeTrue();
+    expect(toolsByName.get("publish_validation_event")).toMatchObject({
+      title: "Publish validation event",
+      description: "Publish one JSON object as a real ingest through the authenticated validation path and return collection diagnostics. Matching metric rows and enabled retained samples are written. When validating a new or updated metric, supply snapshotVersion, definitionId, and metricId from that mutation so BayouDB waits for engine propagation. This never creates or accepts an ingestion key and never retries the event automatically.",
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: {
+        type: "object",
+        required: ["event"],
+        properties: {
+          event: { type: "object" },
+          requiredSnapshotVersion: {
+            anyOf: [
+              { type: "string", pattern: "^(?:0|[1-9]\\d*)$" },
+              { type: "null" },
+            ],
+          },
+          descriptorId: {
+            anyOf: [
+              { type: "string", format: "uuid" },
+              { type: "null" },
+            ],
+          },
+          target: {
+            anyOf: [
+              {
+                type: "object",
+                required: ["definitionId", "metricId"],
+              },
+              { type: "null" },
+            ],
+          },
+        },
+      },
+    });
+    const validationProperties = toolsByName.get("publish_validation_event")
+      ?.inputSchema.properties;
+    expect(Object.keys(validationProperties ?? {}).sort()).toEqual([
+      "descriptorId",
+      "event",
+      "requiredSnapshotVersion",
+      "target",
+    ]);
+    expect(MCP_TOOL_SCOPES.publish_validation_event).toBe("validation:write");
+    expect(catalogOperatorGuide.version).toBe(2);
+    expect(catalogOperatorGuide.workflow.length).toBeGreaterThanOrEqual(8);
+    expect(catalogOperatorGuide.toolGroups.validation).toEqual(["publish_validation_event"]);
   });
 
   test("rejects missing required inputs for every parameterized tool before execution", async () => {

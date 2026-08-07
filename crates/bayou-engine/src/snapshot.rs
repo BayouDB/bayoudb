@@ -63,8 +63,7 @@ impl RuntimeSchedule {
     ) -> bool {
         match self {
             Self::Flat(definitions) => definitions.iter().any(|definition| {
-                definition.definition_id() == definition_id
-                    && definition.metric_id() == metric_id
+                definition.definition_id() == definition_id && definition.metric_id() == metric_id
             }),
             Self::Indexed { index, .. } => {
                 index.contains_definition_version(definition_id, metric_id)

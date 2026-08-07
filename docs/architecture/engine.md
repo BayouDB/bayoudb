@@ -18,7 +18,7 @@ The remaining headroom is a different shape of change. Since ~50% of per-event c
 
 **The request body limit is 16 MiB**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](events.md#partial-failure); a request has to clear both.
 
-- Receives events directly (`POST` today, Kafka later) — traffic does not pass through the frontend API.
+- Receives producer events directly at `POST /ingest`; this public hot path never passes through the frontend API.
 - Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.
 - Resolves descriptors from an incoming event.
 - Looks up candidate metric definitions via that index.
@@ -55,6 +55,10 @@ Note this differs deliberately from the frontend-API-down behavior, where the en
 **API keys, distributed in the engine snapshot the engine already polls.** Keys are generated in the UI, stored hashed in Postgres, and ride along with the snapshot. Revocation is idempotent: the first revoke bumps the snapshot once, while repeats report the already-revoked state without another bump. Revoked keys remain visible to humans as safe audit metadata (ID, name, prefix, and timestamps); plaintext and digests are never listed.
 
 **Key and hash format.** An ingestion key is `byu_` followed by 32 cryptographically random bytes encoded as unpadded base64url (256 bits of entropy). The control plane shows the plaintext once, stores only its SHA-256 digest as 64 lowercase hexadecimal characters plus a short non-secret display prefix, and sends only the digest in snapshots. SHA-256 is deliberately a fast digest here, not a password KDF: these are uniformly random machine credentials with enough entropy to make an offline dictionary attack infeasible, while every ingest request must be checked on the hot path. The engine hashes the presented key locally and compares fixed-size digests in constant time. The key format and snapshot field name identify SHA-256 explicitly so a future algorithm can be introduced without silently reinterpreting existing validation material.
+
+**The two ingestion credentials are deliberately disjoint.** Public `POST /ingest` accepts only snapshot-distributed `byu_` producer keys. `POST /ingest/validation` accepts only a distinct, deployment-provisioned bearer secret sent control-plane → engine. That secret is neither a producer key nor `BAYOU_ENGINE_SYNC_TOKEN`, whose direction is engine → control plane for snapshot polling. The validation route accepts no browser cookie or OAuth token, and neither credential authenticates to the other route.
+
+Both routes execute the same ingestion handler after authentication and pin the same loaded snapshot. The server-only control/MCP publisher is the sole validation caller: it bounds one JSON object to 256 KiB, preflights readiness once with an empty batch, and sends the real event at most once with no automatic retry. It never exposes the deployment secret. Public `/ingest` retains its 16 MiB and 10,000-event producer contract.
 
 This works out well against the alternatives:
 

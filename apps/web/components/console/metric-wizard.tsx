@@ -829,7 +829,6 @@ export function MetricWizard({
       journey.setSeed({
         ...(journey.seed ?? {
           eventJson: eventJson ?? "",
-          apiKey: null,
           descriptorId: sampleDescriptorId || null,
           descriptorName: descriptors.find(({ id }) => id === sampleDescriptorId)?.name ?? null,
           keyHash: selectedKeyHash,

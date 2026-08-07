@@ -515,6 +515,93 @@ describe("live Postgres metadata boundary", () => {
     expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(unmatched.snapshotVersion));
   });
 
+  test("cookie-authenticated validation ingestion persists a targeted row before any producer key exists", async () => {
+    const fixture = await FullStackFixture.start();
+    try {
+      const cookie = await fixture.login();
+      const namespaceId = await fixture.defaultNamespaceId(cookie);
+      const descriptor = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { descriptorId: string };
+      }>(cookie, "/api/control/descriptors", {
+        name: "validation event acceptance",
+        selectors: [
+          { path: "acceptance", expected: { type: "boolean", value: true } },
+          { path: "payload.region" },
+        ],
+        timestampSource: {
+          kind: "field",
+          path: "payload.timestamp",
+          encoding: "epochMillis",
+          onFailure: "rejectOutput",
+        },
+      });
+      const definition = await fixture.mutate<{
+        snapshotVersion: string;
+        value: { definitionId: string; metricId: string };
+      }>(cookie, "/api/control/definitions", {
+        namespaceId,
+        name: "validation_event_amount",
+        enabled: true,
+        descriptors: [{
+          descriptorId: descriptor.value.descriptorId,
+          keyBinding: [{
+            path: "payload.region",
+            values: [{ type: "string", value: "us" }],
+          }],
+        }],
+        valueExpression: "payload.amount",
+        filterExpression: null,
+        valueType: "numeric",
+        granularitySeconds: 30,
+        labels: [{ name: "region", path: "payload.region" }],
+        timestampSource: null,
+      });
+      await fixture.waitForEngineSnapshot(definition.snapshotVersion);
+
+
+      const validation = await fixture.mutate<{
+        outcome: "report";
+        report: {
+          accepted: number;
+          diagnostics: {
+            snapshot_version: string;
+            target?: { outcome: string; rows_committed: number };
+          };
+        };
+      }>(cookie, "/api/control/test-event", {
+        event: {
+          acceptance: true,
+          payload: {
+            amount: 49.5,
+            region: "us",
+            timestamp: 1800000000000,
+          },
+        },
+        requiredSnapshotVersion: definition.snapshotVersion,
+        descriptorId: descriptor.value.descriptorId,
+        target: {
+          definitionId: definition.value.definitionId,
+          metricId: definition.value.metricId,
+        },
+      });
+      expect(validation.outcome).toBe("report");
+      expect(validation.report.accepted).toBe(1);
+      expect(BigInt(validation.report.diagnostics.snapshot_version))
+        .toBeGreaterThanOrEqual(BigInt(definition.snapshotVersion));
+      expect(validation.report.diagnostics.target?.outcome).toBe("row_planned");
+      expect(validation.report.diagnostics.target?.rows_committed).toBe(1);
+
+      const sum = await fixture.clickhouse(
+        `SELECT sumMerge(num_sum) FROM metrics WHERE metric_id = '${definition.value.metricId}' FORMAT TabSeparatedRaw`,
+        fixture.clickhouseDatabase,
+      );
+      expect(Number(sum.trim())).toBe(49.5);
+    } finally {
+      await fixture.stop();
+    }
+  }, 210_000);
+
   test("the shared stack propagates sampling policy and preserves metric, preview, quota, TTL, access, and aggregate-query boundaries", async () => {
     const machineKey = `byq_${"A".repeat(43)}`;
     const previousQueryKeys = process.env.BAYOU_QUERY_KEY_SHA256;

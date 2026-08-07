@@ -108,23 +108,19 @@ from descriptors whose defaults differ is rejected, a descriptor
 source/path/encoding edit mints new metric IDs for its inheriting metrics in one
 snapshot bump while a failure-policy-only edit keeps them, and one ingested
 event proves the inherited and overridden metrics land in the buckets their
-respective policies dictate. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against
-snapshot schema v2 and proves descriptor scheduling through the full control-
-and data-plane path. The Phase 4 route acceptance logs in through the public auth route, authors a
-descriptor, enabled definition, and ingestion key through authenticated
-same-origin control routes, then proves snapshot polling, ingest, the narrow
-collection-activity route, and `sumMerge(num_sum) == 49.5` in ClickHouse.
+respective policies dictate. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against snapshot schema v2 and proves descriptor scheduling through the full control- and data-plane path.
 
-The checked-in Chromium journey uses the same `FullStackFixture` as that route
-acceptance. It starts Next.js on the Node runtime and the Rust engine on
-OS-assigned ephemeral ports, while creating collision-resistant per-run
-Postgres and ClickHouse databases. Through rendered, role/label-driven controls
-it logs in, creates and edits a descriptor, enables 48-hour sampling, observes
-inline Zen diagnostics, previews the shared `49.5` event, saves an enabled
-definition, captures a one-time ingestion key, ingests the event, and waits for
-the definition card to show `Data received`. It then selects the retained raw
-sample as the preview source and reproduces `49.5` plus `region=us` before
-covering key revocation and definition/descriptor lifecycle confirmations.
+The full-stack validation acceptance logs in through the public auth route, authors a descriptor and enabled definition, then sends one keyless JSON object through the control/MCP validation boundary before creating any producer key. The shared publisher enforces 256 KiB, performs one authenticated readiness preflight, and makes at most one real `POST /ingest/validation` send with no automatic retry. The fixture proves the distinct control-plane → engine credential is never returned, the requested snapshot is loaded, diagnostics report the current target row committed, and `sumMerge(num_sum) == 49.5` in ClickHouse.
+
+That validation proof is separate from the service-ingestion acceptance contract. The same suite creates and revokes a named `byu_` producer key, polls its snapshot distribution, and exercises public `POST /ingest` directly. Public ingest remains producer-key-only; neither the validation credential nor cookie/MCP authorization substitutes for it.
+
+MCP acceptance requests and consents to exact scope `validation:write`, invokes `publish_validation_event` with the same keyless input, and verifies the existing `TestEventResult`. It proves insufficient scope fails before any engine call and that the tool uses the shared application service rather than the browser route.
+
+The checked-in Chromium journey uses the same `FullStackFixture`. It starts Next.js on the Node runtime and the Rust engine on OS-assigned ephemeral ports with collision-resistant per-run Postgres and ClickHouse databases.
+
+Through rendered, role/label-driven controls it logs in, creates and edits a descriptor, enables 48-hour sampling, observes inline Zen diagnostics, previews the shared `49.5` event, and saves an enabled definition. It then sends the keyless validation event, observes the committed target result, and waits for `Data received`.
+
+The journey later creates a named producer key, covers its revocation, and retains direct public `/ingest` producer acceptance independently. It also selects the retained raw sample as the preview source, reproduces `49.5` plus `region=us`, and covers definition/descriptor lifecycle confirmations.
 
 The same route/live case also exercises the Phase 6 backend through the public authenticated route. It inserts additional observations through the production `metrics_ingest` materialized lane, then proves browser and dedicated machine authentication return the same contract for base scan, 30s→5m rollup, partial/global label projection, missing-aware `not_like`, and p50+p99+p999 from one DDSketch read. The machine response is passed through the Grafana datasource's production frame mapper and asserted as labeled time-series frames. It reads immediately after acknowledged writes and uses no aggregate-query sleep.
 
@@ -142,6 +138,8 @@ configured 48 hours; unauthenticated and capability-mismatched sample access
 fails; authorized reads return private, uncached exact payloads; the preview consumes that payload; and the
 metric remains `sumMerge(num_sum) == 49.5`. Playwright retains traces and
 screenshots only when the journey fails.
+
+Sampling transport and explorer freshness have focused regressions below that live layer. `bayou-clickhouse` drives two writes through one `SampleWriter` while the first accepted connection becomes unusable, proving the sparse writer establishes a fresh connection rather than reusing idle state. The Event Explorer component starts from an empty catalog response, discovers the first asynchronously retained row on its visible-only refresh interval, and proves a hidden document issues no interval reads.
 
 ## How isolation works
 

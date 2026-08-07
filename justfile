@@ -30,14 +30,16 @@ web_dir := "apps/web"
 dev_env := '''
 : "${DATABASE_URL:=postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/bayoudb}"
 : "${BAYOU_ENGINE_SYNC_TOKEN:=bayoudb-local-development-sync-token}"
+: "${BAYOU_VALIDATION_INGEST_TOKEN:=bayoudb-local-development-validation-ingest-token}"
+: "${BAYOU_VALIDATION_INGEST_URL:=http://127.0.0.1:8080/ingest/validation}"
 : "${BAYOU_CONTROL_PLANE_URL:=http://127.0.0.1:3100}"
 : "${BAYOU_PUBLIC_URL:=http://127.0.0.1:3100}"
 : "${BAYOU_AUTH_SECRET:=bayoudb-local-auth-secret-at-least-32-bytes}"
 : "${BAYOU_ADMIN_USERNAME:=admin}"
 : "${BAYOU_ADMIN_PASSWORD:=admin}"
 : "${BAYOU_SESSION_SECONDS:=28800}"
-export DATABASE_URL BAYOU_ENGINE_SYNC_TOKEN BAYOU_CONTROL_PLANE_URL
-export BAYOU_PUBLIC_URL BAYOU_AUTH_SECRET BAYOU_ADMIN_USERNAME BAYOU_ADMIN_PASSWORD BAYOU_SESSION_SECONDS
+export DATABASE_URL BAYOU_ENGINE_SYNC_TOKEN BAYOU_VALIDATION_INGEST_TOKEN BAYOU_VALIDATION_INGEST_URL
+export BAYOU_CONTROL_PLANE_URL BAYOU_PUBLIC_URL BAYOU_AUTH_SECRET BAYOU_ADMIN_USERNAME BAYOU_ADMIN_PASSWORD BAYOU_SESSION_SECONDS
 control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3100")')"
 '''
 

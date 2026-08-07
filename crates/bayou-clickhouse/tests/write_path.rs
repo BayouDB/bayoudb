@@ -353,7 +353,10 @@ async fn write_groups_in_different_partitions_are_acknowledged_separately() {
         row("m", MAR, us_east(), 4.0),
     ];
 
-    let outcome = db.client().write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     // Three partitions in the batch, so three groups — derived from the data,
     // not from any assumption about how many partitions a batch spans.
@@ -434,7 +437,10 @@ async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
         row("m", MAR, us_east(), 3.0),
     ];
 
-    let outcome = db.client().write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     // Three partitions, three groups, each with its own acknowledgement.
     assert_eq!(outcome.groups.len(), 3);
@@ -526,7 +532,10 @@ async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
         row("m", MAR, us_east(), 3.0),
     ];
 
-    let outcome = db.client().write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .await;
     assert!(outcome.is_complete_success());
     assert_eq!(outcome.committed().count(), 3);
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "3");
@@ -785,7 +794,10 @@ async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated
         row("post_2106", i64::from(u32::MAX) + 1, us_east(), 3.0),
     ];
 
-    let outcome = db.client().write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     assert_eq!(outcome.rejected.len(), 2);
     assert_eq!(outcome.rejected[0].row_index, 1);
@@ -845,10 +857,7 @@ async fn return_after_buffer_reports_buffered_before_flush_failure() {
 
     db.query("SYSTEM FLUSH ASYNC INSERT QUEUE").await;
     db.query("SYSTEM FLUSH LOGS").await;
-    assert_eq!(
-        db.scalar("SELECT count() FROM metrics_ingest").await,
-        "0"
-    );
+    assert_eq!(db.scalar("SELECT count() FROM metrics_ingest").await, "0");
     assert_ne!(
         db.scalar(
             "SELECT status FROM system.asynchronous_insert_log \
@@ -901,7 +910,10 @@ async fn writing_without_the_ingest_table_is_a_permanent_error() {
     db.query("DROP TABLE metrics_ingest").await;
 
     let rows = vec![row("m", JAN, us_east(), 1.0)];
-    let outcome = db.client().write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     assert!(outcome.nothing_submitted());
     let err = outcome
@@ -929,7 +941,12 @@ async fn bad_credentials_are_a_permanent_error() {
     };
     let writer = MetricWriter::new(config).unwrap();
 
-    let outcome = writer.write(&[row("m", JAN, us_east(), 1.0)], AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write(
+            &[row("m", JAN, us_east(), 1.0)],
+            AsyncInsertMode::WaitForFlush,
+        )
+        .await;
     assert!(outcome.nothing_submitted());
     let err = outcome
         .failed()
@@ -1029,7 +1046,12 @@ async fn encoded_group_sizes_match_byte_limit_semantics() {
         max_bytes_per_group: 1,
         ..db.config()
     })
-    .unwrap().write(&[row("m", JAN, us_east(), 99.0)], AsyncInsertMode::WaitForFlush).await;
+    .unwrap()
+    .write(
+        &[row("m", JAN, us_east(), 99.0)],
+        AsyncInsertMode::WaitForFlush,
+    )
+    .await;
     assert!(oversized.is_complete_success(), "{oversized:?}");
     assert_eq!(oversized.groups.len(), 1);
     assert!(oversized.groups[0].encoded_bytes > 1);
@@ -1044,7 +1066,12 @@ async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
     let writer = db.client();
 
     for value in [10.0, 20.0, 30.0] {
-        let outcome = writer.write(&[row("m", JAN, us_east(), value)], AsyncInsertMode::WaitForFlush).await;
+        let outcome = writer
+            .write(
+                &[row("m", JAN, us_east(), value)],
+                AsyncInsertMode::WaitForFlush,
+            )
+            .await;
         assert!(outcome.is_complete_success());
     }
 

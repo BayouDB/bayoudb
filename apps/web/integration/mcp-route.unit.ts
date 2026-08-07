@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import {
   POST as post,
   createMcpTransportHandler,
@@ -11,6 +11,18 @@ const authInfo = {
   scopes: [],
   resource: new URL("http://127.0.0.1:3000/api/mcp"),
 };
+const originalFetch = globalThis.fetch;
+const originalValidationUrl = process.env.BAYOU_VALIDATION_INGEST_URL;
+const originalValidationToken = process.env.BAYOU_VALIDATION_INGEST_TOKEN;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  mock.restore();
+  if (originalValidationUrl === undefined) delete process.env.BAYOU_VALIDATION_INGEST_URL;
+  else process.env.BAYOU_VALIDATION_INGEST_URL = originalValidationUrl;
+  if (originalValidationToken === undefined) delete process.env.BAYOU_VALIDATION_INGEST_TOKEN;
+  else process.env.BAYOU_VALIDATION_INGEST_TOKEN = originalValidationToken;
+});
 
 beforeAll(() => {
   process.env.BAYOU_PUBLIC_URL = "http://127.0.0.1:3000";
@@ -19,6 +31,48 @@ beforeAll(() => {
   process.env.BAYOU_ADMIN_PASSWORD = "unit-test-admin-password";
   process.env.DATABASE_URL ??= "postgres://bayou:bayou_dev_password@127.0.0.1:5432/bayoudb";
 });
+
+function toolCallRequest(name: string, args: Record<string, unknown>) {
+  return new Request("http://127.0.0.1:3000/api/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": name,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": {
+            name: "validation-route-test",
+            version: "1.0.0",
+          },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+}
+
+const validationReport = {
+  accepted: 1,
+  rejected: [],
+  rows: 1,
+  groups: [],
+  diagnostics: {
+    snapshot_version: "12",
+    events_with_descriptor_match: 1,
+    planned_sample_count: 0,
+    planned_samples: [],
+  },
+};
 
 function request(headers: HeadersInit = {}) {
   return new Request("http://127.0.0.1:3000/api/mcp", {
@@ -81,5 +135,56 @@ describe("POST /api/mcp perimeter", () => {
       { authInfo },
     );
     expect(response.status).toBeGreaterThanOrEqual(400);
+  });
+
+  test("rejects publish_validation_event without validation:write before validation fetch", async () => {
+    const fetcher = mock((_input: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(Response.json(validationReport)));
+    globalThis.fetch = fetcher as unknown as typeof fetch;
+    const response = await createMcpTransportHandler("reject").fetch(
+      toolCallRequest("publish_validation_event", { event: { amount: 49.5 } }),
+      { authInfo },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: {
+        isError: true,
+      },
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  test("publishes a scoped keyless validation event with matching text and structured content", async () => {
+    process.env.BAYOU_VALIDATION_INGEST_URL = "http://127.0.0.1:8080/ingest/validation";
+    process.env.BAYOU_VALIDATION_INGEST_TOKEN = "validation-route-unit-token";
+    const fetcher = mock((_input: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(Response.json(validationReport)));
+    globalThis.fetch = fetcher as unknown as typeof fetch;
+    const response = await createMcpTransportHandler("reject").fetch(
+      toolCallRequest("publish_validation_event", { event: { amount: 49.5 } }),
+      { authInfo: { ...authInfo, scopes: ["validation:write"] } },
+    );
+    expect(response.status).toBe(200);
+    const structuredContent = {
+      result: {
+        outcome: "report",
+        upstreamStatus: 200,
+        report: validationReport,
+      },
+    };
+    expect(await response.json()).toMatchObject({
+      result: {
+        content: [{
+          type: "text",
+          text: `Validation event submission completed.\n${JSON.stringify(structuredContent)}`,
+        }],
+        structuredContent,
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBe("[]");
+    expect(fetcher.mock.calls[1]?.[1]?.body).toEqual(
+      new TextEncoder().encode(JSON.stringify({ amount: 49.5 })),
+    );
   });
 });

@@ -3,10 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { TestEventResult } from "@/lib/ui/first-run";
 
@@ -33,7 +31,6 @@ function boundaryText(receipt: TestEventResult | null): string[] {
 export function TestEventDrawer() {
   const firstRun = useFirstRun();
   const [eventJson, setEventJson] = useState(firstRun.seed?.eventJson ?? "{}");
-  const [pastedKey, setPastedKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const eventRef = useRef<HTMLTextAreaElement>(null);
@@ -61,40 +58,6 @@ export function TestEventDrawer() {
     return () => { cancelled = true; clearInterval(timer); };
   }, [isOpen, receipt, seed, setSeed]);
 
-  async function createKey() {
-    setPending(true);
-    setError(null);
-    try {
-      const created = await api<{ value: { apiKey: string }; snapshotVersion: string }>("/api/control/ingestion-keys", {
-        method: "POST",
-        body: JSON.stringify({ name: "First-run test event" }),
-      });
-      firstRun.setSeed({
-        ...(firstRun.seed ?? { eventJson, descriptorId: null, descriptorName: null, keyHash: null, requiredSnapshotVersion: null, metric: null }),
-        apiKey: { value: created.value.apiKey, origin: "created" },
-        requiredSnapshotVersion: created.snapshotVersion,
-      });
-      requestAnimationFrame(() => eventRef.current?.focus());
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not create an ingestion key.");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  function usePastedKey() {
-    if (!pastedKey.trim()) {
-      setError("Paste an ingestion key.");
-      return;
-    }
-    firstRun.setSeed({
-      ...(firstRun.seed ?? { eventJson, descriptorId: null, descriptorName: null, keyHash: null, requiredSnapshotVersion: null, metric: null }),
-      apiKey: { value: pastedKey.trim(), origin: "pasted" },
-    });
-    setPastedKey("");
-    requestAnimationFrame(() => eventRef.current?.focus());
-  }
-
   async function send() {
     let event: unknown;
     try {
@@ -105,24 +68,20 @@ export function TestEventDrawer() {
       eventRef.current?.focus();
       return;
     }
-    if (!firstRun.seed?.apiKey) {
-      setError("Create or paste an ingestion key first.");
-      return;
-    }
+    const currentSeed = firstRun.seed;
+    if (!currentSeed) return;
     setPending(true);
     setError(null);
     firstRun.setReceipt(null);
-    firstRun.setSeed({ ...firstRun.seed, eventJson });
+    firstRun.setSeed({ ...currentSeed, eventJson });
     try {
       const receipt = await api<TestEventResult>("/api/control/test-event", {
         method: "POST",
         body: JSON.stringify({
-          apiKey: firstRun.seed.apiKey.value,
-          keyOrigin: firstRun.seed.apiKey.origin,
           event,
-          requiredSnapshotVersion: firstRun.seed.requiredSnapshotVersion,
-          descriptorId: firstRun.seed.descriptorId,
-          target: firstRun.seed.metric ? { definitionId: firstRun.seed.metric.definitionId, metricId: firstRun.seed.metric.metricId } : null,
+          requiredSnapshotVersion: currentSeed.requiredSnapshotVersion,
+          descriptorId: currentSeed.descriptorId,
+          target: currentSeed.metric ? { definitionId: currentSeed.metric.definitionId, metricId: currentSeed.metric.metricId } : null,
         }),
       });
       firstRun.setReceipt(receipt);
@@ -135,28 +94,17 @@ export function TestEventDrawer() {
 
   const boundaries = boundaryText(firstRun.receipt);
   const changingSummary = firstRun.receipt?.outcome === "not_ready"
-    ? firstRun.receipt.reason === "engine_snapshot_pending"
-      ? "The engine has not loaded this ingestion key yet. Wait a moment, then send again."
-      : "The engine did not accept this key. If it was just created, wait for propagation; otherwise paste a valid key."
+    ? "The engine has not loaded the latest metric configuration yet. Wait a moment, then send again."
     : boundaries[0];
 
   return (
     <Dialog open={firstRun.isOpen} onOpenChange={(open) => { if (!open) firstRun.closeSender(); }}>
-      <DialogContent variant="drawer" initialFocus={firstRun.seed?.apiKey ? eventRef : undefined}>
+      <DialogContent variant="drawer" initialFocus={eventRef}>
         <DialogHeader className="border-b p-4 pr-12">
           <DialogTitle>Send a test event</DialogTitle>
           <DialogDescription>Send one event once and inspect each collection boundary.</DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-4 overflow-auto p-4">
-          {!firstRun.seed?.apiKey ? (
-            <section className="grid gap-2" aria-label="Ingestion key">
-              <Button disabled={pending} onClick={() => void createKey()}>Create an ingestion key</Button>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-                <Input aria-label="Paste an ingestion key" type="password" value={pastedKey} onChange={(event) => setPastedKey(event.target.value)} />
-                <Button variant="outline" onClick={usePastedKey}>Use pasted key</Button>
-              </div>
-            </section>
-          ) : <Badge variant="ok">Ingestion key ready in memory</Badge>}
           <Textarea ref={eventRef} aria-label="Test event JSON" className="min-h-56 font-mono" value={eventJson} onChange={(event) => setEventJson(event.target.value)} />
           {error ? <Alert variant="danger" role="alert"><AlertDescription>{error}</AlertDescription></Alert> : null}
           <p role="status" aria-live="polite" className="sr-only">{changingSummary}</p>
@@ -167,13 +115,13 @@ export function TestEventDrawer() {
           </ol>
           {firstRun.receipt?.outcome === "rejected" ? <Alert variant="danger" role="alert"><AlertDescription>{firstRun.receipt.message}</AlertDescription></Alert> : null}
           <details>
-            <summary className="cursor-pointer text-sm font-medium">Technical event and cURL</summary>
-            <div className="mt-2 grid gap-2"><PayloadView json={eventJson} label="Current test event" /><code className="whitespace-pre-wrap break-all">{`curl -X POST \"$BAYOU_PUBLIC_INGEST_URL\" -H \"Authorization: Bearer [in-memory key]\" --data-binary '${eventJson}'`}</code></div>
+            <summary className="cursor-pointer text-sm font-medium">Technical event</summary>
+            <div className="mt-2 grid gap-2"><PayloadView json={eventJson} label="Current test event" /></div>
           </details>
         </div>
         <DialogFooter className="m-0 rounded-none border-t p-4">
           <Button variant="outline" onClick={firstRun.closeSender}>Close</Button>
-          <Button disabled={pending || !firstRun.seed?.apiKey} onClick={() => void send()}>{pending ? "Sending…" : "Send event"}</Button>
+          <Button disabled={pending} onClick={() => void send()}>{pending ? "Sending…" : "Send event"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

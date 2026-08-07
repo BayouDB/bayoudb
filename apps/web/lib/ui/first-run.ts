@@ -1,5 +1,5 @@
 export type TestEventResult =
-  | { outcome: "not_ready"; reason: "engine_snapshot_pending" | "key_not_loaded_or_invalid" }
+  | { outcome: "not_ready"; reason: "engine_snapshot_pending" }
   | { outcome: "report"; upstreamStatus: number; report: IngestReport & { diagnostics: IngestDiagnostics } }
   | { outcome: "rejected"; upstreamStatus: number; code: string; message: string };
 

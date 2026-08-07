@@ -67,9 +67,13 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 9. Aggregates and authorized samples are queried through separate frontend server APIs; Grafana consumes only the aggregate query surface.
 ### Test-event operational boundary
 
-The control-plane test-event proxy is deliberately not a second ingest path. It authenticates the browser session and `ingestion_keys:write`, bounds and validates one JSON object (256 KiB), validates optional descriptor and current metric targets in Postgres, then forwards to one configured public ingest URL. Its readiness preflight and real send use `redirect: "error"`, `cache: "no-store"`, and a shared ten-second deadline. The proxy never logs, persists, caches, echoes, or URL-encodes a plaintext key or target identifiers; it returns only sanitized diagnostic/report envelopes. Missing configuration is `503`; deadline, network, and malformed-upstream failures are sanitized `502`; valid upstream and not-ready envelopes are `200`.
+The control panel and hosted MCP share one server-only validation-event application service. The cookie-authenticated control route requires `validation:write`; MCP exposes exact scope `validation:write` through `publish_validation_event` and calls the service directly rather than the browser route. Both inputs are keyless and accept one JSON object of at most 256 KiB.
 
-No producer behavior changes: ordinary ingestion has neither allocation nor serialization cost for diagnostics. A test event is never retried automatically, especially after any group commits; only an explicit user action may send it again.
+The service validates optional descriptor and current metric targets in Postgres, then calls `POST /ingest/validation` with a distinct deployment credential sent control-plane → engine. It performs one authenticated `[]` readiness preflight, followed by at most one real send only when the required snapshot is loaded. Both requests disable redirects and caches and share a ten-second deadline. The event is never retried automatically, especially after a write may have committed; only an explicit new action may send it again.
+
+The service never exposes or persists the validation credential and never logs, caches, echoes, or URL-encodes the credential or event. The engine's shared handler may still write matching metric rows and enabled retained samples. The credential is distinct from the engine → control-plane snapshot credential and from producer keys. Missing configuration is `503`; unauthorized validation upstream, deadline, network, and malformed responses are sanitized as gateway failures; valid reports and not-ready envelopes are `200`.
+
+No producer behavior changes. Public `POST /ingest` remains exclusively authenticated by snapshot-distributed `byu_` keys, with no validation-credential fallback and no ordinary-path allocation or serialization cost for diagnostics. Full-stack acceptance proves the keyless validation boundary separately from named producer-key create/revoke and direct public-ingest coverage.
 
 
 ## Open Questions

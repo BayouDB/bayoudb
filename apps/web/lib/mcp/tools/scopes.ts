@@ -10,6 +10,7 @@ export const MCP_TOOL_SCOPES = {
   get_event: null,
   get_sampling_settings: null,
   preview_base_metric: "definitions:write",
+  publish_validation_event: "validation:write",
   create_base_metric: "definitions:write",
   update_base_metric: "definitions:write",
   set_base_metric_enabled: "definitions:write",

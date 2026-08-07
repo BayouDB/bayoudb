@@ -35,3 +35,49 @@ bugs:
     approach: Hold namespace transitions until Grafana echoes the selected namespace.
     risk_level: medium
     commit_message: "fix(grafana): preserve namespace transition"
+
+  - bug_id: BUG-2026-08-07T001044
+    date: 2026-08-07
+    severity: medium
+    priority: high
+    scope: demo environment bootstrap
+    summary: Existing demo environments omit the required validation-ingest credential, so the engine exits while the readiness loop waits.
+    file: specs/bugs/BUG-2026-08-07T001044-demo-validation-token-startup-hang.md
+    status: fixed
+    files_changed:
+      - scripts/demo.mjs
+      - scripts/demo.test.mjs
+    approach: Provision the required validation-ingest token through the existing idempotent demo environment migration.
+    risk_level: low
+    commit_message: "fix(demo): provision validation ingest token"
+  - bug_id: BUG-2026-08-07T001810
+    date: 2026-08-07
+    severity: medium
+    priority: high
+    scope: demo validation publisher configuration
+    summary: Existing demo environments omit the validation-ingest URL, so the logged-in test-event sender returns 503.
+    file: specs/bugs/BUG-2026-08-07T001810-demo-validation-url-503.md
+    status: fixed
+    files_changed:
+      - scripts/demo.mjs
+      - scripts/demo.test.mjs
+    approach: Provision the validation-ingest URL beside its token in the idempotent demo environment migration.
+    risk_level: low
+    commit_message: "fix(demo): provision validation ingest URL"
+  - bug_id: BUG-2026-08-07T054137
+    date: 2026-08-07
+    severity: medium
+    priority: high
+    scope: Event Explorer catalog freshness
+    summary: The first post-idle retained-sample write reuses a stale ClickHouse connection, while the mounted Event Explorer also keeps a pre-commit catalog page.
+    file: specs/bugs/BUG-2026-08-07T054137-first-event-catalog-visibility.md
+    status: fixed
+    files_changed:
+      - crates/bayou-clickhouse/src/sample.rs
+      - apps/web/components/console/catalog-view.tsx
+      - apps/web/components/console/catalog-view.test.tsx
+      - docs/architecture/events.md
+      - docs/testing.md
+    approach: Disable idle pooling and retries for sparse sample POSTs, then refresh the visible Event Explorer across the asynchronous commit boundary.
+    risk_level: medium
+    commit_message: "fix(catalog): retain first event after idle"

@@ -35,6 +35,7 @@ OAuth scopes map exactly and one-to-one to existing BayouDB capabilities:
 | `descriptor_samples:read` | `descriptor_samples:read` | Discover/fetch retained events for one descriptor and read its sampling state |
 | `unmatched_samples:read` | `unmatched_samples:read` | Discover/fetch unmatched retained events and read unmatched sampling state |
 | `sampling:write` | `sampling:write` | Revision-check descriptor or unmatched sampling changes |
+| `validation:write` | `validation:write` | Publish one bounded validation event |
 
 Tools enforce their exact scope individually. Authorization does not infer broader access from a write scope, combine scopes, or translate OAuth scopes into browser-session capabilities. Insufficient scope produces the OAuth standards challenge naming the missing scope.
 
@@ -64,11 +65,17 @@ The browser authorization journey is: connect an MCP client to the resource URL,
 
 ## Catalog Operator tool surface
 
-The initial MCP surface can read/query and author base and derived metrics, manage namespaces and descriptors, inspect retained descriptor or unmatched samples, and change sampling. It exposes no delete or soft-delete operations, ingestion-key operations, AI settings or suggestions, schema/migration operations, resources, or prompts.
+The initial MCP surface can read/query and author base and derived metrics, manage namespaces and descriptors, inspect retained descriptor or unmatched samples, change sampling, and publish one validation event. It exposes no delete or soft-delete operations, ingestion-key operations, AI settings or suggestions, schema/migration operations, resources, or prompts.
 
 Revision-bearing writes preserve the existing optimistic-concurrency contract. Create operations mutate but do not destroy existing state. Updates, enable/disable operations, derived source review, and sampling changes are conservatively described as destructive to MCP clients. Read and preview operations are read-only.
 
 Tools call shared domain/application services directly, never internal HTTP routes. Transport input is validated with Zod and the existing canonical parsers. Application errors map to stable public MCP error results without logging payloads or tokens. Successful and tool-execution-error results retain bounded `structuredContent`; their first `TextContent` item is exactly `<summary>\n<compact JSON serialization of structuredContent>`. Both the [MCP 2025-06-18 tools specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) used by demo compatibility and the [MCP 2026-07-28 tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content) used by deployments say structured results should also serialize JSON into text for backward compatibility. OAuth and transport failures remain protocol responses; the expected pre-auth `401` challenges and stateless `GET` `405` responses are outside this result contract. The read-only `get_catalog_operator_guide` tool is the canonical client-facing authoring guide: its workflow, examples, result/error conventions, and opaque query shapes must let an authenticated client operate without source-code access. Each registered tool description supplements that guide with operation-specific constraints.
+
+`publish_validation_event` requires exact OAuth scope `validation:write`. Its keyless input is required object `event` plus nullable `requiredSnapshotVersion`, `descriptorId`, and `target: { definitionId, metricId }`; its output is the existing `TestEventResult`. It never accepts, creates, or returns an ingestion key.
+
+The tool calls the same server-only application service as the control panel, never the browser HTTP route. That service enforces the 256 KiB bound, performs one authenticated `[]` readiness preflight, and sends the real event to `POST /ingest/validation` at most once only when ready. It never retries automatically or exposes the distinct control-plane → engine deployment credential.
+
+MCP OAuth tokens authenticate only `/api/mcp`; they are never forwarded to the engine. Public `POST /ingest` remains producer-key-only, and the engine → control-plane snapshot credential is not reused. Existing OAuth grants do not implicitly gain `validation:write`; clients must request and consent to it.
 
 The exact first-release registry is:
 
@@ -85,6 +92,7 @@ The exact first-release registry is:
 | `get_event` | Sample-read scope selected by `scope.kind` | One retained raw event marked untrusted |
 | `get_sampling_settings` | Sample-read scope selected by `scope.kind` | Current descriptor or unmatched sampling state |
 | `preview_base_metric` | `definitions:write` | Unpersisted typed extraction preview |
+| `publish_validation_event` | `validation:write` | Keyless single-event validation with `TestEventResult` |
 | `create_base_metric` | `definitions:write` | Canonical base definition draft |
 | `update_base_metric` | `definitions:write` | Definition ID, expected revision, and canonical draft |
 | `set_base_metric_enabled` | `definitions:write` | Definition ID, expected revision, and enabled state |

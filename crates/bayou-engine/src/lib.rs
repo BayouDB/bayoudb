@@ -24,8 +24,10 @@
 //! # What this crate is not
 //!
 //! Definition snapshots, compiled extraction rules, and hashed ingestion API
-//! keys are replaced atomically. `/ingest` authenticates locally against one
-//! pinned snapshot before buffering the request body; `/health` stays public.
+//! keys are replaced atomically. `/ingest` authenticates producer keys locally
+//! against one pinned snapshot; `/ingest/validation` uses its separate
+//! deployment credential and converges on the same handler and pinned-snapshot
+//! contract. `/health` stays public.
 //!
 //! It also has no disk buffer and no retry loop. When ClickHouse is
 //! unavailable the failure is reported to the producer, because under
@@ -58,11 +60,16 @@ pub use app::{
     BODY_TOO_LARGE, BODY_UNREADABLE, DOGFOOD_HEADER, EngineState, MAX_BODY_BYTES,
     MAX_IN_FLIGHT_REQUESTS, router,
 };
-pub use auth::{ApiKeyHashError, IngestionApiKeyHash, UNAUTHORIZED_CODE};
+pub use auth::{
+    ApiKeyHashError, INVALID_VALIDATION_CREDENTIAL_CODE, IngestionApiKeyHash, UNAUTHORIZED_CODE,
+};
 pub use batch::{
     Batch, BatchError, EVENT_MUST_BE_OBJECT, Event, MAX_EVENTS_PER_REQUEST, RejectedEvent,
 };
-pub use config::{IngressConfigError, SyncConfig, SyncConfigError, validate_ingress_bind};
+pub use config::{
+    IngressConfigError, SyncConfig, SyncConfigError, ValidationIngestConfigError,
+    validate_ingress_bind, validation_ingest_token_from_env,
+};
 pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
 pub use rule::{DefinitionStats, Extracted, METRIC_ID, evaluate_batch};

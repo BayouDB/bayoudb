@@ -106,7 +106,9 @@ async fn ack_buffered_returns_after_clickhouse_buffers() {
     assert!(body.get("retry").is_none(), "{body}");
 
     db.query("SYSTEM FLUSH ASYNC INSERT QUEUE").await;
-    Aggregates::read(&db).await.assert_is(1, 42.5, 42.5, 42.5, 42.5);
+    Aggregates::read(&db)
+        .await
+        .assert_is(1, 42.5, 42.5, 42.5, 42.5);
 }
 
 #[tokio::test]

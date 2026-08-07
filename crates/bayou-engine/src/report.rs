@@ -28,9 +28,9 @@
 //! giving up costs data. So [`RetryAdvice`] is advice, not a promise that a
 //! retry will succeed, and nothing here assumes otherwise.
 
-use std::collections::BTreeMap;
 use bayou_clickhouse::{Disposition, GroupResult, WriteOutcome};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use crate::batch::RejectedEvent;
 
@@ -211,7 +211,6 @@ pub struct IngestDiagnostics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetIngestDiagnostic>,
 }
-
 
 /// The `/ingest` response body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

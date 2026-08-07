@@ -9,8 +9,8 @@
 //! The fail-loudly rule is tested in `src/clickhouse.rs` instead, without a
 //! stack, so it is covered by the plain `cargo test` CI job too.
 
-use std::time::Duration;
 use bayou_clickhouse::AsyncInsertMode;
+use std::time::Duration;
 
 use bayou_core::{Granularity, LabelSet, MetricId, MetricRow};
 

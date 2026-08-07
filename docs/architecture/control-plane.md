@@ -6,7 +6,7 @@
 
 <!-- API shape (REST/gRPC/GraphQL?), auth, tenancy -->
 
-Next.js — UI and API routes in one app. Owns **metadata and UI**. Not on the ingestion path.
+Next.js — UI and API routes in one app. Owns **metadata and UI**. It is not on the producer ingestion path. The sole exception is the bounded validation operation described below.
 
 - UI for browsing the data and authoring metric definitions and descriptors.
 - CRUD for metric definitions and data descriptors (backed by the metadata store).
@@ -53,6 +53,12 @@ Conflict messages are fixed text, because operators and clients both read them: 
 
 **Authorization has two deliberately separate entry points.** Browser and REST handlers consume BayouDB's capability-bearing `Principal`, whose session source is Better Auth for the fixed deployment administrator. Hosted MCP uses OAuth bearer tokens only at `POST /api/mcp`, where each tool maps one exact OAuth scope to the existing capability contract. Namespace ownership and descriptor association checks remain application rules rather than Better Auth policy. See [Hosted MCP control plane](mcp.md).
 
+**Validation ingestion is a narrow server-to-server exception.** A cookie-authenticated administrator or an OAuth MCP client with exact scope `validation:write` may invoke the shared validation-event application service; MCP never calls the browser route. The input is keyless, and neither boundary accepts or creates a `byu_` key.
+
+The service validates one JSON object of at most 256 KiB, checks optional descriptor and current metric targets, then uses a deployment-only credential to call `POST /ingest/validation` control-plane → engine. It preflights snapshot readiness once with `[]`, sends the real event at most once only when ready, and never retries it automatically.
+
+The credential never reaches browser or MCP output, logs, persistence, caches, URLs, or request bodies. It is distinct from the engine → control-plane snapshot credential. Public `POST /ingest` remains the snapshot-distributed `byu_` producer path and is not a fallback.
+
 **Long-lived, not serverless.** The engine polls this API every 5–10s per node, and the deferred push path needs streaming connections — neither fits a serverless model.
 
 **Postgres access via Drizzle.** SQL-shaped and fully typed, with a thin runtime. Chosen over a heavier ORM because the snapshot endpoint is a frequently-hit read path and we want the emitted SQL to stay legible.
@@ -62,7 +68,7 @@ Conflict messages are fixed text, because operators and clients both read them: 
 
 The operator’s first successful journey is **Connect data → Describe event → Create metric → Verify live collection → Query → Visualize**. It is one state-aware journey, not six independent empty states: every observed state presents one primary continuation, and successful Query—not Grafana configuration—unlocks visualization. A newly saved base metric collects only future matching events; retained authoring samples are never backfilled into metric rows.
 
-The browser keeps a one-event journey seed (event JSON, plaintext key, selected descriptor/key hash, latest metric identity, required snapshot version, latest receipt, and successful Query source) only in mounted client memory. It never enters a URL, server persistence, browser storage, or a query cache. Reload/logout therefore loses plaintext and offers paste/create rather than pretending an existing key can be recovered.
+The browser keeps a one-event journey seed (event JSON, selected descriptor/key hash, latest metric identity, required snapshot version, latest receipt, and successful Query source) only in mounted client memory. It never enters a URL, server persistence, browser storage, or a query cache. Reload/logout loses the seed; validation ingestion never creates, accepts, or retains a producer key.
 
 
 **Product visual language.** The control plane is an operator console for a data system, not a website. Chrome is minimal and permanent: a fixed left rail owns navigation, each view's header owns its title and state, and the body is a single scroll-contained work surface. Route-wide actions remain in `ViewHeader`; actions that add catalog rows belong immediately after that `Pane`'s label and before its right-aligned count. Tabular data lives in real tables, monospace covers anything the machine also reads (identifiers, paths, expressions, values), and hierarchy comes from spacing, borders, and one accent rather than oversized display type. The marketing hero, page-length prose, and single-page stack of panels do not carry over.
