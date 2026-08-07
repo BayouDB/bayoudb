@@ -249,9 +249,8 @@ describe("BayouDB MCP server", () => {
         },
       },
     });
-    expect(result.structuredContent.error.details.guidance).toBe(
-      "Narrow the time range, filters, series limit, or page size and retry.",
-    );
+    const oversizedError = result.structuredContent.error as { details: { guidance: string } };
+    expect(oversizedError.details.guidance).toBe("Narrow the time range, filters, series limit, or page size and retry.");
     expect(result.content[0]?.text).toBe(
       `validation: Tool result exceeds the MCP context budget\n${JSON.stringify(result.structuredContent)}`,
     );

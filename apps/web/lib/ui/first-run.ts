@@ -30,6 +30,7 @@ export type IngestDiagnostics = {
 export type IngestReport = {
   accepted: number;
   rejected: Array<{ index: number; code: string }>;
+  rows: number;
   groups: Array<{ committed: boolean; buffered: boolean; row_count: number }>;
   diagnostics?: IngestDiagnostics;
 };
