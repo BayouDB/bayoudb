@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,6 +26,24 @@ function boundaryText(receipt: TestEventResult | null): string[] {
     target ? `${target.rows_committed} target rows committed` : `${receipt.report.rows} rows planned`,
     sample ? sample.outcome.replaceAll("_", " ") : diagnostics.planned_sample_count ? "Sample planned" : "Not retained",
   ];
+}
+
+function receiptNotice(receipt: TestEventResult | null, pending: boolean): React.ReactNode {
+  if (pending) {
+    return <Alert variant="info" aria-live="polite"><AlertTitle>Sending test event</AlertTitle><AlertDescription>Checking engine readiness, then processing this event once.</AlertDescription></Alert>;
+  }
+  if (!receipt) return null;
+  if (receipt.outcome === "not_ready") {
+    return <Alert variant="warn" aria-live="polite"><AlertTitle>Engine update still pending</AlertTitle><AlertDescription>Wait a moment for the latest metric configuration, then send this event again.</AlertDescription></Alert>;
+  }
+  if (receipt.outcome === "rejected") {
+    return <Alert variant="danger" role="alert"><AlertTitle>Test event rejected</AlertTitle><AlertDescription>{receipt.message}</AlertDescription></Alert>;
+  }
+  const target = receipt.report.diagnostics.target;
+  const storage = target
+    ? `${target.rows_committed} target row${target.rows_committed === 1 ? "" : "s"} committed`
+    : `${receipt.report.rows} row${receipt.report.rows === 1 ? "" : "s"} planned`;
+  return <Alert variant="ok" aria-live="polite"><AlertTitle>Test event accepted</AlertTitle><AlertDescription>{`${receipt.report.accepted} event accepted · ${storage}`}</AlertDescription></Alert>;
 }
 
 export function TestEventDrawer() {
@@ -72,7 +90,6 @@ export function TestEventDrawer() {
     if (!currentSeed) return;
     setPending(true);
     setError(null);
-    firstRun.setReceipt(null);
     firstRun.setSeed({ ...currentSeed, eventJson });
     try {
       const receipt = await api<TestEventResult>("/api/control/test-event", {
@@ -91,11 +108,9 @@ export function TestEventDrawer() {
       setPending(false);
     }
   }
-
   const boundaries = boundaryText(firstRun.receipt);
-  const changingSummary = firstRun.receipt?.outcome === "not_ready"
-    ? "The engine has not loaded the latest metric configuration yet. Wait a moment, then send again."
-    : boundaries[0];
+
+  const notice = receiptNotice(firstRun.receipt, pending);
 
   return (
     <Dialog open={firstRun.isOpen} onOpenChange={(open) => { if (!open) firstRun.closeSender(); }}>
@@ -105,15 +120,17 @@ export function TestEventDrawer() {
           <DialogDescription>Send one event once and inspect each collection boundary.</DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-4 overflow-auto p-4">
-          <Textarea ref={eventRef} aria-label="Test event JSON" className="min-h-56 font-mono" value={eventJson} onChange={(event) => setEventJson(event.target.value)} />
-          {error ? <Alert variant="danger" role="alert"><AlertDescription>{error}</AlertDescription></Alert> : null}
-          <p role="status" aria-live="polite" className="sr-only">{changingSummary}</p>
-          <ol aria-label="Test event status" className="grid gap-2">
-            {["Receipt", "Descriptor match", "Definition/extraction", "Storage", "Retained sample"].map((label, index) => (
-              <li className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 border-b py-2" key={label}><strong>{label}</strong><span>{boundaries[index]}</span></li>
-            ))}
-          </ol>
-          {firstRun.receipt?.outcome === "rejected" ? <Alert variant="danger" role="alert"><AlertDescription>{firstRun.receipt.message}</AlertDescription></Alert> : null}
+          <Textarea ref={eventRef} aria-label="Test event JSON" className="min-h-56 font-mono" disabled={pending} value={eventJson} onChange={(event) => setEventJson(event.target.value)} />
+          {error ? <Alert variant="danger" role="alert"><AlertTitle>Could not send test event</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null}
+          <section aria-busy={pending} aria-label="Test event receipt" className="grid gap-4">
+            {notice}
+            <ol aria-label="Test event status" className="grid gap-2">
+              {["Receipt", "Descriptor match", "Definition/extraction", "Storage", "Retained sample"].map((label, index) => (
+                <li className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 border-b py-2" key={label}><strong>{label}</strong><span>{boundaries[index]}</span></li>
+              ))}
+            </ol>
+          </section>
+
           <details>
             <summary className="cursor-pointer text-sm font-medium">Technical event</summary>
             <div className="mt-2 grid gap-2"><PayloadView json={eventJson} label="Current test event" /></div>

@@ -85,7 +85,7 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
     openSender,
     closeSender: () => setOpen(false),
   }), [isOpen, lastSuccessfulQuery, mergeRequiredSnapshotVersion, openSender, receipt, seed, setSeed]);
-  return <FirstRunContext.Provider value={value}>{children}<TestEventDrawer key={isOpen ? seed?.eventJson ?? "open" : "closed"} /></FirstRunContext.Provider>;
+  return <FirstRunContext.Provider value={value}>{children}<TestEventDrawer key={isOpen ? "open" : "closed"} /></FirstRunContext.Provider>;
 }
 
 export function useFirstRun(): FirstRunValue {

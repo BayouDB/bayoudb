@@ -193,6 +193,10 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("button", { name: "Create an ingestion key" })).toHaveCount(0);
   await expect(page.getByLabel("Paste an ingestion key")).toHaveCount(0);
   await page.getByRole("button", { name: "Send event", exact: true }).click();
+  const testEventReceipt = page.getByLabel("Test event receipt");
+  await expect(testEventReceipt).toHaveAttribute("aria-busy", "false");
+  await expect(testEventReceipt).toContainText("Test event accepted");
+  await expect(testEventReceipt).toContainText("1 event accepted · 1 target row committed");
   await expect(page.getByText("Accepted 1", { exact: true }).last()).toBeVisible();
   await expect(page.getByText("1 target rows committed", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close" }).first().click();

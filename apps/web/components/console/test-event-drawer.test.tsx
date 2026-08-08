@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 
 import type { TestEventSeed } from "./first-run-provider";
@@ -64,7 +64,7 @@ test("the logged-in sender posts one keyless event and preserves its seed while 
 
   await waitFor(() => {
     expect(screen.getByRole("status").textContent).toBe(
-      "The engine has not loaded the latest metric configuration yet. Wait a moment, then send again.",
+      "Engine update still pendingWait a moment for the latest metric configuration, then send this event again.",
     );
   });
   expect(requestBody).toEqual({
@@ -78,4 +78,44 @@ test("the logged-in sender posts one keyless event and preserves its seed while 
   });
   expect(screen.getByTestId("seed-state").textContent).toBe(JSON.stringify(seed));
   expect(textarea.value).toBe(seed.eventJson);
+});
+
+test("keeps the open sender stable and foregrounds a successful receipt", async () => {
+  globalThis.fetch = mock(async () => Response.json({
+    outcome: "report",
+    upstreamStatus: 200,
+    report: {
+      accepted: 1,
+      rejected: [],
+      rows: 1,
+      groups: [{ committed: true, buffered: false, row_count: 1 }],
+      diagnostics: {
+        snapshot_version: "17",
+        events_with_descriptor_match: 1,
+        descriptor_matches: 1,
+        candidate_evaluations: 1,
+        filter_passed: 1,
+        filter_skipped: 0,
+        filter_failed: 0,
+        extraction_missed: 0,
+        extraction_failures: {},
+        planned_sample_count: 0,
+        planned_samples: [],
+        planned_samples_truncated: false,
+        target: { outcome: "row_planned", rows_planned: 1, rows_committed: 1, rows_buffered: 0, rows_failed: 0, rows_unwritable: 0 },
+      },
+    },
+  })) as unknown as typeof fetch;
+
+  const user = userEvent.setup();
+  renderWithClient(<SenderHarness />);
+  await user.click(screen.getByRole("button", { name: "Open sender" }));
+  const textarea = screen.getByLabelText("Test event JSON") as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "{\"eventName\":\"edited\"}" } });
+  await user.click(screen.getByRole("button", { name: "Send event" }));
+
+  await waitFor(() => expect(screen.getByText("Test event accepted")).toBeTruthy());
+  expect(screen.getByRole("status").textContent).toBe("Test event accepted1 event accepted · 1 target row committed");
+  expect(screen.getByLabelText("Test event JSON")).toBe(textarea);
+  expect(textarea.isConnected).toBeTrue();
 });
