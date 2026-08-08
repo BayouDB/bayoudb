@@ -23,6 +23,7 @@ function definitionOf(row: DefinitionRow): Definition {
     filterExpression: row.filterExpression,
     valueType: row.valueType,
     granularitySeconds: row.granularitySeconds,
+    rowSource: row.rowSource,
     labels: row.labels,
     timestampSource: row.timestampSource,
     timestampPath: row.timestampPath,

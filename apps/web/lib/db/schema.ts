@@ -26,12 +26,14 @@ import type {
   DescriptorSelector,
   KeyBindingEntry,
   LabelDeclaration,
+  ScopedLabelDeclaration,
 } from "./metadata-types";
 
 export const metricValueType = pgEnum("metric_value_type", [
   "numeric",
   "string",
 ]);
+export const metricRowSourceKind = pgEnum("metric_row_source_kind", ["event", "array"]);
 
 export const metricTimestampSource = pgEnum("metric_timestamp_source", [
   "wall_clock",
@@ -594,8 +596,10 @@ export const metricDefinitionVersions = pgTable(
     filterExpression: text("filter_expression"),
     valueType: metricValueType("value_type").notNull(),
     granularitySeconds: integer("granularity_seconds").notNull(),
+    rowSourceKind: metricRowSourceKind("row_source_kind").notNull(),
+    rowSourcePath: text("row_source_path"),
     labels: jsonb("labels")
-      .$type<LabelDeclaration[]>()
+      .$type<ScopedLabelDeclaration[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
     // Nullable as one unit: all four null means "inherit the default of every
@@ -630,6 +634,21 @@ export const metricDefinitionVersions = pgTable(
     check(
       "metric_definition_versions_labels_array_check",
       sql`jsonb_typeof(${table.labels}) = 'array'`,
+    ),
+    check(
+      "metric_definition_versions_row_source_configuration_check",
+      sql`(
+        (${table.rowSourceKind} = 'event' AND ${table.rowSourcePath} IS NULL)
+        OR (
+          ${table.rowSourceKind} = 'array'
+          AND ${table.rowSourcePath} IS NOT NULL
+          AND length(btrim(${table.rowSourcePath})) > 0
+        )
+      )`,
+    ),
+    check(
+      "metric_definition_versions_label_source_check",
+      sql`metric_definition_labels_have_valid_sources(${table.labels}, ${table.rowSourceKind})`,
     ),
     check(
       "metric_definition_versions_timestamp_configuration_check",

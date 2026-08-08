@@ -28,6 +28,7 @@ import {
   timestampPoliciesEqual,
   timestampSourceFromColumns,
 } from "./timestamps";
+import { rowSourceColumns, rowSourceFromColumns } from "./row-sources";
 
 export type DescriptorMutation = {
   descriptorId: string;
@@ -336,6 +337,8 @@ async function cascadeInheritedVersions(tx: DatabaseTransaction, descriptorId: s
       filterExpression: metricDefinitionVersions.filterExpression,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
+      rowSourceKind: metricDefinitionVersions.rowSourceKind,
+      rowSourcePath: metricDefinitionVersions.rowSourcePath,
       labels: metricDefinitionVersions.labels,
     })
     .from(metricDefinitionDescriptors)
@@ -363,6 +366,7 @@ async function cascadeInheritedVersions(tx: DatabaseTransaction, descriptorId: s
       filterExpression: current.filterExpression,
       valueType: current.valueType,
       granularitySeconds: current.granularitySeconds,
+      ...rowSourceColumns(rowSourceFromColumns(current, `metric version ${current.id}`)),
       labels: current.labels,
       ...timestampColumns(null),
     });

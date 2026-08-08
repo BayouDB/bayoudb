@@ -58,7 +58,7 @@ pub mod telemetry;
 
 pub use app::{
     BODY_TOO_LARGE, BODY_UNREADABLE, DOGFOOD_HEADER, EngineState, MAX_BODY_BYTES,
-    MAX_IN_FLIGHT_REQUESTS, router,
+    MAX_EXTRACTED_ROWS_PER_REQUEST, MAX_IN_FLIGHT_REQUESTS, router,
 };
 pub use auth::{
     ApiKeyHashError, INVALID_VALIDATION_CREDENTIAL_CODE, IngestionApiKeyHash, UNAUTHORIZED_CODE,
@@ -72,6 +72,9 @@ pub use config::{
 };
 pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
-pub use rule::{DefinitionStats, Extracted, METRIC_ID, evaluate_batch};
+pub use rule::{
+    BatchEvaluationError, DefinitionStats, EXTRACTED_ROWS_LIMIT_CODE, Extracted, METRIC_ID,
+    evaluate_batch,
+};
 pub use snapshot::RuntimeSchedule;
 pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};

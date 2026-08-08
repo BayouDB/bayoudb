@@ -49,3 +49,75 @@ describe("Zen readout evaluation", () => {
     });
   });
 });
+test("filter readouts stay event-scoped even when given an array row source", () => {
+  expect(evaluateZenReadout(
+    "accepted == true",
+    '{"accepted":true,"data":[{"accepted":false}]}',
+    "filter",
+    { kind: "array", path: "data" },
+  )).toEqual({ outcome: "value", kind: "boolean", text: "true" });
+});
+
+test("array readouts evaluate each item against a plain event/item context", () => {
+  expect(evaluateZenReadout("item.value * event.multiplier", '{"multiplier":2,"data":[{"value":5},{"value":12}]}', "value", { kind: "array", path: "data" })).toEqual({
+    outcome: "values",
+    candidates: 2,
+    evaluated: 2,
+    missing: 0,
+    failed: 0,
+    kind: "number",
+    examples: ["10", "24"],
+  });
+});
+test("array readouts preserve source-ordered duplicate examples", () => {
+  expect(evaluateZenReadout(
+    "item.value",
+    '{"data":[{"value":5},{"value":5},{"value":12},{"value":5}]}',
+    "value",
+    { kind: "array", path: "data" },
+  )).toEqual({
+    outcome: "values",
+    candidates: 4,
+    evaluated: 4,
+    missing: 0,
+    failed: 0,
+    kind: "number",
+    examples: ["5", "5", "12"],
+  });
+});
+
+
+test("array readouts distinguish empty and invalid sources without evaluating items", () => {
+  const rowSource = { kind: "array" as const, path: "data" };
+  expect(evaluateZenReadout("item.value", "{}", "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_missing" });
+  expect(evaluateZenReadout("item.value", '{"data":null}', "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_missing" });
+  expect(evaluateZenReadout("item.value", '{"data":{}}', "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_not_array" });
+  expect(evaluateZenReadout("item.value", '{"data":[]}', "value", rowSource)).toEqual({
+    outcome: "values",
+    candidates: 0,
+    evaluated: 0,
+    missing: 0,
+    failed: 0,
+    kind: null,
+    examples: [],
+  });
+  const tooMany = JSON.stringify({ data: Array.from({ length: 1_025 }, () => ({ value: 1 })) });
+  expect(evaluateZenReadout("item.value", tooMany, "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_items_limit_exceeded" });
+});
+
+test("array readouts report a mixed kind when successful values differ", () => {
+  expect(evaluateZenReadout(
+    "item.value",
+    '{"data":[{"value":5},{"value":"ready"}]}',
+    "value",
+    { kind: "array", path: "data" },
+  )).toEqual({
+    outcome: "values",
+    candidates: 2,
+    evaluated: 2,
+    missing: 0,
+    failed: 0,
+    kind: "mixed",
+    examples: ["5", "ready"],
+  });
+});

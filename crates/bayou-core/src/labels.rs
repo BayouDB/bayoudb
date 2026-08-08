@@ -83,6 +83,18 @@ impl LabelSet {
     pub fn as_map(&self) -> &BTreeMap<String, String> {
         &self.0
     }
+    /// The bytes retained by the rendered label keys and values.
+    ///
+    /// This deliberately counts payload bytes rather than allocator metadata.
+    /// The ingestion engine uses it for its fixed per-request extraction
+    /// ceiling before cloning labels into a new metric row.
+    #[must_use]
+    pub fn rendered_bytes(&self) -> usize {
+        self.0
+            .iter()
+            .map(|(key, value)| key.len().saturating_add(value.len()))
+            .sum()
+    }
 
     /// The canonical byte string this label set hashes to.
     ///

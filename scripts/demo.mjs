@@ -299,10 +299,11 @@ async function ensureDefinition(cookie, descriptorId, namespaceId) {
     valueExpression: "duration_ms",
     filterExpression: null,
     valueType: "numeric",
+    rowSource: { kind: "event" },
     granularitySeconds: GRANULARITY_SECONDS,
     labels: [
-      { name: "region", path: "region" },
-      { name: "platform", path: "platform" },
+      { name: "region", path: "region", source: "event" },
+      { name: "platform", path: "platform", source: "event" },
     ],
     // Field timestamps let the demo backfill an hour of history in one POST;
     // wall-clock events would all land in the current bucket.

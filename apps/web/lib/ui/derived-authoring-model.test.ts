@@ -60,7 +60,8 @@ function definition(overrides: Partial<Definition> & Pick<Definition, "id" | "na
     filterExpression: null,
     valueType: "numeric",
     granularitySeconds: 30,
-    labels: [{ name: "region", path: "context.region" }],
+    rowSource: { kind: "event" },
+    labels: [{ name: "region", path: "context.region", source: "event" }],
     timestampSource: "wall_clock",
     timestampPath: null,
     timestampEncoding: null,
@@ -68,7 +69,7 @@ function definition(overrides: Partial<Definition> & Pick<Definition, "id" | "na
     descriptors: [],
     schedulingStatus: "scheduled",
     ...overrides,
-  };
+  } as Definition;
 }
 
 const ERRORS_V1 = definition({ id: "def-errors", name: "checkout_errors", metricId: "ver-errors-1", version: 1 });
@@ -78,14 +79,14 @@ const ERRORS_V2 = definition({
   metricId: "ver-errors-2",
   version: 2,
   granularitySeconds: 45,
-  labels: [{ name: "datacenter", path: "context.dc" }],
+  labels: [{ name: "datacenter", path: "context.dc", source: "event" }],
 });
 const SUCCESSES = definition({
   id: "def-successes",
   name: "checkout_successes",
   metricId: "ver-successes-1",
   version: 1,
-  labels: [{ name: "region", path: "r" }, { name: "shard", path: "s" }],
+  labels: [{ name: "region", path: "r", source: "event" }, { name: "shard", path: "s", source: "event" }],
 });
 const PLATFORM = definition({
   id: "def-platform",

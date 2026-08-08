@@ -1,14 +1,16 @@
 "use client";
 
 import { Check, LoaderCircle, X } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 
 import {
   Combobox,
   ComboboxContent,
   ComboboxEmpty,
+  ComboboxGroup,
   ComboboxInput,
   ComboboxItem,
+  ComboboxLabel,
   ComboboxList,
 } from "@/components/ui/combobox";
 import { Button } from "@/components/ui/button";
@@ -34,10 +36,10 @@ import type { ZenDiagnostic } from "./api";
  */
 export type ExpressionReadout =
   | { state: "value"; kind: string; text: string }
+  | { state: "values"; kind: "number" | "string" | "mixed" | null; text: string; candidates: number; evaluated: number; missing: number; failed: number }
   | { state: "missing" }
   | { state: "error"; message: string }
   | { state: "invalid"; start: number; end: number; message: string };
-
 export type ExpressionValidationState = "checking" | "valid" | "invalid";
 
 function ExpressionValidationIndicator({ state, subject = "Zen expression" }: { state: ExpressionValidationState | null; subject?: "Path" | "Zen expression" }) {
@@ -62,8 +64,7 @@ function ExpressionValidationIndicator({ state, subject = "Zen expression" }: { 
   );
 }
 
-/** A parser/compiler diagnostic rendered with a caret under the offending span. */
-function DiagnosticBlock({ source, start, end, message }: { source: string; start: number; end: number; message: string }) {
+function DiagnosticBlock({ source, start, end, message, id }: { source: string; start: number; end: number; message: string; id?: string }) {
   const lineStart = source.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
   const nextNewline = source.indexOf("\n", start);
   const lineEnd = nextNewline === -1 ? source.length : nextNewline;
@@ -71,7 +72,7 @@ function DiagnosticBlock({ source, start, end, message }: { source: string; star
   const column = Math.max(0, start - lineStart);
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   return (
-    <div>
+    <div id={id}>
       <span className="text-destructive block text-xs">{message}</span>
       <pre className="text-muted-foreground mt-px whitespace-pre-wrap break-all font-mono text-xs leading-snug" aria-hidden="true">
         <span>{line}</span>
@@ -83,7 +84,6 @@ function DiagnosticBlock({ source, start, end, message }: { source: string; star
 }
 
 /**
-  onRemove,
  * Type-ahead over a real retained payload.
  *
  * Base UI owns combobox focus, virtual focus, keyboard navigation, selection,
@@ -108,6 +108,7 @@ export function PathField({
   diagnostics,
   validationState = null,
   onRemove,
+  removeLabel,
 }: {
   id?: string;
   label: string;
@@ -130,11 +131,16 @@ export function PathField({
   validationState?: ExpressionValidationState | null;
   /** Clears and hides this optional expression. */
   onRemove?: (() => void) | undefined;
+  /** Accessible/action text for an optional removal control. */
+  removeLabel?: string;
 }) {
   const generated = useId();
   const inputId = id ?? generated;
+  const hintId = `${inputId}-hint`;
+  const readoutId = `${inputId}-readout`;
+  const errorId = `${inputId}-error`;
+  const diagnosticId = `${inputId}-diagnostic`;
   const [open, setOpen] = useState(false);
-
   // In expression mode only the trailing identifier is a completion candidate.
   const fragment = useMemo(() => {
     if (mode === "path") return value;
@@ -143,6 +149,16 @@ export function PathField({
   }, [mode, value]);
 
   const matches = useMemo(() => rankPaths(paths, fragment, 40), [paths, fragment]);
+  const groupedMatches = useMemo(() => {
+    const grouped = new Map<string | null, PayloadPath[]>();
+    for (const match of matches) {
+      const group = match.group ?? null;
+      const bucket = grouped.get(group);
+      if (bucket) bucket.push(match);
+      else grouped.set(group, [match]);
+    }
+    return [...grouped.entries()].map(([group, groupMatches]) => ({ group, matches: groupMatches }));
+  }, [matches]);
   // A completely empty expression opens for discovery. After an operator or a
   // space there is no identifier to complete, so keep the popup quiet.
   const suggestible = mode === "path" || fragment.length > 0 || !value.trim();
@@ -160,6 +176,12 @@ export function PathField({
     local?.found || (mode === "path" && local) || (resolved && resolved.state !== "invalid"),
   );
   const diagnostic = diagnostics?.[0] ?? (resolved?.state === "invalid" ? resolved : null);
+  const describedBy = [
+    hint ? hintId : null,
+    showReadout ? readoutId : null,
+    error ? errorId : null,
+    diagnostic ? diagnosticId : null,
+  ].filter((item): item is string => item !== null).join(" ") || undefined;
 
   function commit(path: string) {
     if (mode === "path") {
@@ -169,6 +191,19 @@ export function PathField({
     }
     setOpen(false);
   }
+  function renderMatch(match: PayloadPath) {
+    return (
+      <ComboboxItem key={match.path} value={match} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 text-xs">
+        <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">
+          {highlightPath(match.path, fragment).map((part, partIndex) =>
+            part.hit ? <b className="font-semibold text-primary" key={partIndex}>{part.text}</b> : <span key={partIndex}>{part.text}</span>,
+          )}
+        </span>
+        <span className="text-muted-foreground font-mono text-[10px]">{match.kind}</span>
+        {match.leaf ? <span className="text-muted-foreground col-span-2 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[10px]">{match.preview}</span> : null}
+      </ComboboxItem>
+    );
+  }
 
   return (
     <Field data-invalid={invalid || Boolean(error) || undefined} className="min-w-0 gap-1">
@@ -177,7 +212,7 @@ export function PathField({
           {label}
           {optional ? <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span> : null}
         </FieldLabel>
-        {onRemove ? <Button variant="ghost" size="xs" type="button" onClick={onRemove}>Remove</Button> : null}
+        {onRemove ? <Button variant="ghost" size="xs" type="button" onClick={onRemove}>{removeLabel ?? "Remove"}</Button> : null}
       </div>
       <Combobox<PayloadPath>
         items={matches}
@@ -204,6 +239,7 @@ export function PathField({
           placeholder={placeholder}
           spellCheck={false}
           aria-invalid={invalid || Boolean(error) ? true : undefined}
+          aria-describedby={describedBy}
           showTrigger={false}
           endAdornment={<ExpressionValidationIndicator state={validationState ?? pathValidationState} subject={mode === "path" ? "Path" : "Zen expression"} />}
           onKeyDown={(event) => {
@@ -217,22 +253,21 @@ export function PathField({
             {paths.length ? "No matching path in this sample." : "Select a sample to complete paths."}
           </ComboboxEmpty>
           <ComboboxList>
-            {matches.map((match) => (
-              <ComboboxItem key={match.path} value={match} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 text-xs">
-                <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">
-                  {highlightPath(match.path, fragment).map((part, index) =>
-                    part.hit ? <b className="font-semibold text-primary" key={index}>{part.text}</b> : <span key={index}>{part.text}</span>,
-                  )}
-                </span>
-                <span className="text-muted-foreground font-mono text-[10px]">{match.kind}</span>
-                {match.leaf ? <span className="text-muted-foreground col-span-2 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[10px]">{match.preview}</span> : null}
-              </ComboboxItem>
+            {groupedMatches.map(({ group, matches: groupMatches }, groupIndex) => group ? (
+              <ComboboxGroup key={`${group}-${groupIndex}`}>
+                <ComboboxLabel>{group}</ComboboxLabel>
+                {groupMatches.map(renderMatch)}
+              </ComboboxGroup>
+            ) : (
+              <Fragment key={`ungrouped-${groupIndex}`}>
+                {groupMatches.map(renderMatch)}
+              </Fragment>
             ))}
           </ComboboxList>
         </ComboboxContent>
       </Combobox>
       {showReadout ? (
-        <span className="text-muted-foreground flex min-h-4 items-baseline gap-1.5 overflow-hidden font-mono text-xs leading-snug">
+        <span id={readoutId} role="status" className="text-muted-foreground flex min-h-4 items-baseline gap-1.5 overflow-hidden font-mono text-xs leading-snug">
           {local?.found ? (
             <>
               <span>{local.kind}</span>
@@ -243,6 +278,11 @@ export function PathField({
               <span>{resolved.kind}</span>
               <span className="overflow-hidden text-ellipsis whitespace-nowrap text-status-ok">{resolved.text}</span>
             </>
+          ) : resolved?.state === "values" ? (
+            <>
+              <span>{resolved.kind ?? "no value"}</span>
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-status-ok">{resolved.text}</span>
+            </>
           ) : resolved?.state === "error" ? (
             <span className="text-status-warn">{resolved.message}</span>
           ) : (
@@ -250,13 +290,9 @@ export function PathField({
           )}
         </span>
       ) : null}
-      {error ? (
-        <FieldError>{error}</FieldError>
-      ) : diagnostic ? (
-        <DiagnosticBlock source={value} start={diagnostic.start} end={diagnostic.end} message={diagnostic.message} />
-      ) : hint ? (
-        <FieldDescription className="text-xs">{hint}</FieldDescription>
-      ) : null}
+      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
+      {diagnostic ? <DiagnosticBlock id={diagnosticId} source={value} start={diagnostic.start} end={diagnostic.end} message={diagnostic.message} /> : null}
+      {hint ? <FieldDescription id={hintId} className="text-xs">{hint}</FieldDescription> : null}
     </Field>
   );
 }

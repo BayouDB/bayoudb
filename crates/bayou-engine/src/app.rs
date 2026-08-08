@@ -25,7 +25,7 @@ use crate::report::{
     DiagnosticSampleScopeKind, IngestDiagnostics, IngestReport, PlannedSampleDiagnostic,
     TargetIngestDiagnostic, TargetOutcome, TargetSampleDiagnostic, TargetSampleOutcome,
 };
-use crate::rule::{Extracted, evaluate_batch};
+use crate::rule::{BatchEvaluationError, Extracted, evaluate_batch};
 use crate::sample_queue::SampleQueue;
 use crate::sampling::{
     MAX_SAMPLE_PAYLOAD_BYTES, QuotaRoot, Reservation, SampleSkip, SamplingLimiter,
@@ -68,6 +68,11 @@ pub const BODY_TOO_LARGE: &str = "body_too_large";
 /// batch size, and folding a broken connection into the size counter would make
 /// the size counter lie about how often the limit is hit.
 pub const BODY_UNREADABLE: &str = "body_unreadable";
+/// The largest number of metric rows one parsed request may produce.
+///
+/// This is enforced after all candidate definitions evaluate and before
+/// sampling or ClickHouse writes. An over-limit request is rejected atomically.
+pub const MAX_EXTRACTED_ROWS_PER_REQUEST: usize = crate::rule::MAX_EXTRACTED_ROWS_PER_REQUEST;
 
 /// Internal marker used only by the OTel dogfood adapter. Requests carrying it
 /// are still authenticated and fully processed, but do not emit telemetry;
@@ -275,7 +280,11 @@ async fn ingest(
             telemetry::record_batch(batch.accepted(), batch.rejected());
         }
         let accepted = batch.accepted();
-        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000);
+        let extracted =
+            match evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000) {
+                Ok(extracted) => extracted,
+                Err(error) => return extracted_rows_rejection(error, emit_telemetry),
+            };
         let samples = plan_samples(
             &snapshot,
             &state.sample_limiter,
@@ -328,7 +337,12 @@ async fn ingest(
     // Sample storage is independent of producer acknowledgement. The bounded
     // worker owns both rows and reservations; this call never waits for its
     // ClickHouse request and releases immediately if the queue is saturated.
-    state.sample_queue.enqueue(samples);
+    state.sample_queue.enqueue(
+        samples
+            .into_iter()
+            .map(|(row, reservation, _event_index)| (row, reservation))
+            .collect(),
+    );
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
@@ -471,11 +485,10 @@ fn ingest_option_rejection(code: &'static str, message: &'static str) -> Respons
     )
         .into_response()
 }
-
 fn build_ingest_diagnostics(
     snapshot: &RuntimeSnapshot,
     extracted: &Extracted,
-    samples: &[(SampleRow, Reservation)],
+    samples: &[(SampleRow, Reservation, usize)],
     outcome: &bayou_clickhouse::WriteOutcome,
     request: DiagnosticRequest,
 ) -> IngestDiagnostics {
@@ -485,16 +498,12 @@ fn build_ingest_diagnostics(
             *extraction_failures.entry(kind).or_insert(0) += count;
         }
     }
-    let event_index = extracted
-        .resolutions
-        .first()
-        .map_or(0, |resolution| resolution.event_index);
     let planned_sample_count = samples.len();
     let planned_samples = samples
         .iter()
         .take(64)
-        .map(|(row, _)| PlannedSampleDiagnostic {
-            event_index,
+        .map(|(row, _, event_index)| PlannedSampleDiagnostic {
+            event_index: *event_index,
             scope_kind: match row.scope_kind {
                 SampleScopeKind::Descriptor => DiagnosticSampleScopeKind::Descriptor,
                 SampleScopeKind::Unmatched => DiagnosticSampleScopeKind::Unmatched,
@@ -519,7 +528,7 @@ fn build_ingest_diagnostics(
                 key_hash: None,
             };
         }
-        let planned = samples.iter().find(|(row, _)| {
+        let planned = samples.iter().find(|(row, _, _)| {
             row.scope_kind == SampleScopeKind::Descriptor && row.scope_id == descriptor_id.as_uuid()
         });
         planned.map_or(
@@ -527,7 +536,7 @@ fn build_ingest_diagnostics(
                 outcome: TargetSampleOutcome::NotPlanned,
                 key_hash: None,
             },
-            |(row, _)| TargetSampleDiagnostic {
+            |(row, _, _)| TargetSampleDiagnostic {
                 outcome: TargetSampleOutcome::Planned,
                 key_hash: Some(row.key_hash.to_string()),
             },
@@ -545,6 +554,9 @@ fn build_ingest_diagnostics(
                 rows_buffered: 0,
                 rows_failed: 0,
                 rows_unwritable: 0,
+                array_item_candidates: 0,
+                array_items_missed: 0,
+                array_items_failed: 0,
             };
         }
         let stats = extracted
@@ -577,13 +589,29 @@ fn build_ingest_diagnostics(
             .iter()
             .filter(|row| target_rows.get(row.row_index).copied().unwrap_or(false))
             .count();
+        let (array_item_candidates, array_items_missed, array_items_failed) =
+            stats.map_or((0, 0, 0), |stats| {
+                (
+                    stats.array_items,
+                    stats.array_items_missed,
+                    stats.array_items_failed,
+                )
+            });
+        let has_extraction_failure = stats.is_some_and(|stats| {
+            stats
+                .extraction_failures
+                .keys()
+                .any(|reason| *reason != "array_source_missing")
+        });
         let target_outcome = match stats {
             None => TargetOutcome::NotCandidate,
             Some(_) if rows_planned > 0 => TargetOutcome::RowPlanned,
             Some(stats) if stats.filter_failed > 0 => TargetOutcome::FilterFailed,
             Some(stats) if stats.filter_skipped > 0 => TargetOutcome::FilterSkipped,
-            Some(stats) if !stats.extraction_failures.is_empty() => TargetOutcome::ExtractionFailed,
-            Some(stats) if stats.extraction_missed > 0 => TargetOutcome::ExtractionMissed,
+            Some(_) if has_extraction_failure => TargetOutcome::ExtractionFailed,
+            Some(stats) if stats.source_missed > 0 || stats.value_misses > 0 => {
+                TargetOutcome::ExtractionMissed
+            }
             Some(_) => TargetOutcome::ExtractionMissed,
         };
         TargetIngestDiagnostic {
@@ -593,6 +621,9 @@ fn build_ingest_diagnostics(
             rows_buffered,
             rows_failed,
             rows_unwritable,
+            array_item_candidates,
+            array_items_missed,
+            array_items_failed,
         }
     });
     IngestDiagnostics {
@@ -627,10 +658,40 @@ fn build_ingest_diagnostics(
             .iter()
             .map(|stats| stats.filter_failed)
             .sum(),
-        extraction_missed: extracted
+        source_missed: extracted
             .definitions
             .iter()
-            .map(|stats| stats.extraction_missed)
+            .map(|stats| stats.source_missed)
+            .sum(),
+        value_misses: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.value_misses)
+            .sum(),
+        array_item_candidates: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.array_items)
+            .sum(),
+        array_items_missed: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.array_items_missed)
+            .sum(),
+        array_items_failed: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.array_items_failed)
+            .sum(),
+        rows_emitted: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.rows_emitted)
+            .sum(),
+        empty_arrays: extracted
+            .definitions
+            .iter()
+            .map(|stats| stats.empty_arrays)
             .sum(),
         extraction_failures,
         planned_sample_count,
@@ -677,6 +738,27 @@ fn request_rejection(error: &BatchError) -> Response {
             error: RequestError {
                 code: error.code(),
                 message: error.to_string(),
+            },
+        }),
+    )
+        .into_response()
+}
+#[derive(Debug, Serialize)]
+struct ExtractedRowsRejection {
+    error: RequestError,
+}
+
+fn extracted_rows_rejection(error: BatchEvaluationError, emit_telemetry: bool) -> Response {
+    if emit_telemetry {
+        telemetry::record_request_rejected(error.code());
+    }
+    tracing::warn!(code = error.code(), error = %error, "request rejected");
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(ExtractedRowsRejection {
+            error: RequestError {
+                code: error.code(),
+                message: error.message().to_owned(),
             },
         }),
     )
@@ -775,7 +857,7 @@ fn plan_samples(
     events: &[crate::batch::Event],
     extracted: &Extracted,
     now_millis: i64,
-) -> Vec<(SampleRow, Reservation)> {
+) -> Vec<(SampleRow, Reservation, usize)> {
     let active = snapshot.sampling.descriptors.keys().copied().collect();
     limiter.prune_descriptors(&active);
     let mut rows = Vec::new();
@@ -872,6 +954,7 @@ fn plan_samples(
                     expires_at_millis,
                 },
                 reservation,
+                event.index(),
             ));
         }
     }
@@ -892,6 +975,83 @@ mod tests {
         WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES, WRITE_LARGEST_GROUP_BYTES,
         capture_with,
     };
+    fn indexed_snapshot_with_sampling(
+        version: u64,
+        definitions: Vec<bayou_core::CompiledDefinition>,
+        ingestion_api_keys: Vec<crate::auth::IngestionApiKeyHash>,
+        sampling: crate::snapshot::SamplingConfiguration,
+    ) -> crate::snapshot::RuntimeSnapshot {
+        let descriptor = bayou_core::CompiledDescriptor::compile(
+            bayou_core::DescriptorId::from_u128(999),
+            vec![bayou_core::DescriptorSelector::key("$.value").unwrap()],
+        )
+        .unwrap();
+        let resolver =
+            bayou_core::DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let registrations = definitions
+            .into_iter()
+            .map(|definition| bayou_core::DefinitionRegistration {
+                definition,
+                associations: vec![bayou_core::DescriptorAssociation::every(descriptor.id())],
+            })
+            .collect();
+        let index = bayou_core::RuntimeIndex::build([descriptor.id()], registrations).unwrap();
+        crate::snapshot::RuntimeSnapshot::new_indexed_with_sampling(
+            version,
+            resolver,
+            index,
+            ingestion_api_keys,
+            sampling,
+        )
+    }
+
+    fn empty_indexed_snapshot(
+        version: u64,
+        ingestion_api_keys: Vec<crate::auth::IngestionApiKeyHash>,
+    ) -> crate::snapshot::RuntimeSnapshot {
+        indexed_snapshot_with_sampling(
+            version,
+            Vec::new(),
+            ingestion_api_keys,
+            crate::snapshot::SamplingConfiguration::default(),
+        )
+    }
+    fn array_snapshot() -> crate::snapshot::RuntimeSnapshot {
+        let descriptor = bayou_core::CompiledDescriptor::compile(
+            bayou_core::DescriptorId::from_u128(700),
+            vec![bayou_core::DescriptorSelector::key("$.kind").unwrap()],
+        )
+        .unwrap();
+        let definition = bayou_core::CompiledDefinition::compile_with_extraction(
+            uuid::Uuid::from_u128(700),
+            crate::rule::METRIC_ID,
+            1,
+            "item.value",
+            None,
+            bayou_core::ValueType::Numeric,
+            bayou_core::Granularity::BAYOU,
+            Vec::new(),
+            bayou_core::TimestampSource::WallClock,
+            bayou_core::RowSource::array("$.data").unwrap(),
+        )
+        .unwrap();
+        let resolver =
+            bayou_core::DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = bayou_core::RuntimeIndex::build(
+            [descriptor.id()],
+            vec![bayou_core::DefinitionRegistration {
+                definition,
+                associations: vec![bayou_core::DescriptorAssociation::every(descriptor.id())],
+            }],
+        )
+        .unwrap();
+        crate::snapshot::RuntimeSnapshot::new_indexed(
+            1,
+            resolver,
+            index,
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+        )
+    }
 
     // -----------------------------------------------------------------------
     // Requests through the real router, with the real layers on it
@@ -905,28 +1065,27 @@ mod tests {
     /// on a thread that never installed one. A current-thread runtime keeps the
     /// request on the thread the subscriber is installed on, which is what lets
     /// these assertions be about the events a collector would actually see.
-    ///
-    /// The writer points at a closed port, so a request that gets as far as the
-    /// write fails there quickly. Nothing here needs a live ClickHouse: the
-    /// counters under test are all emitted before or instead of the write.
-    fn post_ingest(body: Vec<u8>) -> (Recorder, StatusCode, serde_json::Value) {
-        post_ingest_under(EnvFilter::new("bayou::metrics=info"), body)
-    }
-
-    /// The same, under an explicit subscriber filter.
-    fn post_ingest_under(
-        filter: EnvFilter,
-        body: Vec<u8>,
-    ) -> (Recorder, StatusCode, serde_json::Value) {
-        post_ingest_under_with_auth(filter, body, Some("unit-test-api-key"))
-    }
-
     fn post_ingest_under_with_auth(
         filter: EnvFilter,
         body: Vec<u8>,
         api_key: Option<&str>,
     ) -> (Recorder, StatusCode, serde_json::Value) {
         post_route_under_with_auth(filter, "/ingest", body, api_key)
+    }
+
+    fn post_ingest(body: Vec<u8>) -> (Recorder, StatusCode, serde_json::Value) {
+        post_ingest_under_with_auth(
+            EnvFilter::new("bayou::metrics=info"),
+            body,
+            Some("unit-test-api-key"),
+        )
+    }
+
+    fn post_ingest_under(
+        filter: EnvFilter,
+        body: Vec<u8>,
+    ) -> (Recorder, StatusCode, serde_json::Value) {
+        post_ingest_under_with_auth(filter, body, Some("unit-test-api-key"))
     }
 
     fn post_route_under_with_auth(
@@ -944,24 +1103,23 @@ mod tests {
         .expect("build a writer");
         let state = EngineState::new(writer)
             .with_validation_ingest_token("unit-test-validation-token".into());
-        state
-            .snapshot_state()
-            .swap(crate::snapshot::RuntimeSnapshot::new_with_api_keys(
-                1,
-                vec![
-                    bayou_core::CompiledDefinition::compile(
-                        uuid::Uuid::from_u128(1),
-                        crate::rule::METRIC_ID,
-                        1,
-                        "value",
-                        None,
-                        bayou_core::ValueType::Numeric,
-                        bayou_core::Granularity::BAYOU,
-                    )
-                    .expect("compile test definition"),
-                ],
-                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
-            ));
+        let definition = bayou_core::CompiledDefinition::compile(
+            uuid::Uuid::from_u128(1),
+            crate::rule::METRIC_ID,
+            1,
+            "value",
+            None,
+            bayou_core::ValueType::Numeric,
+            bayou_core::Granularity::BAYOU,
+            bayou_core::RowSource::Event,
+        )
+        .expect("compile test definition");
+        state.snapshot_state().swap(indexed_snapshot_with_sampling(
+            1,
+            vec![definition],
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+            crate::snapshot::SamplingConfiguration::default(),
+        ));
         let mut service = router(state).into_service::<Body>();
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1132,13 +1290,10 @@ mod tests {
             .to_string()
             .parse::<u64>()
             .expect("snapshot version is canonical decimal");
-        state
-            .snapshot_state()
-            .swap(RuntimeSnapshot::new_with_api_keys(
-                pinned_version + 1,
-                vec![],
-                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
-            ));
+        state.snapshot_state().swap(empty_indexed_snapshot(
+            pinned_version + 1,
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+        ));
         next.run(request).await
     }
 
@@ -1153,9 +1308,8 @@ mod tests {
         let state = EngineState::new(writer)
             .with_validation_ingest_token("unit-test-validation-token".into());
         let snapshot_state = state.snapshot_state();
-        snapshot_state.swap(RuntimeSnapshot::new_with_api_keys(
+        snapshot_state.swap(empty_indexed_snapshot(
             1,
-            vec![],
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
         ));
 
@@ -1264,7 +1418,7 @@ mod tests {
         );
         let batch = Batch::parse(br#"[null,{"kind":"shared"}]"#).unwrap();
         assert_eq!(batch.rejected().len(), 1);
-        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1);
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1).unwrap();
         let planned = plan_samples(
             &snapshot,
             &SamplingLimiter::default(),
@@ -1280,10 +1434,10 @@ mod tests {
         assert!(
             planned
                 .iter()
-                .all(|(row, _)| row.payload == r#"{"kind":"shared"}"#)
+                .all(|(row, _, _)| row.payload == r#"{"kind":"shared"}"#)
         );
         assert!(
-            planned.iter().all(|(row, _)| {
+            planned.iter().all(|(row, _, _)| {
                 row.key_values.get("kind").map(String::as_str) == Some("\"shared\"")
             }),
             "descriptor samples carry their declared key values"
@@ -1297,21 +1451,24 @@ mod tests {
             None,
             bayou_core::ValueType::Numeric,
             bayou_core::Granularity::BAYOU,
+            bayou_core::RowSource::Event,
         )
         .unwrap();
-        let unmatched_snapshot = RuntimeSnapshot::new_flat_with_sampling(
+        let unmatched_snapshot = indexed_snapshot_with_sampling(
             2,
             vec![definition],
             Vec::new(),
             crate::snapshot::SamplingConfiguration {
-                descriptors: std::collections::HashMap::new(),
-                unmatched: Some((
-                    uuid::Uuid::from_u128(22),
+                descriptors: std::collections::HashMap::from([(
+                    DescriptorId::from_u128(999),
                     crate::snapshot::SamplingScope {
                         ttl_hours: 24,
-                        key_paths: std::sync::Arc::from([]),
+                        key_paths: std::sync::Arc::from([
+                            bayou_core::StaticPath::parse("$.value").unwrap()
+                        ]),
                     },
-                )),
+                )]),
+                unmatched: None,
             },
         );
         let oversized_body = format!(
@@ -1319,7 +1476,8 @@ mod tests {
             "x".repeat(MAX_SAMPLE_PAYLOAD_BYTES)
         );
         let oversized = Batch::parse(oversized_body.as_bytes()).unwrap();
-        let before_sampling = evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1);
+        let before_sampling =
+            evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1).unwrap();
         assert_eq!(
             before_sampling.rows.len(),
             1,
@@ -1335,19 +1493,16 @@ mod tests {
             )
             .is_empty()
         );
-        let after_sampling = evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1);
+        let after_sampling =
+            evaluate_batch(&unmatched_snapshot.schedule, oversized.events(), 1).unwrap();
         assert_eq!(
             before_sampling.rows, after_sampling.rows,
             "sampling cannot alter metric rows or label_hash"
         );
 
-        let disabled_snapshot = RuntimeSnapshot::new_flat_with_sampling(
-            3,
-            Vec::new(),
-            Vec::new(),
-            crate::snapshot::SamplingConfiguration::default(),
-        );
-        let disabled_extracted = evaluate_batch(&disabled_snapshot.schedule, oversized.events(), 1);
+        let disabled_snapshot = empty_indexed_snapshot(3, Vec::new());
+        let disabled_extracted =
+            evaluate_batch(&disabled_snapshot.schedule, oversized.events(), 1).unwrap();
         let (recorded, disabled_samples) =
             capture_with(EnvFilter::new("bayou::metrics=info"), || {
                 plan_samples(
@@ -1380,6 +1535,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn diagnostics_preserve_the_source_event_index_for_each_planned_sample() {
+        let descriptor_id = DescriptorId::from_u128(999);
+        let snapshot = indexed_snapshot_with_sampling(
+            1,
+            Vec::new(),
+            Vec::new(),
+            crate::snapshot::SamplingConfiguration {
+                descriptors: std::collections::HashMap::from([(
+                    descriptor_id,
+                    crate::snapshot::SamplingScope {
+                        ttl_hours: 24,
+                        key_paths: std::sync::Arc::from([
+                            bayou_core::StaticPath::parse("$.value").unwrap()
+                        ]),
+                    },
+                )]),
+                unmatched: None,
+            },
+        );
+        let batch = Batch::parse(br#"[{"value":1},{"value":2}]"#).unwrap();
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1).unwrap();
+        let planned = plan_samples(
+            &snapshot,
+            &SamplingLimiter::default(),
+            batch.events(),
+            &extracted,
+            1_000,
+        );
+        let outcome = bayou_clickhouse::WriteOutcome {
+            groups: Vec::new(),
+            rejected: Vec::new(),
+        };
+        let diagnostics = build_ingest_diagnostics(
+            &snapshot,
+            &extracted,
+            &planned,
+            &outcome,
+            DiagnosticRequest {
+                target: None,
+                descriptor_id: None,
+            },
+        );
+        assert_eq!(
+            diagnostics
+                .planned_samples
+                .iter()
+                .map(|sample| sample.event_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
+
     #[tokio::test]
     async fn blocking_sample_storage_does_not_delay_a_committed_metric_response() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1398,34 +1606,34 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
         let queue = SampleQueue::blocking_for_test(limiter.clone(), started_tx, release_rx);
         let state = EngineState::with_sample_queue(writer, limiter, queue);
-        state
-            .snapshot_state()
-            .swap(RuntimeSnapshot::new_flat_with_sampling(
-                1,
-                vec![
-                    bayou_core::CompiledDefinition::compile(
-                        uuid::Uuid::from_u128(1),
-                        crate::rule::METRIC_ID,
-                        1,
-                        "value",
-                        None,
-                        bayou_core::ValueType::Numeric,
-                        bayou_core::Granularity::BAYOU,
-                    )
-                    .unwrap(),
-                ],
-                vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
-                crate::snapshot::SamplingConfiguration {
-                    descriptors: std::collections::HashMap::new(),
-                    unmatched: Some((
-                        uuid::Uuid::from_u128(2),
-                        crate::snapshot::SamplingScope {
-                            ttl_hours: 24,
-                            key_paths: std::sync::Arc::from([]),
-                        },
-                    )),
-                },
-            ));
+        let definition = bayou_core::CompiledDefinition::compile(
+            uuid::Uuid::from_u128(1),
+            crate::rule::METRIC_ID,
+            1,
+            "value",
+            None,
+            bayou_core::ValueType::Numeric,
+            bayou_core::Granularity::BAYOU,
+            bayou_core::RowSource::Event,
+        )
+        .unwrap();
+        state.snapshot_state().swap(indexed_snapshot_with_sampling(
+            1,
+            vec![definition],
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+            crate::snapshot::SamplingConfiguration {
+                descriptors: std::collections::HashMap::from([(
+                    DescriptorId::from_u128(999),
+                    crate::snapshot::SamplingScope {
+                        ttl_hours: 24,
+                        key_paths: std::sync::Arc::from([
+                            bayou_core::StaticPath::parse("$.value").unwrap()
+                        ]),
+                    },
+                )]),
+                unmatched: None,
+            },
+        ));
         let mut service = router(state).into_service::<Body>();
         let request = Request::post("/ingest")
             .header("authorization", "Bearer unit-test-api-key")
@@ -1526,6 +1734,77 @@ mod tests {
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(json["error"]["code"], "batch_too_large");
         assert_eq!(rejected_request_codes(&recorded), vec!["batch_too_large"]);
+    }
+
+    #[test]
+    fn extracted_row_overflow_returns_413_before_any_write_or_sampling() {
+        let writer = bayou_clickhouse::MetricWriter::new(ClickHouseConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            request_timeout: std::time::Duration::from_secs(5),
+            ..ClickHouseConfig::default()
+        })
+        .expect("build a writer");
+        let state = EngineState::new(writer);
+        state.snapshot_state().swap(array_snapshot());
+        let mut service = router(state).into_service::<Body>();
+        let body_for_rows = |rows: usize| {
+            let mut events = Vec::new();
+            let full_events = rows / bayou_core::MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT;
+            let remainder = rows % bayou_core::MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT;
+            for count in std::iter::repeat_n(
+                bayou_core::MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT,
+                full_events,
+            )
+            .chain((remainder > 0).then_some(remainder))
+            {
+                let items = (0..count)
+                    .map(|value| format!(r#"{{"value":{value}}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                events.push(format!(r#"{{"kind":"measure","data":[{items}]}}"#));
+            }
+            format!("[{}]", events.join(","))
+        };
+        let body = body_for_rows(MAX_EXTRACTED_ROWS_PER_REQUEST + 1);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let (recorded, (status, json)) =
+            capture_with(EnvFilter::new("bayou::metrics=info"), || {
+                runtime.block_on(async {
+                    let response = service
+                        .call(
+                            Request::post("/ingest")
+                                .header("authorization", "Bearer unit-test-api-key")
+                                .header("content-type", "application/json")
+                                .body(Body::from(body))
+                                .expect("build request"),
+                        )
+                        .await
+                        .expect("router is infallible");
+                    let status = response.status();
+                    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .expect("read response");
+                    let json: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("JSON response");
+                    (status, json)
+                })
+            });
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            json["error"]["code"],
+            crate::rule::EXTRACTED_ROWS_LIMIT_CODE
+        );
+        assert!(
+            json.get("accepted").is_none(),
+            "parsed requests omit accepted"
+        );
+        assert_eq!(
+            recorded.by_code(REQUESTS_REJECTED, crate::rule::EXTRACTED_ROWS_LIMIT_CODE),
+            Some(1)
+        );
     }
 
     #[test]

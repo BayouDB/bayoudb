@@ -22,8 +22,9 @@ const definition: DefinitionDraftModel = {
   valueExpression: "duration_ms",
   filterExpression: "",
   valueType: "numeric",
+  rowSource: { kind: "event" },
   granularitySeconds: "30",
-  labels: [{ name: "region", path: "context.region" }],
+  labels: [{ name: "region", path: "context.region", source: "event" }],
   timestampSource: { kind: "wallClock" },
 };
 
@@ -93,7 +94,8 @@ describe("authoring form model", () => {
   test("shows refinement and identity edits as breaking but coarsening as continuous", () => {
     const current = {
       valueExpression: "duration_ms", valueType: "numeric" as const,
-      labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
+      rowSource: { kind: "event" } as const,
+      labels: [{ name: "region", path: "context.region", source: "event" as const }], granularitySeconds: 30,
       timestampSource: "wall_clock" as const, timestampPath: null, timestampEncoding: null,
       timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
     };
@@ -101,14 +103,20 @@ describe("authoring form model", () => {
     expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "60" }, descriptors)).toBeFalse();
     expect(isBreakingDefinitionEdit(current, { ...definition, granularitySeconds: "5" }, descriptors)).toBeTrue();
     expect(isBreakingDefinitionEdit(current, { ...definition, valueExpression: "latency_ms" }, descriptors)).toBeTrue();
-    expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone" }] }, descriptors)).toBeTrue();
+    expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone", source: "event" }] }, descriptors)).toBeTrue();
+    expect(isBreakingDefinitionEdit(current, {
+      ...definition,
+      rowSource: { kind: "array", path: "payload.data" },
+      valueExpression: "item.value",
+    }, descriptors)).toBeTrue();
   });
 
   test("treats setting, clearing, and re-inheriting a timestamp override as breaking", () => {
     const descriptors = [wallClockDescriptor, fieldDescriptor];
     const inheriting = {
       valueExpression: "duration_ms", valueType: "numeric" as const,
-      labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
+      rowSource: { kind: "event" } as const,
+      labels: [{ name: "region", path: "context.region", source: "event" as const }], granularitySeconds: 30,
       timestampSource: null, timestampPath: null, timestampEncoding: null,
       timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
     };
@@ -139,7 +147,8 @@ describe("authoring form model", () => {
   test("treats a binding change as continuous because it selects events, not meaning", () => {
     const current = {
       valueExpression: "duration_ms", valueType: "numeric" as const,
-      labels: [{ name: "region", path: "context.region" }], granularitySeconds: 30,
+      rowSource: { kind: "event" } as const,
+      labels: [{ name: "region", path: "context.region", source: "event" as const }], granularitySeconds: 30,
       timestampSource: "wall_clock" as const, timestampPath: null, timestampEncoding: null,
       timestampFailurePolicy: null, descriptors: [{ id: "descriptor" }],
     };
@@ -177,7 +186,7 @@ describe("authoring form model", () => {
         ...definition,
         descriptors: [],
         granularitySeconds: "2.5",
-        labels: [{ name: "region", path: "region" }, { name: "region", path: "items[*]" }],
+        labels: [{ name: "region", path: "region", source: "event" }, { name: "region", path: "items[*]", source: "event" }],
         timestampSource: { kind: "field", path: "events[0].at", encoding: "iso8601", onFailure: "rejectOutput" },
       }).error?.issues.map(({ path, message }) => [path.join("."), message] as const) ?? [],
     );
@@ -187,6 +196,37 @@ describe("authoring form model", () => {
     expect(issues.get("labels.1.path")).toContain("dotted");
     expect(issues.get("timestampSource.path")).toContain("dotted");
   });
+  test("round-trips an array row source and event/item label scopes", () => {
+    const arrayDraft = {
+      ...definition,
+      valueExpression: "item.value",
+      rowSource: { kind: "array" as const, path: "data" },
+      labels: [
+        { name: "appName", path: "appName", source: "event" as const },
+        { name: "region", path: "region", source: "item" as const },
+      ],
+    };
+    const result = definitionDraftSchema.safeParse(arrayDraft);
+    expect(result.success).toBeTrue();
+    if (result.success) {
+      expect(result.data.rowSource).toEqual({ kind: "array", path: "data" });
+      expect(result.data.labels).toEqual(arrayDraft.labels);
+    }
+  });
+
+  test("rejects an item-scoped label when the row source is scalar", () => {
+    const result = definitionDraftSchema.safeParse({
+      ...definition,
+      labels: [{ name: "region", path: "region", source: "item" }],
+    });
+    expect(result.success).toBeFalse();
+    expect(result.error?.issues).toContainEqual({
+      code: "custom",
+      path: ["labels", 0, "source"],
+      message: "Item labels require an array row source.",
+    });
+  });
+
 
   test("uses the shared metric-name message without truncating input", () => {
     const invalidName = `a${"1".repeat(63)}`;

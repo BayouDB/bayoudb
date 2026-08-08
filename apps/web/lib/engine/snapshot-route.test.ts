@@ -4,7 +4,7 @@ import { createSnapshotHandler } from "./snapshot-route";
 import type { SnapshotStore } from "./snapshot-store";
 
 const snapshot = {
-  schemaVersion: 2 as const,
+  schemaVersion: 3 as const,
   snapshotVersion: "7",
   descriptors: [],
   definitions: [],

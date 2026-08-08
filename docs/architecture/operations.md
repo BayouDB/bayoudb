@@ -6,10 +6,13 @@ Performance is a **primary requirement**, not a phase that comes after correctne
 
 Which means the hot path needs **benchmark harnesses from the start**, not eventually:
 
-- Descriptor resolution and index lookup.
+- Descriptor resolution and index lookup, including the schedule/index work used by extraction benchmarks.
 - Zen evaluation, comparing AOT-compiled against interpreted to confirm the compilation step actually pays. The ceiling is low — evaluation measured ~95 ns against ~14.8 µs of deserialization, well under 1% of per-event cost — so this harness is for guarding the property, not for finding time.
 - JSON deserialization into `Variable` — **measured** as the single largest per-event cost by a wide margin (~14.8 µs on a 1.5 KB nested event, >99% of the total), and roughly half of that is `Variable` construction rather than parsing. See [Engine / Core](engine.md#engine--core) for why the remedy is not a faster parser.
-- Row construction and the ClickHouse write path.
+- Row construction and the ClickHouse write path remain separate from the deterministic parse/schedule/extract gates.
+
+The indexed benchmark names are explicit: `ingest/parse_schedule_extract` includes descriptor resolution and index lookup, while `ingest/array_schedule_extract/1024` measures one parsed event producing exactly 1,024 rows. Neither benchmark includes writer/network work.
+
 
 Two things the harnesses are for, in order of importance:
 
@@ -32,8 +35,9 @@ What needs instrumenting, at minimum:
 
 - Events received, accepted, rejected.
 - Definitions evaluated per event; filter pass/skip ratio.
-- Extraction failures, by definition — the signal that a rule has gone stale against changing payloads. **A miss *rate* is the only signal available here.** Zen returns `Ok(Null)` for a JSON path that does not resolve rather than an error, so a misspelled path and a legitimately absent field are indistinguishable at the call site — nothing distinguishes them per event. Count a `Null` extraction as a miss and expose the rate per definition; a rule that starts missing on nearly every event is as close to "this rule is broken" as the engine can get.
+- Extraction outcomes by definition, including event/source misses, item value misses, item-local failures, array items examined, empty arrays, and rows emitted. Zen returns `Ok(Null)` for a JSON path that does not resolve rather than an error, so a misspelled path and a legitimately absent field are indistinguishable at the call site — nothing distinguishes them per event. Count a `Null` extraction as a miss and expose the rate per definition; a rule that starts missing on nearly every event is as close to "this rule is broken" as the engine can get.
 - Rows written to ClickHouse; write latency; and client write-group submission behavior: attempted/committed/failed groups, attempted/committed rows, partition fan-out, encoded request/group bytes, and failures classified by stable error kind and retryability. These are client-side groups submitted with `async_insert`; actual server flush coalescing remains ClickHouse-controlled and is inspected through `system.asynchronous_insert_log`.
+
 - **Index age** — how long since the last successful definition fetch. This is what the open staleness-ceiling question depends on; you cannot alarm on stale definitions without measuring it.
 - Sample write rate, failures, quota/oversize skips, and unmatched-event rate. The unmatched counter covers every accepted zero-descriptor event, not only retained samples. It doubles as a product signal, but a fleet-wide UI rate requires a selected telemetry backend and query contract; capped ClickHouse sample counts must never be presented as that rate.
 - Sample TTL health: rows remaining more than 24 hours after `expires_at`, with an alert against the Phase 5 operational objective.
@@ -60,9 +64,9 @@ This project uses **GitButler** (`but`) for its version-control workflow — bra
 2. Engine resolves descriptors from the payload once; that result supplies both definition candidates and sampling scopes.
 3. Index lookup yields candidate metric definitions; the same definition may be reached through several descriptors.
 4. Candidate definitions are deduped by ID. Each definition arrives carrying one already-resolved timestamp and parse-failure policy — the control plane applied its override or its descriptors' common default before serializing — so no behavior-bearing descriptor context is discarded.
-5. Filters evaluated (Zen); non-matching records skipped.
-6. Value + labels extracted (Zen); timestamp resolved and rounded to the definition's granularity.
-7. Metric rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable groups.
+5. Filters are evaluated once against the original event; a false filter skips the definition.
+6. The declared row source yields zero or more rows. In array mode, shared event labels and one timestamp/bucket are resolved once, then values and item labels are evaluated in source order with per-item partial failure.
+7. Metric rows are split into single-partition, single-block write groups and written via acknowledged `async_insert`; the response distinguishes committed and retryable write groups. Array fan-out is capped at 1,024 items per definition/event and 100,000 extracted rows per request.
 8. Independently eligible samples reserve their process-local quota and best-effort write the original raw element; sample outcomes never rewrite the metric acknowledgement.
 9. Aggregates and authorized samples are queried through separate frontend server APIs; Grafana consumes only the aggregate query surface.
 ### Test-event operational boundary

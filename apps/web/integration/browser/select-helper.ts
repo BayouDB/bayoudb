@@ -7,8 +7,11 @@ export async function chooseSelectOption(page: Page, trigger: Locator, optionNam
   // offers the same option text — and a `visible` filter races the previous
   // popup's close animation. `aria-controls` names this trigger's own popup,
   // which is the only unambiguous scope.
-  await expect(trigger).toHaveAttribute("aria-controls", /.+/);
-  const popupId = await trigger.getAttribute("aria-controls");
+  let popupId: string | null = null;
+  await expect.poll(async () => {
+    popupId = await trigger.getAttribute("aria-controls");
+    return popupId;
+  }).toBeTruthy();
   const popup = page.locator(`[id="${popupId}"]`);
   await popup.getByRole("option", { name: optionName, exact: true }).click();
   await expect(trigger).toContainText(optionName);

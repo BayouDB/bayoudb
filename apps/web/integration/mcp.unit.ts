@@ -117,7 +117,7 @@ describe("BayouDB MCP server", () => {
       "target",
     ]);
     expect(MCP_TOOL_SCOPES.publish_validation_event).toBe("validation:write");
-    expect(catalogOperatorGuide.version).toBe(2);
+    expect(catalogOperatorGuide.version).toBe(3);
     expect(catalogOperatorGuide.workflow.length).toBeGreaterThanOrEqual(8);
     expect(catalogOperatorGuide.toolGroups.validation).toEqual(["publish_validation_event"]);
   });

@@ -6,7 +6,7 @@ import type { Definition } from "@/components/console/api";
 import type { DerivedPreviewColumn, DerivedPreviewResponse, DerivedView } from "@/components/console/derived-wizard";
 import type { DerivedMetricDraft } from "@/lib/derived/draft";
 
-mock.module("next/navigation", () => ({ useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
+mock.module("next/navigation", () => ({ useRouter: () => ({ push: () => {}, replace: () => {}, refresh: () => {} }) }));
 
 // `mock.module` must be registered before the component graph loads, so the
 // value imports below are dynamic on purpose; the type imports above are
@@ -32,7 +32,8 @@ function metric(overrides: Partial<Definition> & Pick<Definition, "id" | "name" 
     filterExpression: null,
     valueType: "numeric",
     granularitySeconds: 30,
-    labels: [{ name: "region", path: "context.region" }],
+    rowSource: { kind: "event" },
+    labels: [{ name: "region", path: "context.region", source: "event" }],
     timestampSource: "wall_clock",
     timestampPath: null,
     timestampEncoding: null,
@@ -40,7 +41,7 @@ function metric(overrides: Partial<Definition> & Pick<Definition, "id" | "name" 
     descriptors: [],
     schedulingStatus: "scheduled",
     ...overrides,
-  };
+  } as Definition;
 }
 
 const catalog: Definition[] = [

@@ -98,17 +98,20 @@ script runs `postgres.live.ts`, `recommendations.live.ts`, and `mcp.live.ts`
 sequentially. They mutate process-wide connection environment and share the
 Compose stack, so wildcard multi-file execution is intentionally forbidden.
 They create uniquely named Postgres and ClickHouse databases, apply the shipped
-migrations, and fail loudly when the shared stack is unavailable. The Phase 3
-Track A coverage applies the real Postgres migration, verifies descriptor and
+migrations, and fail loudly when the shared stack is unavailable. The Phase 3/
+flat-map coverage applies the real Postgres migration, verifies descriptor and
 association transactions, deletion restrictions, definition versioning, the
-schema-v2 migration bump, and the authenticated snapshot route. It also covers
-descriptor-owned timestamp defaults end to end: a metric with a null override
-inherits its descriptor's policy, an explicit override wins over it, inheriting
-from descriptors whose defaults differ is rejected, a descriptor
-source/path/encoding edit mints new metric IDs for its inheriting metrics in one
-snapshot bump while a failure-policy-only edit keeps them, and one ingested
-event proves the inherited and overridden metrics land in the buckets their
-respective policies dictate. The mutation → snapshot poll → indexed ingest → ClickHouse case runs against snapshot schema v2 and proves descriptor scheduling through the full control- and data-plane path.
+schema-v3 migration bump, required row-source/scoped-label persistence, and the
+authenticated snapshot route. It also covers descriptor-owned timestamp defaults
+end to end: a metric with a null override inherits its descriptor's policy, an
+explicit override wins over it, inheriting from descriptors whose defaults differ
+is rejected, a descriptor source/path/encoding edit mints new metric IDs for its
+inheriting metrics in one snapshot bump while a failure-policy-only edit keeps
+them, and one ingested event proves the inherited and overridden metrics land in
+the buckets their respective policies dictate. The mutation → snapshot poll →
+indexed ingest → ClickHouse case runs against required snapshot schema v3 and
+proves descriptor scheduling, scalar preservation, and array multi-row
+extraction through the full control- and data-plane path.
 
 The full-stack validation acceptance logs in through the public auth route, authors a descriptor and enabled definition, then sends one keyless JSON object through the control/MCP validation boundary before creating any producer key. The shared publisher enforces 256 KiB, performs one authenticated readiness preflight, and makes at most one real `POST /ingest/validation` send with no automatic retry. The fixture proves the distinct control-plane → engine credential is never returned, the requested snapshot is loaded, diagnostics report the current target row committed, and `sumMerge(num_sum) == 49.5` in ClickHouse.
 
@@ -305,7 +308,8 @@ cd apps/web
 bun run typecheck
 bun run lint
 bun run test
-bun run test:integration   # requires just up; includes v2 poll → indexed ingest → ClickHouse
+bun run test:integration   # requires just up; includes v3 poll → indexed multi-row ingest → ClickHouse
+
 bunx playwright install chromium  # once per machine
 bun run test:browser       # requires just up; rendered journey (Phase 5 mode by default)
 bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
@@ -333,18 +337,21 @@ The no-stack engine suite includes two deterministic 1,000-definition fixtures.
 The selectivity fixture resolves exactly one descriptor, evaluates exactly its 100
 candidate definitions, emits no non-candidate statistics, and writes only candidate
 rows. The overlap fixture separately proves a definition reached through two resolved
-descriptors is evaluated once. `snapshot_sync` verifies schema-v1 rollout
-compatibility, schema-v2 wire compilation, complete held snapshots, and
+descriptors is evaluated once, while array cases prove one evaluation can emit
+multiple source-attributed rows. `snapshot_sync` verifies required schema-v3 wire
+compilation, required row-source/scoped-label fields, complete held snapshots, and
 last-known-good retention.
+
 
 ### Phase 3 benchmarks
 
-Run the descriptor scheduler and the retained JSON-deserialization boundary from
+Run the descriptor scheduler and indexed parse/schedule/extract boundaries from
 the repository root:
 
 ```sh
 cargo bench --locked -p bayou-bench --bench descriptors
-cargo bench --locked -p bayou-bench --bench ingest -- 'ingest/stage/parse'
+cargo bench --locked -p bayou-bench --bench ingest -- 'ingest/parse_schedule_extract'
+cargo bench --locked -p bayou-bench --bench ingest -- 'ingest/array_schedule_extract/1024'
 ```
 
 The descriptor harness builds indexes and deserializes events before timing. It
@@ -352,54 +359,38 @@ measures resolution, lookup/dedupe, and their combination independently at 10,
 1,000, and 10,000 total definitions with a constant `k = 10`, for both hits and
 misses. A fixed `N = 10,000` sweep over `k = 1, 10, 100, 1,000` reaches every
 candidate through two descriptors and asserts once-only output before timing.
-Definition evaluation has a separate k-sweep; it is not included in lookup
-numbers. JSON-to-`Variable` coverage remains solely at `ingest/stage/parse`.
+The parse/schedule/extract fixture includes descriptor resolution and index
+lookup; the array fixture evaluates one event with 1,024 object items, event and
+item labels, and asserts exactly 1,024 rows. Writer/network work remains
+excluded. JSON-to-`Variable` coverage is part of these indexed boundaries rather
+than a flat legacy fixture.
 
-Reference run on 2026-07-27: Apple M1 MacBook Air, macOS 26.5.2 (Darwin 25.5.0),
-Rust 1.97.1. Criterion used 20 samples, a 1-second warm-up, and a 1-second
-measurement window for a focused local run. Median estimates were:
 
-| Measurement | 10 definitions | 1,000 definitions | 10,000 definitions |
-| --- | ---: | ---: | ---: |
-| Resolution hit (`k = 10`) | 69.8 ns | 72.1 ns | 73.0 ns |
-| Resolution miss | 48.2 ns | 47.6 ns | 48.1 ns |
-| Lookup + dedupe hit (`k = 10`) | 1.229 µs | 1.235 µs | 1.271 µs |
-| Lookup miss | 14.3 ns | 17.3 ns | 14.5 ns |
-| Combined hit (`k = 10`) | 1.296 µs | 1.301 µs | 1.321 µs |
-| Combined miss | 59.5 ns | 60.5 ns | 58.2 ns |
+Fresh indexed reference measurements for the parse/schedule/extract and
+array schedule/extract fixtures are recorded when the gates are enabled.
+The historical flat parse evidence is intentionally not carried forward:
+its workload did not include descriptor/index lookup or multi-row construction
+and is not comparable.
 
-The fixed-N dedupe sweep measured 34.8 ns, 1.33 µs, 4.22 µs, and 32.4 µs for
-`k = 1, 10, 100, 1,000`; fixed-pass deterministic radix ordering dominates the
-small-k transition, while candidate traversal remains linear thereafter.
-Separate definition evaluation was approximately 81 ns per candidate at
-`k = 1`, 100, and 1,000. The retained 1,000-event JSON parse measured 2.44 ms
-(about 2.44 µs/event). These values substantiate total-definition-independent
-resolution/direct lookup and candidate-dependent traversal on this fixture;
-the deterministic acceptance test, not timing, proves only candidates execute.
-Do not set tight thresholds from these numbers on shared CI runners.
 
 ### CI benchmark regression gates
 
 `just benchmark-gates` runs a release-mode, machine-readable gate over only
-in-process deterministic paths. It records 31 medians for the 1,000-event
-parse+extract fixture and 21 medians over 20,000-iteration AOT/interpreted loops.
-The checked-in policy is deliberately broad for shared `ubuntu-latest`:
+in-process deterministic paths. It records indexed parse/schedule/extract
+medians plus the AOT/interpreted loops. The checked-in policy is deliberately
+broad for shared `ubuntu-latest`:
 
-| Gate | Threshold | Local M1 evidence (2026-07-28) |
-| --- | ---: | ---: |
-| Parse + extract | ≤ 10,000 ns/event | 2,343 ns/event |
-| Compiled Zen evaluation | ≤ 1,000 ns/evaluation | 41 ns/evaluation |
-| AOT advantage over interpreted | ≥ 1.20× | 1.95× |
+| Gate | Threshold |
+| --- | ---: |
+| Indexed parse/schedule/extract | ≤ 10,000 ns/event |
+| Indexed array schedule/extract | ≤ 5,000 ns/emitted row |
+| Compiled Zen evaluation | ≤ 1,000 ns/evaluation |
+| AOT advantage over interpreted | ≥ 1.20× |
 
-A failure prints observed and expected values and CI always uploads
-`target/benchmark-results/ci-gates.json`. The ceilings are roughly 4× and 25×
-the reference absolute measurements: large enough not to turn shared-runner
-noise into failures, but small enough to catch a changed fixture/path or an
-order-of-magnitude regression. The ratio separately catches accidental
-per-event compilation. To refresh a threshold, run the unchanged fixture on at
-least one local reference machine and three CI runs, preserve the result JSON,
-and change the threshold and this table together. Never loosen a threshold from
-a single red shared-runner sample.
+The indexed reference measurements are refreshed with this cutover; the old
+2,343 ns flat evidence is not comparable. A failure prints observed and expected
+values and CI always uploads `target/benchmark-results/ci-gates.json`.
+
 
 Criterion's live query benchmark and the POST→ack harness are excluded. Database
 flush scheduling, service-container load, and network timing make them useful

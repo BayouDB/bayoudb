@@ -1,4 +1,6 @@
-import type { DescriptorSelector, KeyBindingEntry, LabelDeclaration } from "@/lib/db/metadata-types";
+import type { QueryRequest } from "@/lib/query/contract";
+
+import type { DescriptorSelector, KeyBindingEntry, RowSource, ScopedLabelDeclaration } from "@/lib/db/metadata-types";
 
 /**
  * The client-side view of the control-plane API.
@@ -75,7 +77,8 @@ export type Definition = {
   filterExpression: string | null;
   valueType: "numeric" | "string";
   granularitySeconds: number;
-  labels: LabelDeclaration[];
+  rowSource: RowSource;
+  labels: ScopedLabelDeclaration[];
   /** `null` inherits the descriptor default; a value is a complete override. */
   timestampSource: "wall_clock" | "field" | null;
   timestampPath: string | null;
@@ -148,21 +151,63 @@ export type ZenDiagnostic = {
 };
 
 export type ZenEvaluateResult =
-  | { outcome: "value"; kind: string; text: string }
+  | { outcome: "value"; kind: "string" | "number" | "boolean" | "object" | "array"; text: string }
+  | { outcome: "values"; candidates: number; evaluated: number; missing: number; failed: number; kind: "number" | "string" | "mixed" | null; examples: string[] }
   | { outcome: "missing" }
   | { outcome: "invalid"; diagnostic: ZenDiagnostic }
   | { outcome: "error"; message: string }
-  | { outcome: "event_error"; message: string };
+  | { outcome: "event_error"; message: string }
+  | { outcome: "row_source_error"; code: "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded"; message: string };
+
+export type PreviewFailureCode =
+  | "event_not_json"
+  | "event_must_be_object"
+  | "numeric_out_of_range"
+  | "expression_invalid"
+  | "array_source_missing"
+  | "array_source_not_array"
+  | "array_items_limit_exceeded"
+  | "array_item_not_object"
+  | "value_missing"
+  | "filter_evaluation_error"
+  | "filter_not_boolean"
+  | "value_evaluation_error"
+  | "value_not_numeric"
+  | "value_not_string"
+  | "numeric_not_representable"
+  | "label_extraction_failed"
+  | "timestamp_extraction_failed";
+
+export type PreviewFailure = {
+  code: PreviewFailureCode;
+  section: "event" | "rowSource" | "filter" | "value" | "labels" | "timestamp";
+  message: string;
+};
+
+export type PreviewRow =
+  | {
+      itemIndex: number | null;
+      outcome: "emitted";
+      value: { type: "numeric" | "string"; value: string };
+      labels: Array<{ name: string; value: string }>;
+    }
+  | { itemIndex: number | null; outcome: "missed"; failure: PreviewFailure }
+  | { itemIndex: number | null; outcome: "failed"; failure: PreviewFailure };
 
 export type PreviewResult = {
-  filter: { outcome: string };
-  extraction: {
-    value: { value: string; type: string };
-    labels: Array<{ name: string; value: string }>;
-    timestamp: { value: string; source: string };
-    bucket: { value: string; granularitySeconds: number };
-  } | null;
-  failure: { message: string } | null;
+  diagnostics: ZenDiagnostic[];
+  filter: { outcome: "passed" | "skipped" | "error"; message?: string };
+  rowSource: RowSource & { candidates: number };
+  summary: { emitted: number; missed: number; failed: number };
+  items: PreviewRow[];
+  timestamp?: {
+    resolvedUnixSeconds: number;
+    bucketUnixSeconds: number;
+    granularitySeconds: number;
+    source: "wallClock" | "field" | "wallClockFallback";
+  };
+  failure?: PreviewFailure;
+  truncated: boolean;
 };
 
 export type ApiError = {
@@ -281,4 +326,49 @@ export function metricBrowserUrl(state: {
   if (state.selected) parameters.set("selected", state.selected);
   if (state.notice) parameters.set("notice", state.notice);
   return `/metrics?${parameters.toString()}`;
+}
+
+export type MetricBrowserSourceKind = "metric" | "derived_metric";
+
+/**
+ * Build the one-hour preview request in the exact shape accepted by the
+ * Query API. Keeping this pure request builder beside the other client wire
+ * helpers lets tests exercise it without loading the Next navigation runtime.
+ */
+export function previewRequest(input: {
+  namespaceId: string;
+  sourceKind: MetricBrowserSourceKind;
+  definitionId: string;
+  bucketSeconds: number;
+  valueType: "numeric" | "string";
+  now: number;
+}): QueryRequest {
+  const to = new Date(input.now).toISOString();
+  const from = new Date(input.now - 60 * 60 * 1000).toISOString();
+  const shared = {
+    namespaceId: input.namespaceId,
+    from,
+    to,
+    bucketSeconds: input.bucketSeconds,
+    groupBy: [],
+    filters: [],
+    seriesLimit: 5,
+    pointLimit: 1000,
+    excludeInProgress: true,
+  };
+  if (input.sourceKind === "derived_metric") {
+    return {
+      ...shared,
+      source: { kind: "derived_metric", definitionId: input.definitionId, version: { mode: "current" } },
+    };
+  }
+  return {
+    ...shared,
+    source: {
+      kind: "metric",
+      definitionId: input.definitionId,
+      version: { mode: "current" },
+      aggregation: { kind: input.valueType === "string" ? "approx_distinct" : "sum" },
+    },
+  };
 }

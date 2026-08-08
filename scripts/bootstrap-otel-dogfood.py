@@ -75,9 +75,10 @@ _, definition = request("/api/control/definitions", {
     "valueExpression": "value",
     "valueType": "numeric",
     "granularitySeconds": 30,
+    "rowSource": {"kind": "event"},
     "labels": [
-        {"name": "metric_name", "path": "metric_name"},
-        {"name": "service", "path": "service"},
+        {"name": "metric_name", "path": "metric_name", "source": "event"},
+        {"name": "service", "path": "service", "source": "event"},
     ],
     "timestampSource": {"kind": "wallClock"},
 }, cookie)

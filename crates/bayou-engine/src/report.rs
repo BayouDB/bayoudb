@@ -190,6 +190,9 @@ pub struct TargetIngestDiagnostic {
     pub rows_buffered: usize,
     pub rows_failed: usize,
     pub rows_unwritable: usize,
+    pub array_item_candidates: usize,
+    pub array_items_missed: usize,
+    pub array_items_failed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,7 +204,13 @@ pub struct IngestDiagnostics {
     pub filter_passed: usize,
     pub filter_skipped: usize,
     pub filter_failed: usize,
-    pub extraction_missed: usize,
+    pub source_missed: usize,
+    pub value_misses: usize,
+    pub array_item_candidates: usize,
+    pub array_items_missed: usize,
+    pub array_items_failed: usize,
+    pub rows_emitted: usize,
+    pub empty_arrays: usize,
     pub extraction_failures: BTreeMap<&'static str, usize>,
     pub planned_sample_count: usize,
     pub planned_samples: Vec<PlannedSampleDiagnostic>,
@@ -348,10 +357,8 @@ impl IngestReport {
 /// Translate a group's row indices into the event indices behind them.
 ///
 /// Ascending and deduplicated, because one event may produce several rows in
-/// one group and a caller retries events, not rows. Phase 1 is one row per
-/// event, so the dedup is a no-op today — it is here because the moment a
-/// second definition matches an event this becomes load-bearing, and a
-/// duplicate index in a retry list is the kind of thing that survives review.
+/// one group and a caller retries events, not rows. Array row sources can
+/// produce multiple rows for an event, so this mapping is load-bearing.
 fn event_indices(row_indices: &[usize], row_events: &[usize]) -> Vec<usize> {
     let mut out: Vec<usize> = row_indices
         .iter()

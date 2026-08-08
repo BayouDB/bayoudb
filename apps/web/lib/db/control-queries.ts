@@ -3,7 +3,8 @@ import "server-only";
 import { and, asc, count, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
-import type { KeyBindingEntry, LabelDeclaration } from "./metadata-types";
+import { rowSourceFromColumns } from "./row-sources";
+import type { KeyBindingEntry, ScopedLabelDeclaration, RowSource } from "./metadata-types";
 import {
   derivedMetricDefinitions,
   descriptors,
@@ -104,7 +105,6 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
   }
   return [...result.values()];
 }
-
 export type DefinitionRow = {
   id: string;
   namespaceId: string;
@@ -121,7 +121,8 @@ export type DefinitionRow = {
   filterExpression: string | null;
   valueType: "numeric" | "string";
   granularitySeconds: number;
-  labels: LabelDeclaration[];
+  rowSource: RowSource;
+  labels: ScopedLabelDeclaration[];
   timestampSource: "wall_clock" | "field" | null;
   timestampPath: string | null;
   timestampEncoding: "epoch_seconds" | "epoch_millis" | "iso8601" | null;
@@ -159,6 +160,8 @@ async function definitionRows(
       filterExpression: metricDefinitionVersions.filterExpression,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
+      rowSourceKind: metricDefinitionVersions.rowSourceKind,
+      rowSourcePath: metricDefinitionVersions.rowSourcePath,
       labels: metricDefinitionVersions.labels,
       timestampSource: metricDefinitionVersions.timestampSource,
       timestampPath: metricDefinitionVersions.timestampPath,
@@ -187,8 +190,21 @@ async function definitionRows(
   const result = new Map<string, DefinitionRow>();
   for (const row of rows) {
     const key = `${row.id}:${row.metricId}`;
-    const { descriptorId, descriptorName, descriptorEnabled, descriptorKeyBinding, ...definition } = row;
-    const item: DefinitionRow = result.get(key) ?? { ...definition, descriptors: [], schedulingStatus: "unscheduled" };
+    const {
+      descriptorId,
+      descriptorName,
+      descriptorEnabled,
+      descriptorKeyBinding,
+      rowSourceKind,
+      rowSourcePath,
+      ...definition
+    } = row;
+    const item: DefinitionRow = result.get(key) ?? {
+      ...definition,
+      rowSource: rowSourceFromColumns({ rowSourceKind, rowSourcePath }, `definition ${row.id} version ${row.version}`),
+      descriptors: [],
+      schedulingStatus: "unscheduled",
+    };
     if (descriptorId && descriptorName && descriptorEnabled !== null) {
       // An unbound association leaves `keyBinding` absent rather than null, so the
       // console renders "every value on this index" from a missing property and

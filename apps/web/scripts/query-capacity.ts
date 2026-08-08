@@ -82,11 +82,12 @@ async function main(): Promise<void> {
       filterExpression: null,
       valueType: "numeric" as const,
       granularitySeconds: 30,
+      rowSource: { kind: "event" as const },
       labels: [
-        { name: "host", path: "host" },
-        { name: "platform", path: "platform" },
-        { name: "region", path: "region" },
-        { name: "optional", path: "optional" },
+        { name: "host", path: "host", source: "event" as const },
+        { name: "platform", path: "platform", source: "event" as const },
+        { name: "region", path: "region", source: "event" as const },
+        { name: "optional", path: "optional", source: "event" as const },
       ],
       timestampSource: { kind: "wallClock" as const },
     });

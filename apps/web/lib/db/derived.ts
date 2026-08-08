@@ -25,6 +25,7 @@ import {
   type DerivedOutputDimension,
   type DerivedStoredFilter,
   type LabelDeclaration,
+  type ScopedLabelDeclaration,
 } from "./metadata-types";
 import {
   derivedMetricDefinitions,
@@ -34,6 +35,11 @@ import {
   metricDefinitionVersions,
   namespaces,
 } from "./schema";
+function projectScopedLabels(
+  labels: readonly ScopedLabelDeclaration[] | null | undefined,
+): LabelDeclaration[] {
+  return (labels ?? []).map(({ name, path }) => ({ name, path }));
+}
 
 // ---------------------------------------------------------------------------
 // Views
@@ -652,7 +658,7 @@ export async function resolveDerivedMetricVersionUsing(
     // first one.
     valueType: row.valueType ?? "numeric",
     granularitySeconds: row.granularitySeconds ?? 0,
-    sourceLabels: row.sourceLabels ?? [],
+    sourceLabels: projectScopedLabels(row.sourceLabels),
   }));
   const granularities = rows
     .map((row) => row.granularitySeconds)
@@ -708,7 +714,10 @@ async function loadSources(
     .from(metricDefinitionVersions)
     .innerJoin(metricDefinitions, eq(metricDefinitions.id, metricDefinitionVersions.definitionId))
     .where(inArray(metricDefinitionVersions.id, ids));
-  return new Map(rows.map((row) => [row.metricVersionId, row]));
+  return new Map(rows.map((row) => [row.metricVersionId, {
+    ...row,
+    labels: projectScopedLabels(row.labels),
+  }]));
 }
 
 /**

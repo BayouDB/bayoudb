@@ -4,7 +4,11 @@
 use std::time::{Duration, Instant};
 
 use bayou_clickhouse::MetricWriter;
-use bayou_core::{CompiledDefinition, Granularity, MetricId, ValueType};
+use bayou_core::{
+    CompiledDefinition, CompiledDescriptor, DefinitionRegistration, DescriptorAssociation,
+    DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, MetricId,
+    RowSource, RuntimeIndex, ValueType,
+};
 use bayou_engine::snapshot::RuntimeSnapshot;
 use bayou_engine::{EngineState, IngestionApiKeyHash, router};
 use serde_json::json;
@@ -35,11 +39,8 @@ async fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(25_usize);
-    assert!(batch_size > 0 && batch_size <= bayou_engine::MAX_EVENTS_PER_REQUEST);
-    assert!(concurrency > 0 && samples > 0);
-
     let db = bayou_testkit::clickhouse().await;
-    let writer = MetricWriter::new(db.config()).unwrap();
+    let writer = MetricWriter::new(db.config()).expect("build the ClickHouse writer");
     let definition = CompiledDefinition::compile(
         Uuid::from_u128(1),
         METRIC,
@@ -48,13 +49,31 @@ async fn main() {
         None,
         ValueType::Numeric,
         Granularity::BAYOU,
+        RowSource::Event,
     )
     .unwrap();
-    let snapshot = RuntimeSnapshot::new_with_api_keys(
-        1,
-        vec![definition],
-        vec![IngestionApiKeyHash::hash(KEY)],
-    );
+    let descriptor = CompiledDescriptor::compile(
+        DescriptorId::from_u128(1),
+        vec![
+            DescriptorSelector::exact(
+                "$.kind",
+                DescriptorScalar::String("ack-benchmark".to_owned()),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+    let index = RuntimeIndex::build(
+        [descriptor.id()],
+        vec![DefinitionRegistration {
+            definition,
+            associations: vec![DescriptorAssociation::every(descriptor.id())],
+        }],
+    )
+    .unwrap();
+    let snapshot =
+        RuntimeSnapshot::new_indexed(1, resolver, index, vec![IngestionApiKeyHash::hash(KEY)]);
     let state = EngineState::new(writer);
     state.snapshot_state().swap(snapshot);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

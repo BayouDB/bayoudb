@@ -11,7 +11,7 @@ import {
   softDeleteDescriptorUsing,
   unassignDefinitionDescriptorUsing,
 } from "./descriptors";
-import { descriptors, metricDefinitionDescriptors, metricDefinitions } from "./schema";
+import { descriptors, metricDefinitionDescriptors, metricDefinitionVersions, metricDefinitions } from "./schema";
 
 const descriptorId = "11111111-1111-1111-1111-111111111111";
 const definitionId = "22222222-2222-2222-2222-222222222222";
@@ -113,6 +113,95 @@ function fakeDatabase(trace: string[], descriptorExists = true): Database {
     },
   } as unknown as Database;
 }
+type CascadeRecorded = {
+  version?: Record<string, unknown>;
+};
+
+function cascadeDatabase(recorded: CascadeRecorded): Database {
+  const affected = {
+    id: "version-1",
+    definitionId: "definition",
+    version: 1,
+    valueExpression: "item.value",
+    filterExpression: null,
+    valueType: "numeric",
+    granularitySeconds: 30,
+    rowSourceKind: "array" as const,
+    rowSourcePath: "payload.data",
+    labels: [
+      { name: "appName", path: "appName", source: "event" as const },
+      { name: "region", path: "region", source: "item" as const },
+    ],
+  };
+  let associationSelects = 0;
+  const select = () => {
+    let source: unknown = null;
+    let order = 0;
+    const builder: Record<string, unknown> = {};
+    builder.from = (table: unknown) => {
+      source = table;
+      if (table === metricDefinitionDescriptors) order = ++associationSelects;
+      return builder;
+    };
+    for (const method of ["innerJoin", "where", "for", "limit", "orderBy"]) {
+      builder[method] = () => builder;
+    }
+    builder.then = (resolve: (value: unknown[]) => unknown) => {
+      const rows = source === descriptors
+        ? [{
+          id: descriptorId,
+          revision: 1,
+          timestampSource: "wall_clock" as const,
+          timestampPath: null,
+          timestampEncoding: null,
+          timestampFailurePolicy: null,
+        }]
+        : source === metricDefinitionDescriptors && order >= 3
+          ? [affected]
+          : [];
+      return Promise.resolve(rows).then(resolve);
+    };
+    return builder;
+  };
+  const tx = {
+    execute: async () => undefined,
+    select,
+    update: (table: unknown) => {
+      if (table === descriptors) {
+        return {
+          set: () => ({
+            where: () => ({
+              returning: async () => [{ descriptorId, revision: 2 }],
+            }),
+          }),
+        };
+      }
+      return {
+        set: () => ({
+          where: () => ({
+            returning: async () => [{ snapshotVersion: BigInt(9) }],
+          }),
+        }),
+      };
+    },
+    insert: (table: unknown) => ({
+      values: (value: unknown) => {
+        if (table === metricDefinitionVersions) recorded.version = value as Record<string, unknown>;
+        return {
+          returning: async () => [],
+          then: (resolve: (value: unknown[]) => unknown) => Promise.resolve([]).then(resolve),
+        };
+      },
+    }),
+  } as unknown as DatabaseTransaction;
+  return {
+    transaction: async (callback: (tx: DatabaseTransaction) => Promise<unknown>) => ({
+      value: await callback(tx),
+      snapshotVersion: "9",
+    }),
+  } as unknown as Database;
+}
+
 
 describe("descriptor snapshot mutations", () => {
   test("create, edit, enable, assign, and unassign each bump exactly once", async () => {
@@ -142,6 +231,34 @@ describe("descriptor snapshot mutations", () => {
       expect(trace.indexOf("version-bump")).toBe(trace.length - 2);
     }
   });
+  test("cascaded inherited versions preserve array extraction and reset timestamp inheritance", async () => {
+    const recorded: CascadeRecorded = {};
+    const result = await editDescriptorUsing(cascadeDatabase(recorded), descriptorId, {
+      name: "checkout edited",
+      selectors: [selector],
+      timestampSource: {
+        kind: "field",
+        path: "payload.at",
+        encoding: "epochMillis",
+        onFailure: "wallClockFallback",
+      },
+    });
+
+    expect(result.snapshotVersion).toBe("9");
+    expect(recorded.version).toMatchObject({
+      rowSourceKind: "array",
+      rowSourcePath: "payload.data",
+      labels: [
+        { name: "appName", path: "appName", source: "event" },
+        { name: "region", path: "region", source: "item" },
+      ],
+      timestampSource: null,
+      timestampPath: null,
+      timestampEncoding: null,
+      timestampFailurePolicy: null,
+    });
+  });
+
 
   test("a failed descriptor mutation does not attempt a version bump", async () => {
     const trace: string[] = [];

@@ -2,6 +2,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { getDb, type Database, type DatabaseTransaction } from "../db/client";
 import type { TimestampSource } from "../db/metadata-types";
+import { rowSourceFromColumns } from "../db/row-sources";
 import { effectiveTimestampSource, timestampSourceFromColumns } from "../db/timestamps";
 import {
   descriptors,
@@ -80,10 +81,9 @@ async function readInTransaction(
     sampling: { enabled: row.samplingEnabled, ttlHours: row.samplingTtlHours },
   }));
   // The descriptor's default never reaches the wire. It exists only to resolve
-  // an inheriting definition into the single required per-definition policy the
-  // engine already expects, so schema v2, `WireDefinition`, and
-  // `TimestampSource::resolve` stay byte-for-byte unchanged and no runtime
-  // precedence or per-descriptor evaluation is introduced.
+  // an inheriting definition into the single required timestamp policy emitted
+  // by schema v3, so no runtime precedence or per-descriptor evaluation is
+  // introduced.
   const defaultsByDescriptor = new Map<string, TimestampSource>();
   for (const row of descriptorRows) {
     const policy = timestampSourceFromColumns(row, `descriptor ${row.descriptorId}`);
@@ -100,6 +100,8 @@ async function readInTransaction(
       filterExpression: metricDefinitionVersions.filterExpression,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
+      rowSourceKind: metricDefinitionVersions.rowSourceKind,
+      rowSourcePath: metricDefinitionVersions.rowSourcePath,
       labels: metricDefinitionVersions.labels,
       timestampSource: metricDefinitionVersions.timestampSource,
       timestampPath: metricDefinitionVersions.timestampPath,
@@ -165,6 +167,10 @@ async function readInTransaction(
   }
 
   const definitions: DefinitionSnapshot[] = definitionRows.map((row) => {
+    const rowSource = rowSourceFromColumns(
+      { rowSourceKind: row.rowSourceKind, rowSourcePath: row.rowSourcePath },
+      `definition ${row.definitionId} version ${row.version}`,
+    );
     const associations = associationsByDefinition.get(row.definitionId) ?? [];
     const override = timestampSourceFromColumns(row, `definition ${row.definitionId}`);
     const defaults = associations
@@ -190,6 +196,7 @@ async function readInTransaction(
       filterExpression: row.filterExpression,
       valueType: row.valueType,
       granularitySeconds: row.granularitySeconds,
+      rowSource,
       descriptors: associations,
       labels: row.labels,
       timestampSource: resolved,

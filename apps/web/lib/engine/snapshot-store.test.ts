@@ -44,7 +44,7 @@ describe("PostgresSnapshotStore", () => {
     });
   });
 
-  test("serializes deterministic schema v2 components from the same transaction", async () => {
+  test("serializes deterministic schema v3 components from the same transaction", async () => {
     const descriptor = {
       descriptorId: "00000000-0000-0000-0000-000000000001",
       selectors: [
@@ -73,7 +73,12 @@ describe("PostgresSnapshotStore", () => {
       filterExpression: null,
       valueType: "numeric" as const,
       granularitySeconds: 30,
-      labels: [{ name: "region", path: "payload.region" }],
+      rowSourceKind: "array" as const,
+      rowSourcePath: "payload.data",
+      labels: [
+        { name: "appName", path: "appName", source: "event" as const },
+        { name: "region", path: "region", source: "item" as const },
+      ],
       timestampSource: "field" as const,
       timestampPath: "payload.timestamp",
       timestampEncoding: "epoch_millis" as const,
@@ -115,7 +120,7 @@ describe("PostgresSnapshotStore", () => {
     expect(result).toEqual({
       kind: "snapshot",
       snapshot: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         snapshotVersion: "13",
         descriptors: [{
           descriptorId: descriptor.descriptorId,
@@ -131,8 +136,12 @@ describe("PostgresSnapshotStore", () => {
             filterExpression: null,
             valueType: "numeric",
             granularitySeconds: 30,
+            rowSource: { kind: "array", path: "payload.data" },
             descriptors: [{ descriptorId: descriptor.descriptorId }],
-            labels: [{ name: "region", path: "payload.region" }],
+            labels: [
+              { name: "appName", path: "appName", source: "event" },
+              { name: "region", path: "region", source: "item" },
+            ],
             timestampSource: {
               kind: "field",
               path: "payload.timestamp",
@@ -159,6 +168,43 @@ describe("PostgresSnapshotStore", () => {
     );
   });
 
+  test("rejects a corrupt persisted row source instead of falling back to event scope", async () => {
+    const definitionId = "11111111-1111-1111-1111-111111111111";
+    let selects = 0;
+    const tx = {
+      select: () => {
+        selects += 1;
+        if (selects === 1) return query([{ snapshotVersion: BigInt(13) }]);
+        if (selects === 2) return query([]);
+        return query([{
+          definitionId,
+          metricId: "22222222-2222-2222-2222-222222222222",
+          version: 1,
+          valueExpression: "payload.value",
+          filterExpression: null,
+          valueType: "numeric" as const,
+          granularitySeconds: 30,
+          rowSourceKind: "array" as const,
+          rowSourcePath: "   ",
+          labels: [],
+          timestampSource: "wall_clock" as const,
+          timestampPath: null,
+          timestampEncoding: null,
+          timestampFailurePolicy: null,
+        }]);
+      },
+    } as unknown as DatabaseTransaction;
+    const database = {
+      transaction: async (callback: (value: DatabaseTransaction) => Promise<unknown>) =>
+        callback(tx),
+    } as unknown as Database;
+
+    await expect(readSnapshotUsing(database, "12")).rejects.toThrow(
+      `array row source must have a non-empty path (definition ${definitionId} version 1)`,
+    );
+    expect(selects).toBe(4);
+  });
+
   test("serializes a bound association as an ordered keyBinding on the wire", async () => {
     const boundDescriptorId = "00000000-0000-0000-0000-0000000000aa";
     const unboundDescriptorId = "00000000-0000-0000-0000-0000000000bb";
@@ -170,6 +216,8 @@ describe("PostgresSnapshotStore", () => {
       filterExpression: null,
       valueType: "numeric" as const,
       granularitySeconds: 30,
+      rowSourceKind: "event" as const,
+      rowSourcePath: null,
       labels: [],
       timestampSource: "wall_clock" as const,
       timestampPath: null,

@@ -15,6 +15,7 @@ import { metricDefinitions, metricDefinitionVersions, namespaces } from "../db/s
 import { notFound } from "../errors/application-error";
 import type { MetricQuerySource, QuerySource } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
+import type { ScopedLabelDeclaration } from "../db/metadata-types";
 
 /** The public shape of a namespace on the query surface. */
 export type NamespaceSummary = { id: string; name: string; isDefault: boolean };
@@ -70,6 +71,9 @@ export type QueryDerivedCatalogItem = {
 
 export type QueryCatalogItem = QueryMetricCatalogItem | QueryDerivedCatalogItem;
 
+function projectScopedLabels(labels: readonly ScopedLabelDeclaration[]): ResolvedMetricVersion["labels"] {
+  return labels.map(({ name, path }) => ({ name, path }));
+}
 type MutableMetricCatalogItem = Omit<QueryMetricCatalogItem, "currentVersion"> & { currentVersion: number | null };
 
 function publicIssue(issue: DerivedDependencyIssue): DiscoveryDependencyIssue {
@@ -156,7 +160,7 @@ async function listMetricCatalogUsing(
       version: row.version,
       valueType: row.valueType,
       granularitySeconds: row.granularitySeconds,
-      labels: row.labels,
+      labels: projectScopedLabels(row.labels),
     });
     if (row.isCurrent) definition.currentVersion = row.version;
     definitions.set(row.definitionId, definition);
@@ -231,7 +235,7 @@ export async function resolveMetricVersionsUsing(
   }
   if (source.version.mode === "number") conditions.push(eq(metricDefinitionVersions.version, source.version.number));
 
-  return database
+  const rows = await database
     .select({
       definitionId: metricDefinitions.id,
       sourceVersionId: metricDefinitionVersions.id,
@@ -245,6 +249,10 @@ export async function resolveMetricVersionsUsing(
     .innerJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
     .where(and(...conditions))
     .orderBy(asc(metricDefinitionVersions.version));
+  return rows.map((row) => ({
+    ...row,
+    labels: projectScopedLabels(row.labels),
+  }));
 }
 
 /**

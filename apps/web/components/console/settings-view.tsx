@@ -494,7 +494,7 @@ export function SettingsView({
   return (
     <View>
       <ViewHeader
-        title="Settings"
+        title="Retention & AI"
         caption="Retention, external processing consent, and connected MCP clients"
       />
       <Toolbar>

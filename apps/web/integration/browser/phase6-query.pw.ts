@@ -30,7 +30,8 @@ test.beforeAll(async () => {
     filterExpression: null,
     valueType: "numeric" as const,
     granularitySeconds: 30,
-    labels: [{ name: "region", path: "region" }, { name: "platform", path: "platform" }],
+    rowSource: { kind: "event" as const },
+    labels: [{ name: "region", path: "region", source: "event" as const }, { name: "platform", path: "platform", source: "event" as const }],
     timestampSource: { kind: "wallClock" as const },
   };
   const definition = await fixture.mutate<{ value: { definitionId: string; metricId: string; revision: number } }>(cookie, "/api/control/definitions", draft);

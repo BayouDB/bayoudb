@@ -1,11 +1,12 @@
 import type { DefinitionDraft } from "../db/definition-commands";
-import type { DefinitionDescriptor, KeyBindingEntry } from "../db/metadata-types";
+import type { DefinitionDescriptor, KeyBindingEntry, RowSource, ScopedLabelDeclaration } from "../db/metadata-types";
 import { validationError } from "../errors/application-error";
 import {
   isMetricName,
   METRIC_NAME_FORMAT_MESSAGE,
   normalizeMetricName,
 } from "../validation/metric-name";
+import { normalizeStaticPath } from "../validation/static-path";
 import { requiredUuid } from "../validation/request";
 import { parseTimestampSource } from "../validation/timestamp-source";
 
@@ -54,11 +55,34 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
   if (typeof body.enabled !== "boolean") throw validationError({ enabled: ["must be a boolean"] });
   if (body.valueType !== "numeric" && body.valueType !== "string") throw validationError({ valueType: ["must be numeric or string"] });
   if (!Number.isSafeInteger(body.granularitySeconds) || (body.granularitySeconds as number) < 1) throw validationError({ granularitySeconds: ["must be a positive integer"] });
+  if (!body.rowSource || typeof body.rowSource !== "object" || Array.isArray(body.rowSource)) {
+    throw validationError({ rowSource: ["must be an event or array row source"] });
+  }
+  const source = body.rowSource as Record<string, unknown>;
+  let rowSource: RowSource;
+  if (source.kind === "event") {
+    rowSource = { kind: "event" };
+  } else if (source.kind === "array") {
+    rowSource = { kind: "array", path: normalizeStaticPath(string(source.path, "rowSource.path"), "rowSource.path") };
+  } else {
+    throw validationError({ rowSource: ["must be an event or array row source"] });
+  }
   if (!Array.isArray(body.labels)) throw validationError({ labels: ["must be an array"] });
-  const labels = body.labels.map((item, index) => {
+  const labels = body.labels.map((item, index): ScopedLabelDeclaration => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw validationError({ [`labels.${index}`]: ["must be an object"] });
     const label = item as Record<string, unknown>;
-    return { name: string(label.name, `labels.${index}.name`), path: string(label.path, `labels.${index}.path`) };
+    const source = label.source === "event" || label.source === "item" ? label.source : null;
+    if (source === null) {
+      throw validationError({ [`labels.${index}.source`]: ["must be event or item"] });
+    }
+    if (source === "item" && rowSource.kind !== "array") {
+      throw validationError({ [`labels.${index}.source`]: ["item labels require an array row source"] });
+    }
+    return {
+      name: string(label.name, `labels.${index}.name`),
+      path: normalizeStaticPath(string(label.path, `labels.${index}.path`), `labels.${index}.path`),
+      source,
+    };
   });
   // Null (or an absent property) is the sole representation of "inherit the
   // descriptor default"; a present object is a complete override. The shared
@@ -74,6 +98,7 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
     filterExpression: body.filterExpression == null ? null : string(body.filterExpression, "filterExpression", true),
     valueType: body.valueType,
     granularitySeconds: body.granularitySeconds as number,
+    rowSource,
     labels,
     timestampSource,
   };

@@ -19,7 +19,8 @@ import {
   type DefinitionDescriptor,
   type DescriptorSelector,
   type KeyBindingEntry,
-  type LabelDeclaration,
+  type RowSource,
+  type ScopedLabelDeclaration,
   type TaggedScalar,
   type TimestampSource,
 } from "./metadata-types";
@@ -43,6 +44,7 @@ import {
   timestampPoliciesEqual,
   timestampSourceFromColumns,
 } from "./timestamps";
+import { rowSourceColumns, rowSourceFromColumns } from "./row-sources";
 
 export type DefinitionDraft = {
   /**
@@ -58,8 +60,9 @@ export type DefinitionDraft = {
   valueExpression: string;
   filterExpression?: string | null;
   valueType: "numeric" | "string";
+  rowSource: RowSource;
   granularitySeconds: number;
-  labels: LabelDeclaration[];
+  labels: ScopedLabelDeclaration[];
   /**
    * `null` inherits the default of every descriptor this definition is
    * scheduled through, which is only legal when those defaults agree exactly.
@@ -176,13 +179,35 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   } else if (new Set(associations.map(({ descriptorId }) => descriptorId)).size !== associations.length) {
     fields.descriptors = ["must associate each descriptor at most once"];
   }
+  let rowSource: RowSource = { kind: "event" };
+  if (!input.rowSource || typeof input.rowSource !== "object") {
+    fields.rowSource = ["must be an event or array row source"];
+  } else if (input.rowSource.kind === "event") {
+    rowSource = { kind: "event" };
+  } else if (input.rowSource.kind === "array") {
+    rowSource = {
+      kind: "array",
+      path: normalizeStaticPath(input.rowSource.path, "rowSource.path"),
+    };
+  } else {
+    fields.rowSource = ["must be an event or array row source"];
+  }
   const names = new Set<string>();
-  const labels = Array.isArray(input.labels) ? input.labels.map((label, index) => {
+  const labels: ScopedLabelDeclaration[] = Array.isArray(input.labels) ? input.labels.map((label, index) => {
     const labelName = typeof label.name === "string" ? label.name.trim() : "";
     if (!labelName) fields[`labels.${index}.name`] = ["must be non-empty"];
     if (names.has(labelName)) fields[`labels.${index}.name`] = ["must be unique"];
     names.add(labelName);
-    return { name: labelName, path: normalizeStaticPath(label.path, `labels.${index}.path`) };
+    const source = label.source === "event" || label.source === "item" ? label.source : null;
+    if (source === null) fields[`labels.${index}.source`] = ["must be event or item"];
+    if (source === "item" && rowSource.kind !== "array") {
+      fields[`labels.${index}.source`] = ["item labels require an array row source"];
+    }
+    return {
+      name: labelName,
+      path: normalizeStaticPath(label.path, `labels.${index}.path`),
+      source: source ?? "event",
+    };
   }) : [];
   if (!Array.isArray(input.labels)) fields.labels = ["must be an array"];
   // `null` is a first-class value here, not a missing field: it is the sole
@@ -202,6 +227,7 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
     valueExpression,
     filterExpression: input.filterExpression?.trim() || null,
     descriptors: associations,
+    rowSource,
     labels,
     timestampSource,
   };
@@ -328,7 +354,6 @@ function assertResolvableTimestamp(
     });
   }
 }
-
 /**
  * Whether an edit changes what a stored point *means* and therefore has to mint
  * a new metric identity.
@@ -350,7 +375,9 @@ function assertResolvableTimestamp(
 function identityChanged(current: {
   valueExpression: string;
   valueType: "numeric" | "string";
-  labels: LabelDeclaration[];
+  rowSourceKind: "event" | "array";
+  rowSourcePath: string | null;
+  labels: ScopedLabelDeclaration[];
   granularitySeconds: number;
   timestampSource: "wall_clock" | "field" | null;
   timestampPath: string | null;
@@ -364,8 +391,10 @@ function identityChanged(current: {
   const currentEffective = effectiveTimestampSource(currentOverride, currentDescriptorDefaults);
   const draftEffective = effectiveTimestampSource(draft.timestampSource, draftDescriptorDefaults);
   const overrideGainedOrLost = (currentOverride === null) !== (draft.timestampSource === null);
+  const currentRowSource = rowSourceFromColumns(current, "current metric version");
   return current.valueExpression !== draft.valueExpression
     || current.valueType !== draft.valueType
+    || JSON.stringify(currentRowSource) !== JSON.stringify(draft.rowSource)
     || JSON.stringify(current.labels) !== JSON.stringify(draft.labels)
     || overrideGainedOrLost
     || !timestampIdentitiesEqual(currentEffective, draftEffective)
@@ -486,6 +515,7 @@ export async function createDefinitionAggregateUsing(
       filterExpression: draft.filterExpression ?? null,
       valueType: draft.valueType,
       granularitySeconds: draft.granularitySeconds,
+      ...rowSourceColumns(draft.rowSource),
       labels: draft.labels,
       ...timestampColumns(draft.timestampSource),
     }).returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });
@@ -534,6 +564,8 @@ export async function editDefinitionAggregateUsing(
       version: metricDefinitionVersions.version,
       valueExpression: metricDefinitionVersions.valueExpression,
       valueType: metricDefinitionVersions.valueType,
+      rowSourceKind: metricDefinitionVersions.rowSourceKind,
+      rowSourcePath: metricDefinitionVersions.rowSourcePath,
       labels: metricDefinitionVersions.labels,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       timestampSource: metricDefinitionVersions.timestampSource,
@@ -594,6 +626,7 @@ export async function editDefinitionAggregateUsing(
         filterExpression: draft.filterExpression ?? null,
         valueType: draft.valueType,
         granularitySeconds: draft.granularitySeconds,
+        ...rowSourceColumns(draft.rowSource),
         labels: draft.labels,
         ...timestampColumns(draft.timestampSource),
       }).returning({ id: metricDefinitionVersions.id, version: metricDefinitionVersions.version });

@@ -1,8 +1,27 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
+import { cleanup, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import type { CatalogEntry, Definition } from "@/components/console/api";
-import { catalogEntryForSelection, expressionValidationState, fromDefinition, observedValueType, previewDraftOf } from "@/components/console/metric-wizard";
+import { renderWithClient } from "@/components/console/test-utils";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
+
+// MetricWizard imports next/navigation at module load, so mock the router before
+// loading it to keep this component contract test independent of a Next runtime.
+mock.module("next/navigation", () => ({
+  useRouter: () => ({ push: () => {}, replace: () => {}, refresh: () => {} }),
+}));
+
+const {
+  catalogEntryForSelection,
+  expressionValidationState,
+  fromDefinition,
+  observedValueType,
+  previewDraftOf,
+  MetricWizard,
+} = await import("@/components/console/metric-wizard");
+
+afterEach(cleanup);
 
 const definition: Definition = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -18,7 +37,8 @@ const definition: Definition = {
   filterExpression: null,
   valueType: "numeric",
   granularitySeconds: 30,
-  labels: [{ name: "region", path: "context.region" }],
+  rowSource: { kind: "event" },
+  labels: [{ name: "region", path: "context.region", source: "event" }],
   timestampSource: "wall_clock",
   timestampPath: null,
   timestampEncoding: null,
@@ -77,7 +97,6 @@ test("reopening preserves inheritance rather than materializing a descriptor val
     timestampFailurePolicy: "reject_output",
   }).timestampSource).toEqual({ kind: "field", path: "payload.at", encoding: "epochMillis", onFailure: "rejectOutput" });
 });
-
 test("a binding change keeps a good preview; any extraction change discards it", () => {
   const draft = fromDefinition(definition);
   const key = (model: typeof draft) => previewSourceKey(previewDraftOf(model), "stored", "{}", "1");
@@ -88,7 +107,10 @@ test("a binding change keeps a good preview; any extraction change discards it",
   expect(key({ ...draft, valueExpression: "latency_ms" })).not.toBe(key(draft));
   expect(key({ ...draft, granularitySeconds: "60" })).not.toBe(key(draft));
   expect(key({ ...draft, descriptors: [] })).not.toBe(key(draft));
+  expect(key({ ...draft, rowSource: { kind: "array", path: "data" } })).not.toBe(key(draft));
+  expect(key({ ...draft, labels: draft.labels.map((label) => ({ ...label, source: "item" as const })) })).not.toBe(key(draft));
 });
+
 
 const catalogEntries: CatalogEntry[] = [
   {
@@ -167,4 +189,119 @@ test("a syntactically valid expression is invalid when it is absent from the gro
     checking: false,
     failed: false,
   })).toBe("invalid");
+});
+test("array value inference requires one common successful scalar kind", () => {
+  expect(observedValueType(
+    '{"data":[{"value":5},{"value":12}]}',
+    "item.value",
+    { state: "values", kind: "number", text: "2 numeric values · 5, 12", candidates: 2, evaluated: 2, missing: 0, failed: 0 },
+    {
+      eventPaths: [],
+      itemPaths: [{
+        path: "item.value",
+        relativePath: "value",
+        scope: "item",
+        kind: "number",
+        preview: "2 numeric values · 5, 12",
+        leaf: true,
+        depth: 1,
+        sampleCount: 2,
+        missingCount: 0,
+        failedCount: 0,
+        successfulKind: "number",
+        examples: ["5", "12"],
+      }],
+      arrayPaths: [],
+      sourceState: "array",
+      candidates: 2,
+      itemObjects: 2,
+      error: null,
+    },
+  )).toBe("numeric");
+  expect(observedValueType("", "item.value", { state: "values", kind: "mixed", text: "2 values", candidates: 2, evaluated: 2, missing: 0, failed: 0 }, null)).toBeNull();
+});
+test("row-source trigger controls a stable region in scalar and array states", async () => {
+  const originalFetch = globalThis.fetch;
+  const payloadJson = '{"eventName":"login","duration_ms":50,"data":[{"value":5},{"value":12}]}';
+  const fetchMock = mock(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/catalog?limit=200")) {
+      return Response.json({
+        entries: [{
+          keyHash: "sample",
+          keyValues: { eventName: "\"login\"" },
+          lastSeenAt: "2026-08-07T00:00:00Z",
+          expiresAt: "2026-08-08T00:00:00Z",
+          payloadBytes: payloadJson.length,
+        }],
+        facets: [],
+        limit: 200,
+        truncated: false,
+      });
+    }
+    if (url.endsWith("/catalog/sample")) {
+      return Response.json({
+        keyHash: "sample",
+        keyValues: { eventName: "\"login\"" },
+        sampledAt: "2026-08-07T00:00:00Z",
+        expiresAt: "2026-08-08T00:00:00Z",
+        payloadBase64: Buffer.from(payloadJson).toString("base64"),
+      });
+    }
+    return Response.json({ diagnostics: [] });
+  });
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+  try {
+    const user = userEvent.setup();
+    renderWithClient(
+      <MetricWizard
+        descriptors={[{
+          id: definition.descriptors[0]!.id,
+          name: "By event name",
+          selectors: [{ path: "eventName" }],
+          enabled: true,
+          samplingEnabled: true,
+          samplingTtlHours: 168,
+          revision: 1,
+          timestampSource: "wall_clock",
+          timestampPath: null,
+          timestampEncoding: null,
+          timestampFailurePolicy: null,
+          definitions: [],
+        }]}
+        namespaces={[{
+          id: definition.namespaceId,
+          name: "default",
+          isDefault: true,
+          revision: 1,
+          metricCount: 0,
+          derivedMetricCount: 0,
+        }]}
+        initialNamespaceId={definition.namespaceId}
+        returnTo={null}
+        definition={definition}
+        canReadSamples
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Loaded automatically")).toBeTruthy());
+    const continueButton = screen.getByRole("button", { name: "Continue" });
+    await waitFor(() => expect(continueButton.hasAttribute("disabled")).toBeFalse());
+    await user.click(continueButton);
+
+    const trigger = screen.getByRole("button", { name: "For each item in an array…" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-controls")).toBe("row-source-controls");
+    const controls = document.getElementById("row-source-controls");
+    expect(controls).toBeTruthy();
+    expect(controls?.hasAttribute("hidden")).toBeTrue();
+
+    await user.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe("row-source-controls");
+    expect(document.getElementById("row-source-controls")?.hasAttribute("hidden")).toBeFalse();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

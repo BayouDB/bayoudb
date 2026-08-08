@@ -3,6 +3,7 @@ import "server-only";
 import { evaluateExpressionSync } from "@gorules/zen-engine";
 
 import { validationError } from "../errors/application-error";
+import { isExactJsonNumber } from "../recommendations/exact-json";
 
 export type ZenSection = "value" | "filter";
 export type ZenDiagnostic = {
@@ -82,6 +83,15 @@ export function assertValidZenExpressions(valueExpression: string, filterExpress
   throw validationError(fields);
 }
 
+function materializeZenInput(value: unknown): unknown {
+  if (isExactJsonNumber(value)) return Number(value.value);
+  if (Array.isArray(value)) return value.map(materializeZenInput);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, child]) => [key, materializeZenInput(child)]),
+  );
+}
+
 export function evaluateZenExpression(source: string, event: Record<string, unknown>): unknown {
-  return evaluateExpressionSync(source, event);
+  return evaluateExpressionSync(source, materializeZenInput(event));
 }

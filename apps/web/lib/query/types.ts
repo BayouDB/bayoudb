@@ -1,4 +1,6 @@
 import type { LabelDeclaration } from "../db/metadata-types";
+/** Query metadata intentionally excludes base extraction label scope. */
+export type QueryLabelDeclaration = Pick<LabelDeclaration, "name" | "path">;
 
 export type ResolvedMetricVersion = {
   definitionId: string;
@@ -7,7 +9,7 @@ export type ResolvedMetricVersion = {
   version: number;
   valueType: "numeric" | "string";
   granularitySeconds: number;
-  labels: LabelDeclaration[];
+  labels: QueryLabelDeclaration[];
 };
 
 /**

@@ -1,4 +1,4 @@
-//! The telemetry seam: what Phase 1 can honestly report about itself.
+//! The telemetry seam: what the engine can honestly report about itself.
 //!
 //! docs/architecture/operations.md § *Observability* commits to OpenTelemetry for emission. This module
 //! is the **seam** for that, not the implementation of it, and the distinction
@@ -49,9 +49,9 @@
 //! whole batch and emitted once, so a 10,000-event request costs six field
 //! writes rather than 60,000.
 //!
-//! Phase 3 records candidate-only definition/filter/extraction outcomes and
-//! observes index age from the last successful immutable snapshot install.
-//! Phase 5 adds sampling write, failure, quota, oversize, and unmatched-event
+//! The engine records candidate-only definition/filter/extraction outcomes
+//! and observes index age from the last successful immutable snapshot install.
+//! Sampling records write, failure, quota, oversize, and unmatched-event
 //! counters without putting payloads into metric fields.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,8 +72,8 @@ pub const METRICS_TARGET: &str = "bayou::metrics";
 
 /// The `EnvFilter` directive `main.rs` uses when `RUST_LOG` is unset.
 ///
-/// `info` for the engine's own logs, [`METRICS_TARGET`] off. Metrics are opt-in
-/// because in Phase 1 nothing consumes them — with no `MetricsLayer` attached
+/// `info` for the engine's own logs, [`METRICS_TARGET`] off. Metrics are
+/// opt-in because nothing consumes them without a `MetricsLayer` attached —
 /// they would only be one more log line per request, which is noise on a
 /// developer's terminal and a cost on a hot path nobody is measuring.
 ///
@@ -234,20 +234,39 @@ pub fn record_definitions(definitions: &[DefinitionStats]) {
             monotonic_counter.bayou.filters.passed = stats.filter_passed as u64,
             monotonic_counter.bayou.filters.skipped = stats.filter_skipped as u64,
             monotonic_counter.bayou.filters.failed = stats.filter_failed as u64,
+            monotonic_counter.bayou.extraction.array_items = stats.array_items as u64,
+            monotonic_counter.bayou.extraction.rows_emitted = stats.rows_emitted as u64,
+            monotonic_counter.bayou.extraction.empty_arrays = stats.empty_arrays as u64,
             definition_id,
             "definitions evaluated",
         );
-        if stats.extraction_missed > 0 {
+        if stats.source_missed > 0 {
             tracing::event!(
                 target: "bayou::metrics",
                 tracing::Level::INFO,
-                monotonic_counter.bayou.extraction.failures = stats.extraction_missed as u64,
+                monotonic_counter.bayou.extraction.failures = stats.source_missed as u64,
+                definition_id,
+                reason = "array_source_missing",
+                "definition extraction missed its array source",
+            );
+        }
+        if stats.value_misses > 0 {
+            tracing::event!(
+                target: "bayou::metrics",
+                tracing::Level::INFO,
+                monotonic_counter.bayou.extraction.failures = stats.value_misses as u64,
                 definition_id,
                 reason = "value_missing",
-                "definition extraction missed",
+                "definition extraction missed a value",
             );
         }
         for (reason, count) in &stats.extraction_failures {
+            // Source and scalar/item value misses have their own mutually
+            // exclusive counters above; never emit duplicate failure events
+            // when a caller supplies a pre-aggregated map.
+            if *reason == "array_source_missing" || *reason == "value_missing" {
+                continue;
+            }
             tracing::event!(
                 target: "bayou::metrics",
                 tracing::Level::INFO,
@@ -479,6 +498,9 @@ pub(crate) mod capture {
     pub(crate) const FILTERS_PASSED: &str = "monotonic_counter.bayou.filters.passed";
     pub(crate) const FILTERS_SKIPPED: &str = "monotonic_counter.bayou.filters.skipped";
     pub(crate) const FILTERS_FAILED: &str = "monotonic_counter.bayou.filters.failed";
+    pub(crate) const ARRAY_ITEMS: &str = "monotonic_counter.bayou.extraction.array_items";
+    pub(crate) const ROWS_EMITTED: &str = "monotonic_counter.bayou.extraction.rows_emitted";
+    pub(crate) const EMPTY_ARRAYS: &str = "monotonic_counter.bayou.extraction.empty_arrays";
     pub(crate) const EXTRACTION_FAILURES: &str = "monotonic_counter.bayou.extraction.failures";
     pub(crate) const INDEX_AGE: &str = "histogram.bayou.index.age_seconds";
     pub(crate) const SAMPLES_WRITTEN: &str = "monotonic_counter.bayou.samples.written";
@@ -489,7 +511,7 @@ pub(crate) mod capture {
     pub(crate) const SAMPLE_OVERSIZE_SKIPS: &str = "monotonic_counter.bayou.samples.oversize_skips";
     pub(crate) const UNMATCHED_EVENTS: &str = "monotonic_counter.bayou.ingest.events.unmatched";
 
-    pub(crate) const ALL_INSTRUMENTS: [&str; 29] = [
+    pub(crate) const ALL_INSTRUMENTS: [&str; 32] = [
         RECEIVED,
         ACCEPTED,
         REJECTED,
@@ -511,6 +533,9 @@ pub(crate) mod capture {
         FILTERS_PASSED,
         FILTERS_SKIPPED,
         FILTERS_FAILED,
+        ARRAY_ITEMS,
+        ROWS_EMITTED,
+        EMPTY_ARRAYS,
         EXTRACTION_FAILURES,
         INDEX_AGE,
         SAMPLES_WRITTEN,
@@ -629,11 +654,20 @@ pub(crate) mod capture {
 
         /// The value of a counter carrying a `code` attribute, for that code.
         pub(crate) fn by_code(&self, name: &str, code: &str) -> Option<u64> {
+            self.by_attribute(name, "code", code)
+        }
+
+        /// The value of a counter carrying a `reason` attribute, for that reason.
+        pub(crate) fn by_reason(&self, name: &str, reason: &str) -> Option<u64> {
+            self.by_attribute(name, "reason", reason)
+        }
+
+        fn by_attribute(&self, name: &str, attribute: &str, expected: &str) -> Option<u64> {
             self.events()
                 .into_iter()
                 .find(|fields| {
                     fields.contains_key(name)
-                        && fields.get("code").and_then(FieldValue::as_str) == Some(code)
+                        && fields.get(attribute).and_then(FieldValue::as_str) == Some(expected)
                 })
                 .and_then(|fields| fields.get(name).and_then(FieldValue::as_u64))
         }
@@ -677,11 +711,12 @@ mod tests {
     use tracing_subscriber::EnvFilter;
 
     use super::capture::{
-        ACCEPTED, ALL_INSTRUMENTS, DEFINITIONS_EVALUATED, EXTRACTION_FAILURES, FILTERS_FAILED,
-        FILTERS_PASSED, FILTERS_SKIPPED, FieldValue, INDEX_AGE, RECEIVED, REJECTED,
-        REQUESTS_REJECTED, ROWS_BUFFERED, ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS,
-        SAMPLE_OVERSIZE_SKIPS, SAMPLE_QUOTA_SKIPS, SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN,
-        UNMATCHED_EVENTS, WRITE_DURATION, WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES,
+        ACCEPTED, ALL_INSTRUMENTS, ARRAY_ITEMS, DEFINITIONS_EVALUATED, EMPTY_ARRAYS,
+        EXTRACTION_FAILURES, FILTERS_FAILED, FILTERS_PASSED, FILTERS_SKIPPED, FieldValue,
+        INDEX_AGE, RECEIVED, REJECTED, REQUESTS_REJECTED, ROWS_BUFFERED, ROWS_EMITTED,
+        ROWS_WRITTEN, Recorder, SAMPLE_KEY_CARDINALITY_SKIPS, SAMPLE_OVERSIZE_SKIPS,
+        SAMPLE_QUOTA_SKIPS, SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN, UNMATCHED_EVENTS,
+        WRITE_DURATION, WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES,
         WRITE_GROUPS_ATTEMPTED, WRITE_GROUPS_BUFFERED, WRITE_GROUPS_COMMITTED, WRITE_GROUPS_FAILED,
         WRITE_LARGEST_GROUP_BYTES, WRITE_LARGEST_GROUP_ROWS, WRITE_PARTITION_FANOUT,
         WRITE_ROWS_PER_REQUEST,
@@ -711,7 +746,13 @@ mod tests {
             filter_passed: 3,
             filter_skipped: 2,
             filter_failed: 1,
-            extraction_missed: 1,
+            source_missed: 1,
+            value_misses: 1,
+            array_items: 4,
+            array_items_missed: 1,
+            array_items_failed: 1,
+            rows_emitted: 2,
+            empty_arrays: 1,
             extraction_failures: std::collections::BTreeMap::from([("value_not_numeric", 1)]),
         }
     }
@@ -723,13 +764,19 @@ mod tests {
         assert_eq!(recorded.u64(FILTERS_PASSED), Some(3));
         assert_eq!(recorded.u64(FILTERS_SKIPPED), Some(2));
         assert_eq!(recorded.u64(FILTERS_FAILED), Some(1));
-        assert_eq!(recorded.by_code(EXTRACTION_FAILURES, "value_missing"), None);
+        assert_eq!(recorded.u64(ARRAY_ITEMS), Some(4));
+        assert_eq!(recorded.u64(ROWS_EMITTED), Some(2));
+        assert_eq!(recorded.u64(EMPTY_ARRAYS), Some(1));
+        assert_eq!(
+            recorded.by_reason(EXTRACTION_FAILURES, "value_missing"),
+            Some(1)
+        );
         let failures: u64 = recorded
             .events()
             .iter()
             .filter_map(|fields| fields.get(EXTRACTION_FAILURES).and_then(FieldValue::as_u64))
             .sum();
-        assert_eq!(failures, 2);
+        assert_eq!(failures, 3);
         assert!(
             recorded
                 .events()

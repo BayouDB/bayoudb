@@ -36,7 +36,6 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
-import type { QueryRequest } from "@/lib/query/contract";
 import type { QueryResponse } from "@/lib/query/types";
 import { grafanaExploreUrl, type GrafanaBridgeConfig, type GrafanaExploreSource } from "@/lib/integrations/grafana";
 import { queryBrowserUrl, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
@@ -45,6 +44,7 @@ import {
   api,
   listNamespacesRequest,
   metricBrowserUrl,
+  previewRequest,
   type Definition,
   type DefinitionActivity,
   type MetricBrowserKindFilter,
@@ -103,50 +103,6 @@ function subscribeToViewport(onChange: () => void): () => void {
   return () => media.removeEventListener("change", onChange);
 }
 
-/**
- * The one-hour preview window, in the exact shape the Query API expects.
- *
- * `now` is captured by the caller and passed in so a rerender cannot silently
- * shift the window under a request that is already in flight, and so a manual
- * refresh is provably a *new* window rather than the same one re-sent.
- */
-export function previewRequest(input: {
-  namespaceId: string;
-  sourceKind: RowKind;
-  definitionId: string;
-  bucketSeconds: number;
-  valueType: "numeric" | "string";
-  now: number;
-}): QueryRequest {
-  const to = new Date(input.now).toISOString();
-  const from = new Date(input.now - 60 * 60 * 1000).toISOString();
-  const shared = {
-    namespaceId: input.namespaceId,
-    from,
-    to,
-    bucketSeconds: input.bucketSeconds,
-    groupBy: [],
-    filters: [],
-    seriesLimit: 5,
-    pointLimit: 1000,
-    excludeInProgress: true,
-  };
-  if (input.sourceKind === "derived_metric") {
-    return {
-      ...shared,
-      source: { kind: "derived_metric", definitionId: input.definitionId, version: { mode: "current" } },
-    };
-  }
-  return {
-    ...shared,
-    source: {
-      kind: "metric",
-      definitionId: input.definitionId,
-      version: { mode: "current" },
-      aggregation: { kind: input.valueType === "string" ? "approx_distinct" : "sum" },
-    },
-  };
-}
 
 type Row = {
   definitionId: string;

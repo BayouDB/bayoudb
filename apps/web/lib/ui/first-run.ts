@@ -11,7 +11,13 @@ export type IngestDiagnostics = {
   filter_passed: number;
   filter_skipped: number;
   filter_failed: number;
-  extraction_missed: number;
+  source_missed: number;
+  value_misses: number;
+  array_item_candidates: number;
+  array_items_missed: number;
+  array_items_failed: number;
+  rows_emitted: number;
+  empty_arrays: number;
   extraction_failures: Record<string, number>;
   planned_sample_count: number;
   planned_samples: Array<{ event_index: number; scope_kind: "descriptor" | "unmatched"; key_hash: string }>;
@@ -24,6 +30,9 @@ export type IngestDiagnostics = {
     rows_buffered: number;
     rows_failed: number;
     rows_unwritable: number;
+    array_item_candidates: number;
+    array_items_missed: number;
+    array_items_failed: number;
   };
 };
 

@@ -198,7 +198,13 @@ mod tests {
     fn digest_parsing_is_strict_and_validation_matches_the_raw_key() {
         let raw = "byu_example";
         let hash = IngestionApiKeyHash::hash(raw);
-        let snapshot = Arc::new(RuntimeSnapshot::new_with_api_keys(1, vec![], vec![hash]));
+        let snapshot = Arc::new(RuntimeSnapshot::new_indexed(
+            1,
+            bayou_core::DescriptorResolver::compile(&[]).unwrap(),
+            bayou_core::RuntimeIndex::build(Vec::<bayou_core::DescriptorId>::new(), Vec::new())
+                .unwrap(),
+            vec![hash],
+        ));
         assert!(validates(&snapshot, raw));
         assert!(!validates(&snapshot, "byu_wrong"));
         assert!(IngestionApiKeyHash::from_hex(&"a".repeat(64)).is_ok());

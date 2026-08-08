@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bayou_core::{
-    CandidateScratch, CompiledDefinition, DescriptorId, DescriptorScratch, Evaluation, MetricRow,
+    CandidateScratch, CompiledDefinition, DescriptorId, DescriptorScratch, EvaluationFailure,
+    FilterOutcome, MetricRow, RowSource,
 };
 use uuid::Uuid;
 
@@ -37,7 +38,13 @@ pub struct DefinitionStats {
     pub filter_passed: usize,
     pub filter_skipped: usize,
     pub filter_failed: usize,
-    pub extraction_missed: usize,
+    pub source_missed: usize,
+    pub value_misses: usize,
+    pub array_items: usize,
+    pub array_items_missed: usize,
+    pub array_items_failed: usize,
+    pub rows_emitted: usize,
+    pub empty_arrays: usize,
     pub extraction_failures: BTreeMap<&'static str, usize>,
 }
 
@@ -49,18 +56,58 @@ impl DefinitionStats {
             filter_passed: 0,
             filter_skipped: 0,
             filter_failed: 0,
-            extraction_missed: 0,
+            source_missed: 0,
+            value_misses: 0,
+            array_items: 0,
+            array_items_missed: 0,
+            array_items_failed: 0,
+            rows_emitted: 0,
+            empty_arrays: 0,
             extraction_failures: BTreeMap::new(),
         }
     }
 }
 
-#[must_use]
+pub const MAX_EXTRACTED_ROWS_PER_REQUEST: usize = 100_000;
+pub const EXTRACTED_ROWS_LIMIT_CODE: &str = "extracted_rows_limit_exceeded";
+pub const MAX_RENDERED_ROW_BYTES: usize = 256 * 1024 * 1024;
+pub const EXTRACTED_ROW_BYTES_LIMIT_CODE: &str = "extracted_rows_bytes_limit_exceeded";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BatchEvaluationError {
+    #[error("the request would produce more than {limit} metric rows")]
+    ExtractedRowsLimitExceeded { limit: usize },
+    #[error("the request would retain more than {limit} bytes of rendered metric rows")]
+    ExtractedRowBytesLimitExceeded { limit: usize },
+}
+
+impl BatchEvaluationError {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ExtractedRowsLimitExceeded { .. } => EXTRACTED_ROWS_LIMIT_CODE,
+            Self::ExtractedRowBytesLimitExceeded { .. } => EXTRACTED_ROW_BYTES_LIMIT_CODE,
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ExtractedRowsLimitExceeded { .. } => {
+                "This request would produce more than 100,000 metric rows."
+            }
+            Self::ExtractedRowBytesLimitExceeded { .. } => {
+                "This request would retain more than 256 MiB of rendered metric rows."
+            }
+        }
+    }
+}
+
 pub fn evaluate_batch(
     schedule: &RuntimeSchedule,
     events: &[Event],
     wall_clock_unix_seconds: i64,
-) -> Extracted {
+) -> Result<Extracted, BatchEvaluationError> {
     let mut extracted = Extracted {
         rows: Vec::with_capacity(events.len()),
         row_events: Vec::with_capacity(events.len()),
@@ -68,55 +115,30 @@ pub fn evaluate_batch(
         resolutions: Vec::with_capacity(events.len()),
     };
     let mut stats_by_definition = HashMap::new();
+    let mut rendered_bytes = 0usize;
 
-    match schedule {
-        RuntimeSchedule::Flat(definitions) => {
-            for event in events {
-                extracted.resolutions.push(EventResolution {
-                    event_index: event.index(),
-                    descriptor_ids: Vec::new(),
-                });
-                for definition in definitions.iter() {
-                    evaluate_definition(
-                        definition,
-                        event,
-                        wall_clock_unix_seconds,
-                        &mut extracted,
-                        &mut stats_by_definition,
-                    );
-                }
-            }
-        }
-        RuntimeSchedule::Indexed { resolver, index } => {
-            let mut descriptor_scratch = DescriptorScratch::new();
-            let mut candidate_scratch = CandidateScratch::new();
-            for event in events {
-                let descriptor_ids = resolver.resolve(event.value(), &mut descriptor_scratch);
-                extracted.resolutions.push(EventResolution {
-                    event_index: event.index(),
-                    descriptor_ids: descriptor_ids.to_vec(),
-                });
-                // The event is handed to the index, not just the matched
-                // descriptor IDs: a bound association is resolved by hashing
-                // the event's values at its bound key paths, which is the whole
-                // reason one key-selector descriptor can carry a deployment's
-                // definitions without every one of them becoming a candidate.
-                for definition in
-                    index.candidates(descriptor_ids, event.value(), &mut candidate_scratch)
-                {
-                    evaluate_definition(
-                        definition,
-                        event,
-                        wall_clock_unix_seconds,
-                        &mut extracted,
-                        &mut stats_by_definition,
-                    );
-                }
-            }
+    let RuntimeSchedule::Indexed { resolver, index } = schedule;
+    let mut descriptor_scratch = DescriptorScratch::new();
+    let mut candidate_scratch = CandidateScratch::new();
+    for event in events {
+        let descriptor_ids = resolver.resolve(event.value(), &mut descriptor_scratch);
+        extracted.resolutions.push(EventResolution {
+            event_index: event.index(),
+            descriptor_ids: descriptor_ids.to_vec(),
+        });
+        for definition in index.candidates(descriptor_ids, event.value(), &mut candidate_scratch) {
+            evaluate_definition(
+                definition,
+                event,
+                wall_clock_unix_seconds,
+                &mut extracted,
+                &mut stats_by_definition,
+                &mut rendered_bytes,
+            )?;
         }
     }
 
-    extracted
+    Ok(extracted)
 }
 
 fn evaluate_definition(
@@ -125,7 +147,8 @@ fn evaluate_definition(
     wall_clock_unix_seconds: i64,
     extracted: &mut Extracted,
     stats_by_definition: &mut HashMap<Uuid, usize>,
-) {
+    rendered_bytes: &mut usize,
+) -> Result<(), BatchEvaluationError> {
     let stats_slot = *stats_by_definition
         .entry(definition.definition_id())
         .or_insert_with(|| {
@@ -137,32 +160,88 @@ fn evaluate_definition(
         });
     let stat = &mut extracted.definitions[stats_slot];
     stat.evaluated += 1;
-    match definition.evaluate(event.value(), wall_clock_unix_seconds) {
-        Evaluation::Row(row) => {
+    let rows_before = extracted.rows.len();
+    let summary = definition.evaluate_into_with_limits(
+        event.value(),
+        wall_clock_unix_seconds,
+        &mut extracted.rows,
+        MAX_EXTRACTED_ROWS_PER_REQUEST,
+        MAX_RENDERED_ROW_BYTES,
+        rendered_bytes,
+    );
+    if summary.output_limit_exceeded {
+        return Err(BatchEvaluationError::ExtractedRowsLimitExceeded {
+            limit: MAX_EXTRACTED_ROWS_PER_REQUEST,
+        });
+    }
+    if summary.rendered_bytes_limit_exceeded {
+        return Err(BatchEvaluationError::ExtractedRowBytesLimitExceeded {
+            limit: MAX_RENDERED_ROW_BYTES,
+        });
+    }
+    extracted.row_events.extend(std::iter::repeat_n(
+        event.index(),
+        extracted.rows.len() - rows_before,
+    ));
+
+    stat.array_items += summary.array_items;
+    stat.rows_emitted += summary.rows_emitted;
+    stat.value_misses += summary.value_misses;
+    stat.empty_arrays += usize::from(summary.empty_array);
+    if matches!(definition.row_source(), RowSource::Array(_)) {
+        stat.array_items_missed += summary.value_misses;
+    }
+    if summary.source_missed {
+        stat.source_missed += 1;
+        *stat
+            .extraction_failures
+            .entry("array_source_missing")
+            .or_default() += 1;
+    }
+
+    match summary.filter {
+        FilterOutcome::Passed => {
             if definition.has_filter() {
                 stat.filter_passed += 1;
             }
-            extracted.rows.push(row);
-            extracted.row_events.push(event.index());
         }
-        Evaluation::Filtered => stat.filter_skipped += 1,
-        Evaluation::Missed => {
-            if definition.has_filter() {
-                stat.filter_passed += 1;
-            }
-            stat.extraction_missed += 1;
-        }
-        Evaluation::Failed(failure) if failure.is_filter() => stat.filter_failed += 1,
-        Evaluation::Failed(failure) => {
-            if definition.has_filter() {
-                stat.filter_passed += 1;
-            }
+        FilterOutcome::Skipped => stat.filter_skipped += 1,
+        FilterOutcome::Failed(_failure) => stat.filter_failed += 1,
+    }
+
+    if let Some(failure) = summary.failure
+        && !failure.is_filter()
+        && failure != EvaluationFailure::ArraySourceMissing
+    {
+        *stat
+            .extraction_failures
+            .entry(failure.reason())
+            .or_default() += 1;
+    }
+    for failure in EvaluationFailure::ALL {
+        let count = summary.item_failure_count(failure);
+        if count > 0 {
             *stat
                 .extraction_failures
                 .entry(failure.reason())
-                .or_default() += 1;
+                .or_default() += count;
         }
     }
+
+    let shared_failure = summary.failure.is_some_and(|failure| {
+        matches!(
+            failure,
+            EvaluationFailure::LabelExtraction
+                | EvaluationFailure::TimestampExtraction
+                | EvaluationFailure::ArrayItemsLimitExceeded
+        )
+    });
+    stat.array_items_failed += if shared_failure {
+        summary.array_items
+    } else {
+        summary.failed_items()
+    };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -170,7 +249,8 @@ mod tests {
     use bayou_core::{
         CompiledDescriptor, DefinitionRegistration, DescriptorAssociation, DescriptorId,
         DescriptorResolver, DescriptorScalar, DescriptorSelector, Granularity, KeyBinding,
-        MetricId, MetricValue, RuntimeIndex, StaticPath, ValueType,
+        MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, MetricId, MetricValue, RowSource, RuntimeIndex,
+        StaticPath, TimestampSource, ValueType,
     };
 
     use super::*;
@@ -185,6 +265,7 @@ mod tests {
             None,
             kind,
             Granularity::from_seconds(seconds).unwrap(),
+            RowSource::Event,
         )
         .unwrap()
     }
@@ -220,18 +301,31 @@ mod tests {
         let index = RuntimeIndex::build([descriptor.id()], registrations).unwrap();
         RuntimeSchedule::Indexed { resolver, index }
     }
-
     #[test]
-    fn legacy_flat_definitions_fan_out_and_retain_source_indices() {
-        let batch = Batch::parse(br#"[{"n":1,"s":"a"},7,{"n":2,"s":"b"}]"#).unwrap();
-        let schedule = RuntimeSchedule::Flat(
+    fn indexed_definitions_fan_out_and_retain_source_indices() {
+        let descriptor = CompiledDescriptor::compile(
+            DescriptorId::from_u128(9),
+            vec![DescriptorSelector::key("$.n").unwrap()],
+        )
+        .unwrap();
+        let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = RuntimeIndex::build(
+            [descriptor.id()],
             vec![
-                definition(1, "n", ValueType::Numeric, 5),
-                definition(2, "s", ValueType::String, 60),
-            ]
-            .into(),
-        );
-        let extracted = evaluate_batch(&schedule, batch.events(), 67);
+                DefinitionRegistration {
+                    definition: definition(1, "n", ValueType::Numeric, 5),
+                    associations: vec![DescriptorAssociation::every(descriptor.id())],
+                },
+                DefinitionRegistration {
+                    definition: definition(2, "s", ValueType::String, 60),
+                    associations: vec![DescriptorAssociation::every(descriptor.id())],
+                },
+            ],
+        )
+        .unwrap();
+        let schedule = RuntimeSchedule::Indexed { resolver, index };
+        let batch = Batch::parse(br#"[{"n":1,"s":"a"},7,{"n":2,"s":"b"}]"#).unwrap();
+        let extracted = evaluate_batch(&schedule, batch.events(), 67).unwrap();
         assert_eq!(extracted.row_events, vec![0, 0, 2, 2]);
         assert_eq!(extracted.rows[0].value(), &MetricValue::Numeric(1.0));
         assert_eq!(
@@ -291,7 +385,7 @@ mod tests {
         );
         let schedule = RuntimeSchedule::Indexed { resolver, index };
 
-        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+        let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
 
         assert_eq!(extracted.rows.len(), 100);
         assert_eq!(extracted.definitions.len(), 100);
@@ -370,7 +464,7 @@ mod tests {
         );
         let schedule = RuntimeSchedule::Indexed { resolver, index };
 
-        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+        let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
 
         assert_eq!(extracted.definitions.len(), 100);
         assert_eq!(
@@ -432,7 +526,7 @@ mod tests {
         let schedule = one_key_descriptor_schedule(registrations);
         let batch = Batch::parse(br#"{"eventName":"login","value":7}"#).unwrap();
 
-        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+        let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
 
         assert_eq!(extracted.rows.len(), 100);
         assert_eq!(extracted.definitions.len(), 100);
@@ -474,7 +568,7 @@ mod tests {
         // with the descriptor confirmed resolved, is the narrowing.
         let unbound_value =
             Batch::parse(br#"{"eventName":"nothing-binds-this","value":7}"#).unwrap();
-        let extracted = evaluate_batch(&schedule, unbound_value.events(), 100);
+        let extracted = evaluate_batch(&schedule, unbound_value.events(), 100).unwrap();
         assert_eq!(
             extracted.resolutions[0].descriptor_ids,
             vec![DescriptorId::from_u128(1)],
@@ -515,7 +609,7 @@ mod tests {
             ),
         ] {
             let batch = Batch::parse(event).unwrap();
-            let extracted = evaluate_batch(&schedule, batch.events(), 100);
+            let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
             assert_eq!(
                 extracted
                     .definitions
@@ -578,7 +672,7 @@ mod tests {
         );
         let schedule = RuntimeSchedule::Indexed { resolver, index };
 
-        let extracted = evaluate_batch(&schedule, batch.events(), 100);
+        let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
 
         assert_eq!(
             extracted
@@ -590,5 +684,88 @@ mod tests {
             "a candidate reached through two bound associations dedupes by definition slot"
         );
         assert_eq!(extracted.rows.len(), 1);
+    }
+    fn array_schedule() -> RuntimeSchedule {
+        let descriptor = CompiledDescriptor::compile(
+            DescriptorId::from_u128(77),
+            vec![DescriptorSelector::key("$.kind").unwrap()],
+        )
+        .unwrap();
+        let definition = CompiledDefinition::compile_with_extraction(
+            Uuid::from_u128(77),
+            MetricId::from_u128(7_777),
+            1,
+            "item.value",
+            None,
+            ValueType::Numeric,
+            Granularity::BAYOU,
+            Vec::new(),
+            TimestampSource::WallClock,
+            RowSource::array("$.data").unwrap(),
+        )
+        .unwrap();
+        let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = RuntimeIndex::build(
+            [descriptor.id()],
+            vec![DefinitionRegistration {
+                definition,
+                associations: vec![DescriptorAssociation::every(descriptor.id())],
+            }],
+        )
+        .unwrap();
+        RuntimeSchedule::Indexed { resolver, index }
+    }
+
+    #[test]
+    fn array_rows_keep_source_event_attribution_and_definition_stats() {
+        let schedule = array_schedule();
+        let batch = Batch::parse(
+            br#"{"kind":"measure","appName":"foo","data":[{"value":5},{"value":12}]}"#,
+        )
+        .unwrap();
+        let extracted = evaluate_batch(&schedule, batch.events(), 100).unwrap();
+        assert_eq!(extracted.rows.len(), 2);
+        assert_eq!(extracted.row_events, vec![0, 0]);
+        let stats = &extracted.definitions[0];
+        assert_eq!(stats.evaluated, 1);
+        assert_eq!(stats.array_items, 2);
+        assert_eq!(stats.rows_emitted, 2);
+        assert_eq!(stats.value_misses, 0);
+        assert_eq!(stats.source_missed, 0);
+        assert!(stats.extraction_failures.is_empty());
+    }
+
+    #[test]
+    fn extracted_row_limit_rejects_the_complete_evaluation() {
+        let schedule = array_schedule();
+        let body_for_rows = |rows: usize| {
+            let mut events = Vec::new();
+            let full_events = rows / MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT;
+            let remainder = rows % MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT;
+            for count in std::iter::repeat_n(MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, full_events)
+                .chain((remainder > 0).then_some(remainder))
+            {
+                let items = (0..count)
+                    .map(|value| format!(r#"{{"value":{value}}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                events.push(format!(r#"{{"kind":"measure","data":[{items}]}}"#));
+            }
+            format!("[{}]", events.join(","))
+        };
+
+        let exact = Batch::parse(body_for_rows(MAX_EXTRACTED_ROWS_PER_REQUEST).as_bytes()).unwrap();
+        let extracted = evaluate_batch(&schedule, exact.events(), 100).unwrap();
+        assert_eq!(extracted.rows.len(), MAX_EXTRACTED_ROWS_PER_REQUEST);
+        assert_eq!(extracted.row_events.len(), MAX_EXTRACTED_ROWS_PER_REQUEST);
+
+        let over =
+            Batch::parse(body_for_rows(MAX_EXTRACTED_ROWS_PER_REQUEST + 1).as_bytes()).unwrap();
+        assert_eq!(
+            evaluate_batch(&schedule, over.events(), 100),
+            Err(BatchEvaluationError::ExtractedRowsLimitExceeded {
+                limit: MAX_EXTRACTED_ROWS_PER_REQUEST
+            })
+        );
     }
 }

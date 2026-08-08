@@ -233,3 +233,24 @@ test("Tab accepts the first matching path suggestion", async () => {
   await user.tab();
   expect(changes).toEqual(["p", "pa", "pay", "payload.amount"]);
 });
+
+test("completion scopes are grouped once after relevance ranking", async () => {
+  render(
+    <PathField
+      label="Value expression"
+      value=""
+      onChange={() => {}}
+      paths={[
+        { path: "item.alpha", kind: "number", preview: "1", leaf: true, depth: 2, group: "Current item" },
+        { path: "event.alpha", kind: "number", preview: "1", leaf: true, depth: 2, group: "Whole event" },
+        { path: "item.beta", kind: "number", preview: "2", leaf: true, depth: 2, group: "Current item" },
+      ]}
+      payload=""
+      mode="expression"
+    />,
+  );
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("combobox", { name: "Value expression" }), "a");
+  expect(screen.getAllByText("Current item")).toHaveLength(1);
+  expect(screen.getAllByText("Whole event")).toHaveLength(1);
+});

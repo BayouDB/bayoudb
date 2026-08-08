@@ -11,6 +11,7 @@ export async function POST(request: Request): Promise<Response> {
       expression: body.expression,
       eventJson: body.eventJson,
       section: body.section,
+      rowSource: body.rowSource,
     });
   });
 }

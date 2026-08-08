@@ -39,6 +39,8 @@ describe("suggestion authoring model", () => {
       valueExpression: "duration_ms",
       filterExpression: "",
       granularitySeconds: "30",
+      rowSource: { kind: "event" },
+      labels: [{ name: "region", path: "region", source: "event" }],
       timestampSource: { kind: "field", path: "at", encoding: "epochMillis", onFailure: "wallClockFallback" },
     });
     // Descriptor-wide evidence cannot justify narrowing to one key value.

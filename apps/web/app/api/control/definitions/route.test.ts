@@ -15,6 +15,7 @@ function draft(name: string) {
     filterExpression: null,
     valueType: "numeric",
     granularitySeconds: 5,
+    rowSource: { kind: "event" },
     labels: [],
     timestampSource: { kind: "wallClock" },
   };

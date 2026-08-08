@@ -1,6 +1,5 @@
-import type { LabelDeclaration } from "@/lib/db/metadata-types";
 import type { Aggregation, LabelFilter, QueryRequest, VersionSelection } from "@/lib/query/contract";
-import type { QueryResponse, Measurement } from "@/lib/query/types";
+import type { Measurement, QueryLabelDeclaration, QueryResponse } from "@/lib/query/types";
 
 /**
  * The console authors filter values as text because it must reach LIKE patterns
@@ -124,7 +123,7 @@ export type VersionQueryMetadata = {
   version: number;
   valueType: "numeric" | "string";
   granularitySeconds: number;
-  labels: LabelDeclaration[];
+  labels: QueryLabelDeclaration[];
 };
 
 export type BrowserDependencyIssue = {

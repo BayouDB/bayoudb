@@ -8,8 +8,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
 use bayou_core::DescriptorId;
+use bayou_engine::batch::Batch;
 use bayou_engine::snapshot::SnapshotState;
-use bayou_engine::{EngineState, PollOutcome, SnapshotClient, SyncConfig, router};
+use bayou_engine::{EngineState, PollOutcome, SnapshotClient, SyncConfig, evaluate_batch, router};
 use reqwest::Url;
 
 #[derive(Clone)]
@@ -49,33 +50,47 @@ async fn mock_server() -> (Url, MockState, tokio::task::JoinHandle<()>) {
 }
 
 fn valid_snapshot(version: u64) -> String {
-    valid_snapshot_with_hash(
-        version,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    )
+    v3_snapshot(version, r#"{"path":"eventName"}"#, "")
 }
 
 fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
-    format!(
-        r#"{{"schemaVersion":1,"snapshotVersion":"{version}","definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"{sha256}"}}]}}"#
+    v3_snapshot(version, r#"{"path":"eventName"}"#, "").replace(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        sha256,
     )
 }
 
-fn valid_v2_snapshot(version: u64) -> String {
-    v2_snapshot(
+fn valid_indexed_snapshot(version: u64) -> String {
+    v3_snapshot(
         version,
         r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
         "",
     )
 }
 
+fn valid_array_snapshot(version: u64) -> String {
+    v3_snapshot(version, r#"{"path":"eventName"}"#, "")
+        .replace(
+            r#""valueExpression":"payload.value""#,
+            r#""valueExpression":"item.value""#,
+        )
+        .replace(
+            r#""rowSource":{"kind":"event"}"#,
+            r#""rowSource":{"kind":"array","path":"payload.data"}"#,
+        )
+        .replace(
+            r#""labels":[{"name":"region","path":"payload.region","source":"event"}]"#,
+            r#""labels":[{"name":"appName","path":"appName","source":"event"},{"name":"region","path":"region","source":"item"}]"#,
+        )
+}
+
 /// `selectors_json` is the descriptor's selector list; `association_suffix` is
 /// spliced inside the definition's single association object, so `""` is the
 /// unbound association ("every value on that index") and `,"keyBinding":[…]`
 /// is a bound one.
-fn v2_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
+fn v3_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
     format!(
-        r#"{{"schemaVersion":2,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
+        r#"{{"schemaVersion":3,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
     )
 }
 
@@ -110,12 +125,12 @@ async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
 }
 
 #[tokio::test]
-async fn schema_v2_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
+async fn schema_v3_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-7\"".to_owned(),
-        valid_v2_snapshot(7),
+        valid_indexed_snapshot(7),
     );
     let client = SnapshotClient::new(SyncConfig {
         snapshot_url: url,
@@ -131,18 +146,58 @@ async fn schema_v2_builds_the_descriptor_index_from_the_control_plane_wire_shape
     assert_eq!(loaded.schedule.definition_count(), 1);
     assert!(matches!(
         loaded.schedule.as_ref(),
-        bayou_engine::RuntimeSchedule::Indexed { .. }
+        bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
 }
 
 #[tokio::test]
-async fn a_malformed_v2_refresh_preserves_the_complete_last_known_good_index() {
+async fn schema_v3_array_row_source_evaluates_indexed_rows_after_poll() {
+    let (url, mock, task) = mock_server().await;
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-8\"".to_owned(),
+        valid_array_snapshot(8),
+    );
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+
+    assert_eq!(
+        client.poll_once(&state).await.unwrap(),
+        PollOutcome::Swapped { version: 8 }
+    );
+    let loaded = state.load();
+    let batch = Batch::parse(
+        br#"[{"eventName":"checkout","appName":"foo","payload":{"data":[{"value":5,"region":"A"},{"value":12,"region":"B"}],"timestamp":1000}}]"#,
+    )
+    .unwrap();
+    let extracted = evaluate_batch(&loaded.schedule, batch.events(), 99).unwrap();
+    assert_eq!(extracted.rows.len(), 2);
+    assert_eq!(extracted.row_events, vec![0, 0]);
+    assert_eq!(
+        extracted.rows[0].value(),
+        &bayou_core::MetricValue::Numeric(5.0)
+    );
+    assert_eq!(
+        extracted.rows[1].value(),
+        &bayou_core::MetricValue::Numeric(12.0)
+    );
+    assert_eq!(extracted.rows[0].labels().get("appName"), Some("foo"));
+    assert_eq!(extracted.rows[0].labels().get("region"), Some("A"));
+    assert_eq!(extracted.rows[1].labels().get("region"), Some("B"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_malformed_v3_refresh_preserves_the_complete_last_known_good_index() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-1\"".to_owned(),
-        valid_v2_snapshot(1),
+        valid_indexed_snapshot(1),
     );
     let client = SnapshotClient::new(SyncConfig {
         snapshot_url: url,
@@ -153,7 +208,7 @@ async fn a_malformed_v2_refresh_preserves_the_complete_last_known_good_index() {
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-2\"".to_owned(),
-        valid_v2_snapshot(2).replace(
+        valid_indexed_snapshot(2).replace(
             r#""selectors":[{"path":"kind","expected":{"type":"string","value":"checkout"}}]"#,
             r#""selectors":[]"#,
         ),
@@ -165,7 +220,7 @@ async fn a_malformed_v2_refresh_preserves_the_complete_last_known_good_index() {
     assert_eq!(retained.schedule.definition_count(), 1);
     assert!(matches!(
         retained.schedule.as_ref(),
-        bayou_engine::RuntimeSchedule::Indexed { .. }
+        bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
 }
@@ -399,7 +454,7 @@ async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape()
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-9\"".to_owned(),
-        v2_snapshot(
+        v3_snapshot(
             9,
             r#"{"path":"kind"}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"},{"type":"string","value":"refund"}]}]"#,
@@ -417,9 +472,7 @@ async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape()
     );
     let loaded = state.load();
     assert_eq!(loaded.schedule.definition_count(), 1);
-    let bayou_engine::RuntimeSchedule::Indexed { index, .. } = loaded.schedule.as_ref() else {
-        panic!("schema v2 must install an indexed schedule");
-    };
+    let bayou_engine::snapshot::RuntimeSchedule::Indexed { index, .. } = loaded.schedule.as_ref();
     // A binding that failed to survive the wire seam would degrade to "every
     // value on this index" — `(1, 0)` — which is silent and exactly the bug
     // index bindings exist to prevent.
@@ -437,7 +490,7 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-1\"".to_owned(),
-        valid_v2_snapshot(1),
+        valid_indexed_snapshot(1),
     );
     let client = SnapshotClient::new(SyncConfig {
         snapshot_url: url,
@@ -452,7 +505,7 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-2\"".to_owned(),
-        v2_snapshot(
+        v3_snapshot(
             2,
             r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"}]}]"#,
@@ -465,7 +518,7 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     assert_eq!(retained.schedule.definition_count(), 1);
     assert!(matches!(
         retained.schedule.as_ref(),
-        bayou_engine::RuntimeSchedule::Indexed { .. }
+        bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
 }

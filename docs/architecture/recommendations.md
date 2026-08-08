@@ -29,6 +29,8 @@ Two properties keep this trustworthy rather than a novelty:
 - **Validate proposed paths against real samples before showing them.** Any suggested path that does not resolve in an actual stored payload is discarded programmatically. Cheap deterministic filter, removes an entire class of plausible-looking but nonexistent field suggestions.
 - **Suggestions are always drafts, never auto-applied.** Accepting one opens the normal authoring UI pre-filled, where the existing Zen preview runs it against real samples and shows exactly what would be extracted before anything is saved.
 
+**Recommendation proposals remain scalar.** A definition proposal materializes `rowSource: { kind: "event" }` and event-scoped labels only. Acceptance requires the saved draft to remain event-scoped with every label sourced from the event, then projects labels to the existing unscoped `{name,path}` fingerprint shape. Array row sources and item-scoped labels cannot accidentally accept a scalar recommendation.
+
 That second point is the reason this composes well: the model proposes, and the **deterministic preview the user already trusts** is what verifies. A bad suggestion is visibly bad before it is ever committed, so the failure mode is a wasted click rather than a silently wrong metric.
 
 ### Provider

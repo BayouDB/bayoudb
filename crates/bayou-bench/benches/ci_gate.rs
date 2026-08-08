@@ -7,15 +7,21 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use bayou_bench::{realistic_batch_body, realistic_event};
-use bayou_core::{CompiledDefinition, Granularity, MetricId, ValueType};
+use bayou_bench::{array_schedule_body, realistic_batch_body, realistic_event};
+use bayou_core::{
+    CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
+    DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
+    ExtractionScope, Granularity, MetricId, RowSource, RuntimeIndex, StaticPath, TimestampSource,
+    ValueType,
+};
 use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
 use serde_json::json;
 use uuid::Uuid;
 use zen_expression::{Isolate, Variable};
 
 const NOW: i64 = 1_785_067_207;
-const PARSE_EXTRACT_MAX_NS_PER_EVENT: u64 = 10_000;
+const PARSE_SCHEDULE_EXTRACT_MAX_NS_PER_EVENT: u64 = 10_000;
+const ARRAY_SCHEDULE_EXTRACT_MAX_NS_PER_ROW: u64 = 5_000;
 const AOT_MAX_NS_PER_EVALUATION: u64 = 1_000;
 const AOT_MIN_SPEEDUP_X100: u64 = 120;
 
@@ -24,8 +30,32 @@ fn median(mut values: Vec<u64>) -> u64 {
     values[values.len() / 2]
 }
 
-fn main() {
-    let definition = CompiledDefinition::compile(
+fn indexed_schedule(definition: CompiledDefinition, event_name: &str) -> RuntimeSchedule {
+    let descriptor = CompiledDescriptor::compile(
+        DescriptorId::from_u128(1),
+        vec![
+            DescriptorSelector::exact(
+                "$.eventName",
+                DescriptorScalar::String(event_name.to_owned()),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+    let index = RuntimeIndex::build(
+        [descriptor.id()],
+        vec![DefinitionRegistration {
+            definition,
+            associations: vec![DescriptorAssociation::every(descriptor.id())],
+        }],
+    )
+    .unwrap();
+    RuntimeSchedule::Indexed { resolver, index }
+}
+
+fn scalar_definition() -> CompiledDefinition {
+    CompiledDefinition::compile(
         Uuid::from_u128(1),
         MetricId::from_u128(2),
         1,
@@ -33,23 +63,69 @@ fn main() {
         None,
         ValueType::Numeric,
         Granularity::BAYOU,
+        RowSource::Event,
     )
-    .unwrap();
-    let schedule = RuntimeSchedule::Flat(std::sync::Arc::from([definition]));
+    .unwrap()
+}
+
+fn array_definition() -> CompiledDefinition {
+    CompiledDefinition::compile_with_extraction(
+        Uuid::from_u128(3),
+        MetricId::from_u128(4),
+        1,
+        "item.value",
+        None,
+        ValueType::Numeric,
+        Granularity::BAYOU,
+        vec![
+            CompiledLabel::compile("appName", "$.appName", ExtractionScope::Event).unwrap(),
+            CompiledLabel::compile("region", "$.region", ExtractionScope::Item).unwrap(),
+        ],
+        TimestampSource::WallClock,
+        RowSource::Array(StaticPath::parse("$.data").unwrap()),
+    )
+    .unwrap()
+}
+
+fn main() {
+    let schedule = indexed_schedule(scalar_definition(), "checkout.completed");
     let body = realistic_batch_body(1_000);
 
     // Warm all code and allocator paths before collecting samples.
     for _ in 0..5 {
         let batch = Batch::parse(&body).unwrap();
-        black_box(evaluate_batch(&schedule, batch.events(), NOW));
+        let extracted = evaluate_batch(&schedule, batch.events(), NOW).unwrap();
+        black_box(extracted.rows.len());
     }
-    let parse_ns = median(
+    let parse_schedule_extract_ns = median(
         (0..31)
             .map(|_| {
                 let started = Instant::now();
                 let batch = Batch::parse(black_box(&body)).unwrap();
-                black_box(evaluate_batch(&schedule, batch.events(), NOW));
+                let extracted = evaluate_batch(&schedule, batch.events(), NOW).unwrap();
+                black_box(extracted.rows.len());
                 started.elapsed().as_nanos() as u64 / 1_000
+            })
+            .collect(),
+    );
+
+    const ARRAY_ITEMS: usize = 1_024;
+    let array_schedule = indexed_schedule(array_definition(), "checkout.array");
+    let array_body = array_schedule_body(ARRAY_ITEMS);
+    for _ in 0..5 {
+        let batch = Batch::parse(&array_body).unwrap();
+        let extracted = evaluate_batch(&array_schedule, batch.events(), NOW).unwrap();
+        assert_eq!(extracted.rows.len(), ARRAY_ITEMS);
+        black_box(extracted.rows.len());
+    }
+    let array_schedule_extract_ns_per_row = median(
+        (0..31)
+            .map(|_| {
+                let started = Instant::now();
+                let batch = Batch::parse(black_box(&array_body)).unwrap();
+                let extracted = evaluate_batch(&array_schedule, batch.events(), NOW).unwrap();
+                black_box(extracted.rows.len());
+                started.elapsed().as_nanos() as u64 / ARRAY_ITEMS as u64
             })
             .collect(),
     );
@@ -83,10 +159,17 @@ fn main() {
     let speedup_x100 = interpreted_ns.saturating_mul(100) / aot_ns.max(1);
 
     let result = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "profile": "release",
         "gates": {
-            "parse_extract_ns_per_event": {"observed": parse_ns, "maximum": PARSE_EXTRACT_MAX_NS_PER_EVENT},
+            "parse_schedule_extract_ns_per_event": {
+                "observed": parse_schedule_extract_ns,
+                "maximum": PARSE_SCHEDULE_EXTRACT_MAX_NS_PER_EVENT
+            },
+            "array_schedule_extract_ns_per_row": {
+                "observed": array_schedule_extract_ns_per_row,
+                "maximum": ARRAY_SCHEDULE_EXTRACT_MAX_NS_PER_ROW
+            },
             "aot_ns_per_evaluation": {"observed": aot_ns, "maximum": AOT_MAX_NS_PER_EVALUATION},
             "aot_speedup_x100": {"observed": speedup_x100, "minimum": AOT_MIN_SPEEDUP_X100},
         }
@@ -102,8 +185,12 @@ fn main() {
     }
 
     assert!(
-        parse_ns <= PARSE_EXTRACT_MAX_NS_PER_EVENT,
-        "parse+extract regression: {parse_ns} ns/event"
+        parse_schedule_extract_ns <= PARSE_SCHEDULE_EXTRACT_MAX_NS_PER_EVENT,
+        "indexed parse/schedule/extract regression: {parse_schedule_extract_ns} ns/event"
+    );
+    assert!(
+        array_schedule_extract_ns_per_row <= ARRAY_SCHEDULE_EXTRACT_MAX_NS_PER_ROW,
+        "indexed array schedule/extract regression: {array_schedule_extract_ns_per_row} ns/row"
     );
     assert!(
         aot_ns <= AOT_MAX_NS_PER_EVALUATION,

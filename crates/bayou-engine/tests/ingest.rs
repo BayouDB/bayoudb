@@ -18,8 +18,8 @@ use bayou_clickhouse::{AsyncInsertMode, ClickHouseConfig, WriteError};
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
-    Granularity, LabelSet, MetricId, MetricRow, RuntimeIndex, TimestampEncoding,
-    TimestampFailurePolicy, TimestampSource, ValueType,
+    ExtractionScope, Granularity, LabelSet, MetricId, MetricRow, RowSource, RuntimeIndex,
+    TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
 };
 use bayou_engine::snapshot::RuntimeSnapshot;
 use bayou_engine::{IngestReport, IngestionApiKeyHash, MAX_EVENTS_PER_REQUEST, METRIC_ID};
@@ -179,6 +179,7 @@ async fn definitions_route_typed_values_filters_granularities_and_numeric_reject
             filter,
             kind,
             Granularity::from_seconds(seconds).unwrap(),
+            RowSource::Event,
         )
         .unwrap()
     };
@@ -244,8 +245,9 @@ async fn indexed_labels_hash_and_definition_local_timestamp_rejection_round_trip
             None,
             ValueType::Numeric,
             Granularity::BAYOU,
-            vec![CompiledLabel::compile("region", "$.region").unwrap()],
+            vec![CompiledLabel::compile("region", "$.region", ExtractionScope::Event).unwrap()],
             TimestampSource::field("$.timestamp", TimestampEncoding::Iso8601, policy).unwrap(),
+            RowSource::Event,
         )
         .unwrap()
     };
@@ -335,6 +337,7 @@ async fn the_unrounded_event_timestamp_orders_first_and_last_within_a_rounded_bu
             TimestampFailurePolicy::RejectOutput,
         )
         .unwrap(),
+        RowSource::Event,
     )
     .unwrap();
     let engine = support::TestEngine::start_with_definitions(db.config(), vec![definition]).await;

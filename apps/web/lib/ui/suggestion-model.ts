@@ -80,7 +80,8 @@ export function definitionDraftFromSuggestion(
       filterExpression: "",
       valueType: suggestion.proposal.valueType,
       granularitySeconds: "30",
-      labels: structuredClone(suggestion.proposal.labels),
+      rowSource: { kind: "event" },
+      labels: structuredClone(suggestion.proposal.labels).map((label) => ({ ...label, source: "event" as const })),
       // A proposed timestamp opens as an explicit override, because the
       // suggestion is asserting this field specifically. Without one the draft
       // opens inheriting, so the descriptor's default applies rather than

@@ -9,7 +9,8 @@ import type {
   DefinitionDescriptor,
   DescriptorSelector,
   KeyBindingEntry,
-  LabelDeclaration,
+  RowSource,
+  ScopedLabelDeclaration,
   TaggedScalar,
   TimestampSource,
 } from "../db/metadata-types";
@@ -36,8 +37,9 @@ export type DefinitionDraftModel = {
   valueExpression: string;
   filterExpression: string;
   valueType: "numeric" | "string";
+  rowSource: RowSource;
   granularitySeconds: string;
-  labels: LabelDeclaration[];
+  labels: ScopedLabelDeclaration[];
   /** `null` inherits the selected descriptors' common default. */
   timestampSource: TimestampSource | null;
 };
@@ -264,8 +266,16 @@ export const definitionDraftSchema = z
     valueExpression: z.string(),
     filterExpression: z.string(),
     valueType: z.enum(["numeric", "string"]),
+    rowSource: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("event") }),
+      z.object({ kind: z.literal("array"), path: z.string() }),
+    ]),
     granularitySeconds: z.string(),
-    labels: z.array(z.object({ name: z.string(), path: z.string() })),
+    labels: z.array(z.object({
+      name: z.string(),
+      path: z.string(),
+      source: z.enum(["event", "item"]),
+    })),
     // Nullable: the wizard's "Descriptor default" choice is the absence of an
     // override, not a materialized copy of whatever the descriptor says today.
     timestampSource: timestampSourceShape.nullable(),
@@ -293,6 +303,13 @@ export const definitionDraftSchema = z
         message: "Use a positive whole number of seconds.",
       });
     }
+    if (draft.rowSource.kind === "array" && !normalizeStaticPath(draft.rowSource.path)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["rowSource", "path"],
+        message: "Use a dotted object path.",
+      });
+    }
     const names = new Set<string>();
     draft.labels.forEach((label, index) => {
       const name = label.name.trim();
@@ -315,6 +332,13 @@ export const definitionDraftSchema = z
           code: "custom",
           path: ["labels", index, "path"],
           message: "Use a dotted object path.",
+        });
+      }
+      if (label.source === "item" && draft.rowSource.kind !== "array") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["labels", index, "source"],
+          message: "Item labels require an array row source.",
         });
       }
     });
@@ -380,7 +404,8 @@ export function isBreakingDefinitionEdit(
   current: {
     valueExpression: string;
     valueType: "numeric" | "string";
-    labels: LabelDeclaration[];
+    rowSource: RowSource;
+    labels: ScopedLabelDeclaration[];
     granularitySeconds: number;
     descriptors: readonly { id: string }[];
   } & TimestampFields,
@@ -418,9 +443,16 @@ export function isBreakingDefinitionEdit(
     timestampBreaking = true;
   }
 
+  const draftRowSource: RowSource = draft.rowSource.kind === "array"
+    ? { kind: "array", path: normalizeStaticPath(draft.rowSource.path) ?? draft.rowSource.path }
+    : { kind: "event" };
   return current.valueExpression.trim() !== draft.valueExpression.trim()
     || current.valueType !== draft.valueType
-    || JSON.stringify(current.labels) !== JSON.stringify(draft.labels.map((label) => ({ ...label, path: normalizeStaticPath(label.path) })))
+    || JSON.stringify(current.rowSource) !== JSON.stringify(draftRowSource)
+    || JSON.stringify(current.labels) !== JSON.stringify(draft.labels.map((label) => ({
+      ...label,
+      path: normalizeStaticPath(label.path) ?? label.path,
+    })))
     || timestampBreaking
     || Number(draft.granularitySeconds) < current.granularitySeconds;
 }

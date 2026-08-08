@@ -4,8 +4,9 @@
 //!
 //! The split is deliberate. A benchmark whose input silently stops exercising
 //! the path it claims to measure does not fail — it gets *faster*, and the
-//! improvement looks real. Phase 1's rule extracts `$.value`, so a fixture that
-//! drifted off that key would report a fine number for an engine doing nothing.
+//! improvement looks real. The scalar fixture's rule extracts `$.value`, so a
+//! fixture that drifted off that key would report a fine number for an engine
+//! doing nothing.
 //! The fixtures therefore live in a library with tests that assert what they
 //! actually produce when run through the engine: how many events parse, how
 //! many rows come out, and how many miss.
@@ -14,12 +15,11 @@ use serde_json::{Value, json};
 
 /// The smallest event that still produces a row: the floor of per-event cost.
 ///
-/// Everything above this number on a realistic event is payload the engine has
-/// to deserialize but Phase 1's rule never reads — which is the normal case,
-/// and the reason the realistic fixture exists alongside this one.
+/// The event name is the descriptor value used by the indexed benchmark
+/// schedule; `value` is the only field extraction reads.
 #[must_use]
 pub fn minimal_event_body() -> Vec<u8> {
-    br#"{"value":1}"#.to_vec()
+    br#"{"eventName":"checkout.completed","value":1}"#.to_vec()
 }
 
 /// One event of roughly the shape a real producer sends.
@@ -81,6 +81,32 @@ pub fn missing_value_batch_body(count: usize) -> Vec<u8> {
     body_of((0..count).map(realistic_event_without_value))
 }
 
+/// One event carrying an array of object measurements for the indexed
+/// schedule/extract benchmark.
+///
+/// The shape is intentionally fixed and source-ordered: every item has an
+/// item-scoped `region` label and numeric `value`, while the event carries the
+/// copied `appName` label.
+#[must_use]
+pub fn array_schedule_event(item_count: usize) -> Value {
+    json!({
+        "eventName": "checkout.array",
+        "appName": "foo",
+        "data": (0..item_count)
+            .map(|index| json!({
+                "region": format!("region-{index}"),
+                "value": index as f64 + 1.0,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// A one-event body for the indexed array schedule/extract benchmark.
+#[must_use]
+pub fn array_schedule_body(item_count: usize) -> Vec<u8> {
+    body_of(std::iter::once(array_schedule_event(item_count)))
+}
+
 fn body_of(events: impl Iterator<Item = Value>) -> Vec<u8> {
     let array = Value::Array(events.collect());
     serde_json::to_vec(&array).expect("the fixtures serialize")
@@ -88,9 +114,12 @@ fn body_of(events: impl Iterator<Item = Value>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use bayou_core::{CompiledDefinition, Granularity, MetricId, MetricValue, ValueType};
-    use std::sync::Arc;
-
+    use bayou_core::{
+        CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
+        DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar,
+        DescriptorSelector, ExtractionScope, Granularity, MetricId, MetricValue, RowSource,
+        RuntimeIndex, StaticPath, TimestampSource, ValueType,
+    };
     use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
     use uuid::Uuid;
 
@@ -109,17 +138,102 @@ mod tests {
             None,
             ValueType::Numeric,
             Granularity::BAYOU,
+            RowSource::Event,
         )
         .unwrap()
     }
 
     fn schedule() -> RuntimeSchedule {
-        RuntimeSchedule::Flat(Arc::from([rule()]))
+        let descriptor = CompiledDescriptor::compile(
+            DescriptorId::from_u128(1),
+            vec![
+                DescriptorSelector::exact(
+                    "$.eventName",
+                    DescriptorScalar::String("checkout.completed".to_owned()),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+        let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = RuntimeIndex::build(
+            [descriptor.id()],
+            vec![DefinitionRegistration {
+                definition: rule(),
+                associations: vec![DescriptorAssociation::every(descriptor.id())],
+            }],
+        )
+        .unwrap();
+        RuntimeSchedule::Indexed { resolver, index }
+    }
+
+    fn array_schedule() -> RuntimeSchedule {
+        let descriptor = CompiledDescriptor::compile(
+            DescriptorId::from_u128(2),
+            vec![
+                DescriptorSelector::exact(
+                    "$.eventName",
+                    DescriptorScalar::String("checkout.array".to_owned()),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+        let definition = CompiledDefinition::compile_with_extraction(
+            Uuid::from_u128(3),
+            MetricId::from_u128(4),
+            1,
+            "item.value",
+            None,
+            ValueType::Numeric,
+            Granularity::BAYOU,
+            vec![
+                CompiledLabel::compile("appName", "$.appName", ExtractionScope::Event).unwrap(),
+                CompiledLabel::compile("region", "$.region", ExtractionScope::Item).unwrap(),
+            ],
+            TimestampSource::WallClock,
+            RowSource::Array(StaticPath::parse("$.data").unwrap()),
+        )
+        .unwrap();
+        let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
+        let index = RuntimeIndex::build(
+            [descriptor.id()],
+            vec![DefinitionRegistration {
+                definition,
+                associations: vec![DescriptorAssociation::every(descriptor.id())],
+            }],
+        )
+        .unwrap();
+        RuntimeSchedule::Indexed { resolver, index }
+    }
+
+    #[test]
+    fn the_array_fixture_emits_1024_ordered_labeled_rows() {
+        const ITEMS: usize = 1_024;
+        let body = array_schedule_body(ITEMS);
+        let batch = Batch::parse(&body).expect("the array fixture parses");
+        assert_eq!(batch.accepted(), 1);
+        assert!(batch.rejected().is_empty());
+        assert_eq!(batch.events().len(), 1);
+
+        let extracted =
+            evaluate_batch(&array_schedule(), batch.events(), NOW).expect("the fixture evaluates");
+        assert_eq!(extracted.rows.len(), ITEMS);
+        assert_eq!(extracted.row_events, vec![0; ITEMS]);
+        for (index, row) in extracted.rows.iter().enumerate() {
+            assert_eq!(row.value(), &MetricValue::Numeric(index as f64 + 1.0));
+            assert_eq!(row.labels().get("appName"), Some("foo"));
+            assert_eq!(
+                row.labels().get("region"),
+                Some(format!("region-{index}").as_str())
+            );
+        }
     }
 
     fn ingest(body: &[u8]) -> (usize, usize, usize) {
         let batch = Batch::parse(body).expect("the fixture parses");
-        let extracted = evaluate_batch(&schedule(), batch.events(), NOW);
+        let extracted =
+            evaluate_batch(&schedule(), batch.events(), NOW).expect("the fixture evaluates");
         (
             batch.accepted(),
             batch.rejected().len(),
@@ -179,7 +293,8 @@ mod tests {
         // Guards against the rule finding some other number and the benchmark
         // measuring an accident.
         let batch = Batch::parse(&realistic_batch_body(4)).unwrap();
-        let extracted = evaluate_batch(&schedule(), batch.events(), NOW);
+        let extracted =
+            evaluate_batch(&schedule(), batch.events(), NOW).expect("the fixture evaluates");
         let values: Vec<f64> = extracted
             .rows
             .iter()

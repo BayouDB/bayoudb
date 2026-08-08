@@ -6,20 +6,32 @@ use zen_types::variable::Variable;
 
 use crate::{LabelSet, StaticPath, StaticPathParseError};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExtractionScope {
+    Event,
+    Item,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLabel {
     name: String,
     path: StaticPath,
+    scope: ExtractionScope,
 }
 
 impl CompiledLabel {
-    pub fn compile(name: &str, path: &str) -> Result<Self, LabelCompileError> {
+    pub fn compile(
+        name: &str,
+        path: &str,
+        scope: ExtractionScope,
+    ) -> Result<Self, LabelCompileError> {
         if name.trim().is_empty() {
             return Err(LabelCompileError::EmptyName);
         }
         Ok(Self {
             name: name.to_owned(),
             path: StaticPath::parse(path).map_err(LabelCompileError::Path)?,
+            scope,
         })
     }
 
@@ -33,8 +45,26 @@ impl CompiledLabel {
         &self.path
     }
 
-    pub(crate) fn extract(&self, event: &Variable) -> Option<(String, String)> {
-        let value = self.path.read(event)?;
+    #[must_use]
+    pub const fn scope(&self) -> ExtractionScope {
+        self.scope
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> ExtractionScope {
+        self.scope
+    }
+
+    pub(crate) fn extract(
+        &self,
+        event: &Variable,
+        item: Option<&Variable>,
+    ) -> Option<(String, String)> {
+        let source = match self.scope {
+            ExtractionScope::Event => event,
+            ExtractionScope::Item => item?,
+        };
+        let value = self.path.read(source)?;
         let rendered = match value {
             Variable::String(value) => value.as_ref().to_owned(),
             Variable::Bool(value) => value.to_string(),
@@ -46,10 +76,27 @@ impl CompiledLabel {
     }
 }
 
-pub(crate) fn extract_labels(labels: &[CompiledLabel], event: &Variable) -> Option<LabelSet> {
+pub(crate) fn extract_labels(
+    labels: &[CompiledLabel],
+    event: &Variable,
+    item: Option<&Variable>,
+) -> Option<LabelSet> {
     labels
         .iter()
-        .map(|label| label.extract(event))
+        .map(|label| label.extract(event, item))
+        .collect::<Option<LabelSet>>()
+}
+
+pub(crate) fn extract_labels_for_scope(
+    labels: &[CompiledLabel],
+    scope: ExtractionScope,
+    event: &Variable,
+    item: Option<&Variable>,
+) -> Option<LabelSet> {
+    labels
+        .iter()
+        .filter(|label| label.scope == scope)
+        .map(|label| label.extract(event, item))
         .collect::<Option<LabelSet>>()
 }
 

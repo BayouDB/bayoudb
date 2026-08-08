@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { metricBrowserUrl } from "./api";
-import { previewRequest } from "./metric-browser";
+import { metricBrowserUrl, previewRequest } from "./api";
 
 const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09700";
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df09701";

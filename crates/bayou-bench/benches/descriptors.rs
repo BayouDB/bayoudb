@@ -13,17 +13,16 @@
 //! k grows, including the same definitions reached through two descriptors.
 //!
 //! Every fixture above lays out one match descriptor per ten definitions, which
-//! is the layout that flatters the index: descriptor resolution alone does all
-//! the narrowing. `bound_lookup` measures the layout the product is actually
-//! designed around — a single key-selector descriptor carrying every
-//! definition, each association bound to one of ten `eventName` values — where
-//! the narrowing is a binding hash lookup and the descriptor count stays at one
-//! however far N grows.
+//! makes descriptor resolution perform the narrowing before lookup.
+//! `bound_lookup` measures the layout the product is actually designed around —
+//! a single key-selector descriptor carrying every definition, each association
+//! bound to one of ten `eventName` values — where the narrowing is a binding hash
+//! lookup and the descriptor count stays at one however far N grows.
 
 use bayou_core::{
     CandidateScratch, CompiledDefinition, CompiledDescriptor, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorScratch,
-    DescriptorSelector, Evaluation, Granularity, KeyBinding, MetricId, RuntimeIndex, StaticPath,
+    DescriptorSelector, Granularity, KeyBinding, MetricId, RowSource, RuntimeIndex, StaticPath,
     ValueType,
 };
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
@@ -46,6 +45,7 @@ fn definition(id: usize) -> CompiledDefinition {
         None,
         ValueType::Numeric,
         Granularity::BAYOU,
+        RowSource::Event,
     )
     .expect("benchmark definition compiles")
 }
@@ -402,20 +402,25 @@ fn bound_lookup(c: &mut Criterion) {
 fn evaluation_k_sweep(c: &mut Criterion) {
     let definitions = (0..1_000).map(definition).collect::<Vec<_>>();
     let event: Variable = serde_json::from_str(r#"{"value":7}"#).expect("event parses");
-    assert!(
-        definitions
-            .iter()
-            .all(|definition| matches!(definition.evaluate(&event, NOW), Evaluation::Row(_)))
-    );
+    let mut rows = Vec::with_capacity(definitions.len());
+    assert!(definitions.iter().all(|definition| {
+        rows.clear();
+        definition
+            .evaluate_into(&event, NOW, &mut rows)
+            .rows_emitted
+            == 1
+    }));
 
     let mut group = c.benchmark_group("descriptors/evaluation_k_sweep");
     for k in [1, 10, 100, 1_000] {
         group.throughput(Throughput::Elements(k as u64));
         group.bench_with_input(BenchmarkId::from_parameter(k), &k, |b, &k| {
             b.iter(|| {
+                rows.clear();
                 for definition in &definitions[..k] {
-                    black_box(definition.evaluate(black_box(&event), NOW));
+                    black_box(definition.evaluate_into(black_box(&event), NOW, &mut rows));
                 }
+                black_box(rows.len());
             });
         });
     }

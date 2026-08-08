@@ -26,7 +26,10 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter};
-use bayou_core::{CompiledDefinition, Granularity, ValueType};
+use bayou_core::{
+    CompiledDefinition, DefinitionRegistration, DescriptorAssociation, DescriptorId,
+    DescriptorResolver, DescriptorSelector, Granularity, RowSource, RuntimeIndex, ValueType,
+};
 use bayou_engine::snapshot::RuntimeSnapshot;
 use bayou_engine::{EngineState, IngestionApiKeyHash, METRIC_ID, router};
 use bayou_testkit::TestDatabase;
@@ -251,8 +254,6 @@ impl TestEngine {
     /// Port 0, so parallel tests cannot collide on a fixed port.
     ///
     /// # Panics
-    ///
-    /// If the writer cannot be built or the port cannot be bound.
     pub async fn start(config: ClickHouseConfig) -> Self {
         let definition = CompiledDefinition::compile(
             Uuid::from_u128(1),
@@ -262,6 +263,7 @@ impl TestEngine {
             None,
             ValueType::Numeric,
             Granularity::BAYOU,
+            RowSource::Event,
         )
         .expect("compile fixture definition");
         Self::start_with_definitions(config, vec![definition]).await
@@ -271,11 +273,43 @@ impl TestEngine {
         config: ClickHouseConfig,
         definitions: Vec<CompiledDefinition>,
     ) -> Self {
+        let paths = ["$.n", "$.s", "$.value", "$.at"];
+        let descriptors: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(offset, path)| {
+                let selector = DescriptorSelector::key(path).expect("compile fixture selector");
+                bayou_core::CompiledDescriptor::compile(
+                    DescriptorId::from_u128(100 + offset as u128),
+                    vec![selector],
+                )
+                .expect("compile fixture descriptor")
+            })
+            .collect();
+        let descriptor_ids: Vec<_> = descriptors
+            .iter()
+            .map(|descriptor| descriptor.id())
+            .collect();
+        let resolver = DescriptorResolver::compile(&descriptors).expect("compile fixture resolver");
+        let registrations = definitions
+            .into_iter()
+            .map(|definition| DefinitionRegistration {
+                definition,
+                associations: descriptor_ids
+                    .iter()
+                    .copied()
+                    .map(DescriptorAssociation::every)
+                    .collect(),
+            })
+            .collect();
+        let index =
+            RuntimeIndex::build(descriptor_ids, registrations).expect("build fixture index");
         Self::start_with_runtime_snapshot(
             config,
-            RuntimeSnapshot::new_with_api_keys(
+            RuntimeSnapshot::new_indexed(
                 1,
-                definitions,
+                resolver,
+                index,
                 vec![IngestionApiKeyHash::hash(TEST_API_KEY)],
             ),
         )

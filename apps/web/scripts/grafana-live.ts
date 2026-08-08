@@ -48,7 +48,8 @@ async function main(): Promise<void> {
       filterExpression: null,
       valueType: "numeric",
       granularitySeconds: 30,
-      labels: [{ name: "region", path: "region" }],
+      rowSource: { kind: "event" },
+      labels: [{ name: "region", path: "region", source: "event" }],
       timestampSource: { kind: "wallClock" },
     });
     await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
@@ -64,7 +65,8 @@ async function main(): Promise<void> {
       filterExpression: null,
       valueType: "numeric",
       granularitySeconds: 30,
-      labels: [{ name: "region", path: "region" }],
+      rowSource: { kind: "event" },
+      labels: [{ name: "region", path: "region", source: "event" }],
       timestampSource: { kind: "wallClock" },
     });
     await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
@@ -333,8 +335,9 @@ async function main(): Promise<void> {
         valueExpression: "value",
         filterExpression: null,
         valueType: "numeric",
+        rowSource: { kind: "event" },
         granularitySeconds: 30,
-        labels: [{ name: "region", path: "region" }],
+        labels: [{ name: "region", path: "region", source: "event" }],
         timestampSource: { kind: "wallClock" },
       });
       await namespaceControl.click();

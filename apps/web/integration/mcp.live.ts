@@ -477,7 +477,7 @@ describe("hosted MCP auth foundation", () => {
         }).passthrough(),
       }).passthrough().parse(await guide.json());
       z.object({
-        version: z.literal(2),
+        version: z.literal(3),
         workflow: z.array(z.string()).min(8),
         baseMetric: z.object({
           checkoutSuccessCountExample: z.object({

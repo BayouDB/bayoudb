@@ -69,8 +69,22 @@ const validationReport = {
   diagnostics: {
     snapshot_version: "12",
     events_with_descriptor_match: 1,
+    descriptor_matches: 1,
+    candidate_evaluations: 1,
+    filter_passed: 0,
+    filter_skipped: 0,
+    filter_failed: 0,
+    source_missed: 0,
+    value_misses: 0,
+    array_item_candidates: 0,
+    array_items_missed: 0,
+    array_items_failed: 0,
+    rows_emitted: 1,
+    empty_arrays: 0,
+    extraction_failures: {},
     planned_sample_count: 0,
     planned_samples: [],
+    planned_samples_truncated: false,
   },
 };
 

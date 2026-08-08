@@ -8,16 +8,15 @@ use arc_swap::ArcSwap;
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
-    Granularity, KeyBinding, MetricId, RuntimeIndex, StaticPath, TimestampEncoding,
-    TimestampFailurePolicy, TimestampSource, ValueType,
+    ExtractionScope, Granularity, KeyBinding, MetricId, RowSource, RuntimeIndex, StaticPath,
+    TimestampEncoding, TimestampFailurePolicy, TimestampSource, ValueType,
 };
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::IngestionApiKeyHash;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
-pub const LEGACY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotVersion(u64);
@@ -39,8 +38,6 @@ impl std::fmt::Display for SnapshotVersion {
 
 #[derive(Debug)]
 pub enum RuntimeSchedule {
-    /// Temporary engine-first rollout compatibility for snapshot schema v1.
-    Flat(Arc<[CompiledDefinition]>),
     Indexed {
         resolver: DescriptorResolver,
         index: RuntimeIndex,
@@ -51,7 +48,6 @@ impl RuntimeSchedule {
     #[must_use]
     pub fn definition_count(&self) -> usize {
         match self {
-            Self::Flat(definitions) => definitions.len(),
             Self::Indexed { index, .. } => index.definition_count(),
         }
     }
@@ -62,9 +58,6 @@ impl RuntimeSchedule {
         metric_id: bayou_core::MetricId,
     ) -> bool {
         match self {
-            Self::Flat(definitions) => definitions.iter().any(|definition| {
-                definition.definition_id() == definition_id && definition.metric_id() == metric_id
-            }),
             Self::Indexed { index, .. } => {
                 index.contains_definition_version(definition_id, metric_id)
             }
@@ -110,46 +103,14 @@ impl RuntimeSnapshot {
     pub fn empty() -> Self {
         Self {
             version: SnapshotVersion::ZERO,
-            schedule: Arc::new(RuntimeSchedule::Flat(Arc::from([]))),
+            schedule: Arc::new(RuntimeSchedule::Indexed {
+                resolver: DescriptorResolver::compile(&[])
+                    .expect("an empty descriptor resolver is valid"),
+                index: RuntimeIndex::build(Vec::<DescriptorId>::new(), Vec::new())
+                    .expect("an empty runtime index is valid"),
+            }),
             ingestion_api_keys: Arc::from([]),
             sampling: Arc::new(SamplingConfiguration::default()),
-            installed_at: Instant::now(),
-        }
-    }
-
-    /// Legacy flat fixture constructor retained for schema-v1 rollout tests.
-    #[must_use]
-    pub fn new(version: u64, definitions: Vec<CompiledDefinition>) -> Self {
-        Self::new_with_api_keys(version, definitions, Vec::new())
-    }
-
-    /// Legacy flat fixture constructor retained for schema-v1 rollout tests.
-    #[must_use]
-    pub fn new_with_api_keys(
-        version: u64,
-        definitions: Vec<CompiledDefinition>,
-        ingestion_api_keys: Vec<IngestionApiKeyHash>,
-    ) -> Self {
-        Self::new_flat_with_sampling(
-            version,
-            definitions,
-            ingestion_api_keys,
-            SamplingConfiguration::default(),
-        )
-    }
-
-    #[must_use]
-    pub fn new_flat_with_sampling(
-        version: u64,
-        definitions: Vec<CompiledDefinition>,
-        ingestion_api_keys: Vec<IngestionApiKeyHash>,
-        sampling: SamplingConfiguration,
-    ) -> Self {
-        Self {
-            version: SnapshotVersion(version),
-            schedule: Arc::new(RuntimeSchedule::Flat(definitions.into())),
-            ingestion_api_keys: ingestion_api_keys.into(),
-            sampling: Arc::new(sampling),
             installed_at: Instant::now(),
         }
     }
@@ -247,8 +208,7 @@ pub enum SnapshotInstallOutcome {
 pub(crate) struct WireSnapshot {
     schema_version: u32,
     snapshot_version: String,
-    #[serde(default)]
-    descriptors: Option<Vec<WireDescriptor>>,
+    descriptors: Vec<WireDescriptor>,
     definitions: Vec<WireDefinition>,
     ingestion_api_keys: Vec<WireIngestionApiKey>,
     #[serde(default)]
@@ -339,12 +299,37 @@ struct WireDefinition {
     filter_expression: Option<String>,
     value_type: WireValueType,
     granularity_seconds: u32,
-    #[serde(default)]
-    descriptors: Option<Vec<WireDefinitionDescriptor>>,
-    #[serde(default)]
-    labels: Option<Vec<WireLabel>>,
-    #[serde(default)]
-    timestamp_source: Option<WireTimestampSource>,
+    row_source: WireRowSource,
+    descriptors: Vec<WireDefinitionDescriptor>,
+    labels: Vec<WireLabel>,
+    timestamp_source: WireTimestampSource,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum WireRowSource {
+    Event(WireEventRowSource),
+    Array(WireArrayRowSource),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEventRowSource {
+    kind: WireRowSourceKind,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireArrayRowSource {
+    kind: WireRowSourceKind,
+    path: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum WireRowSourceKind {
+    Event,
+    Array,
 }
 
 /// One `(definition, descriptor)` association as the control plane stores it.
@@ -369,9 +354,18 @@ struct WireKeyBindingEntry {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WireLabel {
     name: String,
     path: String,
+    source: WireLabelSource,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WireLabelSource {
+    Event,
+    Item,
 }
 
 #[derive(Debug, Deserialize)]
@@ -414,10 +408,6 @@ pub enum SnapshotBuildError {
     SchemaVersion(u32),
     #[error("snapshot version is not an unsigned integer: {0}")]
     SnapshotVersion(String),
-    #[error("snapshot schema v2 is missing descriptors")]
-    MissingDescriptors,
-    #[error("definition {0} is missing schema-v2 extraction configuration")]
-    MissingExtractionConfiguration(Uuid),
     #[error("definition {0} has version zero")]
     DefinitionVersion(Uuid),
     #[error("definition {0} has an empty value expression")]
@@ -467,10 +457,7 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
     type Error = SnapshotBuildError;
 
     fn try_from(wire: WireSnapshot) -> Result<Self, Self::Error> {
-        if !matches!(
-            wire.schema_version,
-            LEGACY_SNAPSHOT_SCHEMA_VERSION | SNAPSHOT_SCHEMA_VERSION
-        ) {
+        if wire.schema_version != SNAPSHOT_SCHEMA_VERSION {
             return Err(SnapshotBuildError::SchemaVersion(wire.schema_version));
         }
         let version = wire
@@ -478,24 +465,7 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
             .parse()
             .map_err(|_| SnapshotBuildError::SnapshotVersion(wire.snapshot_version.clone()))?;
         let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
-
-        if wire.schema_version == LEGACY_SNAPSHOT_SCHEMA_VERSION {
-            let definitions = wire
-                .definitions
-                .into_iter()
-                .map(compile_legacy_definition)
-                .collect::<Result<Vec<_>, _>>()?;
-            validate_definition_identities(&definitions)?;
-            return Ok(Self::new_with_api_keys(
-                version,
-                definitions,
-                ingestion_api_keys,
-            ));
-        }
-
-        let wire_descriptors = wire
-            .descriptors
-            .ok_or(SnapshotBuildError::MissingDescriptors)?;
+        let wire_descriptors = wire.descriptors;
         let mut sampling = SamplingConfiguration::default();
         if let Some(unmatched) = wire.unmatched_sampling {
             validate_sampling_ttl(unmatched.sample_scope_id, unmatched.ttl_hours)?;
@@ -660,57 +630,60 @@ fn definition_basics(
     Ok((granularity, value_type))
 }
 
-fn compile_legacy_definition(
-    definition: WireDefinition,
-) -> Result<CompiledDefinition, SnapshotBuildError> {
-    let (granularity, value_type) = definition_basics(&definition)?;
-    CompiledDefinition::compile(
-        definition.definition_id,
-        definition.metric_id,
-        definition.version,
-        &definition.value_expression,
-        definition.filter_expression.as_deref(),
-        value_type,
-        granularity,
-    )
-    .map_err(|error| SnapshotBuildError::Expression {
-        definition_id: definition.definition_id,
-        message: error.to_string(),
-    })
-}
-
 fn compile_indexed_definition(
     definition: WireDefinition,
     descriptors_by_id: &HashMap<DescriptorId, &CompiledDescriptor>,
 ) -> Result<DefinitionRegistration, SnapshotBuildError> {
+    let definition_id = definition.definition_id;
     let (granularity, value_type) = definition_basics(&definition)?;
-    let associations = definition_associations(
-        definition.definition_id,
-        definition
-            .descriptors
-            .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
-                definition.definition_id,
-            ))?,
-        descriptors_by_id,
-    )?;
+    let row_source = match definition.row_source {
+        WireRowSource::Event(WireEventRowSource {
+            kind: WireRowSourceKind::Event,
+        }) => RowSource::Event,
+        WireRowSource::Array(WireArrayRowSource {
+            kind: WireRowSourceKind::Array,
+            path,
+        }) => {
+            let path = wire_static_path(&path);
+            let parsed =
+                StaticPath::parse(&path).map_err(|error| SnapshotBuildError::Extraction {
+                    definition_id,
+                    message: error.to_string(),
+                })?;
+            if parsed.segments().is_empty() {
+                return Err(SnapshotBuildError::Extraction {
+                    definition_id,
+                    message: "array row source must contain at least one path segment".to_owned(),
+                });
+            }
+            RowSource::Array(parsed)
+        }
+        _ => {
+            return Err(SnapshotBuildError::Extraction {
+                definition_id,
+                message: "row source kind does not match its wire shape".to_owned(),
+            });
+        }
+    };
+    let associations =
+        definition_associations(definition_id, definition.descriptors, descriptors_by_id)?;
     let labels = definition
         .labels
-        .ok_or(SnapshotBuildError::MissingExtractionConfiguration(
-            definition.definition_id,
-        ))?
         .into_iter()
         .map(|label| {
-            CompiledLabel::compile(&label.name, &wire_static_path(&label.path)).map_err(|error| {
-                SnapshotBuildError::Extraction {
-                    definition_id: definition.definition_id,
+            let scope = match label.source {
+                WireLabelSource::Event => ExtractionScope::Event,
+                WireLabelSource::Item => ExtractionScope::Item,
+            };
+            CompiledLabel::compile(&label.name, &wire_static_path(&label.path), scope).map_err(
+                |error| SnapshotBuildError::Extraction {
+                    definition_id,
                     message: error.to_string(),
-                }
-            })
+                },
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let timestamp_source = match definition.timestamp_source.ok_or(
-        SnapshotBuildError::MissingExtractionConfiguration(definition.definition_id),
-    )? {
+    let timestamp_source = match definition.timestamp_source {
         WireTimestampSource::WallClock => TimestampSource::WallClock,
         WireTimestampSource::Field {
             path,
@@ -731,12 +704,12 @@ fn compile_indexed_definition(
             },
         )
         .map_err(|error| SnapshotBuildError::Extraction {
-            definition_id: definition.definition_id,
+            definition_id,
             message: error.to_string(),
         })?,
     };
     let compiled = CompiledDefinition::compile_with_extraction(
-        definition.definition_id,
+        definition_id,
         definition.metric_id,
         definition.version,
         &definition.value_expression,
@@ -745,9 +718,10 @@ fn compile_indexed_definition(
         granularity,
         labels,
         timestamp_source,
+        row_source,
     )
     .map_err(|error| SnapshotBuildError::Expression {
-        definition_id: definition.definition_id,
+        definition_id,
         message: error.to_string(),
     })?;
     Ok(DefinitionRegistration {
@@ -893,31 +867,13 @@ fn parse_canonical_decimal(value: &str) -> Result<rust_decimal::Decimal, String>
     Ok(decimal)
 }
 
-fn validate_definition_identities(
-    definitions: &[CompiledDefinition],
-) -> Result<(), SnapshotBuildError> {
-    let mut definition_ids = HashSet::with_capacity(definitions.len());
-    let mut metric_ids = HashSet::with_capacity(definitions.len());
-    for definition in definitions {
-        if !definition_ids.insert(definition.definition_id()) {
-            return Err(SnapshotBuildError::DuplicateDefinition(
-                definition.definition_id(),
-            ));
-        }
-        if !metric_ids.insert(definition.metric_id()) {
-            return Err(SnapshotBuildError::DuplicateMetric(definition.metric_id()));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn numeric_descriptor_snapshot(value_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":2,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":3,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
         )
     }
 
@@ -926,7 +882,7 @@ mod tests {
     /// not the order every binding fixture below uses on the wire.
     fn keyed_descriptor_snapshot(definitions_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":2,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":3,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
         )
     }
 
@@ -934,7 +890,7 @@ mod tests {
     /// is the unbound association and `,"keyBinding":[…]` is a bound one.
     fn keyed_definition(id: u128, association_suffix: &str) -> String {
         format!(
-            r#"{{"definitionId":"{definition}","metricId":"{metric}","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[],"timestampSource":{{"kind":"wallClock"}}}}"#,
+            r#"{{"definitionId":"{definition}","metricId":"{metric}","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[],"timestampSource":{{"kind":"wallClock"}}}}"#,
             definition = Uuid::from_u128(id),
             metric = Uuid::from_u128(id + 10_000),
         )
@@ -943,6 +899,7 @@ mod tests {
     fn scheduled_definitions(snapshot: &RuntimeSnapshot, event: &[u8]) -> Vec<Uuid> {
         let batch = crate::batch::Batch::parse(event).unwrap();
         crate::rule::evaluate_batch(snapshot.schedule.as_ref(), batch.events(), 100)
+            .unwrap()
             .definitions
             .iter()
             .map(|stats| stats.definition_id)
@@ -1051,15 +1008,75 @@ mod tests {
     }
 
     #[test]
-    fn a_definition_without_associations_is_not_scheduled_in_schema_v2() {
-        let wire: WireSnapshot = serde_json::from_str(&keyed_descriptor_snapshot(
-            r#"{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"labels":[],"timestampSource":{"kind":"wallClock"}}"#,
-        ))
-        .unwrap();
-        assert!(matches!(
-            RuntimeSnapshot::try_from(wire),
-            Err(SnapshotBuildError::MissingExtractionConfiguration(_))
+    fn required_v3_extraction_fields_are_rejected_when_missing() {
+        let wire = serde_json::from_str::<WireSnapshot>(&keyed_descriptor_snapshot(
+            r#"{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[]}"#,
         ));
+        assert!(
+            wire.is_err(),
+            "missing rowSource/labels/timestampSource parsed"
+        );
+    }
+
+    #[test]
+    fn only_schema_v3_is_accepted() {
+        let valid = keyed_descriptor_snapshot(&keyed_definition(1, ""));
+        for version in [1, 2, 4] {
+            let json = valid.replace(
+                r#""schemaVersion":3"#,
+                &format!(r#""schemaVersion":{version}"#),
+            );
+            let wire: WireSnapshot = serde_json::from_str(&json).unwrap();
+            assert!(matches!(
+                RuntimeSnapshot::try_from(wire),
+                Err(SnapshotBuildError::SchemaVersion(actual)) if actual == version
+            ));
+        }
+    }
+
+    #[test]
+    fn invalid_row_source_and_label_scope_are_rejected() {
+        let invalid_row_source = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
+            r#""rowSource":{"kind":"event"}"#,
+            r#""rowSource":{"kind":"array","path":""}"#,
+        ));
+        let wire: WireSnapshot = serde_json::from_str(&invalid_row_source).unwrap();
+        assert!(RuntimeSnapshot::try_from(wire).is_err());
+        let invalid_root_row_source = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
+            r#""rowSource":{"kind":"event"}"#,
+            r#""rowSource":{"kind":"array","path":"$"}"#,
+        ));
+        let wire: WireSnapshot = serde_json::from_str(&invalid_root_row_source).unwrap();
+        assert!(RuntimeSnapshot::try_from(wire).is_err());
+
+        let invalid_label_scope = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
+            r#""labels":[],"#,
+            r#""labels":[{"name":"region","path":"region"}],"#,
+        ));
+        assert!(serde_json::from_str::<WireSnapshot>(&invalid_label_scope).is_err());
+    }
+
+    #[test]
+    fn row_source_wire_shapes_reject_unknown_fields_and_kind_mismatches() {
+        for replacement in [
+            r#""rowSource":{"kind":"event","extra":true}"#,
+            r#""rowSource":{"kind":"array","path":"data","extra":true}"#,
+        ] {
+            let json = keyed_descriptor_snapshot(
+                &keyed_definition(1, "").replace(r#""rowSource":{"kind":"event"}"#, replacement),
+            );
+            assert!(
+                serde_json::from_str::<WireSnapshot>(&json).is_err(),
+                "accepted invalid row source {replacement}"
+            );
+        }
+
+        let mismatched_kind = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
+            r#""rowSource":{"kind":"event"}"#,
+            r#""rowSource":{"kind":"event","path":"data"}"#,
+        ));
+        let wire: WireSnapshot = serde_json::from_str(&mismatched_kind).unwrap();
+        assert!(RuntimeSnapshot::try_from(wire).is_err());
     }
 
     #[test]
@@ -1104,15 +1121,17 @@ mod tests {
     #[test]
     fn additive_sampling_fields_install_and_missing_fields_remain_disabled() {
         let absent: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":2,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
-        ).unwrap();
+            r#"{"schemaVersion":3,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
+        )
+        .unwrap();
         let absent = RuntimeSnapshot::try_from(absent).unwrap();
         assert!(absent.sampling.descriptors.is_empty());
         assert!(absent.sampling.unmatched.is_none());
 
         let wire: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
-        ).unwrap();
+            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+        )
+        .unwrap();
         let installed = RuntimeSnapshot::try_from(wire).unwrap();
         let descriptor_id = DescriptorId::from_uuid(
             Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap(),
@@ -1136,9 +1155,9 @@ mod tests {
     #[test]
     fn malformed_sampling_ttl_rejects_the_whole_refresh() {
         for json in [
-            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":2,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
         ] {
             let wire: WireSnapshot = serde_json::from_str(json).unwrap();
             assert!(matches!(
@@ -1148,18 +1167,27 @@ mod tests {
         }
     }
 
+    fn indexed_snapshot(version: u64) -> RuntimeSnapshot {
+        RuntimeSnapshot::new_indexed(
+            version,
+            DescriptorResolver::compile(&[]).unwrap(),
+            RuntimeIndex::build(Vec::<DescriptorId>::new(), Vec::new()).unwrap(),
+            Vec::new(),
+        )
+    }
+
     #[test]
     fn index_age_resets_only_after_a_successful_install() {
         let state = SnapshotState::empty();
-        state.swap(RuntimeSnapshot::new(1, Vec::new()));
+        state.swap(indexed_snapshot(1));
         std::thread::sleep(Duration::from_millis(5));
         let before_retained_poll = state.load().index_age();
 
-        state.swap(RuntimeSnapshot::new(1, Vec::new()));
+        state.swap(indexed_snapshot(1));
         let after_retained_poll = state.load().index_age();
         assert!(after_retained_poll >= before_retained_poll);
 
-        state.swap(RuntimeSnapshot::new(2, Vec::new()));
+        state.swap(indexed_snapshot(2));
         assert!(state.load().index_age() < after_retained_poll);
     }
 
@@ -1167,11 +1195,11 @@ mod tests {
     fn installs_are_monotonic_even_when_an_older_refresh_finishes_last() {
         let state = SnapshotState::empty();
         assert_eq!(
-            state.install_if_newer(RuntimeSnapshot::new(3, Vec::new())),
+            state.install_if_newer(indexed_snapshot(3)),
             SnapshotInstallOutcome::Installed(SnapshotVersion(3))
         );
         assert_eq!(
-            state.install_if_newer(RuntimeSnapshot::new(2, Vec::new())),
+            state.install_if_newer(indexed_snapshot(2)),
             SnapshotInstallOutcome::Retained {
                 current: SnapshotVersion(3)
             }

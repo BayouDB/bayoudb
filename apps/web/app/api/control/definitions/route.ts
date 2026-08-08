@@ -1,4 +1,5 @@
 import { authorizeControlRequest } from "@/lib/auth/request";
+import { conflict } from "@/lib/errors/application-error";
 import { getDb } from "@/lib/db/client";
 import { listDefinitionsUsing } from "@/lib/db/control-queries";
 import { createDefinitionAggregateUsing } from "@/lib/db/definition-commands";
@@ -31,16 +32,21 @@ export async function POSTUsing(request: Request, authorize: Authorize): Promise
     const draft = parseDefinitionDraft(body);
     const database = getDb();
     const result = await createDefinitionAggregateUsing(database, draft, assertValidZenExpressions, suggestionId ? async (tx, saved) => {
+      if (saved.rowSource.kind !== "event" || saved.labels.some((label) => label.source !== "event")) {
+        throw conflict("Scalar recommendations cannot accept array or item-scoped definitions");
+      }
       await acceptSuggestionForAuthoringUsing(tx, suggestionId, {
         kind: "definition",
         name: saved.name,
         valuePath: saved.valueExpression,
         valueType: saved.valueType,
-        labels: saved.labels,
-        ...(saved.timestampSource?.kind === "field" ? { timestamp: {
-          path: saved.timestampSource.path,
-          encoding: saved.timestampSource.encoding,
-        } } : {}),
+        labels: saved.labels.map(({ name, path }) => ({ name, path })),
+        ...(saved.timestampSource?.kind === "field" ? {
+          timestamp: {
+            path: saved.timestampSource.path,
+            encoding: saved.timestampSource.encoding,
+          },
+        } : {}),
       }, saved.descriptors);
     } : undefined);
     return { ...result, ...(suggestionId ? { suggestionTransition: "accepted" as const } : {}) };

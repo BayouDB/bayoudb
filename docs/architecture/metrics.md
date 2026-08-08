@@ -4,11 +4,13 @@
 
 A metric definition is simple but powerful. In plain terms:
 
-> For events from this descriptor, matching these values, extract a VALUE and optionally some LABELS.
+> For events from this descriptor, matching these values, extract a VALUE and optionally some LABELS. One scheduled definition evaluates once per event; its declared row source may yield zero or more metric rows.
 
 Example:
 
-> If you see `eventName` `"foo"` from `appName` `"myApp"`, extract the value at `$.some.field` and the labels `$.platform` and `$.region` as cohorts for the aggregation.
+> If you see `eventName` `"foo"` from `appName` `"myApp"`, extract one value per item from the declared event array, copy event-scoped labels to every row, and keep item-scoped labels with their corresponding value.
+
+In scalar mode, the row source is the event and the workflow remains one value per event. In array mode, the row source is exactly one root-relative dotted static path to an array of objects; the value sees `{event,item}`, while filters, timestamps, and event-scoped labels see the original event.
 
 In the control plane, choosing a label path proposes its final path segment as the output name (for example, `context.appName` → `appName`). Operators may override the proposed name; later path edits preserve an override and update only a name that is still the previous automatic proposal.
 
@@ -34,13 +36,13 @@ Two properties make the Rust engine a good fit, both verified against the crate 
 
 **Extracted values are read out of `Variable` as typed values, never serde-serialized.** `Variable::Number` is a `rust_decimal::Decimal`, and with default features `serde_json::to_string(&variable)` renders `42.5` as `42` — a silently dropped fractional part, which in a metrics engine is data corruption that leaves no artifact to trace back from the wrong number. Pull the `Decimal` (or the string) out directly and hand it to the ClickHouse writer; that is both the correct path and the shortest one to a column. Enable the `arbitrary_precision` feature on the Zen crates and `serde_json` as defense in depth — with it, serialization round-trips correctly — but nothing on the extraction path may depend on that.
 
-**`Decimal` bounds what BayouDB can ingest, and failure is isolated to one array element.** `Decimal::MAX` is ~7.9 × 10²⁸; a JSON number above it fails conversion of that event element, not the whole request. Ordinary metrics data sits comfortably inside the range — nanosecond epochs, `u64::MAX`, currency — but BayouDB ingests arbitrary user JSON, so a scientific measurement, a sentinel like `1e99`, or a JS client's `Number.MAX_VALUE` reaches it in normal operation. Such an event is rejected as an individual array element with the reason code `numeric_out_of_range`; see [Partial Failure](events.md#partial-failure). At the other end, magnitudes too small for `Decimal`'s scale round to zero under default features and error under `arbitrary_precision` — the same code covers that direction, since underflow is no less out of range than overflow. The upside of the same choice is exact decimal arithmetic with no floating-point drift, which is what billing-grade metrics want.
+**Filters and timestamps are event-scoped.** A definition's boolean Zen filter evaluates once against the original event; if it is false, the whole definition is skipped. The value expression evaluates against the event in scalar mode and against `{event,item}` in array mode. The timestamp is resolved once and the resulting bucket is shared by every emitted row from that event.
 
-**Filters.** A definition may carry a boolean Zen condition. If it evaluates true, extraction proceeds; if not, the record is skipped entirely. Use `Expression<Standard>` and read `.as_bool()`: it reads naturally over the whole event and takes arbitrary boolean logic. `Expression<Unary>` returns a `bool` directly but requires the context to be an object with a `$` key holding the value under test — a decision-table convention that earns its keep only when matching one field against a list of candidate values.
 
-**Wire format: JSON.** The contract between Postgres, the API, and the engine's index builder stays plain JSON — no schema registry, no binary encoding. Definitions are small and fetched on a 5–10s interval, so encoding efficiency is irrelevant here and legibility is worth more.
 
-**Bounded cost per definition.** Zen rules are declarative — "extract this path," "compare this value" — not arbitrary code. That keeps evaluation time predictable and means one pathological definition cannot stall ingestion the way an embedded scripting language could. Worth preserving as a property: if a future feature wants arbitrary user code on the hot path, this guarantee is what it would be spending.
+**Bounded cost per definition.** Zen rules are declarative — "extract this path," "compare that value" — not arbitrary code. Array fan-out is bounded to 1,024 object items per definition/event, each request is bounded to 100,000 emitted rows, and rendered row payload retained during one request is bounded to 256 MiB. These fixed ceilings keep one pathological definition from stalling ingestion; they are not user-configurable. Worth preserving as a property: if a future feature wants arbitrary user code on the hot path, this guarantee is what it would be spending.
+
+
 
 <!-- Open: label cardinality limits (see Non-Goals — deliberately unenforced for now) -->
 
@@ -55,11 +57,10 @@ Every incoming event needs a timestamp associated with it. Two sources:
 
 For (2) we support multiple encodings: epoch seconds, epoch millis, ISO 8601, etc.
 
-**Parse failure is a user-chosen strategy.** A metric definition that extracts its timestamp from a field also declares its encoding explicitly — epoch seconds, epoch milliseconds, or RFC 3339-compatible ISO 8601 with a required timezone — and what to do when that field is missing, malformed, the wrong scalar type, pre-epoch, or outside ClickHouse's `0..=u32::MAX` second range: fall back to wall clock, or reject that definition's output for the event. Encoding is never inferred from numeric magnitude. There is no universally right failure policy: wall clock keeps data flowing but silently misattributes late or replayed events, while rejecting surfaces the producer bug at the cost of dropping data. The user owns that call per definition.
-
 **The control plane resolves exactly one policy before the engine ever sees it.** An override is used as-is; otherwise the descriptors a definition is scheduled through supply the default. Because a definition is evaluated once per event, an *inheriting* metric may be reached through several descriptors only when their policies are identical in every respect, failure policy included. Differing defaults are rejected at authoring time with a message telling the operator to set an explicit override, and a descriptor edit that would create that ambiguity is refused. There is deliberately no descriptor precedence rule: any tie-break would silently pick one meaning for data the operator never chose.
 
-The snapshot therefore still carries one required timestamp source per definition, and the engine's deduplication by definition ID remains safe and unchanged.
+The snapshot carries one required timestamp source and one required row source per definition. The engine resolves the timestamp once after the event-scoped labels and before row emission; deduplication by definition ID remains safe and unchanged.
+
 
 Timestamp source, field path, or encoding changes mint a new metric version; changing only the failure policy is non-breaking. This applies to inherited policy too: editing a descriptor's source, path, or encoding mints a new version for every inheriting metric attached to it — including disabled ones, so a later re-enable cannot resume an identity whose meaning changed underneath it — while a failure-policy-only descriptor edit mints nothing.
 
@@ -98,7 +99,7 @@ This avoids scheduling definitions that have no business touching the event, sav
 
 **Fan-out across descriptors is by design.** When an event resolves to several descriptors, each independently contributes its definitions — that is intended, not a bug to be suppressed with precedence rules.
 
-**The one hard constraint: a given metric definition must be scheduled at most once per event.** A definition may be indexed under several descriptors, but by the time the engine sees it all execution policy — including timestamp source and parse-failure handling — is resolved onto the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. Otherwise a single event double-counts into one metric, which is the same corruption as a duplicate delivery but caused by configuration rather than retries — and far harder for a user to diagnose.
+**The one hard constraint: a given metric definition is evaluated at most once per event.** A definition may be indexed under several descriptors, but by the time the engine sees it all execution policy — including row source, timestamp source, and parse-failure handling — is resolved onto the definition. Candidate collection therefore dedupes by definition ID before execution without losing behavior-bearing descriptor context. The evaluation may emit zero or more rows from its one row source; otherwise a single event could double-count into one metric through configuration rather than retries.
 
 **Acceptance proof separates selectivity from deduplication, and proves both at one descriptor.** With 1,000 definitions on a *single* key-selector descriptor spread evenly over ten bound `eventName` values, the selectivity fixture proves at the engine scheduling layer that only the 100 definitions bound to the event's value produce statistics and rows. This is the fixture that matters, because it is the shape the product is designed around; a fixture using ten match-selector descriptors proves the index map works but says nothing about whether bindings narrow, and passed for both before bindings existed. A separate overlap fixture resolves two descriptors and proves a definition associated with both still executes once, and a third proves an unbound association still receives every value on its index.
 

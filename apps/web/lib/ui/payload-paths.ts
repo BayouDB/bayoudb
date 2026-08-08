@@ -21,7 +21,7 @@ import { isExactJsonNumber, parseExactJson } from "../recommendations/exact-json
  * exactly the kind of plausible-looking wrong number this repo takes seriously.
  */
 
-export type PayloadPathKind = "string" | "number" | "boolean" | "null" | "object" | "array";
+export type PayloadPathKind = "string" | "number" | "boolean" | "null" | "object" | "array" | "mixed";
 
 export type PayloadPath = {
   /** Dotted, root-relative, no `$.` prefix. */
@@ -33,12 +33,16 @@ export type PayloadPath = {
   leaf: boolean;
   /** Nesting depth, 1 for a top-level field. */
   depth: number;
+  /** Optional expression-completion group. */
+  group?: string;
 };
 
 /** Paths below this depth are not offered; a payload that deep needs Zen, not a picker. */
 const MAX_DEPTH = 8;
 /** Hard cap so one pathological payload cannot make the type-ahead unusable. */
 const MAX_PATHS = 2_000;
+/** The evaluator's per-definition/event array bound, shared by local discovery. */
+export const MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT = 1_024;
 const PREVIEW_CHARS = 64;
 
 function kindOf(value: unknown): PayloadPathKind {
@@ -196,4 +200,220 @@ export function highlightPath(path: string, query: string): Array<{ text: string
   const rest = path.slice(index);
   if (rest) parts.push({ text: rest, hit: false });
   return parts.length ? parts : [{ text: path, hit: false }];
+}
+ 
+/** A path offered while an array row source is active. */
+export type RowContextPath = PayloadPath & {
+  scope: "event" | "item";
+  /** Path without the `event.` or `item.` expression root. */
+  relativePath: string;
+  /** Number of successful numeric/string values in the sample. */
+  sampleCount: number;
+  /** Explicit null or absent values for this path. */
+  missingCount: number;
+  /** Present non-scalar values that cannot produce a metric value. */
+  failedCount: number;
+  /** Common kind among successful numeric/string values only. */
+  successfulKind: "number" | "string" | "mixed" | null;
+  /** Source-ordered scalar examples, capped for a compact readout. */
+  examples: string[];
+};
+
+export type RowContextDiscovery = {
+  /** Event-root paths are prefixed for use in `{ event, item }` Zen contexts. */
+  eventPaths: RowContextPath[];
+  /** The union of paths present on object items, prefixed with `item.`. */
+  itemPaths: RowContextPath[];
+  /** Event-root array containers, suitable for the row-source picker. */
+  arrayPaths: PayloadPath[];
+  /** Whether the selected source is missing, invalid, or a real array. */
+  sourceState: "unavailable" | "missing" | "non-array" | "array";
+  candidates: number;
+  itemObjects: number;
+  error: string | null;
+};
+
+function exactValueAtPath(root: unknown, path: string): unknown {
+  const normalized = path.trim().replace(/^\$\./, "");
+  if (!normalized || normalized.includes("[") || normalized.includes("]") || normalized.includes("*")) return undefined;
+  let current: unknown = root;
+  for (const segment of normalized.split(".")) {
+    if (!segment || current === null || typeof current !== "object" || Array.isArray(current) || isExactJsonNumber(current)) return undefined;
+    if (!Object.hasOwn(current as Record<string, unknown>, segment)) return undefined;
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
+
+function typeLabel(kind: PayloadPathKind): string {
+  if (kind === "number") return "numeric";
+  return kind;
+}
+
+type SuccessfulItemKind = "number" | "string";
+
+type ItemPathStats = {
+  firstDepth: number;
+  kinds: Set<PayloadPathKind>;
+  successfulKinds: Set<SuccessfulItemKind>;
+  examples: string[];
+  sampleCount: number;
+  failedCount: number;
+};
+
+function addExample(examples: string[], value: unknown): void {
+  if (examples.length < 3) examples.push(previewOf(value));
+}
+
+function collectItemPathStats(
+  value: unknown,
+  prefix: string,
+  depth: number,
+  stats: Map<string, ItemPathStats>,
+): void {
+  if (depth > MAX_DEPTH || value === null || typeof value !== "object" || Array.isArray(value) || isExactJsonNumber(value)) return;
+  for (const [segment, child] of Object.entries(value as Record<string, unknown>)) {
+    if (!segment || UNTYPEABLE_SEGMENT.test(segment)) continue;
+    const path = prefix ? `${prefix}.${segment}` : segment;
+    if (!stats.has(path) && stats.size >= MAX_PATHS) return;
+    const kind = kindOf(child);
+    const current = stats.get(path) ?? {
+      firstDepth: depth,
+      kinds: new Set<PayloadPathKind>(),
+      successfulKinds: new Set<SuccessfulItemKind>(),
+      examples: [],
+      sampleCount: 0,
+      failedCount: 0,
+    };
+    current.kinds.add(kind);
+    if (kind === "number" || kind === "string") {
+      current.successfulKinds.add(kind);
+      current.sampleCount += 1;
+      addExample(current.examples, child);
+    } else if (kind !== "null") {
+      current.failedCount += 1;
+    }
+    stats.set(path, current);
+    collectItemPathStats(child, path, depth + 1, stats);
+  }
+}
+
+function eventContextPaths(eventPaths: PayloadPath[]): RowContextPath[] {
+  return eventPaths.map((path) => {
+    const successfulKind = path.kind === "number" || path.kind === "string" ? path.kind : null;
+    return {
+      ...path,
+      path: `event.${path.path}`,
+      relativePath: path.path,
+      scope: "event",
+      sampleCount: successfulKind ? 1 : 0,
+      missingCount: path.kind === "null" ? 1 : 0,
+      failedCount: successfulKind || path.kind === "null" ? 0 : 1,
+      successfulKind,
+      group: "Whole event",
+      examples: successfulKind ? [path.preview] : [],
+    };
+  });
+}
+
+function rowContextPathsFromRoot(root: unknown, sourcePath: string, eventPaths: PayloadPath[], arrayPaths: PayloadPath[]): RowContextDiscovery {
+  const eventContext = eventContextPaths(eventPaths);
+  const unavailable = (sourceState: RowContextDiscovery["sourceState"], candidates = 0): RowContextDiscovery => ({
+    eventPaths: eventContext,
+    itemPaths: [],
+    arrayPaths,
+    sourceState,
+    candidates,
+    itemObjects: 0,
+    error: null,
+  });
+  if (!sourcePath.trim()) return unavailable("unavailable");
+  const source = exactValueAtPath(root, sourcePath);
+  if (source === undefined || source === null) return unavailable("missing");
+  if (!Array.isArray(source)) return unavailable("non-array");
+  if (source.length > MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT) return unavailable("array", source.length);
+
+  const stats = new Map<string, ItemPathStats>();
+  let itemObjects = 0;
+  for (const item of source) {
+    if (!item || typeof item !== "object" || Array.isArray(item) || isExactJsonNumber(item)) continue;
+    itemObjects += 1;
+    collectItemPathStats(item, "", 1, stats);
+  }
+  const itemPaths: RowContextPath[] = [];
+  for (const [relativePath, pathStats] of stats) {
+    const successfulKind = pathStats.successfulKinds.size === 1
+      ? [...pathStats.successfulKinds][0]!
+      : pathStats.successfulKinds.size > 1
+        ? "mixed"
+        : null;
+    const observedKind = successfulKind
+      ?? (pathStats.kinds.size === 1 ? [...pathStats.kinds][0]! : "mixed");
+    const missingCount = Math.max(0, itemObjects - pathStats.sampleCount - pathStats.failedCount);
+    const preview = pathStats.sampleCount > 0
+      ? `${pathStats.sampleCount} ${typeLabel(successfulKind ?? "mixed")} value${pathStats.sampleCount === 1 ? "" : "s"} · ${pathStats.examples.join(", ")}`
+      : "No successful values";
+    itemPaths.push({
+      path: `item.${relativePath}`,
+      relativePath,
+      kind: observedKind,
+      preview,
+      leaf: !pathStats.kinds.has("object") && !pathStats.kinds.has("array"),
+      depth: pathStats.firstDepth,
+      group: "Current item",
+      scope: "item",
+      sampleCount: pathStats.sampleCount,
+      missingCount,
+      failedCount: pathStats.failedCount,
+      successfulKind,
+      examples: pathStats.examples,
+    });
+  }
+  return {
+    eventPaths: eventContext,
+    itemPaths,
+    arrayPaths,
+    sourceState: "array",
+    candidates: source.length,
+    itemObjects,
+    error: null,
+  };
+}
+
+/**
+ * Discover the expression context for one static array source. Discovery is
+ * deliberately based on the union of object-item fields, so a heterogeneous
+ * sample never causes a field present only on a later item to disappear.
+ */
+export function rowContextPaths(json: string, sourcePath: string): RowContextDiscovery {
+  if (!json.trim()) {
+    return { eventPaths: [], itemPaths: [], arrayPaths: [], sourceState: "unavailable", candidates: 0, itemObjects: 0, error: null };
+  }
+  let root: unknown;
+  try {
+    root = parseExactJson(json);
+  } catch (error) {
+    return {
+      eventPaths: [],
+      itemPaths: [],
+      arrayPaths: [],
+      sourceState: "unavailable",
+      candidates: 0,
+      itemObjects: 0,
+      error: error instanceof Error ? error.message : "Payload is not valid JSON.",
+    };
+  }
+  const base = payloadPaths(json);
+  return rowContextPathsFromRoot(root, sourcePath, base.paths, base.paths.filter(({ kind }) => kind === "array"));
+}
+
+/** Event-root arrays available to a progressive row-source picker. */
+export function arraySourcePaths(json: string): { paths: PayloadPath[]; error: string | null } {
+  const result = payloadPaths(json);
+  return { paths: result.paths.filter(({ kind }) => kind === "array"), error: result.error };
+}
+
+/** The compact direct-path readout used by the wizard for item values. */
+export function rowPathReadout(path: RowContextPath): string {
+  return path.preview;
 }

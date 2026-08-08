@@ -53,7 +53,7 @@ export function OverviewSetup({
     primary = <Button disabled>Checking collection…</Button>;
     state = "Checking collection…";
   } else if (journey.seed?.metric || enabledMetricCount > 0) {
-    primary = <Button onClick={() => journey.openSender()}>Send event after activation</Button>;
+    primary = <Button onClick={() => journey.openSender(latestEnabledMetric ? { metric: latestEnabledMetric } : {})}>Send event after activation</Button>;
     state = "Send a new event after activation; retained authoring samples are not backfilled.";
   } else if (journey.seed?.descriptorId && sampleConfirmed) {
     primary = <Link className={buttonVariants()} href={`/metrics/new?descriptor=${journey.seed.descriptorId}&key=${journey.seed.keyHash}`}>Create metric</Link>;
@@ -87,7 +87,7 @@ export function OverviewSetup({
           ) : (
             <p className="rounded-md border p-2">Grafana bridge not configured. Set the server-side BAYOU_GRAFANA_* environment values.</p>
           )}
-          <Button className="justify-self-start" variant="outline" onClick={() => journey.openSender()}>Open test-event sender</Button>
+          <Button className="justify-self-start" variant="outline" onClick={() => journey.openSender(latestEnabledMetric ? { metric: latestEnabledMetric } : {})}>Open test-event sender</Button>
         </div>
       </Pane>
     </Split>

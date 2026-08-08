@@ -2,7 +2,7 @@
 
 ## Event Model
 
-**Accepted and shipped since Phase 1.**
+**Current event contract.**
 
 There is deliberately **no envelope and no required fields inside an event**. An event must be a JSON object, but its keys and values are otherwise unrestricted; meaning is assigned later by descriptors and definitions, not by an ingest-time schema. This is the [unopinionated-about-incoming-data goal](overview.md#goals) taken literally — adding a mandatory `timestamp` or `source` field would quietly make BayouDB opinionated after all.
 
@@ -31,15 +31,9 @@ The request body is parsed once as JSON. If parsing fails, or the top level is n
 
 Two stable reason codes are defined. `event_must_be_object` applies from the first `/ingest` handler. `numeric_out_of_range` arrives with `Variable` conversion, and covers a number the conversion cannot represent in **either** direction: magnitudes above `rust_decimal::Decimal`'s ceiling, and magnitudes too small for it to hold — see [Metric Definitions](metrics.md#metric-definitions). One code for both, deliberately: underflow is as much out of range as overflow, and splitting them would tell a producer nothing it could act on differently.
 
-The second code is an extension of these semantics rather than a change to them: the element is reported by index, counted in the rejected-events counter, and the rest of the batch is written normally. One unrepresentable number never fails a batch.
+The definition evaluator adds a second bounded partial-failure layer after event conversion. A definition evaluates its event-scoped filter once, resolves one declared event-root array when in array mode, and may emit zero or more rows. The array contains at most **1,024 object items per definition/event**; missing/null or non-array sources, over-limit sources, shared event-label/timestamp failures, and item-local failures have stable reason codes. Invalid items skip only that item when possible, so valid siblings still emit. A request is rejected at **100,000 extracted rows** with `413` before sampling or any writer call; no partial `Extracted` is accepted.
 
-**Built in Phase 2.** The engine parses the top-level object or array into raw per-element JSON slices, then converts each object independently into Zen `Variable`. A number outside `rust_decimal::Decimal` is therefore reported as `numeric_out_of_range` for only that element; it does not reject the rest of the batch. Extraction traverses typed `Variable` values directly and never serde-round-trips them.
-
-The reasoning matters more than the shape. All-or-nothing batching interacts badly with two decisions already made — [at-least-once with accepted duplicates](engine.md#delivery-semantics), and producers batching heavily. One invalid element in a batch of 1,000 should not force a retry of the 999 valid events. Partial acceptance keeps a producer bug from amplifying into metric corruption.
-
-The tradeoff is that producers must read the response body to notice partial failure, and many will not. Mitigated by exposing a rejected-event counter in [Observability](operations.md#observability) so the operator sees it even when the producer ignores it.
-
-**Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are *reported*, not that groups fail independently — see [Delivery Semantics](engine.md#delivery-semantics).
+**Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are reported, not that groups fail independently — see [Delivery Semantics](engine.md#delivery-semantics).
 
 **Batches are capped at 10,000 events per request**, against a 16 MiB body limit. Both are enforced, and exceeding either is a rejection — `413` with the reason code `batch_too_large` — rather than a truncation. Silently dropping the tail of an oversized batch would be worse than refusing it outright, since the producer would have no way to learn which events it lost.
 ### Opt-in single-event diagnostics
@@ -78,13 +72,12 @@ Key selectors are what make the [event catalog](events.md#event-sampling) work: 
 
 Scalar types are tagged on the wire and never coerced (`1`, `"1"`, and `true` are distinct). Numeric expected values use a canonical decimal string in control-plane input, Postgres JSONB, and snapshots; JavaScript `number` is not accepted. The canonical form has no exponent, leading `+`, redundant leading zero, trailing fractional zero, or negative zero; its scale is at most 28 and its unscaled magnitude must fit `rust_decimal::Decimal`'s 96-bit mantissa. This preserves values beyond JavaScript's safe-integer range and guarantees every committed selector can be installed by the engine.
 
-Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Legacy unassigned enabled rows remain readable but are surfaced as prominently unscheduled. An unassigned definition is not evaluated in snapshot schema v2; there is no implicit evaluate-all fallback. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`.
 
 #### Index Bindings
 
 **An association carries an optional index binding, and this is what makes one descriptor enough.**
 
-A descriptor with key selectors is an *index declaration*, not a filter: `index by eventName` resolves for every event carrying a scalar `eventName`, whatever its value. So a bare `(definition, descriptor)` association means "evaluate this definition for every event on that index" — which is correct for a descriptor that pins its fields with match selectors, and useless for one that keys them. Under the intended shape of the product, where a deployment has *very few* descriptors and often exactly one, every definition on the single `eventName` index would be a candidate for every event. Selectivity would collapse to a full scan and the `filter_expression` would be doing the discriminating work, per definition, per event. That is the O(N) the descriptor exists to avoid.
+Definitions and descriptors have a many-to-many association using the stable logical `metric_definitions.id`. Definition saves replace associations atomically in the same snapshot transaction as the definition mutation. Enabled definitions require at least one active descriptor; an unassigned definition may exist only as a disabled draft. Unassigned enabled rows are omitted from required snapshot schema v3. Candidate fan-out deduplicates by logical definition ID, never by the version UUID written as `metric_id`; one evaluated definition may still emit multiple rows.
 
 An **index binding** closes that. Alongside the descriptor ID, an association may declare, for a subset of that descriptor's key paths, the exact scalar values this definition applies to:
 
@@ -192,9 +185,10 @@ Sampling is the only thing in BayouDB that writes raw payloads down — the aggr
 
 Both settings live on the descriptor in Postgres and ride along with the engine snapshot.
 
-**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Sample operations use explicit capabilities rather than inheriting broad authoring access: `descriptor_samples:read`, `unmatched_samples:read`, and `sampling:write`. The deployment administrator receives all three in v1. A descriptor sample route also verifies that the descriptor exists; unmatched access never follows implicitly from descriptor access.
+**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Sample operations use explicit capabilities rather than inheriting broad authoring access: `descriptor_samples:read`, `unmatched_samples:read`, and `sampling:write`. The deployment administrator receives all three. A descriptor sample route also verifies that the descriptor exists; unmatched access never follows implicitly from descriptor access.
 
-Sampling fields are an additive extension to snapshot schema v2. Roll out engine-first: a new engine treats missing fields as disabled, an old engine ignores additive fields, and the Postgres migration bumps `snapshot_version` once so an old ETag cannot hide the new payload. Sampling configuration is read and installed atomically with descriptors, definitions, and ingestion keys; malformed TTL or scope data preserves the last-known-good snapshot.
+Sampling fields are part of required snapshot schema v3. The control plane and engine cut over atomically: row source, scoped labels, descriptors, definitions, ingestion keys, and sampling configuration are read and installed together. Missing or malformed required fields reject the refresh and preserve the last-known-good snapshot; no older snapshot schema is accepted.
+
 
 ClickHouse can drive row expiry from a **column expression** rather than a fixed interval. The engine computes `expires_at` from the authorized scope's configured retention when it writes each row:
 

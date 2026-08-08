@@ -55,6 +55,16 @@ export type LabelDeclaration = {
   path: string;
 };
 
+/** The event root or one root-relative array that produces extraction rows. */
+export type RowSource =
+  | { kind: "event" }
+  | { kind: "array"; path: string };
+
+/** Base extraction labels retain whether their path is read from the event or item. */
+export type ScopedLabelDeclaration = LabelDeclaration & {
+  source: "event" | "item";
+};
+
 export type TimestampEncoding = "epochSeconds" | "epochMillis" | "iso8601";
 export type TimestampFailurePolicy = "wallClockFallback" | "rejectOutput";
 

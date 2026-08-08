@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   FullStackFixture,
@@ -11,6 +11,30 @@ let fixture: FullStackFixture;
 const acceptancePhase = process.env.BAYOU_ACCEPTANCE_PHASE;
 const phase5 = acceptancePhase === "5";
 test.skip(acceptancePhase !== "4" && acceptancePhase !== "5", "Authoring journey is covered by Phase 4 and 5 modes");
+
+async function choosePathOption(page: Page, field: Locator, path: string): Promise<void> {
+  await field.click();
+  // Clear an auto-selected discovery value, then type only a one-character
+  // search prefix and commit the full discovered option; the journey never
+  // authors paths by filling arbitrary raw text.
+  await field.fill("");
+  await field.pressSequentially(path[0]!);
+  await expect(field).toHaveAttribute("aria-controls", /.+/);
+  const popupId = await field.getAttribute("aria-controls");
+  const escapedPath = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await page.locator(`[id="${popupId}"]`)
+    .getByRole("option", { name: new RegExp(`^${escapedPath}\\b`) })
+    .click();
+  await expect(field).toHaveValue(path);
+}
+
+async function localInput(page: Page, iso: string): Promise<string> {
+  return page.evaluate((value) => {
+    const date = new Date(value);
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+    return local.toISOString().slice(0, 16);
+  }, iso);
+}
 
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();
@@ -49,11 +73,13 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("button", { name: "Match", exact: true })).toHaveCount(0);
   const identityRule = page.getByLabel("Identity rule for acceptance");
   await identityRule.click();
-  await expect(identityRule).toHaveAttribute("aria-controls", /.+/);
-  const identityPopupId = await identityRule.getAttribute("aria-controls");
-  await page.locator(`[id="${identityPopupId}"]`)
-    .getByRole("option", { name: "Require true", exact: false })
-    .click();
+  // Select's popup is transiently mounted by Base UI; keyboard selection
+  // keeps this journey on the accessible listbox rather than racing its
+  // portal's opening animation.
+  await expect(page.getByRole("option", { name: /^Ignore this field/ })).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(identityRule).toContainText("Require true");
   await page.getByRole("button", { name: "Continue" }).click();
   // Creation leaves the new Timestamp step on its arrival-time default; the
   // edit pass below is what switches this descriptor to the event field.
@@ -282,6 +308,145 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Disable browser_amount" }).click();
   await expect(page.getByRole("button", { name: "Enable browser_amount" })).toBeVisible();
 
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();
+  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
+  await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
+
+  await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
+  const fallbackEvent = page.getByLabel("Fallback JSON event");
+  if (await fallbackEvent.count()) await fallbackEvent.fill(PHASE4_EVENT_JSON);
+  await page.getByRole("button", { name: "Use this index" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const arrayModeTrigger = page.locator('button[aria-controls="row-source-controls"]');
+  await expect(arrayModeTrigger).toBeVisible();
+  await expect(arrayModeTrigger).toHaveAttribute("aria-expanded", "false");
+  await arrayModeTrigger.click();
+  await expect(arrayModeTrigger).toHaveAttribute("aria-expanded", "true");
+  await expect(arrayModeTrigger).toHaveAttribute("aria-controls", "row-source-controls");
+  const rowSourcePath = page.getByRole("combobox", { name: "For each item in", exact: true });
+  await choosePathOption(page, rowSourcePath, "data");
+  await expect(page.getByText("Have an array? Extract one metric value from each item.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Array · 2 items" })).toBeVisible();
+
+  const arrayValuePath = page.getByRole("combobox", { name: "Value from each item", exact: true });
+  await choosePathOption(page, arrayValuePath, "item.value");
+  await expect(page.getByText("Use `item` for the current array item and `event` for the whole event.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "2 numeric values · 5, 12" })).toBeVisible({ timeout: 30_000 });
+
+  await page.getByRole("button", { name: "Add label", exact: true }).click();
+  await chooseSelectOption(page, page.locator("#label-1-source"), "Event");
+  const eventLabelPath = page.getByRole("combobox", { name: "Label 1 event path", exact: true });
+  await choosePathOption(page, eventLabelPath, "appName");
+  await expect(page.getByLabel("Label 1 display name")).toHaveValue("appName");
+
+  await page.getByRole("button", { name: "Add label", exact: true }).click();
+  await expect(page.locator("#label-2-source")).toContainText("Each item");
+  const itemLabelPath = page.getByRole("combobox", { name: "Label 2 item path", exact: true });
+  await choosePathOption(page, itemLabelPath, "region");
+  await expect(page.getByLabel("Label 2 display name")).toHaveValue("region");
+  await expect(rowSourcePath).toHaveValue("data");
+  await expect(arrayValuePath).toHaveValue("item.value");
+  await expect(eventLabelPath).toHaveValue("appName");
+  await expect(itemLabelPath).toHaveValue("region");
+  await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await page.getByLabel("Metric name").fill("browser_array_amount");
+  await page.getByLabel("Description").fill("Browser-created array numeric metric");
+  await page.getByRole("button", { name: "Definition wire contract" }).click();
+  await page.getByRole("button", { name: "Run preview" }).click();
+  const extractionPreview = page.getByRole("table", { name: "Extraction preview rows" });
+  await expect(extractionPreview).toBeVisible();
+  const extractionRows = extractionPreview.getByRole("row");
+  await expect(extractionRows).toHaveCount(3);
+  const previewRowA = extractionRows.filter({ hasText: "5" });
+  const previewRowB = extractionRows.filter({ hasText: "12" });
+  await expect(previewRowA).toHaveCount(1);
+  await expect(previewRowA).toContainText("5");
+  await expect(previewRowA).toContainText("foo");
+  await expect(previewRowB).toHaveCount(1);
+  await expect(previewRowB).toContainText("12");
+  await expect(previewRowB).toContainText("foo");
+  await expect(page.getByRole("status").filter({ hasText: "2 rows emitted · 0 missed · 0 failed" })).toBeVisible();
+  await expect(page.getByText(
+    "For each item in data, emit item.value; copy event appName; use item region. This sample emits 2 rows.",
+    { exact: true },
+  )).toBeVisible();
+  await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
+  await expect(page.getByRole("button", { name: "Create definition" })).toBeEnabled();
+  await page.getByRole("button", { name: "Create definition" }).click();
+
+  let arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByRole("link").filter({ hasText: "browser_array_amount" });
+  await expect(arrayMetricRow).toBeVisible();
+  await expect(arrayMetricRow).toContainText("metric");
+  await expect(arrayMetricRow).toContainText("Browser-created array numeric metric");
+  await expect(arrayMetricRow.getByRole("img", { name: "Online" })).toBeVisible();
+  await expect(arrayMetricRow).toContainText("v1");
+  await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
+
+  await page.getByRole("link", { name: "Overview" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.getByRole("button", { name: "Open test-event sender" }).click();
+  await page.getByRole("button", { name: "Send event", exact: true }).click();
+  const arrayEventReceipt = page.getByLabel("Test event receipt");
+  await expect(arrayEventReceipt).toHaveAttribute("aria-busy", "false");
+  await expect(arrayEventReceipt).toContainText("Test event accepted");
+  await expect(arrayEventReceipt).toContainText("1 event accepted · 2 target rows committed");
+  await expect(page.getByText("Accepted 1", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText("2 target rows committed", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).first().click();
+
+  await expect.poll(
+    async () => (await fixture.metricRecord("browser_array_amount")).rows.length,
+    { timeout: 30_000 },
+  ).toBe(2);
+  const arrayRecord = await fixture.metricRecord("browser_array_amount");
+  expect(arrayRecord.rows.map(({ value, labels }) => ({ value, appName: labels.appName, region: labels.region })).sort((left, right) => left.value - right.value)).toEqual([
+    { value: 5, appName: "foo", region: "A" },
+    { value: 12, appName: "foo", region: "B" },
+  ]);
+  expect(new Set(arrayRecord.rows.map(({ bucket }) => bucket)).size).toBe(1);
+  expect(new Set(arrayRecord.rows.map(({ labelHash }) => labelHash)).size).toBe(2);
+
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_array_amount", { exact: true });
+  await arrayMetricRow.click();
+  await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("main").getByRole("link", { name: "Query", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Query" })).toBeVisible();
+  const query = page.getByRole("main");
+  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "browser_array_amount");
+  await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
+  await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:01:00Z"));
+  await query.getByRole("button", { name: "Run query", exact: true }).first().click();
+  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
+  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
+  const queryResults = query.getByRole("group", { name: "Result display" });
+  await queryResults.getByRole("button", { name: "Table", exact: true }).click();
+  const queryTable = query.getByRole("table", { name: "Aggregate query values" });
+  await expect(queryTable).toBeVisible();
+  await expect(queryTable.getByRole("row")).toHaveCount(3);
+  const queryRowA = queryTable.getByRole("row").filter({ hasText: "region=A" });
+  const queryRowB = queryTable.getByRole("row").filter({ hasText: "region=B" });
+  await expect(queryRowA).toHaveCount(1);
+  await expect(queryRowA).toContainText("appName=foo");
+  await expect(queryRowA).toContainText("5");
+  await expect(queryRowB).toHaveCount(1);
+  await expect(queryRowB).toContainText("appName=foo");
+  await expect(queryRowB).toContainText("12");
+
+  await page.getByRole("link", { name: /^Metrics\b/ }).click();
+  arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_array_amount", { exact: true });
+  await arrayMetricRow.click();
+  await page.getByRole("button", { name: "Disable browser_array_amount" }).click();
+  await expect(page.getByRole("button", { name: "Enable browser_array_amount" })).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Soft-delete browser_array_amount" }).click();
+  await expect(arrayMetricRow).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "browser_array_amount soft-deleted" })).toBeVisible();
+
   await page.getByRole("link", { name: "Descriptors" }).click();
   descriptorRow = page
     .getByRole("table", { name: "Descriptors" })
@@ -299,7 +464,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(metricRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "browser_amount soft-deleted" })).toBeVisible();
 
-  // The metric is disabled and soft-deleted, so nothing would be unscheduled:
+  // Both metrics are disabled and soft-deleted, so nothing would be unscheduled:
   // the descriptor deletes and its history is explicitly preserved.
   await page.getByRole("link", { name: "Descriptors" }).click();
   descriptorRow = page

@@ -34,6 +34,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -49,7 +50,7 @@ import {
   selectionFromKeyBinding,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
-import { payloadPaths, valueAtPath } from "@/lib/ui/payload-paths";
+import { arraySourcePaths, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, payloadPaths, rowContextPaths, rowPathReadout, valueAtPath, type RowContextDiscovery } from "@/lib/ui/payload-paths";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 import { definitionDraftFromSuggestion, type SuggestionView } from "@/lib/ui/suggestion-model";
 
@@ -66,6 +67,7 @@ import {
   type Definition,
   type Descriptor,
   type Namespace,
+  type PreviewResult,
   type ZenDiagnostic,
   type ZenEvaluateResult,
 } from "./api";
@@ -74,22 +76,6 @@ import { PathField, type ExpressionReadout, type ExpressionValidationState } fro
 import { PayloadView } from "./payload-view";
 import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
 import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
-
-type PreviewResult = {
-  diagnostics: ZenDiagnostic[];
-  filter: { outcome: "passed" | "skipped" | "error"; message?: string };
-  extraction?: {
-    value: { type: "numeric" | "string"; value: string };
-    labels: Array<{ name: string; value: string }>;
-    timestamp: {
-      resolvedUnixSeconds: number;
-      bucketUnixSeconds: number;
-      granularitySeconds: number;
-      source: "wallClock" | "field" | "wallClockFallback";
-    };
-  };
-  failure?: { code: string; section: string; message: string };
-};
 
 type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
 type StepId = "event" | "extraction" | "review";
@@ -100,6 +86,7 @@ type DefinitionMutationResponse = {
   suggestionTransition?: "accepted" | "unchanged";
 };
 const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
+const EVENT_ROW_SOURCE = { kind: "event" } as const;
 
 // Query observers begin loading only in the browser. Hold that transient state
 // until hydration completes so wizard navigation has identical first markup.
@@ -116,6 +103,7 @@ const blankDraft = (namespaceId: string): DefinitionDraftModel => ({
   valueExpression: "",
   filterExpression: "",
   valueType: "numeric",
+  rowSource: { kind: "event" },
   granularitySeconds: "30",
   labels: [],
   // New metrics inherit. Materializing the descriptor's current policy here
@@ -144,6 +132,7 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
     filterExpression: definition.filterExpression ?? "",
     valueType: definition.valueType,
     granularitySeconds: String(definition.granularitySeconds),
+    rowSource: structuredClone(definition.rowSource),
     labels: structuredClone(definition.labels),
     // Reopening preserves inheritance rather than freezing today's descriptor
     // value into the draft, which would turn a no-op edit into an override.
@@ -165,9 +154,26 @@ export function observedValueType(
   eventJson: string,
   expression: string,
   readout: ExpressionReadout | null,
+  rowDiscovery?: RowContextDiscovery | null,
 ): DefinitionDraftModel["valueType"] | null {
-  const local = eventJson && expression.trim() ? valueAtPath(eventJson, expression) : null;
-  const kind = local?.found ? local.kind : readout?.state === "value" ? readout.kind : null;
+  const local = rowDiscovery && expression.startsWith("item.")
+    ? rowDiscovery.itemPaths.find((path) => path.path === expression) ?? null
+    : !rowDiscovery && eventJson && expression.trim()
+      ? valueAtPath(eventJson, expression)
+      : null;
+  const localKind = local && "found" in local
+    ? local.found && (local.kind === "number" || local.kind === "string") ? local.kind : null
+    : local && local.sampleCount > 0 && (local.successfulKind === "number" || local.successfulKind === "string")
+      ? local.successfulKind
+      : null;
+  const readoutKind = readout?.state === "value"
+    ? readout.kind === "number" || readout.kind === "string" ? readout.kind : null
+    : readout?.state === "values"
+      && (readout.kind === "number" || readout.kind === "string")
+      && readout.evaluated - readout.missing - readout.failed > 0
+      ? readout.kind
+      : null;
+  const kind = localKind ?? readoutKind;
   if (kind === "number") return "numeric";
   return kind === "string" ? "string" : null;
 }
@@ -176,6 +182,31 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
   switch (result.outcome) {
     case "value":
       return { state: "value", kind: result.kind, text: result.text };
+    case "values": {
+      const successful = Math.max(0, result.evaluated - result.missing - result.failed);
+      const kind = result.kind === "number" || result.kind === "string" || result.kind === "mixed" ? result.kind : null;
+      const count = kind === "number"
+        ? `${successful} numeric value${successful === 1 ? "" : "s"}`
+        : kind === "string"
+          ? `${successful} string value${successful === 1 ? "" : "s"}`
+          : kind === "mixed"
+            ? `${successful} mixed value${successful === 1 ? "" : "s"}`
+            : "No successful values";
+      const examples = successful > 0 && result.examples.length ? ` · ${result.examples.join(", ")}` : "";
+      const failures = [
+        result.missing ? `${result.missing} missing` : null,
+        result.failed ? `${result.failed} failed` : null,
+      ].filter((value): value is string => value !== null);
+      return {
+        state: "values",
+        kind,
+        text: `${count}${examples}${failures.length ? ` · ${failures.join(" · ")}` : ""}`,
+        candidates: result.candidates,
+        evaluated: result.evaluated,
+        missing: result.missing,
+        failed: result.failed,
+      };
+    }
     case "missing":
       return { state: "missing" };
     case "invalid":
@@ -183,6 +214,83 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
     default:
       return { state: "error", message: result.message };
   }
+}
+/** Debounced server-side evaluation for a non-path Zen expression. */
+function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, section, rowSource, rowDiscovery }: {
+  expression: string;
+  eventJson: string;
+  payloadError: string | null;
+  hasDiagnostics: boolean;
+  section: "value" | "filter";
+  rowSource: DefinitionDraftModel["rowSource"];
+  rowDiscovery?: RowContextDiscovery | null;
+}): ExpressionReadout | null {
+  const localItemPath = useMemo(
+    () => section === "value"
+      && rowSource.kind === "array"
+      && rowDiscovery?.sourceState === "array"
+      && (rowDiscovery.candidates ?? 0) <= MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT
+      && expression.startsWith("item.")
+      ? rowDiscovery.itemPaths.find((path) => path.path === expression) ?? null
+      : null,
+    [expression, rowDiscovery, rowSource, section],
+  );
+  const localItemReadout = useMemo<ExpressionReadout | null>(() => {
+    if (!localItemPath || !rowDiscovery) return null;
+    const missing = localItemPath.missingCount;
+    const failed = localItemPath.failedCount + Math.max(0, rowDiscovery.candidates - rowDiscovery.itemObjects);
+    const failures = [
+      missing ? `${missing} missing` : null,
+      failed ? `${failed} failed` : null,
+    ].filter((value): value is string => value !== null);
+    return {
+      state: "values",
+      kind: localItemPath.successfulKind,
+      text: `${rowPathReadout(localItemPath)}${failures.length ? ` · ${failures.join(" · ")}` : ""}`,
+      candidates: rowDiscovery.candidates,
+      evaluated: rowDiscovery.candidates,
+      missing,
+      failed,
+    };
+  }, [localItemPath, rowDiscovery]);
+  const locallyResolved = useMemo(
+    () => Boolean(localItemReadout) || (rowSource.kind === "event" && (eventJson && expression.trim() ? valueAtPath(eventJson, expression).found : false)),
+    [eventJson, expression, localItemReadout, rowSource],
+  );
+  const liveInput = useMemo(
+    () => ({ expression, eventJson, section, rowSource }),
+    [eventJson, expression, rowSource, section],
+  );
+  const debouncedInput = useDebouncedValue(liveInput, 300);
+  const enabled = Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson)
+    && !payloadError
+    && !hasDiagnostics
+    && !locallyResolved;
+  const query = useQuery({
+    queryKey: [
+      "control",
+      "definitions",
+      "evaluate",
+      debouncedInput.section,
+      debouncedInput.expression,
+      debouncedInput.eventJson,
+      debouncedInput.rowSource,
+    ],
+    queryFn: ({ signal }) => api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
+      method: "POST",
+      signal,
+      body: JSON.stringify(debouncedInput),
+    }),
+    enabled,
+  });
+  const current = debouncedInput.expression === expression
+    && debouncedInput.eventJson === eventJson
+    && JSON.stringify(debouncedInput.rowSource) === JSON.stringify(rowSource);
+  if (!current) return null;
+  if (localItemReadout) return localItemReadout;
+  if (!enabled) return null;
+  if (query.error) return { state: "error", message: query.error.message };
+  return query.data ? readoutOf(query.data) : null;
 }
 
 function useDebouncedValue<T>(value: T, delay: number): T {
@@ -194,42 +302,7 @@ function useDebouncedValue<T>(value: T, delay: number): T {
   return debounced;
 }
 
-/** Debounced server-side evaluation for a non-path Zen expression. */
-function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, section }: {
-  expression: string;
-  eventJson: string;
-  payloadError: string | null;
-  hasDiagnostics: boolean;
-  section: "value" | "filter";
-}): ExpressionReadout | null {
-  const locallyResolved = useMemo(
-    () => (eventJson && expression.trim() ? valueAtPath(eventJson, expression).found : false),
-    [eventJson, expression],
-  );
-  const liveInput = useMemo(
-    () => ({ expression, eventJson, section }),
-    [eventJson, expression, section],
-  );
-  const debouncedInput = useDebouncedValue(liveInput, 300);
-  const enabled = Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson)
-    && !payloadError
-    && !hasDiagnostics
-    && !locallyResolved;
-  const query = useQuery({
-    queryKey: ["control", "definitions", "evaluate", debouncedInput.section, debouncedInput.expression, debouncedInput.eventJson],
-    queryFn: ({ signal }) => api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
-      method: "POST",
-      signal,
-      body: JSON.stringify(debouncedInput),
-    }),
-    enabled,
-  });
-  const current = debouncedInput.expression === expression && debouncedInput.eventJson === eventJson;
-  if (!enabled || !current) return null;
-  if (query.error) return { state: "error", message: query.error.message };
-  return query.data ? readoutOf(query.data) : null;
-}
-
+/** Block/save state for the current expression and readout. */
 export function expressionValidationState({
   valueExpression,
   expression,
@@ -250,7 +323,7 @@ export function expressionValidationState({
   if (!valueExpression.trim() || !expression.trim()) return null;
   if (!current || checking) return "checking";
   if (failed) return null;
-  if (diagnostics.length || readout?.state === "missing") return "invalid";
+  if (diagnostics.length || readout?.state === "missing" || (readout?.state === "values" && !readout.kind)) return "invalid";
   return "valid";
 }
 
@@ -262,7 +335,6 @@ export function catalogEntryForSelection(
   if (keyPaths.some((path) => !(selection[path]?.length))) return null;
   return entries.find((entry) => keyPaths.every((path) => selection[path]!.includes(entry.keyValues[path] ?? ""))) ?? null;
 }
-
 function expectedText(selector: Descriptor["selectors"][number]): string {
   if (!selector.expected) return "any scalar";
   if (selector.expected.type === "string") return JSON.stringify(selector.expected.value);
@@ -487,6 +559,7 @@ export function MetricWizard({
   const associations = useFieldArray({ control, name: "descriptors" });
   const formErrors = form.formState.errors;
   const timestampPathError = (formErrors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
+  const rowSourcePathError = (formErrors.rowSource as { path?: { message?: string } } | undefined)?.path?.message;
 
   const [current, setCurrent] = useState<StepId>("event");
   const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
@@ -499,6 +572,7 @@ export function MetricWizard({
   const [message, setMessage] = useState<string | null>(initialSuggestionId ? "Opening suggestion as an editable draft…" : null);
   const [suggestionId, setSuggestionId] = useState<string | null>(initialSuggestionId ?? null);
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
+  const [valueTypeSource, setValueTypeSource] = useState(JSON.stringify(defaultDraft.rowSource));
   const [valueType, setValueType] = useState<DefinitionDraftModel["valueType"]>(defaultDraft.valueType);
   const [initializedCatalog, setInitializedCatalog] = useState<{ scope: string; updatedAt: number } | null>(null);
   const [appliedSuggestion, setAppliedSuggestion] = useState(false);
@@ -571,6 +645,28 @@ export function MetricWizard({
   );
   const eventJson = source === "stored" ? storedEventJson : fallbackJson;
   const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
+  const arrayMode = draft.rowSource.kind === "array";
+  const arrayPathDiscovery = useMemo(() => arraySourcePaths(eventJson), [eventJson]);
+  const rowDiscovery = useMemo(
+    () => rowContextPaths(eventJson, draft.rowSource.kind === "array" ? draft.rowSource.path : ""),
+    [arrayMode, draft.rowSource, eventJson],
+  );
+  const expressionPaths = arrayMode
+    ? [...rowDiscovery.itemPaths, ...rowDiscovery.eventPaths]
+    : parsedPayload.paths;
+  const rowSourceStatus = arrayMode
+    ? rowDiscovery.sourceState === "array"
+      ? rowDiscovery.candidates > MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT
+        ? `Array source contains more than ${MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT.toLocaleString("en-US")} items.`
+        : `Array · ${rowDiscovery.candidates} item${rowDiscovery.candidates === 1 ? "" : "s"}`
+      : rowDiscovery.sourceState === "missing"
+        ? "Array source is missing or null in this sample."
+        : rowDiscovery.sourceState === "non-array"
+          ? "Array source is not an array in this sample."
+          : null
+    : null;
+  const itemLabelPaths = rowDiscovery.itemPaths.map((path) => ({ ...path, path: path.relativePath }));
+  const eventLabelPaths = parsedPayload.paths;
   const catalogError = catalogQuery.error?.message
     ?? payloadQuery.error?.message
     ?? (oversized ? `Catalog payload ${oversized.keyHash} is too large to display (${oversized.encodedBytes} encoded bytes).` : null);
@@ -652,6 +748,8 @@ export function MetricWizard({
     payloadError: parsedPayload.error,
     hasDiagnostics: valueDiagnostics.length > 0,
     section: "value",
+    rowSource: draft.rowSource,
+    rowDiscovery,
   });
   const filterReadout = useZenReadout({
     expression: draft.filterExpression,
@@ -659,6 +757,7 @@ export function MetricWizard({
     payloadError: parsedPayload.error,
     hasDiagnostics: filterDiagnostics.length > 0,
     section: "filter",
+    rowSource: EVENT_ROW_SOURCE,
   });
   const valueValidationState = expressionValidationState({
     valueExpression: draft.valueExpression,
@@ -678,7 +777,7 @@ export function MetricWizard({
     checking: validationQuery.isFetching,
     failed: Boolean(validationQuery.error),
   });
-  const observedType = observedValueType(eventJson, draft.valueExpression, valueReadout);
+  const observedType = observedValueType(eventJson, draft.valueExpression, valueReadout, arrayMode ? rowDiscovery : null);
   // The observed type follows the expression until the operator freezes it.
   // Both syncs run at render under equality guards so they cannot loop, rather
   // than as effects that would trigger a second render after the first.
@@ -688,6 +787,7 @@ export function MetricWizard({
   if (draft.valueType !== valueType) {
     setValue("valueType", valueType, { shouldDirty: valueTypeChosen, shouldValidate: true });
   }
+  const valueTypeBlocked = arrayMode && !valueTypeChosen && !observedType;
 
   // What "Descriptor default" actually resolves to for the current selection.
   // Shown rather than silently applied, and a conflict blocks preview and save
@@ -719,12 +819,31 @@ export function MetricWizard({
   const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
   const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
   const shownPreview = previewInput === sourceKey ? preview : null;
+  const shownScalarRow = shownPreview?.rowSource.kind === "event" ? shownPreview.items[0] : undefined;
+  const rowSourceIdentity = JSON.stringify(draft.rowSource);
+  if (valueTypeSource !== rowSourceIdentity) {
+    setValueTypeSource(rowSourceIdentity);
+    setValueTypeChosen(false);
+    setPreview(null);
+    setPreviewInput("");
+  }
 
   function chooseValueType(nextValueType: DefinitionDraftModel["valueType"]) {
     setValueTypeChosen(true);
     setValueType(nextValueType);
   }
 
+  function chooseRowSource(path: string) {
+    setValue("rowSource", { kind: "array", path }, { shouldDirty: true, shouldValidate: true });
+  }
+
+  function setOneValuePerEvent() {
+    if (form.getValues("labels").some((label) => label.source === "item")) {
+      setMessage("Change item-scoped labels to Event or remove them before using one value per event.");
+      return;
+    }
+    setValue("rowSource", EVENT_ROW_SOURCE, { shouldDirty: true, shouldValidate: true });
+  }
   function bindValues(selection: Record<string, string[]>) {
     const keyBinding = keyBindingFromSelection(selection);
     const index = draft.descriptors.findIndex(({ descriptorId }) => descriptorId === sampleDescriptorId);
@@ -877,15 +996,18 @@ export function MetricWizard({
   const extractionStructuralError = Object.entries(structuralErrors)
     .find(([name]) => name !== "name")?.[1] ?? null;
   const extractionBlocked = inheritedTimestamp.conflict
-    ?? (extractionStructuralError
-    ? "Resolve the highlighted extraction fields."
-    : zenState === "checking"
-      ? "Zen expressions are still being checked."
-      : zenState !== "valid" || diagnostics.length
-        ? "Resolve the Zen expression errors."
-        : null);
+    ?? (valueTypeBlocked
+      ? "Choose Numeric or String for this array value."
+      : extractionStructuralError
+        ? "Resolve the highlighted extraction fields."
+        : zenState === "checking"
+          ? "Zen expressions are still being checked."
+          : zenState !== "valid" || diagnostics.length
+            ? "Resolve the Zen expression errors."
+            : null);
   const reviewBlocked = structuralErrors.name
-    ?? structuralErrors.descriptors;
+    ?? structuralErrors.descriptors
+    ?? (valueTypeBlocked ? "Choose a value type before saving." : null);
   const steps: WizardStep[] = [
     { id: "event", label: "Event", blocked: eventBlocked },
     { id: "extraction", label: "Extraction", blocked: extractionBlocked },
@@ -893,6 +1015,24 @@ export function MetricWizard({
   ];
   const stepIndex = steps.findIndex(({ id }) => id === current);
 
+  const hasSuccessfulValueReadout = valueReadout?.state === "value"
+    ? valueReadout.kind === "number" || valueReadout.kind === "string"
+    : valueReadout?.state === "values"
+      ? (valueReadout.kind === "number" || valueReadout.kind === "string")
+        && valueReadout.evaluated - valueReadout.missing - valueReadout.failed > 0
+      : !arrayMode
+        ? Boolean(
+          eventJson
+          && draft.valueExpression.trim()
+          && (() => {
+            const value = valueAtPath(eventJson, draft.valueExpression);
+            return value.found && (value.kind === "number" || value.kind === "string");
+          })(),
+        )
+        : rowDiscovery.itemPaths.some((path) =>
+          path.path === draft.valueExpression
+          && path.sampleCount > 0
+          && (path.successfulKind === "number" || path.successfulKind === "string"));
   function goNext() {
     const next = steps[stepIndex + 1];
     if (!next || steps[stepIndex]?.blocked) return;
@@ -1023,21 +1163,68 @@ export function MetricWizard({
               <Split weight="wide-left">
                 <Pane title="Extraction fields" pad>
                   <div className="grid gap-3.5">
-              <PathField
-                id="value-path"
-                label="Value path"
-                value={draft.valueExpression}
-                onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
-                paths={parsedPayload.paths}
-                payload={eventJson}
-                mode="expression"
-                placeholder="payload.amount"
-                error={formErrors.valueExpression?.message ?? null}
-                invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
-                evaluation={valueReadout}
-                diagnostics={valueDiagnostics}
-                validationState={valueValidationState}
-              />
+                    <div className="grid justify-items-start gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        type="button"
+                        aria-expanded={arrayMode}
+                        aria-controls="row-source-controls"
+                        disabled={!arrayMode && arrayPathDiscovery.paths.length === 0}
+                        onClick={() => {
+                          if (arrayMode) setOneValuePerEvent();
+                          else chooseRowSource(arrayPathDiscovery.paths[0]!.path);
+                        }}
+                      >
+                        {arrayMode ? "Use one value per event" : "For each item in an array…"}
+                      </Button>
+                      <p className="text-muted-foreground text-xs">Have an array? Extract one metric value from each item.</p>
+                    </div>
+                    <div
+                      id="row-source-controls"
+                      hidden={!arrayMode}
+                      className="grid gap-2"
+                      role="group"
+                      aria-label="Array row source"
+                    >
+                      {arrayMode ? (
+                        <>
+                          <PathField
+                            id="row-source-path"
+                            label="For each item in"
+                            value={draft.rowSource.kind === "array" ? draft.rowSource.path : ""}
+                            onChange={chooseRowSource}
+                            paths={arrayPathDiscovery.paths}
+                            payload={eventJson}
+                            placeholder="data"
+                            error={rowSourcePathError ?? null}
+                            invalid={Boolean(rowSourcePathError)}
+                            hint="Choose an array of measurement objects from the event."
+                            onRemove={setOneValuePerEvent}
+                            removeLabel="Use one value per event"
+                          />
+                          <span role="status" aria-live="polite" aria-atomic="true" className="text-muted-foreground text-xs">
+                            {rowSourceStatus}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                  <PathField
+                    id="value-path"
+                    label={arrayMode ? "Value from each item" : "Value path"}
+                    value={draft.valueExpression}
+                    onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
+                    paths={expressionPaths}
+                    payload={eventJson}
+                    mode="expression"
+                    placeholder={arrayMode ? "item.value" : "payload.amount"}
+                    hint={arrayMode ? "Use `item` for the current array item and `event` for the whole event." : undefined}
+                    error={formErrors.valueExpression?.message ?? null}
+                    invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
+                    evaluation={valueReadout}
+                    diagnostics={valueDiagnostics}
+                    validationState={valueValidationState}
+                  />
               {filterOpen || draft.filterExpression.trim() ? (
                 <PathField
                   id="filter-expression"
@@ -1064,6 +1251,7 @@ export function MetricWizard({
                   <p className="text-muted-foreground text-xs">Only extract this metric when the Zen condition evaluates to true for the selected event.</p>
                 </div>
               )}
+              {arrayMode ? <FieldDescription className="text-xs">Applied once to the whole event before values are extracted.</FieldDescription> : null}
               <Field data-invalid={Boolean(formErrors.granularitySeconds) || undefined} className="gap-1">
                 <FieldLabel htmlFor="granularity-seconds" className="text-xs">Rounding interval</FieldLabel>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1082,36 +1270,61 @@ export function MetricWizard({
               <Field className="gap-1">
                 <FieldTitle className="text-xs">Ordered breakdown labels</FieldTitle>
                 <FieldDescription className="text-xs">Output names are unique; order is part of metric identity.</FieldDescription>
+                {arrayMode ? <FieldDescription className="text-xs">Item labels can vary per value; event labels are copied to every value.</FieldDescription> : null}
                 <div className="grid gap-3">
-                  {labels.fields.map((labelField, index) => (
-                    <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(180px,1fr)_auto]" key={labelField.id}>
-                      <PathField
-                        id={`label-${index + 1}-path`}
-                        label={`Label ${index + 1} event path`}
-                        value={draft.labels[index]?.path ?? ""}
-                        onChange={(value) => setLabelPath(index, value)}
-                        paths={parsedPayload.paths}
-                        payload={eventJson}
-                        placeholder="e.g. context.region"
-                        error={formErrors.labels?.[index]?.path?.message ?? null}
-                        invalid={Boolean(formErrors.labels?.[index]?.path)}
-                      />
-                      <Field data-invalid={Boolean(formErrors.labels?.[index]?.name) || undefined} className="gap-1">
-                        <FieldLabel htmlFor={`label-${index + 1}-name`} className="text-xs">Label {index + 1} display name</FieldLabel>
-                        <Input id={`label-${index + 1}-name`} className="font-mono" aria-label={`Label ${index + 1} display name`} placeholder="Derived from path" {...register(`labels.${index}.name`)} />
-                        <FieldError>{formErrors.labels?.[index]?.name?.message}</FieldError>
-                      </Field>
-                      <div className="flex items-center gap-1">
-                        <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} up`} disabled={index === 0} onClick={() => labels.move(index, index - 1)}>↑</Button>
-                        <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} down`} disabled={index === labels.fields.length - 1} onClick={() => labels.move(index, index + 1)}>↓</Button>
-                        <Button variant="destructive" size="xs" type="button" aria-label={`Remove label ${index + 1}`} onClick={() => labels.remove(index)}>Remove</Button>
+                  {labels.fields.map((labelField, index) => {
+                    const label = draft.labels[index];
+                    const labelSource = arrayMode ? label?.source ?? "item" : "event";
+                    const labelPaths = labelSource === "item" ? itemLabelPaths : eventLabelPaths;
+                    return (
+                      <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(180px,1fr)_auto]" key={labelField.id}>
+                        <PathField
+                          id={`label-${index + 1}-path`}
+                          label={`Label ${index + 1} ${labelSource} path`}
+                          value={label?.path ?? ""}
+                          onChange={(value) => setLabelPath(index, value)}
+                          paths={labelPaths}
+                          payload={labelSource === "item" ? "" : eventJson}
+                          placeholder={labelSource === "item" ? "e.g. region" : "e.g. context.region"}
+                          error={formErrors.labels?.[index]?.path?.message ?? null}
+                          invalid={Boolean(formErrors.labels?.[index]?.path)}
+                        />
+                        <div className="grid gap-2">
+                          {arrayMode ? (
+                            <Field className="gap-1">
+                              <FieldLabel htmlFor={`label-${index + 1}-source`} className="text-xs">Read from</FieldLabel>
+                              <Select
+                                items={[{ value: "item", label: "Each item" }, { value: "event", label: "Event" }]}
+                                value={labelSource}
+                                onValueChange={(value) => {
+                                  if (value) setValue(`labels.${index}.source`, value as "event" | "item", { shouldDirty: true, shouldValidate: true });
+                                }}
+                              >
+                                <SelectTrigger id={`label-${index + 1}-source`} size="sm"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="item">Each item</SelectItem>
+                                  <SelectItem value="event">Event</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </Field>
+                          ) : null}
+                          <Field data-invalid={Boolean(formErrors.labels?.[index]?.name) || undefined} className="gap-1">
+                            <FieldLabel htmlFor={`label-${index + 1}-name`} className="text-xs">Label {index + 1} display name</FieldLabel>
+                            <Input id={`label-${index + 1}-name`} className="font-mono" aria-label={`Label ${index + 1} display name`} placeholder="Derived from path" {...register(`labels.${index}.name`)} />
+                            <FieldError>{formErrors.labels?.[index]?.name?.message}</FieldError>
+                          </Field>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} up`} disabled={index === 0} onClick={() => labels.move(index, index - 1)}>↑</Button>
+                          <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} down`} disabled={index === labels.fields.length - 1} onClick={() => labels.move(index, index + 1)}>↓</Button>
+                          <Button variant="destructive" size="xs" type="button" aria-label={`Remove label ${index + 1}`} onClick={() => labels.remove(index)}>Remove</Button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => {
                     const index = labels.fields.length;
-                    labels.append({ name: "", path: "" });
-                    window.requestAnimationFrame(() => document.getElementById(`label-${index + 1}-path`)?.focus());
+                    labels.append({ name: "", path: "", source: arrayMode ? "item" : "event" });
                   }}>Add label</Button>
                 </div>
               </Field>
@@ -1138,6 +1351,7 @@ export function MetricWizard({
                 <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
                 <ToggleGroupItem value="field">Event field</ToggleGroupItem>
               </ToggleGroup>
+              {arrayMode ? <FieldDescription className="text-xs">One timestamp and bucket are shared by every value from this event.</FieldDescription> : null}
               {draft.timestampSource === null ? (
                 inheritedTimestamp.conflict ? (
                   <Alert variant="danger">
@@ -1199,15 +1413,18 @@ export function MetricWizard({
                   <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
                   <FieldDescription className="text-xs">Lowercase letters, digits, and single underscores; for example, checkout_request_duration.</FieldDescription>
                 </Field>
-                <Field className="gap-1">
+                <Field data-invalid={valueTypeBlocked || undefined} className="gap-1">
                   <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
-                  <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
-                    <SelectTrigger id="metric-value-type" size="sm"><SelectValue /></SelectTrigger>
+                  <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueTypeBlocked ? null : valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
+                    <SelectTrigger id="metric-value-type" size="sm"><SelectValue placeholder="Choose type" /></SelectTrigger>
                     <SelectContent><SelectItem value="numeric">Numeric</SelectItem><SelectItem value="string">String</SelectItem></SelectContent>
                   </Select>
                   <FieldDescription className="text-xs">{!valueTypeChosen && observedType
                     ? `Defaulted to the ${observedType} value extraction observed. Change it to override.`
-                    : "Confirm the type you observed during extraction."}</FieldDescription>
+                    : valueTypeBlocked
+                      ? "Choose Numeric or String before saving this array extraction."
+                      : "Confirm the type you observed during extraction."}</FieldDescription>
+                  {valueTypeBlocked ? <FieldError>Choose Numeric or String.</FieldError> : null}
                 </Field>
               </div>
               <Field className="gap-1">
@@ -1253,26 +1470,91 @@ export function MetricWizard({
                 </KeyValueList>
               </Field>
               <Split weight="wide-left">
-                <Pane title="Extraction preview" aside={<Button variant="outline" size="xs" type="button" disabled={pending} onClick={() => void runPreview()}>{previewMutation.isPending ? "Previewing…" : "Run preview"}</Button>} pad>
+                <Pane
+                  title="Extraction preview"
+                  aside={<Button variant="outline" size="xs" type="button" disabled={pending} onClick={() => void runPreview()}>{previewMutation.isPending ? "Previewing…" : "Run preview"}</Button>}
+                  pad
+                >
                   {shownPreview ? (
-                    <Alert role="status">
-                      <AlertDescription className="grid gap-2">
-                        <KeyValueList>
-                          <dt>Filter</dt><dd>{shownPreview.filter.outcome}</dd>
-                          <dt>Value</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.value.value} (${shownPreview.extraction.value.type})` : "—"}</dd>
-                          <dt>Labels</dt><dd>{shownPreview.extraction?.labels.length ? shownPreview.extraction.labels.map(({ name, value }) => `${name}=${value}`).join(", ") : "none"}</dd>
-                          <dt>Timestamp</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.resolvedUnixSeconds} via ${shownPreview.extraction.timestamp.source}` : "—"}</dd>
-                          <dt>Bucket</dt><dd>{shownPreview.extraction ? `${shownPreview.extraction.timestamp.bucketUnixSeconds} (${shownPreview.extraction.timestamp.granularitySeconds}s)` : "—"}</dd>
-                        </KeyValueList>
-                        {shownPreview.failure ? <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert> : null}
-                      </AlertDescription>
-                    </Alert>
+                    shownPreview.rowSource.kind === "event" ? (
+                      <Alert role="status">
+                        <AlertDescription className="grid gap-2">
+                          <KeyValueList>
+                            <dt>Filter</dt><dd>{shownPreview.filter.outcome}</dd>
+                            <dt>Value</dt><dd>{shownScalarRow?.outcome === "emitted" ? `${shownScalarRow.value.value} (${shownScalarRow.value.type})` : shownScalarRow ? `${shownScalarRow.outcome === "missed" ? "Missed" : "Failed"} — ${shownScalarRow.failure.code}: ${shownScalarRow.failure.message}` : "—"}</dd>
+                            <dt>Labels</dt><dd>{shownScalarRow?.outcome === "emitted" && shownScalarRow.labels.length ? shownScalarRow.labels.map(({ name, value }) => `${name}=${value}`).join(", ") : "none"}</dd>
+                            <dt>Timestamp</dt><dd>{shownPreview.timestamp ? `${shownPreview.timestamp.resolvedUnixSeconds} via ${shownPreview.timestamp.source}` : "—"}</dd>
+                            <dt>Bucket</dt><dd>{shownPreview.timestamp ? `${shownPreview.timestamp.bucketUnixSeconds} (${shownPreview.timestamp.granularitySeconds}s)` : "—"}</dd>
+                          </KeyValueList>
+                          {shownPreview.failure ? <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert> : null}
+                        </AlertDescription>
+                      </Alert>
+                    ) : (
+                      <>
+                        <div role="status" aria-live="polite" aria-atomic="true" className="mb-2 text-xs text-muted-foreground">
+                          {shownPreview.summary.emitted} rows emitted · {shownPreview.summary.missed} missed · {shownPreview.summary.failed} failed
+                          {shownPreview.truncated ? " · Showing the first 100 outcomes." : ""}
+                          {!shownPreview.rowSource.candidates && shownPreview.filter.outcome === "passed" && !shownPreview.failure ? " · The array is empty." : ""}
+                        </div>
+                        {shownPreview.failure ? (
+                          <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert>
+                        ) : null}
+                        <div className="max-w-full overflow-auto">
+                          <Table aria-label="Extraction preview rows" className="text-xs">
+                            <TableCaption>Extraction preview rows</TableCaption>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead scope="col">#</TableHead>
+                                <TableHead scope="col">Value</TableHead>
+                                {draft.labels.map((label) => <TableHead scope="col" key={label.name}>{label.name}</TableHead>)}
+                                <TableHead scope="col">Timestamp</TableHead>
+                                <TableHead scope="col">Bucket</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {shownPreview.items.map((row, rowIndex) => (
+                                <TableRow key={`${row.itemIndex ?? "event"}-${rowIndex}`}>
+                                  <TableHead scope="row">{row.itemIndex === null ? 1 : row.itemIndex + 1}</TableHead>
+                                  {row.outcome === "emitted" ? (
+                                    <>
+                                      <TableCell>{row.value.value}</TableCell>
+                                      {draft.labels.map((label) => <TableCell key={label.name}>{row.labels.find(({ name }) => name === label.name)?.value ?? "—"}</TableCell>)}
+                                      <TableCell>{shownPreview.timestamp ? `${shownPreview.timestamp.resolvedUnixSeconds} via ${shownPreview.timestamp.source}` : "—"}</TableCell>
+                                      <TableCell>{shownPreview.timestamp?.bucketUnixSeconds ?? "—"}</TableCell>
+                                    </>
+                                  ) : (
+                                    <TableCell colSpan={draft.labels.length + 3}>
+                                      {row.outcome === "missed" ? "Missed" : "Failed"} — {row.failure.code}: {row.failure.message}
+                                    </TableCell>
+                                  )}
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </>
+                    )
                   ) : <Alert role="status"><AlertDescription>Extraction preview is optional. Run it to inspect the selected event before saving.</AlertDescription></Alert>}
                   <CollapsibleSection label="Definition wire contract">
                     <KeyValueList>
                       <dt>Name</dt><dd>{draft.name}</dd>
                       <dt>Value</dt><dd>{draft.valueExpression}</dd>
                       <dt>Filter</dt><dd>{draft.filterExpression || "none"}</dd>
+                      <dt>Extraction plan</dt>
+                      <dd>
+                        {arrayMode
+                          ? `For each item in ${draft.rowSource.kind === "array" ? draft.rowSource.path : ""}, emit ${draft.valueExpression}; `
+                          : `For each event, emit ${draft.valueExpression}; `}
+                        {draft.labels.length
+                          ? `${draft.labels.map((label) => {
+                            const source = label.path === label.name
+                              ? label.name
+                              : `${label.path || "(path not set)"} as ${label.name}`;
+                            return `${label.source === "item" ? "use item" : "copy event"} ${source}`;
+                          }).join("; ")}.`
+                          : "No labels."}
+                        {shownPreview && hasSuccessfulValueReadout && shownPreview.filter.outcome === "passed" && !shownPreview.failure ? ` This sample emits ${shownPreview.summary.emitted} rows.` : ""}
+                      </dd>
                       <dt>Descriptors</dt><dd>{draft.descriptors.map(({ descriptorId }) => descriptorId).join(", ") || "none"}</dd>
                       <dt>Bucket</dt><dd>{draft.granularitySeconds}s</dd>
                     </KeyValueList>

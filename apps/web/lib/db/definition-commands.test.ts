@@ -17,6 +17,7 @@ function draft(overrides: Partial<DefinitionDraft> = {}): DefinitionDraft {
     descriptors: [{ descriptorId: DESCRIPTOR_ID }],
     valueExpression: "payload.durationMs",
     valueType: "numeric",
+    rowSource: { kind: "event" },
     granularitySeconds: 30,
     labels: [],
     timestampSource: { kind: "wallClock" },
@@ -37,6 +38,7 @@ const unusedDatabase = {
 
 type Recorded = {
   definition?: Record<string, unknown>;
+  version?: Record<string, unknown>;
   associations?: Array<Record<string, unknown>>;
 };
 
@@ -84,6 +86,7 @@ function fakeDatabase(
       return {
         values: (value: unknown) => {
           if (table === 1) recorded.definition = value as Record<string, unknown>;
+          if (table === 2) recorded.version = value as Record<string, unknown>;
           if (table === 3) recorded.associations = value as Array<Record<string, unknown>>;
           return {
             returning: async () => [table === 1
@@ -124,7 +127,40 @@ describe("namespace scope on create", () => {
     await createDefinitionAggregateUsing(fakeDatabase(descriptor, recorded), draft(), () => undefined);
     // Namespace is catalog identity, not measurement identity: a version row
     // carrying it would make a move look like a change in what a point means.
+
     expect(recorded.definition).toMatchObject({ namespaceId: NAMESPACE_ID, name: "checkout_latency" });
+  });
+  test("persists a normalized array row source and scoped labels on the metric version", async () => {
+    const recorded: Recorded = {};
+    await createDefinitionAggregateUsing(
+      fakeDatabase(descriptor, recorded),
+      draft({
+        rowSource: { kind: "array", path: "$.payload.data" },
+        labels: [
+          { name: "appName", path: "$.appName", source: "event" },
+          { name: "region", path: "region", source: "item" },
+        ],
+      }),
+      () => undefined,
+    );
+
+    expect(recorded.version).toMatchObject({
+      rowSourceKind: "array",
+      rowSourcePath: "payload.data",
+      labels: [
+        { name: "appName", path: "appName", source: "event" },
+        { name: "region", path: "region", source: "item" },
+      ],
+    });
+  });
+
+  test("rejects item-scoped labels for a scalar row source before mutation", async () => {
+    const error = await reject(draft({
+      labels: [{ name: "region", path: "region", source: "item" }],
+    }));
+
+    expect(error.code).toBe("validation");
+    expect(error.fieldErrors?.["labels.0.source"]).toEqual(["item labels require an array row source"]);
   });
 
   test("a namespace that is gone by write time is a not-found, not a silent default", async () => {

@@ -76,6 +76,10 @@ const timestampSource = z.discriminatedUnion("kind", [
     onFailure: z.enum(["wallClockFallback", "rejectOutput"]),
   }),
 ]);
+const rowSource = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("event") }),
+  z.object({ kind: z.literal("array"), path: z.string() }),
+]);
 const selector = z.object({ path: z.string(), expected: taggedScalar.optional() });
 const baseDraft = z.object({
   namespaceId: z.uuid(),
@@ -93,7 +97,8 @@ const baseDraft = z.object({
   filterExpression: z.string().nullable(),
   valueType: z.enum(["numeric", "string"]),
   granularitySeconds: z.number().int().positive(),
-  labels: z.array(z.object({ name: z.string(), path: z.string() })),
+  rowSource,
+  labels: z.array(z.object({ name: z.string(), path: z.string(), source: z.enum(["event", "item"]) })),
   timestampSource: timestampSource.nullable(),
 });
 const formula: z.ZodType<unknown> = z.lazy(() => z.discriminatedUnion("kind", [

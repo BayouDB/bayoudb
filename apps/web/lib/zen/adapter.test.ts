@@ -32,10 +32,10 @@ describe("Zen 0.55 expression adapter", () => {
       valueExpression: string; filterExpression: string | null; valueType: "numeric" | "string"; event: Record<string, unknown>; outcome: string; value?: string;
     }>;
     for (const fixture of fixtures) {
-      const draft: ResolvedDefinitionDraft = { namespaceId: "00000000-0000-4000-8000-000000000001", name: "fixture", enabled: false, descriptors: [], valueExpression: fixture.valueExpression, filterExpression: fixture.filterExpression, valueType: fixture.valueType, granularitySeconds: 30, labels: [], timestampSource: { kind: "wallClock" } };
+      const draft: ResolvedDefinitionDraft = { namespaceId: "00000000-0000-4000-8000-000000000001", name: "fixture", enabled: false, descriptors: [], valueExpression: fixture.valueExpression, filterExpression: fixture.filterExpression, valueType: fixture.valueType, granularitySeconds: 30, rowSource: { kind: "event" }, labels: [], timestampSource: { kind: "wallClock" } };
       const result = previewDefinition(draft, JSON.stringify(fixture.event), 60);
       if (fixture.outcome === "filtered") expect(result.filter.outcome).toBe("skipped");
-      else expect(result.extraction?.value).toEqual({ type: fixture.valueType, value: fixture.value! });
+      else expect(result.items[0]).toMatchObject({ outcome: "emitted", value: { type: fixture.valueType, value: fixture.value! } });
     }
   });
 });

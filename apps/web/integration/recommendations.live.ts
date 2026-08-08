@@ -218,6 +218,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 			valueExpression: "duration",
 			valueType: "numeric" as const,
 			granularitySeconds: 30,
+			rowSource: { kind: "event" as const },
 			labels: [],
 			timestampSource: { kind: "wallClock" as const },
 		};

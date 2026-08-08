@@ -1,12 +1,13 @@
 import type {
   DefinitionDescriptor,
   KeyBindingEntry,
-  LabelDeclaration,
+  RowSource,
+  ScopedLabelDeclaration,
   TaggedScalar,
   TimestampSource,
 } from "../db/metadata-types";
 
-export const SNAPSHOT_SCHEMA_VERSION = 2 as const;
+export const SNAPSHOT_SCHEMA_VERSION = 3 as const;
 
 export type SnapshotVersion = string;
 
@@ -30,7 +31,8 @@ export type UnmatchedSamplingSnapshot = {
   sampleScopeId: string;
 };
 
-export type LabelSnapshot = LabelDeclaration;
+export type LabelSnapshot = ScopedLabelDeclaration;
+export type RowSourceSnapshot = RowSource;
 export type TimestampSourceSnapshot = TimestampSource;
 
 export type KeyBindingEntrySnapshot = KeyBindingEntry;
@@ -52,6 +54,7 @@ export type DefinitionSnapshot = {
   valueType: "numeric" | "string";
   granularitySeconds: number;
   descriptors: DefinitionDescriptorSnapshot[];
+  rowSource: RowSourceSnapshot;
   labels: LabelSnapshot[];
   timestampSource: TimestampSourceSnapshot;
 };

@@ -33,7 +33,8 @@ test.beforeAll(async () => {
       filterExpression: null,
       valueType: "numeric" as const,
       granularitySeconds: 30,
-      labels: [{ name: "region", path: "region" }],
+      rowSource: { kind: "event" as const },
+      labels: [{ name: "region", path: "region", source: "event" as const }],
       timestampSource: { kind: "wallClock" as const },
     });
     const base = name === "acceptance_errors" ? 2 : 8;

@@ -35,7 +35,8 @@ pub mod sample_key;
 
 pub use bucket::{Granularity, bucket_start};
 pub use definition::{
-    CompiledDefinition, DefinitionCompileError, Evaluation, EvaluationFailure, ValueType,
+    CompiledDefinition, DefinitionCompileError, EvaluationFailure, EvaluationFailureCounts,
+    EvaluationSummary, FilterOutcome, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, RowSource, ValueType,
 };
 pub use descriptor::{
     CompiledDescriptor, DescriptorCompileError, DescriptorId, DescriptorResolver,
@@ -44,7 +45,8 @@ pub use descriptor::{
 };
 pub use extract::{JsonKind, JsonPath, NumericExtraction, PathParseError, extract_numeric};
 pub use extraction_config::{
-    CompiledLabel, LabelCompileError, TimestampEncoding, TimestampFailurePolicy, TimestampSource,
+    CompiledLabel, ExtractionScope, LabelCompileError, TimestampEncoding, TimestampFailurePolicy,
+    TimestampSource,
 };
 pub use index::{
     CandidateDefinitions, CandidateScratch, DefinitionRegistration, DescriptorAssociation,

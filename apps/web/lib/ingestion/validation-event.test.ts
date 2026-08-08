@@ -36,7 +36,13 @@ function diagnosticReport(snapshotVersion = "7") {
       filter_passed: 0,
       filter_skipped: 0,
       filter_failed: 0,
-      extraction_missed: 0,
+      source_missed: 0,
+      value_misses: 0,
+      array_item_candidates: 0,
+      array_items_missed: 0,
+      array_items_failed: 0,
+      rows_emitted: 0,
+      empty_arrays: 0,
       extraction_failures: {},
       planned_sample_count: 0,
       planned_samples: [],
@@ -76,6 +82,24 @@ function fetchSequence(responses: Array<Response | Error>) {
     return next;
   }) as typeof fetch;
   return { calls, fetcher };
+}
+
+function reportWithDiagnostics(patch: Record<string, unknown>) {
+  const report = diagnosticReport();
+  return { ...report, diagnostics: { ...report.diagnostics, ...patch } };
+}
+
+async function expectMalformedDiagnostics(report: unknown) {
+  const { fetcher } = fetchSequence([jsonResponse(report)]);
+  const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT);
+  expect(result).toEqual({
+    outcome: "rejected",
+    upstreamStatus: 502,
+    code: "malformed_upstream",
+    message: "The ingestion service returned an invalid response",
+  });
+  expect(JSON.stringify(result)).not.toContain(TOKEN);
+  expect(JSON.stringify(result)).not.toContain("event-payload-must-not-leak");
 }
 
 describe("validation ingestion configuration", () => {
@@ -160,7 +184,7 @@ describe("publishValidationEventUsing", () => {
     const { calls, fetcher } = fetchSequence([jsonResponse(diagnosticReport()), jsonResponse(diagnosticReport())]);
     const database = databaseReturning(
       [{ id: descriptorId, enabled: true, definitionId: null, definitionName: null, definitionEnabled: null }],
-      [{ id: definitionId, metricId, enabled: true, descriptorId: null, descriptorName: null, descriptorEnabled: null }],
+      [{ id: definitionId, metricId, enabled: true, descriptorId: null, descriptorName: null, descriptorEnabled: null, rowSourceKind: "event", rowSourcePath: null }],
     );
 
     await publishValidationEventUsing(database, fetcher, CONFIG, {
@@ -278,6 +302,54 @@ describe("publishValidationEventUsing", () => {
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(JSON.stringify(result)).not.toContain("event-payload-must-not-leak");
   });
+
+  test.each([
+    ["negative array counter", reportWithDiagnostics({ array_item_candidates: -1 })],
+    ["fractional array counter", reportWithDiagnostics({ array_items_failed: 1.5 })],
+    ["unknown target sample outcome", reportWithDiagnostics({ target_sample: { outcome: "unexpected" } })],
+    ["unknown target outcome", reportWithDiagnostics({
+      target: {
+        outcome: "unexpected",
+        rows_planned: 0,
+        rows_committed: 0,
+        rows_buffered: 0,
+        rows_failed: 0,
+        rows_unwritable: 0,
+        array_item_candidates: 0,
+        array_items_missed: 0,
+        array_items_failed: 0,
+      },
+    })],
+    ["negative target counter", reportWithDiagnostics({
+      target: {
+        outcome: "row_planned",
+        rows_planned: -1,
+        rows_committed: 0,
+        rows_buffered: 0,
+        rows_failed: 0,
+        rows_unwritable: 0,
+        array_item_candidates: 0,
+        array_items_missed: 0,
+        array_items_failed: 0,
+      },
+    })],
+    ["negative planned sample index", reportWithDiagnostics({
+      planned_samples: [{ event_index: -1, scope_kind: "descriptor", key_hash: "hash" }],
+    })],
+    ["unknown planned sample scope", reportWithDiagnostics({
+      planned_samples: [{ event_index: 0, scope_kind: "unexpected", key_hash: "hash" }],
+    })],
+    ["empty planned sample key hash", reportWithDiagnostics({
+      planned_samples: [{ event_index: 0, scope_kind: "descriptor", key_hash: "" }],
+    })],
+    ["negative extraction failure count", reportWithDiagnostics({
+      extraction_failures: { value_missing: -1 },
+    })],
+    ["non-map extraction failures", reportWithDiagnostics({ extraction_failures: [] })],
+  ])("rejects malformed current diagnostics: %s", async (_label, report) => {
+    await expectMalformedDiagnostics(report);
+  });
+
   test("accepts an event exactly at the 256 KiB UTF-8 boundary", async () => {
     const { calls, fetcher } = fetchSequence([jsonResponse(diagnosticReport()), jsonResponse(diagnosticReport())]);
     const event = { value: "x".repeat((256 * 1024) - 12) };
@@ -317,7 +389,7 @@ describe("publishValidationEventUsing", () => {
 
     const targetFetch = fetchSequence([]);
     const targetResult = await publishValidationEventUsing(
-      databaseReturning([{ id: "definition", metricId: "different", enabled: true, descriptorId: null }]),
+      databaseReturning([{ id: "definition", metricId: "different", enabled: true, descriptorId: null, rowSourceKind: "event", rowSourcePath: null }]),
       targetFetch.fetcher,
       CONFIG,
       { ...INPUT, target: { definitionId: "definition", metricId: "requested" } },

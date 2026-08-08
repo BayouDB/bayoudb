@@ -4,8 +4,8 @@ use bayou_core::{
     CandidateScratch, CompiledDefinition, CompiledDescriptor, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorScratch,
     DescriptorSelector, Granularity, KeyBinding, KeyBindingError, MAX_BINDING_COMBINATIONS,
-    MetricId, RuntimeIndex, RuntimeIndexBuildError, StaticPath, ValueType, binding_key_hash,
-    descriptor_sample_key,
+    MetricId, RowSource, RuntimeIndex, RuntimeIndexBuildError, StaticPath, ValueType,
+    binding_key_hash, descriptor_sample_key,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -36,6 +36,7 @@ fn definition(id: u128) -> CompiledDefinition {
         None,
         ValueType::Numeric,
         Granularity::BAYOU,
+        RowSource::Event,
     )
     .unwrap()
 }

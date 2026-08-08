@@ -30,14 +30,111 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number"
+    && Number.isFinite(value)
+    && Number.isInteger(value)
+    && value >= 0;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isSampleScopeKind(value: unknown): value is "descriptor" | "unmatched" {
+  return value === "descriptor" || value === "unmatched";
+}
+
+function isTargetSampleOutcome(
+  value: unknown,
+): value is NonNullable<IngestDiagnostics["target_sample"]>["outcome"] {
+  return value === "not_matched"
+    || value === "retention_disabled"
+    || value === "not_planned"
+    || value === "planned";
+}
+
+function isTargetOutcome(value: unknown): value is NonNullable<IngestDiagnostics["target"]>["outcome"] {
+  return value === "not_loaded"
+    || value === "not_candidate"
+    || value === "filter_skipped"
+    || value === "filter_failed"
+    || value === "extraction_missed"
+    || value === "extraction_failed"
+    || value === "row_planned";
+}
+
+function validPlannedSample(value: unknown): value is IngestDiagnostics["planned_samples"][number] {
+  return isObject(value)
+    && isNonNegativeInteger(value.event_index)
+    && isSampleScopeKind(value.scope_kind)
+    && isNonEmptyString(value.key_hash);
+}
+
+function validExtractionFailureMap(value: unknown): value is Record<string, number> {
+  return isObject(value) && Object.values(value).every(isNonNegativeInteger);
+}
+
+const DIAGNOSTIC_COUNTER_FIELDS = [
+  "events_with_descriptor_match",
+  "descriptor_matches",
+  "candidate_evaluations",
+  "filter_passed",
+  "filter_skipped",
+  "filter_failed",
+  "source_missed",
+  "value_misses",
+  "array_item_candidates",
+  "array_items_missed",
+  "array_items_failed",
+  "rows_emitted",
+  "empty_arrays",
+  "planned_sample_count",
+] as const;
+
+const TARGET_COUNTER_FIELDS = [
+  "rows_planned",
+  "rows_committed",
+  "rows_buffered",
+  "rows_failed",
+  "rows_unwritable",
+  "array_item_candidates",
+  "array_items_missed",
+  "array_items_failed",
+] as const;
+
+function validTargetSample(value: unknown): value is NonNullable<IngestDiagnostics["target_sample"]> {
+  return isObject(value)
+    && isTargetSampleOutcome(value.outcome)
+    && (value.key_hash === undefined || isNonEmptyString(value.key_hash));
+}
+
+function validTargetAttribution(value: unknown): value is NonNullable<IngestDiagnostics["target"]> {
+  return isObject(value)
+    && isTargetOutcome(value.outcome)
+    && TARGET_COUNTER_FIELDS.every((field) => isNonNegativeInteger(value[field]));
+}
 
 function validDiagnostics(value: unknown): value is IngestDiagnostics {
   return isObject(value)
     && typeof value.snapshot_version === "string"
     && CANONICAL_DECIMAL.test(value.snapshot_version)
-    && typeof value.events_with_descriptor_match === "number"
-    && typeof value.planned_sample_count === "number"
-    && Array.isArray(value.planned_samples);
+    && DIAGNOSTIC_COUNTER_FIELDS.every((field) => isNonNegativeInteger(value[field]))
+    && validExtractionFailureMap(value.extraction_failures)
+    && Array.isArray(value.planned_samples)
+    && value.planned_samples.every(validPlannedSample)
+    && typeof value.planned_samples_truncated === "boolean"
+    && (value.target_sample === undefined || validTargetSample(value.target_sample))
+    && (value.target === undefined || validTargetAttribution(value.target));
+}
+
+function validReport(value: unknown): value is IngestReport & { diagnostics: IngestDiagnostics } {
+  return isObject(value)
+    && typeof value.accepted === "number"
+    && Array.isArray(value.rejected)
+    && typeof value.rows === "number"
+    && Array.isArray(value.groups)
+    && validDiagnostics(value.diagnostics);
 }
 
 function validatedReport(
@@ -45,17 +142,10 @@ function validatedReport(
   token: string,
   eventJson: string,
 ): (IngestReport & { diagnostics: IngestDiagnostics }) | null {
-  if (!isObject(value)
-    || typeof value.accepted !== "number"
-    || !Array.isArray(value.rejected)
-    || typeof value.rows !== "number"
-    || !Array.isArray(value.groups)
-    || !validDiagnostics(value.diagnostics)) {
-    return null;
-  }
+  if (!validReport(value)) return null;
   const serialized = JSON.stringify(value);
   if (serialized.includes(token) || (eventJson !== "{}" && serialized.includes(eventJson))) return null;
-  return value as IngestReport & { diagnostics: IngestDiagnostics };
+  return value;
 }
 
 function safeUpstreamRejection(value: unknown, status: number, token: string, eventJson: string): TestEventResult | null {

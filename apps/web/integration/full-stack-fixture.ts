@@ -8,13 +8,25 @@ import postgres, { type Sql } from "postgres";
 
 const root = path.resolve(process.cwd(), "../..");
 const webRoot = path.join(root, "apps/web");
-const sharedEventJson = '{"acceptance":true,"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
+const sharedEventJson = '{"acceptance":true,"eventName":"foo","appName":"foo","data":[{"value":5,"region":"A"},{"value":12,"region":"B"}],"payload":{"amount":49.5,"region":"us","timestamp":1800000000000}}';
 const authSecret = "acceptance-auth-secret-at-least-32-bytes";
 
 export const PHASE4_EVENT_JSON = sharedEventJson;
 export const PHASE4_ADMIN = { username: "acceptance-admin", password: "acceptance-password" } as const;
 
 type ProcessRecord = { process: ChildProcess; logs: string[] };
+type MetricRecordRow = {
+  bucket: string;
+  labels: Record<string, string>;
+  labelHash: string;
+  value: number;
+};
+
+export type MetricRecord = {
+  definitionId: string;
+  metricId: string;
+  rows: MetricRecordRow[];
+};
 
 function safeRunToken(): string {
   const configured = (process.env.BAYOU_TEST_RUN_ID ?? "local").toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 20);
@@ -385,6 +397,53 @@ export class FullStackFixture {
     const [row] = await this.sql<{ id: string; selectors: unknown }[]>`SELECT id::text, selectors FROM descriptors WHERE name = ${name}`;
     if (!row) throw new Error(`Descriptor ${name} is missing`);
     return row;
+  }
+
+  async metricRecord(name: string): Promise<MetricRecord> {
+    if (!this.sql) throw new Error("Postgres fixture is unavailable");
+    const [definition] = await this.sql<{ definition_id: string; metric_id: string }[]>`
+      SELECT
+        metric_definitions.id::text AS definition_id,
+        metric_definition_versions.id::text AS metric_id
+      FROM metric_definitions
+      JOIN metric_definition_versions
+        ON metric_definition_versions.definition_id = metric_definitions.id
+       AND metric_definition_versions.is_current = true
+      WHERE metric_definitions.name = ${name}
+        AND metric_definitions.deleted_at IS NULL
+    `;
+    if (!definition) throw new Error(`Metric ${name} is missing`);
+
+    const text = await this.clickhouse(
+      `SELECT
+        formatDateTime(bucket_ts, '%FT%TZ', 'UTC') AS bucket,
+        toString(label_hash) AS label_hash,
+        labels,
+        sumMerge(num_sum) AS value
+      FROM metrics
+      WHERE metric_id = '${definition.metric_id}'
+      GROUP BY bucket_ts, label_hash, labels
+      ORDER BY bucket_ts, label_hash
+      FORMAT JSONEachRow`,
+      this.clickhouseDatabase,
+    );
+    const rows = text.trim()
+      ? text.trimEnd().split("\n").map((line) => {
+        const row = JSON.parse(line) as {
+          bucket: string;
+          labels: Record<string, string>;
+          label_hash: string;
+          value: number | string;
+        };
+        return {
+          bucket: row.bucket,
+          labels: row.labels,
+          labelHash: row.label_hash,
+          value: Number(row.value),
+        };
+      })
+      : [];
+    return { definitionId: definition.definition_id, metricId: definition.metric_id, rows };
   }
 
   async recommendationEvidence(name: string): Promise<string[]> {
