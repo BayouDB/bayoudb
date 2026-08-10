@@ -1,7 +1,7 @@
-active_flow: fix_bug
+active_flow: null
 workflow_mode: solo-git
-bug_cycle:
-  current_step: 5
-  completed_steps: [1, 2, 3, 4]
+bug_cycle: null
 handoff:
-  next_skill: release-branch
+  next_skill: survey-context
+release:
+  ci_verified: false
