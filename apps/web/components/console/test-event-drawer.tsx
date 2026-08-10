@@ -1,16 +1,27 @@
 "use client";
 
+import { CheckIcon, XIcon } from "lucide-react";
+import CodeEditor from "react-simple-code-editor";
 import { useEffect, useRef, useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
 import type { TestEventResult } from "@/lib/ui/first-run";
 
 import { api } from "./api";
-import { PayloadView } from "./payload-view";
+import { formatJson, highlightJson } from "./payload-view";
 import { useFirstRun } from "./first-run-provider";
+
+function parseEventJson(json: string): Record<string, unknown> | null {
+  try {
+    const event: unknown = JSON.parse(json);
+    if (typeof event !== "object" || event === null || Array.isArray(event)) return null;
+    return event as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 
 function boundaryText(receipt: TestEventResult | null): string[] {
   if (!receipt) return ["Not sent", "Waiting", "Waiting", "Waiting", "Waiting"];
@@ -77,11 +88,8 @@ export function TestEventDrawer() {
   }, [isOpen, receipt, seed, setSeed]);
 
   async function send() {
-    let event: unknown;
-    try {
-      event = JSON.parse(eventJson);
-      if (typeof event !== "object" || event === null || Array.isArray(event)) throw new Error();
-    } catch {
+    const event = parseEventJson(eventJson);
+    if (!event) {
       setError("Enter one valid JSON object.");
       eventRef.current?.focus();
       return;
@@ -111,6 +119,7 @@ export function TestEventDrawer() {
   const boundaries = boundaryText(firstRun.receipt);
 
   const notice = receiptNotice(firstRun.receipt, pending);
+  const eventJsonValid = parseEventJson(eventJson) !== null;
 
   return (
     <Dialog open={firstRun.isOpen} onOpenChange={(open) => { if (!open) firstRun.closeSender(); }}>
@@ -120,7 +129,51 @@ export function TestEventDrawer() {
           <DialogDescription>Send one event once and inspect each collection boundary.</DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-4 overflow-auto p-4">
-          <Textarea ref={eventRef} aria-label="Test event JSON" className="min-h-56 font-mono" disabled={pending} value={eventJson} onChange={(event) => setEventJson(event.target.value)} />
+          <div className="grid gap-2">
+            <label htmlFor="test-event-json" className="text-sm font-medium">Test event JSON</label>
+            <div
+              ref={(node) => {
+                eventRef.current = node?.querySelector("textarea") ?? null;
+              }}
+              className="relative min-h-56 w-full rounded-md border border-input bg-control transition-colors hover:border-input-hover hover:bg-control-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/55"
+            >
+              <CodeEditor
+                autoFocus
+                disabled={pending}
+                value={eventJson}
+                onValueChange={setEventJson}
+                onBlur={() => {
+                  const formatted = formatJson(eventJson);
+                  if (formatted && formatted !== eventJson) setEventJson(formatted);
+                }}
+                highlight={highlightJson}
+                padding={{ top: 10, right: 40, bottom: 10, left: 10 }}
+                tabSize={2}
+                insertSpaces
+                textareaId="test-event-json"
+                textareaClassName="min-h-56 font-mono text-sm leading-6 outline-none"
+                preClassName="font-mono text-sm leading-6"
+                style={{
+                  minHeight: "14rem",
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "0.875rem",
+                  lineHeight: "1.5rem",
+                }}
+              />
+              <span
+                aria-label={eventJsonValid ? "Valid JSON object" : "Invalid JSON object"}
+                className={`pointer-events-none absolute top-3 right-3 grid size-5 place-items-center rounded-full border ${
+                  eventJsonValid
+                    ? "border-status-ok-border bg-status-ok-bg text-status-ok"
+                    : "border-status-danger-border bg-status-danger-bg text-status-danger"
+                }`}
+                role="status"
+              >
+                {eventJsonValid ? <CheckIcon aria-hidden="true" className="size-3.5" /> : <XIcon aria-hidden="true" className="size-3.5" />}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">JSON is syntax-highlighted and formatted when you leave the editor.</p>
+          </div>
           {error ? <Alert variant="danger" role="alert"><AlertTitle>Could not send test event</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null}
           <section aria-busy={pending} aria-label="Test event receipt" className="grid gap-4">
             {notice}
@@ -131,10 +184,6 @@ export function TestEventDrawer() {
             </ol>
           </section>
 
-          <details>
-            <summary className="cursor-pointer text-sm font-medium">Technical event</summary>
-            <div className="mt-2 grid gap-2"><PayloadView json={eventJson} label="Current test event" /></div>
-          </details>
         </div>
         <DialogFooter className="m-0 rounded-none border-t p-4">
           <Button variant="outline" onClick={firstRun.closeSender}>Close</Button>

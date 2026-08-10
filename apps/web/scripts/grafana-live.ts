@@ -277,7 +277,7 @@ async function main(): Promise<void> {
         { namespace: defaultNamespaceName, metric: "grafana_runtime_numeric · metric · v1" },
         { timeout: 30_000 },
       );
-      await page.getByText(/Group by region/).waitFor({ timeout: 30_000 });
+      await page.getByText("sum(region)", { exact: true }).waitFor({ timeout: 30_000 });
 
       await page.goto(`${grafanaOrigin}/`);
       await page.getByText("Duration by region", { exact: true }).waitFor({ timeout: 30_000 }).catch(async () => {

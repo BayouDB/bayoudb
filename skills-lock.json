@@ -49,6 +49,12 @@
       "skillPath": "skills/clickstack-otel-collector/SKILL.md",
       "computedHash": "215049d4675ac3a6ac4e1ef71cfb6feabab07b723e95b0ebe92698cd95ac1134"
     },
+    "hindsight-docs": {
+      "source": "vectorize-io/hindsight",
+      "sourceType": "github",
+      "skillPath": "skills/hindsight-docs/SKILL.md",
+      "computedHash": "e678dccac718272ec267fda268e0da18da066ea528962ce8511f18c88cf5c573"
+    },
     "infra-clickhouse": {
       "source": "clickhouse/agent-skills",
       "sourceType": "github",

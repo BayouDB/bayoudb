@@ -285,7 +285,6 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
       title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
       onClick: onToggle,
     }, functionLabel(charted)),
-    h("span", { style: STYLES.muted }, `Group by ${keys.length ? keys.join(", ") : "none"}`),
     h("button", {
       type: "button",
       style: STYLES.smartRemove,

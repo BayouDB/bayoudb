@@ -1,7 +1,24 @@
 "use client";
 
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { parse, stringify } from "lossless-json";
+
+export function formatJson(json: string): string | null {
+  try {
+    return stringify(parse(json), null, 2) ?? json;
+  } catch {
+    return null;
+  }
+}
+
+export function highlightJson(json: string) {
+  return json.split("\n").map((text, index) => (
+    <Fragment key={index}>
+      {tokens(text)}
+      {"\n"}
+    </Fragment>
+  ));
+}
 
 /**
  * A retained payload, pretty-printed, with the path under authoring highlighted.
@@ -26,12 +43,7 @@ export function PayloadView({
 }) {
   const lines = useMemo(() => {
     if (!json.trim()) return [];
-    let pretty: string;
-    try {
-      pretty = stringify(parse(json), null, 2) ?? json;
-    } catch {
-      pretty = json;
-    }
+    const pretty = formatJson(json) ?? json;
     // Reconstruct each line's dotted path from its indent depth, which is what
     // makes "highlight the line the operator is authoring against" possible
     // without a second parse into a tree of nodes.

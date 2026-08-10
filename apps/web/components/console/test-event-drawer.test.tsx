@@ -56,17 +56,17 @@ test("the logged-in sender posts one keyless event and preserves its seed while 
   expect(screen.queryByLabelText("Paste an ingestion key")).toBeNull();
   expect(document.body.textContent).not.toContain("curl");
   expect(document.body.textContent).not.toContain("BAYOU_PUBLIC_INGEST_URL");
-  expect(screen.getByText("Technical event")).toBeTruthy();
+  expect(screen.queryByText("Technical event")).toBeNull();
+  expect(document.querySelector('[aria-hidden="true"] .text-syntax-key')).toBeTruthy();
+  expect(screen.getByRole("status", { name: "Valid JSON object" })).toBeTruthy();
 
   const send = screen.getByRole("button", { name: "Send event" });
   expect(send.hasAttribute("disabled")).toBeFalse();
   await user.click(send);
-
-  await waitFor(() => {
-    expect(screen.getByRole("status").textContent).toBe(
-      "Engine update still pendingWait a moment for the latest metric configuration, then send this event again.",
-    );
-  });
+  await waitFor(() => expect(screen.getByText("Engine update still pending")).toBeTruthy());
+  expect(screen.getByText("Engine update still pending").parentElement?.textContent).toBe(
+    "Engine update still pendingWait a moment for the latest metric configuration, then send this event again.",
+  );
   expect(requestBody).toEqual({
     event: { eventName: "checkout.completed", amount: 42.5 },
     requiredSnapshotVersion: "17",
@@ -78,6 +78,23 @@ test("the logged-in sender posts one keyless event and preserves its seed while 
   });
   expect(screen.getByTestId("seed-state").textContent).toBe(JSON.stringify(seed));
   expect(textarea.value).toBe(seed.eventJson);
+});
+
+test("colors and formats the editable JSON payload", async () => {
+  const user = userEvent.setup();
+  renderWithClient(<SenderHarness />);
+  await user.click(screen.getByRole("button", { name: "Open sender" }));
+
+  const textarea = screen.getByLabelText("Test event JSON") as HTMLTextAreaElement;
+  expect(document.querySelector('[aria-hidden="true"] .text-syntax-key')).toBeTruthy();
+  fireEvent.change(textarea, { target: { value: '{"eventName":' } });
+  expect(screen.getByRole("status", { name: "Invalid JSON object" })).toBeTruthy();
+
+  fireEvent.change(textarea, { target: { value: '{"eventName":"edited","amount":42.5}' } });
+  fireEvent.blur(textarea);
+
+  await waitFor(() => expect(textarea.value).toBe('{\n  "eventName": "edited",\n  "amount": 42.5\n}'));
+  expect(screen.getByRole("status", { name: "Valid JSON object" })).toBeTruthy();
 });
 
 test("keeps the open sender stable and foregrounds a successful receipt", async () => {
@@ -131,7 +148,7 @@ test("keeps the open sender stable and foregrounds a successful receipt", async 
   await user.click(screen.getByRole("button", { name: "Send event" }));
 
   await waitFor(() => expect(screen.getByText("Test event accepted")).toBeTruthy());
-  expect(screen.getByRole("status").textContent).toBe("Test event accepted1 event accepted · 1 target row committed");
+  expect(screen.getByText("Test event accepted").parentElement?.textContent).toBe("Test event accepted1 event accepted · 1 target row committed");
   expect(screen.getByLabelText("Test event JSON")).toBe(textarea);
   expect(textarea.isConnected).toBeTrue();
 });

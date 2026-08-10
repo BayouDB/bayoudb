@@ -28,3 +28,4 @@ docker/grafana/
 
 # Agent scratch
 .superpowers/
+.agents/
