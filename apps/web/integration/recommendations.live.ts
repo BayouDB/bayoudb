@@ -1,15 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { createLocalAccountIssuer } from "better-auth/db";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import {
-	createBayouAuth,
-	DEPLOYMENT_ADMIN_EMAIL,
+  DEPLOYMENT_ADMIN_EMAIL,
+  DEPLOYMENT_ADMIN_USER_ID,
+  ENV_PASSWORD_SENTINEL,
+  createBayouAuth,
 } from "../lib/auth/better-auth";
+import type { DatabaseTransaction } from "../lib/db/client";
 import * as schema from "../lib/db/schema";
 import { createDescriptorUsing } from "../lib/db/descriptors";
 import { getDefaultNamespaceUsing } from "../lib/db/namespaces";
@@ -80,21 +85,38 @@ beforeAll(async () => {
 	process.env.BAYOU_PUBLIC_URL = "http://localhost";
 	process.env.BAYOU_ADMIN_USERNAME = "admin";
 	process.env.BAYOU_ADMIN_PASSWORD = "recommendation-live-password";
-	const bootstrapAuth = createBayouAuth({
-		database,
-		allowBootstrapSignUp: true,
+	const [administrator] = await database
+		.select({ id: schema.roles.id })
+		.from(schema.roles)
+		.where(eq(schema.roles.systemKey, "administrator"));
+	if (!administrator) throw new Error("Administrator role is missing");
+	await database.insert(schema.user).values({
+		id: DEPLOYMENT_ADMIN_USER_ID,
+		name: "Deployment administrator",
+		email: DEPLOYMENT_ADMIN_EMAIL,
+		emailVerified: false,
+		disabledAt: null,
+		mustChangePassword: false,
+		authorizationRevision: 1,
+		sessionGeneration: 1,
 	});
-	await bootstrapAuth.api.signUpEmail({
-		body: {
-			name: "Deployment administrator",
-			email: DEPLOYMENT_ADMIN_EMAIL,
-			password: process.env.BAYOU_ADMIN_PASSWORD,
-		},
+	await database.insert(schema.account).values({
+		id: randomUUID(),
+		issuer: createLocalAccountIssuer("credential"),
+		accountId: DEPLOYMENT_ADMIN_USER_ID,
+		providerId: "credential",
+		userId: DEPLOYMENT_ADMIN_USER_ID,
+		password: ENV_PASSWORD_SENTINEL,
 	});
+	await database.insert(schema.userRoles).values({
+		userId: DEPLOYMENT_ADMIN_USER_ID,
+		roleId: administrator.id,
+	});
+	const bootstrapAuth = createBayouAuth({ database });
 	const signIn = await bootstrapAuth.api.signInEmail({
 		body: {
 			email: DEPLOYMENT_ADMIN_EMAIL,
-			password: process.env.BAYOU_ADMIN_PASSWORD,
+			password: "recommendation-live-password",
 		},
 		returnHeaders: true,
 	});
@@ -228,7 +250,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 				database,
 				draft,
 				() => {},
-				async (tx) => {
+				async (tx: DatabaseTransaction) => {
 					await acceptSuggestionForAuthoringUsing(
 						tx,
 						wrongKind.id,
@@ -268,7 +290,7 @@ describe("live suggestion authoring and lifecycle guards", () => {
 				database,
 				draft,
 				() => {},
-				async (tx) => {
+				async (tx: DatabaseTransaction) => {
 					await acceptSuggestionForAuthoringUsing(
 						tx,
 						targeted.id,

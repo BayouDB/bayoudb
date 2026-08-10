@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { DescriptorWizardView } from "@/components/console/descriptor-wizard-view";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { listDescriptorsUsing } from "@/lib/db/control-queries";
 
@@ -35,13 +36,11 @@ export default async function DescriptorPage({
   searchParams: SearchParams;
 }) {
   const [session, { id }, query] = await Promise.all([getSession(), params, searchParams]);
-  const capabilities = session?.capabilities ?? [];
-  const canRead = capabilities.includes("descriptors:read");
+  const canRead = session ? hasPermission(session, "descriptors:read") : false;
   const descriptor = canRead
     ? (await listDescriptorsUsing()).find((item) => item.id === id)
     : undefined;
   if (canRead && !descriptor) notFound();
-
   return (
     <DescriptorWizardView
       mode="edit"
@@ -49,12 +48,12 @@ export default async function DescriptorPage({
       initialKeyHash={typeof query.key === "string" ? query.key : undefined}
       initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}
       canRead={canRead}
-      canWrite={capabilities.includes("descriptors:write")}
-      canReadSamples={capabilities.includes("descriptor_samples:read")}
-      canWriteSampling={capabilities.includes("sampling:write")}
-      canReadSuggestions={capabilities.includes("suggestions:read")}
-      canWriteSuggestions={capabilities.includes("suggestions:write")}
-      canWriteAi={capabilities.includes("ai_settings:write")}
+      canWrite={session ? hasPermission(session, "descriptors:write") : false}
+      canReadSamples={session ? hasPermission(session, "descriptor_samples:read") : false}
+      canWriteSampling={session ? hasPermission(session, "sampling:write") : false}
+      canReadSuggestions={session ? hasPermission(session, "suggestions:read") : false}
+      canWriteSuggestions={session ? hasPermission(session, "suggestions:write") : false}
+      canWriteAi={session ? hasPermission(session, "ai_settings:write") : false}
     />
   );
 }

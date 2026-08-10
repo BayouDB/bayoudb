@@ -1,18 +1,22 @@
 import "server-only";
 
-import { timingSafeEqual, createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource as safeFetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
 import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { constantTimeEqual, hashPassword, makeSignature, verifyPassword } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 
-import { getDb, type Database } from "../db/client";
+import { getDb, type Database, type DatabaseTransaction } from "../db/client";
 import * as schema from "../db/schema";
+
+type AuthDatabase = Database | DatabaseTransaction;
 
 export const DEPLOYMENT_ADMIN_USER_ID = "deployment-admin";
 export const DEPLOYMENT_ADMIN_EMAIL = "deployment-admin@bayoudb.invalid";
@@ -54,10 +58,9 @@ const DEFAULT_SESSION_SECONDS = 8 * 60 * 60;
 const ACCESS_TOKEN_SECONDS = 5 * 60;
 const REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60;
 
-type BayouAuthDependencies = {
-  database?: Database;
+export type BayouAuthDependencies = {
+  database?: AuthDatabase;
   fetchClientMetadataResource?: ClientMetadataResourceFetch;
-  allowBootstrapSignUp?: boolean;
   accessTokenExpiresIn?: number;
   refreshTokenExpiresIn?: number;
 };
@@ -72,7 +75,6 @@ export type BayouAuthConfig = {
   resource: string;
   jwksUrl: string;
 };
-
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name]?.trim();
@@ -136,8 +138,8 @@ export async function omitDemoIssuerResponseRequirement(
   response: Response,
 ): Promise<Response> {
   if (
-    process.env.BAYOU_DEMO_MODE !== "1"
-    || DEMO_AUTHORIZATION_METADATA_PATHS[pathname] !== true
+    process.env.BAYOU_DEMO_MODE !== "1" ||
+    DEMO_AUTHORIZATION_METADATA_PATHS[pathname] !== true
   ) {
     return response;
   }
@@ -163,10 +165,92 @@ function passwordMatchesEnvironment(password: string, expectedPassword: string):
   const expected = createHash("sha256").update(expectedPassword).digest();
   return timingSafeEqual(actual, expected);
 }
+export async function validateSignedOAuthQuery(
+  value: unknown,
+  secret: string,
+): Promise<string | undefined> {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value) return undefined;
+  const params = new URLSearchParams(value);
+  const signatures = params.getAll("sig");
+  const expiry = Number(params.get("exp"));
+  const signature = signatures[0];
+  if (
+    signatures.length !== 1 ||
+    !signature ||
+    !Number.isFinite(expiry) ||
+    expiry * 1000 < Date.now()
+  ) return undefined;
+  params.delete("sig");
+  const canonical = new URLSearchParams(
+    [...params.entries()].sort(([keyA, valueA], [keyB, valueB]) =>
+      keyA === keyB ? valueA.localeCompare(valueB) : keyA.localeCompare(keyB)),
+  ).toString();
+  const expected = await makeSignature(canonical, secret);
+  return constantTimeEqual(signature, expected) ? value : undefined;
+}
 
-export function createBayouSessionAuth(database: Database = getDb()) {
-  const config = readBayouAuthConfig();
-  return betterAuth({
+function sessionHooks(database: AuthDatabase): NonNullable<BetterAuthOptions["databaseHooks"]> {
+  return {
+    session: {
+      create: {
+        before: async (createdSession) => {
+          const rows = await database
+            .select({ disabledAt: schema.user.disabledAt, sessionGeneration: schema.user.sessionGeneration })
+            .from(schema.user)
+            .where(eq(schema.user.id, createdSession.userId))
+            .limit(1);
+          const state = rows[0];
+          if (!state || state.disabledAt) return false;
+          return {
+            data: {
+              ...createdSession,
+              userSessionGeneration: state.sessionGeneration,
+            },
+          };
+        },
+        after: async (createdSession) => {
+          const authenticatedAt = new Date();
+          const expiry = new Date(createdSession.expiresAt);
+          const refreshFloor = new Date(authenticatedAt.getTime() + REFRESH_TOKEN_SECONDS * 1000);
+          const lineageExpiry = expiry > refreshFloor ? expiry : refreshFloor;
+          const generation = typeof createdSession.userSessionGeneration === "number"
+            ? createdSession.userSessionGeneration
+            : 1;
+          await database
+            .insert(schema.oauthSessionLineage)
+            .values({
+              sessionId: createdSession.id,
+              userId: createdSession.userId,
+              sessionGeneration: generation,
+              authenticatedAt,
+              expiresAt: lineageExpiry,
+            })
+            .onConflictDoUpdate({
+              target: schema.oauthSessionLineage.sessionId,
+              set: {
+                userId: createdSession.userId,
+                sessionGeneration: generation,
+                authenticatedAt,
+                expiresAt: lineageExpiry,
+              },
+            });
+          await database
+            .delete(schema.oauthSessionLineage)
+            .where(lt(schema.oauthSessionLineage.expiresAt, authenticatedAt));
+        },
+      },
+    },
+  };
+}
+
+function createBayouAuthOptions(
+  database: AuthDatabase,
+  config: BayouAuthConfig,
+  dependencies: BayouAuthDependencies,
+): BetterAuthOptions {
+  const allowDemoClientRegistration = process.env.BAYOU_DEMO_MODE === "1";
+  return {
     appName: "BayouDB",
     baseURL: config.publicUrl.origin,
     basePath: AUTH_BASE_PATH,
@@ -178,38 +262,30 @@ export function createBayouSessionAuth(database: Database = getDb()) {
     }),
     session: {
       expiresIn: config.sessionSeconds,
-    },
-  });
-}
-
-export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
-  const config = readBayouAuthConfig();
-  const allowDemoClientRegistration = process.env.BAYOU_DEMO_MODE === "1";
-  const allowBootstrapSignUp = dependencies.allowBootstrapSignUp === true;
-
-  return betterAuth({
-    appName: "BayouDB",
-    baseURL: config.publicUrl.origin,
-    basePath: AUTH_BASE_PATH,
-    secret: config.secret,
-    trustedOrigins: [config.publicUrl.origin],
-    database: drizzleAdapter(dependencies.database ?? getDb(), {
-      provider: "pg",
-      schema,
-    }),
-    session: {
-      expiresIn: config.sessionSeconds,
+      additionalFields: {
+        userSessionGeneration: {
+          type: "number",
+          required: true,
+          returned: true,
+          input: false,
+          defaultValue: 1,
+        },
+      },
     },
     emailAndPassword: {
       enabled: true,
-      disableSignUp: !allowBootstrapSignUp,
+      disableSignUp: true,
       autoSignIn: false,
+      minPasswordLength: 12,
+      maxPasswordLength: 128,
       password: {
-        hash: async () => ENV_PASSWORD_SENTINEL,
+        hash: hashPassword,
         verify: async ({ hash, password }) =>
-          hash === ENV_PASSWORD_SENTINEL && passwordMatchesEnvironment(password, config.adminPassword),
+          hash === ENV_PASSWORD_SENTINEL
+            ? passwordMatchesEnvironment(password, config.adminPassword)
+            : verifyPassword({ hash, password }),
+        },
       },
-    },
     hooks: {
       before: createAuthMiddleware(async (context) => {
         if (context.path !== "/oauth2/authorize") return;
@@ -220,20 +296,7 @@ export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
         }
       }),
     },
-    databaseHooks: {
-      user: {
-        create: {
-          before: async (user) => ({
-            data: {
-              ...user,
-              id: DEPLOYMENT_ADMIN_USER_ID,
-              email: DEPLOYMENT_ADMIN_EMAIL,
-              name: "Deployment administrator",
-            },
-          }),
-        },
-      },
-    },
+    databaseHooks: sessionHooks(database),
     plugins: [
       jwt(),
       mcp({
@@ -243,6 +306,40 @@ export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
         scopes: [...ALL_MCP_SCOPES, "offline_access"],
         accessTokenExpiresIn: dependencies.accessTokenExpiresIn ?? ACCESS_TOKEN_SECONDS,
         refreshTokenExpiresIn: dependencies.refreshTokenExpiresIn ?? REFRESH_TOKEN_SECONDS,
+        extensions: [{
+          claims: {
+            accessToken: async ({ user, sessionId }) => {
+              if (
+                !user
+                || typeof user.id !== "string"
+                || typeof sessionId !== "string"
+                || !sessionId
+              ) {
+                return {};
+              }
+              const now = new Date();
+              const refreshFloor = new Date(
+                now.getTime() + (dependencies.refreshTokenExpiresIn ?? REFRESH_TOKEN_SECONDS) * 1000,
+              );
+              const [lineage] = await database
+                .update(schema.oauthSessionLineage)
+                .set({
+                  expiresAt: sql`GREATEST(${schema.oauthSessionLineage.expiresAt}, ${refreshFloor.toISOString()})`,
+                })
+                .where(and(
+                  eq(schema.oauthSessionLineage.sessionId, sessionId),
+                  eq(schema.oauthSessionLineage.userId, user.id),
+                  gt(schema.oauthSessionLineage.expiresAt, now),
+                ))
+                .returning({
+                  sessionGeneration: schema.oauthSessionLineage.sessionGeneration,
+                });
+              return lineage && Number.isSafeInteger(lineage.sessionGeneration) && lineage.sessionGeneration > 0
+                ? { bayou_session_generation: lineage.sessionGeneration }
+                : {};
+            },
+          },
+        }],
         allowDynamicClientRegistration: allowDemoClientRegistration,
         allowUnauthenticatedClientRegistration: allowDemoClientRegistration,
       }),
@@ -252,5 +349,16 @@ export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
         metadataProfile: "mcp-2026-07-28",
       }),
     ],
-  });
+  };
+}
+
+export function createBayouSessionAuth(database: Database = getDb()) {
+  const config = readBayouAuthConfig();
+  return betterAuth(createBayouAuthOptions(database, config, {}));
+}
+
+export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
+  const config = readBayouAuthConfig();
+  const database = dependencies.database ?? getDb();
+  return betterAuth(createBayouAuthOptions(database, config, dependencies));
 }

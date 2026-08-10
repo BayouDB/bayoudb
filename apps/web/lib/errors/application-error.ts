@@ -2,6 +2,7 @@ export type ApplicationErrorCode =
   | "validation"
   | "unauthenticated"
   | "forbidden"
+  | "password_change_required"
   | "not_found"
   | "conflict"
   | "lifecycle_conflict"

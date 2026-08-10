@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { editDescriptorUsing, setDescriptorEnabledUsing, softDeleteDescriptorUsing } from "@/lib/db/descriptors";
 import type { DescriptorSelector } from "@/lib/db/metadata-types";
@@ -11,7 +12,8 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "descriptors:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "descriptors:write");
     const body = await parseJsonObject(request);
     const { id } = await context.params;
     const revision = requiredRevision(body.revision);
@@ -32,7 +34,8 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
 
 export async function DELETE(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "descriptors:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "descriptors:write");
     const revision = requiredRevision(Number(new URL(request.url).searchParams.get("revision")));
     const { id } = await context.params;
     return softDeleteDescriptorUsing(getDb(), id, revision);

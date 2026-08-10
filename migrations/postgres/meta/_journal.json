@@ -134,6 +134,13 @@
       "when": 1786168160601,
       "tag": "0018_metric_row_source",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1786335718947,
+      "tag": "0019_control_plane_rbac",
+      "breakpoints": true
     }
   ]
 }

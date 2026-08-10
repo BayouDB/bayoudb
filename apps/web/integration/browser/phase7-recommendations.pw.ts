@@ -15,7 +15,7 @@ const proposals = [
 
 async function login(page: Page) {
   await page.goto(`${fixture.controlOrigin}/login`);
-  await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();

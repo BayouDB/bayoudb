@@ -23,7 +23,7 @@ export function LoginForm({ oauthQuery }: { oauthQuery?: string }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username: data.get("username"),
+          identifier: data.get("identifier"),
           password: data.get("password"),
           ...(oauthQuery ? { oauth_query: oauthQuery } : {}),
         }),
@@ -53,8 +53,8 @@ export function LoginForm({ oauthQuery }: { oauthQuery?: string }) {
   return (
     <form onSubmit={submit} className="grid gap-3">
       <Field>
-        <FieldLabel className="text-xs" htmlFor="username">Username</FieldLabel>
-        <Input id="username" name="username" autoComplete="username" required />
+        <FieldLabel className="text-xs" htmlFor="identifier">Email or administrator username</FieldLabel>
+        <Input id="identifier" name="identifier" autoComplete="username" required />
       </Field>
       <Field>
         <FieldLabel className="text-xs" htmlFor="password">Password</FieldLabel>

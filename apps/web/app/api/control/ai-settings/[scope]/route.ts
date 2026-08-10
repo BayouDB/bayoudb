@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { aiRecommendationSettings } from "@/lib/db/schema";
 import { controlHandler } from "@/lib/errors/http";
@@ -11,7 +12,8 @@ type Context = { params: Promise<{ scope: string }> };
 
 export async function GET(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "ai_settings:write");
+    const principal = await authenticateControlRequest(request);
+    requirePermission(principal, "ai_settings:write");
     const { scope } = await context.params;
     const [setting] = await getDb().select().from(aiRecommendationSettings).where(eq(aiRecommendationSettings.scopeKey, scope));
     return {
@@ -26,7 +28,8 @@ export async function GET(request: Request, context: Context): Promise<Response>
 
 export async function PATCH(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "ai_settings:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "ai_settings:write");
     const body = await parseJsonObject(request);
     const { scope } = await context.params;
     await setAiConsentUsing(getDb(), { scopeKey: scope, enabled: body.enabled as boolean });

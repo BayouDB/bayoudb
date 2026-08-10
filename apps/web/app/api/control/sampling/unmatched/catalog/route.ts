@@ -1,11 +1,13 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { parseCatalogFilters } from "@/lib/clickhouse/catalog";
 import { listUnmatchedSamples } from "@/lib/catalog/service";
 import { controlHandler } from "@/lib/errors/http";
 
 export async function GET(request: Request): Promise<Response> {
   const response = await controlHandler(async () => {
-    await authorizeControlRequest(request, "unmatched_samples:read");
+    const principal = await authenticateControlRequest(request);
+    requirePermission(principal, "unmatched_samples:read");
     const url = new URL(request.url);
     const rawLimit = url.searchParams.get("limit");
     return listUnmatchedSamples({

@@ -1,6 +1,4 @@
-import "server-only";
-
-import { and, asc, count, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { getDb, type Database } from "./client";
 import { rowSourceFromColumns } from "./row-sources";
@@ -15,7 +13,15 @@ import {
   namespaces,
 } from "./schema";
 
-export async function listDescriptorsUsing(database: Database = getDb()) {
+export async function listDescriptorsUsing(
+  database: Database = getDb(),
+  namespaceScope: "all" | ReadonlySet<string> = "all",
+) {
+  const definitionNamespaceFilter = namespaceScope === "all"
+    ? []
+    : namespaceScope.size
+      ? [inArray(metricDefinitions.namespaceId, [...namespaceScope])]
+      : [sql`false`];
   const rows = await database
     .select({
       id: descriptors.id,
@@ -34,16 +40,8 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
       definitionId: metricDefinitions.id,
       definitionName: metricDefinitions.name,
       definitionEnabled: metricDefinitions.enabled,
-      // Descriptors themselves stay namespace-free — one event identity may
-      // schedule metrics in several namespaces — but a reference to a metric has
-      // to name where that metric lives, or two namespaces holding the same
-      // metric name read as one row.
       definitionNamespaceId: metricDefinitions.namespaceId,
       definitionNamespaceName: namespaces.name,
-      // A null override on the current version is the sole marker of
-      // inheritance, so descriptor review can name exactly which attached
-      // metrics a default change will re-version instead of warning about
-      // metrics that carry their own explicit policy.
       definitionInheritsTimestamp: sql<boolean>`${metricDefinitionVersions.timestampSource} IS NULL`,
     })
     .from(descriptors)
@@ -51,6 +49,7 @@ export async function listDescriptorsUsing(database: Database = getDb()) {
     .leftJoin(metricDefinitions, and(
       eq(metricDefinitions.id, metricDefinitionDescriptors.definitionId),
       isNull(metricDefinitions.deletedAt),
+      ...definitionNamespaceFilter,
     ))
     .leftJoin(metricDefinitionVersions, and(
       eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
@@ -250,6 +249,18 @@ export async function getDefinitionUsing(
 }
 
 /**
+ * Activity URLs carry the immutable metric version ID because ClickHouse
+ * stores that ID. Resolve its logical definition before applying RBAC.
+ */
+export async function getDefinitionByMetricIdUsing(
+  database: Database,
+  metricId: string,
+): Promise<DefinitionRow | null> {
+  const [row] = await definitionRows(database, [eq(metricDefinitionVersions.id, metricId)], false);
+  return row ?? null;
+}
+
+/**
  * The counts and attention items the console rail shows. It is deliberately
  * namespace-wide: the rail is a deployment-level summary, and an unscheduled
  * metric is worth surfacing whichever namespace it sits in — so each one carries
@@ -266,7 +277,18 @@ export type MetricCatalogNavigationSummary = {
 
 export async function getMetricCatalogNavigationSummaryUsing(
   database: Database = getDb(),
+  namespaceScope: "all" | ReadonlySet<string> = "all",
 ): Promise<MetricCatalogNavigationSummary> {
+  const metricNamespaceFilter = namespaceScope === "all"
+    ? []
+    : namespaceScope.size
+      ? [inArray(metricDefinitions.namespaceId, [...namespaceScope])]
+      : [sql`false`];
+  const derivedNamespaceFilter = namespaceScope === "all"
+    ? []
+    : namespaceScope.size
+      ? [inArray(derivedMetricDefinitions.namespaceId, [...namespaceScope])]
+      : [sql`false`];
   const [metricRows, derivedRows, latestEnabledRows] = await Promise.all([
     database
       .select({
@@ -286,13 +308,13 @@ export async function getMetricCatalogNavigationSummaryUsing(
         eq(descriptors.id, metricDefinitionDescriptors.descriptorId),
         isNull(descriptors.deletedAt),
       ))
-      .where(isNull(metricDefinitions.deletedAt))
+      .where(and(isNull(metricDefinitions.deletedAt), ...metricNamespaceFilter))
       .groupBy(metricDefinitions.id, metricDefinitions.name, metricDefinitions.namespaceId, namespaces.name, metricDefinitions.enabled)
       .orderBy(asc(metricDefinitions.name), asc(metricDefinitions.id)),
     database
       .select({ total: count() })
       .from(derivedMetricDefinitions)
-      .where(isNull(derivedMetricDefinitions.deletedAt)),
+      .where(and(isNull(derivedMetricDefinitions.deletedAt), ...derivedNamespaceFilter)),
     database
       .select({
         definitionId: metricDefinitions.id,
@@ -305,7 +327,7 @@ export async function getMetricCatalogNavigationSummaryUsing(
         eq(metricDefinitionVersions.definitionId, metricDefinitions.id),
         eq(metricDefinitionVersions.isCurrent, true),
       ))
-      .where(and(eq(metricDefinitions.enabled, true), isNull(metricDefinitions.deletedAt)))
+      .where(and(eq(metricDefinitions.enabled, true), isNull(metricDefinitions.deletedAt), ...metricNamespaceFilter))
       .orderBy(desc(metricDefinitions.updatedAt), desc(metricDefinitions.id))
       .limit(1),
   ]);

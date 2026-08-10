@@ -10,6 +10,27 @@ const authInfo = {
   clientId: "test-client",
   scopes: [],
   resource: new URL("http://127.0.0.1:3000/api/mcp"),
+  extra: {
+    principal: {
+      kind: "user" as const,
+      subject: "deployment-admin",
+      name: "Deployment administrator",
+      email: "deployment-admin@bayoudb.invalid",
+      roles: [{
+        id: "administrator-role",
+        name: "Administrator",
+        systemKey: "administrator" as const,
+        permissions: [],
+        namespaceAccess: { kind: "all" as const },
+      }],
+      passwordChangeRequired: false,
+      authentication: {
+        kind: "browser" as const,
+        sessionId: "session",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    },
+  },
 };
 const originalFetch = globalThis.fetch;
 const originalValidationUrl = process.env.BAYOU_VALIDATION_INGEST_URL;

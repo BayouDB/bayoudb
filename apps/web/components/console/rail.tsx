@@ -11,9 +11,11 @@ import {
   ListTree,
   Plug,
   Settings,
+  Shield,
   Sigma,
   Sparkles,
   Table2,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 
@@ -21,8 +23,6 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
 // An icon name resolved client-side. The layout is a server component and the
-// rail is a client component, so a LucideIcon function (it is one) cannot cross
-// that boundary; the layout passes a string and the rail maps it.
 const RAIL_ICONS = {
   activity: Activity,
   boxes: Boxes,
@@ -32,9 +32,11 @@ const RAIL_ICONS = {
   listTree: ListTree,
   plug: Plug,
   settings: Settings,
+  shield: Shield,
   sigma: Sigma,
   sparkles: Sparkles,
   table: Table2,
+  users: Users,
 } as const satisfies Record<string, LucideIcon>;
 
 export type RailIcon = keyof typeof RAIL_ICONS;

@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { renameNamespaceUsing, softDeleteNamespaceUsing } from "@/lib/db/namespaces";
 import { controlHandler } from "@/lib/errors/http";
@@ -13,7 +14,8 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "definitions:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "namespaces:manage");
     const body = await parseJsonObject(request);
     const { id } = await context.params;
     return renameNamespaceUsing(
@@ -27,7 +29,8 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
 
 export async function DELETE(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "definitions:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "namespaces:manage");
     const { id } = await context.params;
     return softDeleteNamespaceUsing(
       getDb(),

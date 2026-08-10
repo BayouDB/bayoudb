@@ -2,7 +2,7 @@ import "server-only";
 
 import { readBayouAuthConfig } from "./better-auth";
 import { ApplicationError } from "../errors/application-error";
-import { requireSession, type Capability, type Principal } from "./session";
+import { requireSession, type BrowserPrincipal } from "./session";
 
 export function requireSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
@@ -12,13 +12,13 @@ export function requireSameOrigin(request: Request): void {
   }
 }
 
-/** Authenticate before handlers obtain a database client. */
-export async function authorizeControlRequest(
+/** Authenticate and apply CSRF protection before a handler parses its body. */
+export async function authenticateControlRequest(
   request: Request,
-  capability: Capability,
   mutation = false,
-): Promise<Principal> {
-  const principal = await requireSession(request, capability);
+): Promise<BrowserPrincipal> {
+  const principal = await requireSession(request);
   if (mutation) requireSameOrigin(request);
   return principal;
 }
+

@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requireNamespacePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { parseDerivedMetricDraft } from "@/lib/derived/draft";
 import { validateDraftUsing } from "@/lib/derived/preview";
@@ -15,9 +16,10 @@ import { parseJsonObject } from "@/lib/validation/request";
  */
 export async function POST(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "definitions:write", true);
+    const principal = await authenticateControlRequest(request, true);
     const body = await parseJsonObject(request);
     const draft = parseDerivedMetricDraft(body.draft);
+    requireNamespacePermission(principal, "definitions:write", draft.namespaceId, "Namespace");
     return validateDraftUsing(getDb(), draft, "publish");
   });
 }

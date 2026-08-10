@@ -2,9 +2,10 @@ import "server-only";
 
 import { createInsufficientScopeError } from "@better-auth/core/oauth2";
 
+import { requirePermission, type ControlPermission } from "../../auth/authorization";
+import { type UserPrincipal } from "../../auth/session";
 import { ApplicationError, validationError } from "../../errors/application-error";
 import { QueryValidationError } from "../../query/contract";
-
 export const MAX_MCP_RESULT_BYTES = 512 * 1024;
 export const MAX_MCP_EVENT_BYTES = 256 * 1024;
 
@@ -12,6 +13,9 @@ export type McpToolContext = {
   http?: {
     authInfo?: {
       scopes: string[];
+      extra?: {
+        principal?: UserPrincipal;
+      };
     };
   };
 };
@@ -73,15 +77,21 @@ function boundedResult(output: Structured, summary: string, isError = false) {
 export async function runMcpTool(
   context: McpToolContext,
   scope: string,
+  permission: ControlPermission,
   summary: string,
-  operation: () => Promise<Structured> | Structured,
+  operation: (principal: UserPrincipal) => Promise<Structured> | Structured,
 ) {
   const granted = context.http?.authInfo?.scopes ?? [];
   if (!granted.includes(scope)) {
     throw createInsufficientScopeError([scope]);
   }
   try {
-    return boundedResult(await operation(), summary);
+    const principal = context.http?.authInfo?.extra?.principal;
+    if (!principal || principal.kind !== "user") {
+      throw new ApplicationError("unauthenticated", "MCP principal is missing");
+    }
+    requirePermission(principal, permission);
+    return boundedResult(await operation(principal), summary);
   } catch (error) {
     if (error instanceof QueryValidationError) {
       return errorResult(validationError(error.fields));

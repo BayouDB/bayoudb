@@ -16,6 +16,7 @@ import { MAX_QUERY_RANGE_MS } from "../query/contract";
 import { withCatalogConstraints } from "./catalog-constraints";
 import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
+import type { DefinitionAuthorization } from "./definition-commands";
 import { assertLiveNamespaceUsing } from "./namespaces";
 import {
   type DerivedAggregation,
@@ -861,6 +862,7 @@ async function insertVersion(
 export async function createDerivedMetricUsing(
   database: Database,
   input: DerivedMetricDraft,
+  authorize?: DefinitionAuthorization,
 ): Promise<DerivedMetricMutationResult> {
   const draft = normalizeDerivedDraft(input);
   // Derived metadata is not engine snapshot state: nothing here changes what
@@ -877,6 +879,7 @@ export async function createDerivedMetricUsing(
         sourceDefinitionIds: draft.inputs.map((input) => input.sourceDefinitionId),
       });
       await assertLiveNamespaceUsing(tx, draft.namespaceId);
+      await authorize?.(tx, [draft.namespaceId]);
       await assertPublishable(tx, draft);
       const [definition] = await tx
         .insert(derivedMetricDefinitions)
@@ -963,6 +966,7 @@ export async function updateDerivedMetricUsing(
   definitionId: string,
   expectedRevision: number,
   input: DerivedMetricDraft,
+  authorize?: DefinitionAuthorization,
 ): Promise<DerivedMetricMutationResult> {
   const draft = normalizeDerivedDraft(input);
   return withCatalogConstraints(() =>
@@ -991,6 +995,7 @@ export async function updateDerivedMetricUsing(
         mutation: { kind: "derived_metric", definitionId },
       });
       await assertLiveNamespaceUsing(tx, owner.namespaceId);
+      await authorize?.(tx, [owner.namespaceId]);
       await assertPublishable(tx, draft);
       const [current] = await tx
         .select(VERSION_COLUMNS)
@@ -1074,8 +1079,21 @@ async function updateMetadataUsing(
   definitionId: string,
   expectedRevision: number,
   values: { enabled?: boolean; deletedAt?: Date },
+  authorize?: DefinitionAuthorization,
 ): Promise<DerivedMetricMutationResult> {
   return database.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ namespaceId: derivedMetricDefinitions.namespaceId })
+      .from(derivedMetricDefinitions)
+      .where(and(eq(derivedMetricDefinitions.id, definitionId), isNull(derivedMetricDefinitions.deletedAt)))
+      .for("update");
+    if (!owner) throw notFound("Derived metric");
+    await lockNamespaceMutationScopeUsing(tx, {
+      namespaceIds: [owner.namespaceId],
+      mutation: { kind: "derived_metric", definitionId },
+    });
+    await assertLiveNamespaceUsing(tx, owner.namespaceId);
+    await authorize?.(tx, [owner.namespaceId]);
     const [definition] = await tx
       .update(derivedMetricDefinitions)
       .set({ ...values, revision: sql`${derivedMetricDefinitions.revision} + 1`, updatedAt: new Date() })
@@ -1108,16 +1126,18 @@ export function setDerivedMetricEnabledUsing(
   definitionId: string,
   enabled: boolean,
   expectedRevision: number,
+  authorize?: DefinitionAuthorization,
 ): Promise<DerivedMetricMutationResult> {
-  return updateMetadataUsing(database, definitionId, expectedRevision, { enabled });
+  return updateMetadataUsing(database, definitionId, expectedRevision, { enabled }, authorize);
 }
 
 export function softDeleteDerivedMetricUsing(
   database: Database,
   definitionId: string,
   expectedRevision: number,
+  authorize?: DefinitionAuthorization,
 ): Promise<DerivedMetricMutationResult> {
-  return updateMetadataUsing(database, definitionId, expectedRevision, { enabled: false, deletedAt: new Date() });
+  return updateMetadataUsing(database, definitionId, expectedRevision, { enabled: false, deletedAt: new Date() }, authorize);
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,20 +1160,34 @@ export function resolveDerivedMetricVersion(
   return resolveDerivedMetricVersionUsing(getDb(), namespaceId, definitionId, selection);
 }
 
-export function createDerivedMetric(draft: DerivedMetricDraft) {
-  return createDerivedMetricUsing(getDb(), draft);
+export function createDerivedMetric(draft: DerivedMetricDraft, authorize?: DefinitionAuthorization) {
+  return createDerivedMetricUsing(getDb(), draft, authorize);
 }
 
-export function updateDerivedMetric(definitionId: string, expectedRevision: number, draft: DerivedMetricDraft) {
-  return updateDerivedMetricUsing(getDb(), definitionId, expectedRevision, draft);
+export function updateDerivedMetric(
+  definitionId: string,
+  expectedRevision: number,
+  draft: DerivedMetricDraft,
+  authorize?: DefinitionAuthorization,
+) {
+  return updateDerivedMetricUsing(getDb(), definitionId, expectedRevision, draft, authorize);
 }
 
-export function setDerivedMetricEnabled(definitionId: string, enabled: boolean, expectedRevision: number) {
-  return setDerivedMetricEnabledUsing(getDb(), definitionId, enabled, expectedRevision);
+export function setDerivedMetricEnabled(
+  definitionId: string,
+  enabled: boolean,
+  expectedRevision: number,
+  authorize?: DefinitionAuthorization,
+) {
+  return setDerivedMetricEnabledUsing(getDb(), definitionId, enabled, expectedRevision, authorize);
 }
 
-export function softDeleteDerivedMetric(definitionId: string, expectedRevision: number) {
-  return softDeleteDerivedMetricUsing(getDb(), definitionId, expectedRevision);
+export function softDeleteDerivedMetric(
+  definitionId: string,
+  expectedRevision: number,
+  authorize?: DefinitionAuthorization,
+) {
+  return softDeleteDerivedMetricUsing(getDb(), definitionId, expectedRevision, authorize);
 }
 
 export function dependencyStatus(derivedVersionId: string) {

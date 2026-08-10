@@ -4,7 +4,7 @@
 
 ## Authentication
 
-Use either the administrator Better Auth browser session (`queries:read`) or a dedicated machine bearer key. Machine keys have format `byq_` plus 32 random base64url bytes. Store only their lowercase SHA-256 digest in the comma-separated `BAYOU_QUERY_KEY_SHA256` deployment secret. Removing a digest revokes that key after the Next.js process configuration is reloaded. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API.
+Use either a Better Auth browser session that resolves to an active Bayou `UserPrincipal` with a role grant containing `queries:read` for the requested namespace, or a dedicated machine bearer key. Browser metadata and query access are filtered to the principal's authorized namespaces; an explicit inaccessible namespace or definition returns 404. Machine keys have format `byq_` plus 32 random base64url bytes. Store only their lowercase SHA-256 digest in the comma-separated `BAYOU_QUERY_KEY_SHA256` deployment secret. A valid `byq_` key has deployment-wide all-namespace query and metadata scope. Removing a digest revokes that key after the Next.js process configuration is reloaded. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API. Authentication and permission checks occur before request parsing, metadata reads, or ClickHouse/storage access.
 
 Example provisioning:
 
@@ -56,11 +56,11 @@ A derived source names no aggregation at all:
 
 `source` is required and discriminated. A body that still carries a top-level `definitionId`, `version`, or `aggregation` is rejected outright rather than read as a metric source, so an unmigrated caller fails loudly instead of silently.
 
-`namespaceId` is required and is the namespace of the logical definition being read. A missing or non-UUID `namespaceId` is a 400. Resolution then verifies in Postgres that the definition belongs to that namespace, and a valid UUID paired with an object from **another** namespace returns **404**, not 403: a 403 would confirm that the definition exists somewhere the caller cannot see, and existence is exactly what a scope is supposed to hide. Sending the scope explicitly rather than deriving it from the definition row is what gives a later authorization check one resource identifier to test.
+`namespaceId` is required and is the namespace of the logical definition being read. A missing or non-UUID `namespaceId` is a 400. Resolution then verifies in Postgres that the definition belongs to that namespace and, for a browser principal, that its role grants `queries:read` there. A valid UUID paired with an object from **another** namespace or outside the principal's authorized set returns **404**, not 403: a 403 would confirm that the definition exists somewhere the caller cannot see, and existence is exactly what a scope is supposed to hide. A `byq_` principal has all-namespace service scope. Sending the scope explicitly rather than deriving it from the definition row is what gives a later authorization check one resource identifier to test.
 
 No namespace predicate reaches the ClickHouse SQL. Metric-version UUIDs are globally unique, so once Postgres has proved membership the analytical read already selects exactly the right rows; adding a filter ClickHouse cannot verify would only duplicate the proof.
 
-Metric version modes are `current`, `number` (add a positive `number`), and `all`. One history matrix governs every surface: discovery and `current` resolution see only live namespaces and live logical definitions, while a **numbered** resolution may reach a soft-deleted namespace or a soft-deleted definition only when both explicit IDs match — a saved link pins what it pins. Base `all` follows that same explicit-history rule under its 64-version cap; derived `all` stays rejected. Selected versions must have compatible value and label types.
+Metric version modes are `current`, `number` (add a positive `number`), and `all`. One history matrix governs every surface: browser discovery and `current` resolution see only live namespaces and live logical definitions authorized by the principal, while a **numbered** resolution may reach a soft-deleted namespace or a soft-deleted definition only when both explicit IDs match and the principal has the corresponding namespace grant. An `all` grant retains explicit history access to retired namespaces; a selected grant does not authorize another namespace. Base `all` follows that explicit-history rule under its 64-version cap; derived `all` stays rejected. Selected versions must have compatible value and label types.
 
 A derived source accepts `current` and `number` only. `all` is rejected: arithmetic across versions of a derived metric has no defined meaning. A caller-supplied `aggregation` on a derived source is also rejected — the aggregates belong to the published version, and accepting one would let a caller change what the number means.
 
@@ -129,9 +129,9 @@ A percentile request returns **one scalar series per level** rather than one ser
 
 `GET /api/query/v1/metadata` has exactly three envelopes, one per question a visual client asks, and every partial or unknown parameter combination is a 400 rather than a guessed intent.
 
-With **no parameters** it returns `{ "namespaces": NamespaceSummary[] }`, where `NamespaceSummary = { "id", "name", "isDefault" }`. This is also how a machine caller discovers the deployment's default scope: `default` is the entry with `isDefault: true`, never a hard-coded UUID.
+With **no parameters** it returns `{ "namespaces": NamespaceSummary[] }`, where `NamespaceSummary = { "id", "name", "isDefault" }`. Browser callers receive only namespaces authorized by their current `queries:read` grants; a `byq_` caller receives the full live deployment list. This is also how a machine caller discovers the deployment's default scope: `default` is the entry with `isDefault: true`, never a hard-coded UUID.
 
-With **`?namespaceId=<uuid>`** it returns `{ "namespace": NamespaceSummary, "definitions": [...] }` over both catalogs of that namespace, excluding soft-deleted logical definitions. Every catalog item also carries `namespaceId`. A metric entry carries `kind: "metric"` plus its safe value-type, granularity, and label fields per version. A derived entry carries:
+With **`?namespaceId=<uuid>`** it returns `{ "namespace": NamespaceSummary, "definitions": [...] }` over both catalogs of that namespace, excluding soft-deleted logical definitions. Browser callers must be authorized for that namespace; an inaccessible explicit UUID returns 404, while `byq_` has all-namespace scope. Every catalog item also carries `namespaceId`. A metric entry carries `kind: "metric"` plus its safe value-type, granularity, and label fields per version. A derived entry carries:
 
 ```json
 {
@@ -149,7 +149,7 @@ With **`?namespaceId=<uuid>`** it returns `{ "namespace": NamespaceSummary, "def
 }
 ```
 
-With **`?namespaceId=<uuid>&kind=metric|derived_metric&definitionId=<uuid>`** it returns `{ "namespace", "kind", "definitionId", "versions" }`. All three are required together: a UUID alone cannot say which catalog it belongs to, and guessing would let a derived UUID read as an empty metric history. This branch follows the numbered/`all` history rule, so it may resolve a soft-deleted namespace or logical definition when both explicit IDs match, and answers a namespace/definition mismatch with 404.
+With **`?namespaceId=<uuid>&kind=metric|derived_metric&definitionId=<uuid>`** it returns `{ "namespace", "kind", "definitionId", "versions" }`. All three are required together: a UUID alone cannot say which catalog it belongs to, and guessing would let a derived UUID read as an empty metric history. This branch follows the numbered/`all` history rule, so it may resolve a soft-deleted namespace or logical definition when both explicit IDs match and the principal is authorized, and answers a namespace/definition mismatch or unauthorized explicit UUID with 404.
 
 Discovery never returns formula ASTs, pinned source UUIDs, stored filter labels or values, rendered SQL, hosts, or credentials.
 

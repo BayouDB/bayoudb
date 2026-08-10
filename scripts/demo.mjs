@@ -164,7 +164,7 @@ async function login() {
   const response = await fetch(`${origin}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
-    body: JSON.stringify({ username: required("BAYOU_ADMIN_USERNAME"), password: required("BAYOU_ADMIN_PASSWORD") }),
+    body: JSON.stringify({ identifier: required("BAYOU_ADMIN_USERNAME"), password: required("BAYOU_ADMIN_PASSWORD") }),
   });
   if (!response.ok) throw new Error(`Demo login failed (${response.status}): ${await response.text()}`);
   const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];

@@ -5,20 +5,33 @@ import type { QueryCatalogItem, QueryDerivedVersionMetadata } from "@/lib/query/
 import type { ResolvedMetricVersion } from "@/lib/query/types";
 import { GETUsing } from "./route";
 
-const principal = { subject: "query-test", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) };
+import type { QueryKeyPrincipal } from "@/lib/db/access-control";
+import type { QuerySource } from "@/lib/query/contract";
+
+const principal: QueryKeyPrincipal = {
+  kind: "query_key",
+  subject: "query-key:test",
+  permission: "queries:read",
+  namespaceAccess: { kind: "all" },
+};
 const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09800";
 const OTHER_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09801";
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
 const VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987b";
 const namespace = { id: NAMESPACE_ID, name: "default", isDefault: true };
 
-function dependencies(overrides: Partial<Parameters<typeof GETUsing>[1]> = {}) {
+type MetadataDependencies = Parameters<typeof GETUsing>[1];
+
+function dependencies(overrides: Partial<MetadataDependencies> = {}): MetadataDependencies {
   return {
-    authorize: async () => principal,
-    listNamespaces: async () => [namespace],
-    getNamespace: async () => namespace,
-    list: async () => [],
-    listVersions: async () => [],
+    authorize: async (_request: Request): Promise<QueryKeyPrincipal> => principal,
+    listNamespaces: async (_scope: "all" | ReadonlySet<string> = "all") => [namespace],
+    getNamespace: async (_namespaceId: string, _options: { requireLive: boolean }) => namespace,
+    list: async (_namespaceId: string) => [],
+    listVersions: async (
+      _namespaceId: string,
+      _source: Pick<QuerySource, "kind" | "definitionId">,
+    ) => [],
     ...overrides,
   };
 }
@@ -27,7 +40,7 @@ test("metadata authenticates and rejects unknown or partial parameters before Po
   let storageCalls = 0;
   const storage = () => { storageCalls += 1; return Promise.resolve([]); };
   const denied = await GETUsing(new Request("http://localhost/api/query/v1/metadata?namespaceId=nope"), dependencies({
-    authorize: async () => { throw new ApplicationError("forbidden", "Capability required"); },
+    authorize: async (_request: Request) => { throw new ApplicationError("forbidden", "Permission required"); },
     listNamespaces: storage,
     list: storage,
     listVersions: storage,

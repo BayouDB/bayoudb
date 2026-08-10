@@ -1,4 +1,5 @@
-import { authorizeQueryRequest } from "@/lib/auth/query";
+import { authorizeQueryRequest, type QueryPrincipal } from "@/lib/auth/query";
+import { authorizedNamespaceIds, requireNamespacePermission, requirePermission } from "@/lib/auth/authorization";
 import { ApplicationError } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
 import {
@@ -36,7 +37,10 @@ function validation(fields: Record<string, string[]>): ApplicationError {
  */
 export async function GETUsing(request: Request, dependencies: QueryMetadataRouteDependencies): Promise<Response> {
   try {
-    await dependencies.authorize(request);
+    const principal = await dependencies.authorize(request);
+    const namespaceScope = principal.kind === "user"
+      ? authorizedNamespaceIds(principal, "queries:read")
+      : "all";
     const parameters = new URL(request.url).searchParams;
     const unknown = [...parameters.keys()].filter((key) => !KNOWN_PARAMETERS.includes(key)).sort();
     if (unknown.length) throw validation({ [unknown[0]!]: ["is not a supported parameter"] });
@@ -48,9 +52,13 @@ export async function GETUsing(request: Request, dependencies: QueryMetadataRout
 
     if (namespaceId === null) {
       if (kind !== null || definitionId !== null) throw validation({ namespaceId: ["is required with kind or definitionId"] });
-      return Response.json({ namespaces: await dependencies.listNamespaces() }, { headers });
+      if (principal.kind === "user") requirePermission(principal, "queries:read");
+      return Response.json({ namespaces: await dependencies.listNamespaces(namespaceScope) }, { headers });
     }
     if (!UUID.test(namespaceId)) throw validation({ namespaceId: ["must be a UUID"] });
+    if (principal.kind === "user") {
+      requireNamespacePermission(principal, "queries:read", namespaceId, "Namespace");
+    }
 
     if (kind === null && definitionId === null) {
       const [namespace, definitions] = await Promise.all([

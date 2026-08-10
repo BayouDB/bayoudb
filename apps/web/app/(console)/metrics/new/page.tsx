@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { MetricWizard } from "@/components/console/metric-wizard";
 import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
@@ -8,7 +8,8 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { getSession, type Capability } from "@/lib/auth/session";
+import { hasPermission, type ControlPermission } from "@/lib/auth/authorization";
+import { getSession } from "@/lib/auth/session";
 
 import { firstParameter, metricDescriptors, metricNamespaces, resolveNamespace } from "../data";
 
@@ -25,9 +26,9 @@ export default async function NewMetricPage({
   if (!session) redirect("/login");
   const query = await searchParams;
   const suggestionId = firstParameter(query.suggestion);
-  const required: Capability[] = ["definitions:write", "descriptors:read", "descriptor_samples:read"];
+  const required: ControlPermission[] = ["definitions:write", "descriptors:read", "descriptor_samples:read"];
   if (suggestionId) required.push("suggestions:read", "suggestions:write");
-  const missing = required.filter((capability) => !session.capabilities.includes(capability));
+  const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
       <View>
@@ -45,8 +46,9 @@ export default async function NewMetricPage({
     );
   }
 
-  const [descriptors, namespaces] = await Promise.all([metricDescriptors(), metricNamespaces()]);
+  const [descriptors, namespaces] = await Promise.all([metricDescriptors(session), metricNamespaces(session, "definitions:write")]);
   const namespace = resolveNamespace(namespaces, query.namespace);
+  if (query.namespace !== undefined && !namespace) notFound();
   return (
     <MetricWizard
       descriptors={descriptors}

@@ -1,9 +1,13 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createInsufficientScopeError } from "@better-auth/core/oauth2";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
+import { eq } from "drizzle-orm";
 
 import { getAuth } from "@/lib/auth/runtime";
 import { ALL_MCP_SCOPES, readBayouAuthConfig } from "@/lib/auth/better-auth";
+import { loadUserPrincipalUsing } from "@/lib/db/access-control";
+import { getDb } from "@/lib/db/client";
+import { user } from "@/lib/db/schema";
 import { createBayouMcpServer } from "@/lib/mcp/server";
 import { requiredMcpToolScope } from "@/lib/mcp/tools/scopes";
 
@@ -29,11 +33,15 @@ const mcpHandler = createMcpTransportHandler(
   process.env.BAYOU_DEMO_MODE === "1" ? "stateless" : "reject",
 );
 
-function rejectedRequest(message: string, status = 403): Response {
+function rejectedRequest(
+  message: string,
+  status = 403,
+  code: string | number = -32000,
+): Response {
   return Response.json(
     {
       jsonrpc: "2.0",
-      error: { code: -32000, message },
+      error: { code, message },
       id: null,
     },
     {
@@ -86,6 +94,31 @@ function createProtectedMcpEndpoint() {
   const handler = requireMcpAuth(
     getAuth(),
     async (request, claims) => {
+      const subject = claims.sub;
+      const generation = claims.bayou_session_generation;
+      if (
+        typeof subject !== "string"
+        || !subject
+        || typeof generation !== "number"
+        || !Number.isSafeInteger(generation)
+        || generation <= 0
+      ) {
+        return rejectedRequest("Access token subject or session generation is invalid", 401);
+      }
+      const database = getDb();
+      const [currentUser] = await database
+        .select({ sessionGeneration: user.sessionGeneration })
+        .from(user)
+        .where(eq(user.id, subject))
+        .limit(1);
+      if (!currentUser || currentUser.sessionGeneration !== generation) {
+        return rejectedRequest("Access token session generation is stale", 401);
+      }
+      const principal = await loadUserPrincipalUsing(database, subject);
+      if (!principal) return rejectedRequest("Access token subject is invalid", 401);
+      if (principal.passwordChangeRequired) {
+        return rejectedRequest("Password change required", 403, "password_change_required");
+      }
       const clientId = claims.client_id ?? claims.azp;
       if (typeof clientId !== "string" || !clientId) {
         return rejectedRequest("Access token has no client identifier", 401);
@@ -101,7 +134,7 @@ function createProtectedMcpEndpoint() {
         scopes,
         expiresAt: typeof claims.exp === "number" ? claims.exp : undefined,
         resource,
-        extra: { subject: claims.sub },
+        extra: { subject, principal },
       };
       return mcpHandler.fetch(request, { authInfo });
     },

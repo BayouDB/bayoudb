@@ -1,9 +1,10 @@
 import Image from "next/image";
+import Link from "next/link";
 import { redirect } from "next/navigation";
-
 
 import { Rail, type RailGroup } from "@/components/console/rail";
 import { SignOut } from "@/components/console/sign-out";
+import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { getMetricCatalogNavigationSummaryUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
 import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence";
@@ -20,11 +21,37 @@ import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence"
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
   const session = await getSession();
   if (!session) redirect("/login");
+  if (session.passwordChangeRequired) redirect("/password/change");
 
-  const canReadSuggestions = session.capabilities.includes("suggestions:read");
+  const canReadSuggestions = hasPermission(session, "suggestions:read");
+  const canReadDescriptors = hasPermission(session, "descriptors:read");
+  const canReadDefinitions = hasPermission(session, "definitions:read");
+  const canReadCatalog =
+    hasPermission(session, "descriptor_samples:read") ||
+    hasPermission(session, "unmatched_samples:read");
+  const canReadQueries = hasPermission(session, "queries:read");
+  const canManageNamespaces = hasPermission(session, "namespaces:manage");
+  const canReadSettings =
+    canReadDescriptors ||
+    hasPermission(session, "unmatched_samples:read") ||
+    hasPermission(session, "sampling:write") ||
+    hasPermission(session, "ai_settings:write");
+  const definitionNamespaceScope = canReadDefinitions
+    ? authorizedNamespaceIds(session, "definitions:read")
+    : new Set<string>();
+  const isAdministrator = session.roles.some((role) => role.systemKey === "administrator");
   const [descriptors, catalog, pendingSuggestions] = await Promise.all([
-    listDescriptorsUsing(),
-    getMetricCatalogNavigationSummaryUsing(),
+    canReadDescriptors ? listDescriptorsUsing() : Promise.resolve([]),
+    canReadDefinitions
+      ? getMetricCatalogNavigationSummaryUsing(undefined, definitionNamespaceScope)
+      : Promise.resolve({
+          metricCount: 0,
+          derivedMetricCount: 0,
+          scheduledMetricCount: 0,
+          disabledMetricCount: 0,
+          unscheduledMetrics: [],
+          latestEnabledMetric: null,
+        }),
     canReadSuggestions ? countPendingSuggestionsUsing() : Promise.resolve(0),
   ]);
 
@@ -33,40 +60,29 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
       label: "Observe",
       items: [
         { href: "/", label: "Overview", icon: "activity" },
-        {
-          href: "/query",
-          label: "Query",
-          icon: "table",
-          disabled: !session.capabilities.includes("queries:read"),
-        },
-        {
-          href: "/catalog",
-          label: "Event catalog",
-          icon: "listTree",
-          disabled: !session.capabilities.includes("descriptor_samples:read"),
-        },
+        { href: "/query", label: "Query", icon: "table", disabled: !canReadQueries },
+        { href: "/catalog", label: "Event catalog", icon: "listTree", disabled: !canReadCatalog },
       ],
     },
     {
       label: "Shape",
       items: [
-        { href: "/descriptors", label: "Descriptors", icon: "boxes", tally: descriptors.length },
+        { href: "/descriptors", label: "Descriptors", icon: "boxes", tally: descriptors.length, disabled: !canReadDescriptors },
         {
           href: "/metrics",
           label: "Metrics",
           icon: "sigma",
-          // One entry for one browser: base and derived metrics are two tabs of
-          // the same namespace-scoped catalog, so the tally counts both.
-          tally: catalog.metricCount + catalog.derivedMetricCount,
-          alert: catalog.unscheduledMetrics.length > 0,
+          tally: canReadDefinitions ? catalog.metricCount + catalog.derivedMetricCount : undefined,
+          alert: canReadDefinitions && catalog.unscheduledMetrics.length > 0,
+          disabled: !canReadDefinitions,
         },
-        { href: "/namespaces", label: "Namespaces", icon: "folderTree" },
+        { href: "/namespaces", label: "Namespaces", icon: "folderTree", disabled: !canReadDefinitions && !canManageNamespaces },
         {
           href: "/suggestions",
           label: "Suggestions",
           icon: "sparkles",
           tally: canReadSuggestions ? pendingSuggestions : undefined,
-          alert: pendingSuggestions > 0,
+          alert: canReadSuggestions && pendingSuggestions > 0,
           disabled: !canReadSuggestions,
         },
       ],
@@ -74,11 +90,18 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     {
       label: "Operate",
       items: [
-        { href: "/keys", label: "Ingestion keys", icon: "key" },
-        { href: "/settings", label: "Retention & AI", icon: "settings" },
+        { href: "/keys", label: "Ingestion keys", icon: "key", disabled: !hasPermission(session, "ingestion_keys:read") },
+        { href: "/settings", label: "Retention & AI", icon: "settings", disabled: !canReadSettings },
         { href: "/mcp", label: "MCP", icon: "plug" },
       ],
     },
+    ...(isAdministrator ? [{
+      label: "Manage",
+      items: [
+        { href: "/users", label: "Users", icon: "users" as const },
+        { href: "/roles", label: "Roles", icon: "shield" as const },
+      ],
+    }] : []),
   ];
 
   return (
@@ -99,12 +122,14 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           </span>
         </div>
         <Rail groups={groups}>{null}</Rail>
-        <div className="mt-auto flex items-center gap-2 border-t pt-2">
-          <span className="grid min-w-0 leading-tight max-[900px]:hidden">
-            <strong className="truncate text-xs">{session.subject}</strong>
-            <span className="text-muted-foreground text-[10px]">administrator</span>
-          </span>
-          <SignOut />
+        <div className="mt-auto grid gap-2 border-t pt-2">
+          <div className="grid min-w-0 gap-0.5 px-2 leading-tight max-[900px]:hidden">
+            <strong className="truncate text-xs">{session.name}</strong>
+            <span className="truncate text-[10px] text-muted-foreground">{session.email}</span>
+            <span className="truncate text-[10px] text-muted-foreground">{session.roles.map((role) => role.name).join(", ")}</span>
+            <Link className="mt-1 text-[10px] text-primary hover:underline" href="/password/change">Change password</Link>
+          </div>
+          <div className="flex justify-end"><SignOut /></div>
         </div>
       </aside>
       {children}

@@ -4,7 +4,8 @@ Reviewed against [the architecture query contract](architecture/storage.md#query
 
 ## Principals and ordering
 
-`POST /api/query/v1` and metadata authenticate before parsing request bodies or reading Postgres/ClickHouse. Browser callers require a valid Better Auth session mapped to a BayouDB principal with `queries:read`; machine callers use only revocable `byq_` credentials whose SHA-256 digest is configured server-side. MCP OAuth bearer tokens, ingestion keys, and engine-sync keys are not accepted. Anonymous, revoked, and capability-denied callers receive the stable private/no-store error envelope and cannot reach metadata or ClickHouse.
+`POST /api/query/v1` and metadata authenticate before parsing request bodies or reading Postgres/ClickHouse. Browser callers require a valid Better Auth session resolved to a current Bayou `UserPrincipal` with a role grant containing `queries:read` for the requested namespace; machine callers use only revocable `byq_` credentials whose SHA-256 digest is configured server-side and whose service scope is deployment-wide. MCP OAuth bearer tokens, ingestion keys, and engine-sync keys are not accepted. Anonymous, revoked, disabled, stale-generation, or permission-denied callers receive the stable private/no-store error envelope and cannot reach metadata or ClickHouse.
+Browser metadata and query results are filtered to the principal's authorized namespaces. An explicit namespace or definition outside that set returns 404 rather than confirming cross-scope existence; role grants are loaded fresh and a scoped permission is valid only when its same role grant authorizes the namespace.
 
 ## Query shapes and data boundaries
 
@@ -14,7 +15,7 @@ Every request is constrained to 31 days, 64 versions, 8 percentiles, 1,000 serie
 
 ## Disclosure and failures
 
-Metadata exposes only authorized definition/version contract fields. Query responses expose aggregate rows, not samples, credentials, SQL, ClickHouse hosts, or provider details. Successes and errors use `private, no-store`. ClickHouse response bodies are bounded and discarded on failure; client errors are redacted to the application envelope. Redirects are disabled so credentials cannot be forwarded.
+Metadata exposes only authorized namespace and definition/version contract fields. Query responses expose aggregate rows, not samples, credentials, SQL, ClickHouse hosts, or provider details. Successes and errors use `private, no-store`. ClickHouse response bodies are bounded and discarded on failure; client errors are redacted to the application envelope. Redirects are disabled so credentials cannot be forwarded.
 
 ## Acceptance evidence
 

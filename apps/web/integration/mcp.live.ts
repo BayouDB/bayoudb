@@ -156,7 +156,7 @@ describe("hosted MCP auth foundation", () => {
           origin: "http://127.0.0.1:3000",
         },
         body: JSON.stringify({
-          username: "admin",
+          identifier: "admin",
           password: "mcp-live-password",
         }),
       },
@@ -580,7 +580,7 @@ describe("hosted MCP auth foundation", () => {
     expect(refreshResponse.status).toBe(200);
     const refreshedToken = tokenResponseSchema.parse(await refreshResponse.json());
     expect(refreshedToken.refresh_token).not.toBe(firstToken.refresh_token);
-    const connectedClients = await listConnectedClientsUsing(database);
+    const connectedClients = await listConnectedClientsUsing(database, "deployment-admin");
     expect(connectedClients).toHaveLength(1);
     expect(connectedClients[0]).toMatchObject({
       clientId,
@@ -590,8 +590,9 @@ describe("hosted MCP auth foundation", () => {
     await disconnectConnectedClientUsing(
       database,
       connectedClients[0]!.consentId,
+      "deployment-admin",
     );
-    expect(await listConnectedClientsUsing(database)).toEqual([]);
+    expect(await listConnectedClientsUsing(database, "deployment-admin")).toEqual([]);
     const revokedRefresh = await formRequest(auth, "/oauth2/token", {
       grant_type: "refresh_token",
       client_id: clientId,

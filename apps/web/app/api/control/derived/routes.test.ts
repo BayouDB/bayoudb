@@ -187,16 +187,42 @@ function fakeDatabase(): Database {
  * the module graph under test is loaded, and the real values have to be
  * captured before they are replaced.
  */
-const { authorizeControlRequest: realAuthorize, requireSameOrigin } = await import("@/lib/auth/request");
+const {
+  authenticateControlRequest: realAuthenticate,
+  requireSameOrigin,
+} = await import("@/lib/auth/request");
+const testPrincipal = {
+  kind: "user" as const,
+  subject: "operator",
+  name: "Operator",
+  email: "operator@example.com",
+  roles: [{
+    id: "administrator",
+    name: "Administrator",
+    systemKey: "administrator" as const,
+    permissions: [],
+    namespaceAccess: { kind: "all" as const },
+  }],
+  passwordChangeRequired: false,
+  authentication: { kind: "browser" as const, sessionId: "session", expiresAt: new Date(Date.now() + 60_000) },
+};
+function capabilityFor(request: Request): string {
+  const pathname = new URL(request.url).pathname;
+  if (request.method === "GET") return "definitions:read";
+  return pathname.endsWith("/validate") || pathname.endsWith("/preview")
+    ? "definitions:write"
+    : "definitions:write";
+}
 mock.module("@/lib/auth/request", () => ({
   requireSameOrigin,
-  authorizeControlRequest: async (request: Request, capability: string, mutation = false) => {
+  authenticateControlRequest: async (request: Request, mutation = false) => {
     if (!new URL(request.url).pathname.startsWith("/api/control/derived")) {
-      return realAuthorize(request, capability as never, mutation);
+      return realAuthenticate(request, mutation);
     }
+    const capability = capabilityFor(request);
     auth.calls.push({ capability, mutation });
     if (!auth.authorized) throw new ApplicationError("unauthenticated", "Authentication required");
-    return { kind: "session", subject: "operator", capabilities: [capability] };
+    return testPrincipal;
   },
 }));
 

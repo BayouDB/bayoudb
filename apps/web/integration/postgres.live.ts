@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -7,6 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
+import { createLocalAccountIssuer } from "better-auth/db";
 import { z } from "zod";
 
 import * as schema from "../lib/db/schema";
@@ -45,8 +46,9 @@ import {
   revokeIngestionApiKeyUsing,
 } from "../lib/db/ingestion-api-keys";
 import {
-  createBayouAuth,
   DEPLOYMENT_ADMIN_EMAIL,
+  DEPLOYMENT_ADMIN_USER_ID,
+  ENV_PASSWORD_SENTINEL,
 } from "../lib/auth/better-auth";
 import { applyLoginAttemptUsing, LOGIN_FAILURES_BEFORE_LOCKOUT } from "../lib/auth/login-throttle";
 import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../lib/db/sampling";
@@ -54,7 +56,7 @@ import { readSnapshotUsing } from "../lib/engine/snapshot-store";
 import { ApplicationError } from "../lib/errors/application-error";
 import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
-  adminLoginThrottle,
+  loginThrottle,
   aiRecommendationSettings,
   derivedMetricDefinitions,
   descriptors,
@@ -180,42 +182,59 @@ describe.serial("live Postgres metadata boundary", () => {
   });
 
   test("deployment-wide login failures throttle and a later success resets shared state", async () => {
+    const credential = DEPLOYMENT_ADMIN_EMAIL;
     const now = new Date("2027-01-01T00:00:00.000Z");
     for (let attempt = 1; attempt < LOGIN_FAILURES_BEFORE_LOCKOUT; attempt += 1) {
-      expect(await applyLoginAttemptUsing(database, false, now)).toEqual({ outcome: "invalid" });
+      expect(await applyLoginAttemptUsing(database, credential, false, now)).toEqual({ outcome: "invalid" });
     }
-    const limited = await applyLoginAttemptUsing(database, false, now);
+    const limited = await applyLoginAttemptUsing(database, credential, false, now);
     expect(limited).toEqual({ outcome: "limited", retryAfterSeconds: 1 });
-    expect(await applyLoginAttemptUsing(database, true, now)).toEqual({ outcome: "limited", retryAfterSeconds: 1 });
+    expect(await applyLoginAttemptUsing(database, credential, true, now)).toEqual({ outcome: "limited", retryAfterSeconds: 1 });
 
     const afterLockout = new Date(now.getTime() + 1_000);
-    expect(await applyLoginAttemptUsing(database, true, afterLockout)).toEqual({ outcome: "allowed" });
-    expect(await applyLoginAttemptUsing(database, false, afterLockout)).toEqual({ outcome: "invalid" });
-    const [state] = await database.select().from(adminLoginThrottle);
+    expect(await applyLoginAttemptUsing(database, credential, true, afterLockout)).toEqual({ outcome: "allowed" });
+    expect(await applyLoginAttemptUsing(database, credential, false, afterLockout)).toEqual({ outcome: "invalid" });
+    const [state] = await database.select().from(loginThrottle);
     expect(state?.failedAttempts).toBe(1);
     expect(state?.lockedUntil).toBeNull();
 
-    await applyLoginAttemptUsing(database, true, new Date());
+    await applyLoginAttemptUsing(database, credential, true, new Date());
     process.env.BAYOU_ADMIN_USERNAME = "admin";
     process.env.BAYOU_ADMIN_PASSWORD = "correct-password";
     process.env.BAYOU_AUTH_SECRET = "integration-auth-secret-at-least-32-bytes";
     process.env.BAYOU_PUBLIC_URL = "http://localhost";
-    const bootstrapAuth = createBayouAuth({
-      database,
-      allowBootstrapSignUp: true,
+    const [administrator] = await database
+      .select({ id: schema.roles.id })
+      .from(schema.roles)
+      .where(eq(schema.roles.systemKey, "administrator"));
+    if (!administrator) throw new Error("Administrator role is missing");
+    await database.insert(schema.user).values({
+      id: DEPLOYMENT_ADMIN_USER_ID,
+      name: "Deployment administrator",
+      email: DEPLOYMENT_ADMIN_EMAIL,
+      emailVerified: false,
+      disabledAt: null,
+      mustChangePassword: false,
+      authorizationRevision: 1,
+      sessionGeneration: 1,
     });
-    await bootstrapAuth.api.signUpEmail({
-      body: {
-        name: "Deployment administrator",
-        email: DEPLOYMENT_ADMIN_EMAIL,
-        password: "correct-password",
-      },
+    await database.insert(schema.account).values({
+      id: randomUUID(),
+      issuer: createLocalAccountIssuer("credential"),
+      accountId: DEPLOYMENT_ADMIN_USER_ID,
+      providerId: "credential",
+      userId: DEPLOYMENT_ADMIN_USER_ID,
+      password: ENV_PASSWORD_SENTINEL,
+    });
+    await database.insert(schema.userRoles).values({
+      userId: DEPLOYMENT_ADMIN_USER_ID,
+      roleId: administrator.id,
     });
     const { POST: login } = await import("../app/api/auth/login/route");
     const attempt = (password: string) => login(new Request("http://localhost/api/auth/login", {
       method: "POST",
       headers: { origin: "http://localhost", "content-type": "application/json" },
-      body: JSON.stringify({ username: "admin", password }),
+      body: JSON.stringify({ identifier: "admin", password }),
     }));
     for (let failure = 1; failure < LOGIN_FAILURES_BEFORE_LOCKOUT; failure += 1) {
       expect((await attempt("wrong-password")).status).toBe(401);
@@ -225,7 +244,7 @@ describe.serial("live Postgres metadata boundary", () => {
     expect(throttled.headers.get("retry-after")).toBe("1");
     await Bun.sleep(1_050);
     expect((await attempt("correct-password")).status).toBe(200);
-    expect((await database.select().from(adminLoginThrottle))[0]?.failedAttempts).toBe(0);
+    expect(await database.select().from(loginThrottle)).toHaveLength(0);
   });
 
   test("schema-contract migrations invalidate prior snapshots before metadata changes", async () => {

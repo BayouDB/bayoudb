@@ -71,6 +71,139 @@ export const derivedMetricAggregation = pgEnum("derived_metric_aggregation", [
   "percentile",
 ]);
 export const derivedMetricMissingPolicy = pgEnum("derived_metric_missing_policy", ["omit", "zero"]);
+export const roleNamespaceScope = pgEnum("role_namespace_scope", ["all", "selected"]);
+export const controlPermission = pgEnum("control_permission", [
+  "descriptors:read",
+  "descriptors:write",
+  "definitions:read",
+  "definitions:write",
+  "namespaces:manage",
+  "ingestion_keys:read",
+  "ingestion_keys:write",
+  "validation:write",
+  "descriptor_samples:read",
+  "unmatched_samples:read",
+  "sampling:write",
+  "ai_settings:write",
+  "suggestions:read",
+  "suggestions:write",
+  "queries:read",
+]);
+
+/** Credential-keyed login lockout shared by every web replica. */
+export const loginThrottle = pgTable(
+  "login_throttle",
+  {
+    credentialHash: text("credential_hash").primaryKey(),
+    failedAttempts: integer("failed_attempts").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("loginThrottle_updatedAt_idx").on(table.updatedAt),
+    check(
+      "loginThrottle_credentialHash_check",
+      sql`${table.credentialHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      "loginThrottle_failedAttempts_nonnegative_check",
+      sql`${table.failedAttempts} >= 0`,
+    ),
+  ],
+);
+export const user = pgTable(
+  "user",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    emailVerified: boolean("email_verified").default(false).notNull(),
+    image: text("image"),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
+    authorizationRevision: integer("authorization_revision").notNull().default(1),
+    sessionGeneration: integer("session_generation").notNull().default(1),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_email_lower_uidx").on(sql`lower(${table.email})`),
+    check("user_authorizationRevision_positive_check", sql`${table.authorizationRevision} > 0`),
+    check("user_sessionGeneration_positive_check", sql`${table.sessionGeneration} > 0`),
+  ],
+);
+export const roles = pgTable(
+  "roles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    description: text("description"),
+    systemKey: text("system_key"),
+    permissions: controlPermission("permissions").array(),
+    namespaceScope: roleNamespaceScope("namespace_scope").notNull().default("all"),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("roles_name_lower_uidx").on(sql`lower(${table.name})`),
+    uniqueIndex("roles_system_key_uidx")
+      .on(table.systemKey)
+      .where(sql`${table.systemKey} IS NOT NULL`),
+    index("roles_namespaceScope_idx").on(table.namespaceScope),
+    check(
+      "roles_name_format_check",
+      sql`length(btrim(${table.name})) BETWEEN 1 AND 63 AND ${table.name} = btrim(${table.name})`,
+    ),
+    check(
+      "roles_description_length_check",
+      sql`${table.description} IS NULL OR length(${table.description}) <= 255`,
+    ),
+    check(
+      "roles_system_key_check",
+      sql`${table.systemKey} IS NULL OR ${table.systemKey} = 'administrator'`,
+    ),
+    check("roles_revision_positive_check", sql`${table.revision} > 0`),
+    check(
+      "roles_permissions_check",
+      sql`(
+        ${table.systemKey} = 'administrator' AND ${table.permissions} IS NULL
+      ) OR (
+        ${table.systemKey} IS NULL
+        AND ${table.permissions} IS NOT NULL
+        AND cardinality(${table.permissions}) > 0
+      )`,
+    ),
+    check(
+      "roles_namespace_scope_check",
+      sql`${table.namespaceScope} = 'all' OR (
+        ${table.permissions} && ARRAY[
+          'definitions:read',
+          'definitions:write',
+          'queries:read'
+        ]::control_permission[]
+      )`,
+    ),
+  ],
+);
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    roleId: uuid("role_id")
+      .notNull()
+      .references(() => roles.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ name: "user_roles_pk", columns: [table.userId, table.roleId] }),
+    index("userRoles_roleId_idx").on(table.roleId),
+  ],
+);
 
 /** One row, locked by UPDATE whenever snapshot-bearing metadata changes. */
 export const snapshotState = pgTable(
@@ -90,32 +223,6 @@ export const snapshotState = pgTable(
   ],
 );
 
-/** Deployment-wide administrator login lockout shared by every web replica. */
-export const adminLoginThrottle = pgTable(
-  "admin_login_throttle",
-  {
-    singleton: boolean("singleton").primaryKey().default(true),
-    failedAttempts: integer("failed_attempts").notNull().default(0),
-    lockedUntil: timestamp("locked_until", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    check("admin_login_throttle_singleton_check", sql`${table.singleton}`),
-    check("admin_login_throttle_failed_attempts_nonnegative_check", sql`${table.failedAttempts} >= 0`),
-  ],
-);
-export const user = pgTable("user", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  email: text("email").notNull().unique(),
-  emailVerified: boolean("email_verified").default(false).notNull(),
-  image: text("image"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at")
-    .defaultNow()
-    .$onUpdate(() => /* @__PURE__ */ new Date())
-    .notNull(),
-});
 
 export const session = pgTable(
   "session",
@@ -132,8 +239,15 @@ export const session = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    userSessionGeneration: integer("user_session_generation").notNull().default(1),
   },
-  (table) => [index("session_userId_idx").on(table.userId)],
+  (table) => [
+    index("session_userId_idx").on(table.userId),
+    check(
+      "session_userSessionGeneration_positive_check",
+      sql`${table.userSessionGeneration} > 0`,
+    ),
+  ],
 );
 
 export const account = pgTable(
@@ -286,9 +400,7 @@ export const oauthRefreshToken = pgTable(
     clientId: text("client_id")
       .notNull()
       .references(() => oauthClient.clientId),
-    sessionId: text("session_id").references(() => session.id, {
-      onDelete: "set null",
-    }),
+    sessionId: text("session_id"),
     userId: text("user_id")
       .notNull()
       .references(() => user.id),
@@ -547,6 +659,52 @@ export const namespaces = pgTable(
       .where(sql`${table.isDefault} AND ${table.deletedAt} IS NULL`),
   ],
 );
+export const roleNamespaces = pgTable(
+  "role_namespaces",
+  {
+    roleId: uuid("role_id")
+      .notNull()
+      .references(() => roles.id, { onDelete: "cascade" }),
+    namespaceId: uuid("namespace_id")
+      .notNull()
+      .references(() => namespaces.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    primaryKey({
+      name: "role_namespaces_pk",
+      columns: [table.roleId, table.namespaceId],
+    }),
+    index("roleNamespaces_namespaceId_idx").on(table.namespaceId),
+  ],
+);
+
+export const oauthSessionLineage = pgTable(
+  "oauth_session_lineage",
+  {
+    sessionId: text("session_id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sessionGeneration: integer("session_generation").notNull().default(1),
+    authenticatedAt: timestamp("authenticated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("oauthSessionLineage_userId_idx").on(table.userId),
+    index("oauthSessionLineage_expiresAt_idx").on(table.expiresAt),
+    check(
+      "oauthSessionLineage_sessionGeneration_positive_check",
+      sql`${table.sessionGeneration} > 0`,
+    ),
+    check(
+      "oauthSessionLineage_expiry_check",
+      sql`${table.expiresAt} > ${table.authenticatedAt}`,
+    ),
+  ],
+);
+
 
 /** Stable logical identity shown and deduplicated by the control plane. */
 export const metricDefinitions = pgTable(

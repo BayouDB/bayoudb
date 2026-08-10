@@ -2,6 +2,7 @@ import "server-only";
 
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import { requireNamespacePermission } from "../../auth/authorization";
 
 import { previewBaseMetric } from "../../definitions/preview";
 import { parseDefinitionDraft } from "../../definitions/draft";
@@ -9,9 +10,11 @@ import {
   createDefinitionAggregateUsing,
   editDefinitionAggregateUsing,
 } from "../../db/definition-commands";
+import { getDefinitionUsing } from "../../db/control-queries";
 import { setDefinitionEnabledUsing } from "../../db/definition-lifecycle";
 import {
   createDerivedMetricUsing,
+  getDerivedMetricUsing,
   setDerivedMetricEnabledUsing,
   updateDerivedMetricUsing,
 } from "../../db/derived";
@@ -22,7 +25,7 @@ import {
 } from "../../db/descriptors";
 import { createNamespaceUsing, renameNamespaceUsing } from "../../db/namespaces";
 import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../../db/sampling";
-import { getDb } from "../../db/client";
+import { getDb, type DatabaseTransaction } from "../../db/client";
 import { normalizeDerivedDraft, type DerivedMetricDraft } from "../../derived/draft";
 import {
   previewDerivedMetric,
@@ -34,6 +37,7 @@ import {
   METRIC_NAME_FORMAT_MESSAGE,
   normalizeMetricName,
 } from "../../validation/metric-name";
+import { notFound } from "../../errors/application-error";
 import { assertValidZenExpressions } from "../../zen/adapter";
 import { runMcpTool, type McpToolContext } from "./common";
 
@@ -171,12 +175,7 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(),
     },
-    async ({ name }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Namespace created.",
-      async () => ({ namespace: await createNamespaceUsing(getDb(), name) }),
-    ),
+    async ({ name }, context) => runMcpTool(context as McpToolContext, "definitions:write", "namespaces:manage", "Namespace created.", async (_principal) => ({ namespace: await createNamespaceUsing(getDb(), name) }),),
   );
 
   server.registerTool(
@@ -188,14 +187,9 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ namespaceId, revision: expectedRevision, name }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Namespace renamed.",
-      async () => ({
-        namespace: await renameNamespaceUsing(getDb(), namespaceId, expectedRevision, name),
-      }),
-    ),
+    async ({ namespaceId, revision: expectedRevision, name }, context) => runMcpTool(context as McpToolContext, "definitions:write", "namespaces:manage", "Namespace renamed.", async (_principal) => ({
+      namespace: await renameNamespaceUsing(getDb(), namespaceId, expectedRevision, name),
+    }),),
   );
   server.registerTool(
     "publish_validation_event",
@@ -211,19 +205,21 @@ export function registerWriteTools(server: Server): void {
       requiredSnapshotVersion,
       descriptorId,
       target,
-    }, context) => runMcpTool(
-      context as McpToolContext,
-      "validation:write",
-      "Validation event submission completed.",
-      async () => ({
+    }, context) => runMcpTool(context as McpToolContext, "validation:write", "validation:write", "Validation event submission completed.", async (principal) => {
+      if (target) {
+        const definition = await getDefinitionUsing(getDb(), target.definitionId);
+        if (!definition) throw notFound("Metric definition");
+        requireNamespacePermission(principal, "definitions:read", definition.namespaceId, "Metric definition");
+      }
+      return {
         result: await publishValidationEvent({
           event,
           requiredSnapshotVersion: requiredSnapshotVersion ?? null,
           descriptorId: descriptorId ?? null,
           target: target ?? null,
         }),
-      }),
-    ),
+      };
+    },),
   );
 
 
@@ -236,18 +232,22 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(),
     },
-    async ({ draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Base metric created.",
-      async () => ({
+    async ({ draft }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Base metric created.", async (principal) => {
+      const parsedDraft = parseDefinitionDraft(draft);
+      requireNamespacePermission(principal, "definitions:write", parsedDraft.namespaceId, "Namespace");
+      return {
         result: await createDefinitionAggregateUsing(
           getDb(),
-          parseDefinitionDraft(draft),
+          parsedDraft,
           assertValidZenExpressions,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -259,20 +259,28 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Base metric updated.",
-      async () => ({
+    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Base metric updated.", async (principal) => {
+      const parsedDraft = parseDefinitionDraft(draft);
+      const database = getDb();
+      const current = await getDefinitionUsing(database, definitionId);
+      if (!current) throw notFound("Metric definition");
+      requireNamespacePermission(principal, "definitions:write", current.namespaceId, "Metric definition");
+      requireNamespacePermission(principal, "definitions:write", parsedDraft.namespaceId, "Namespace");
+      return {
         result: await editDefinitionAggregateUsing(
-          getDb(),
+          database,
           definitionId,
           expectedRevision,
-          parseDefinitionDraft(draft),
+          parsedDraft,
           assertValidZenExpressions,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -288,19 +296,25 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Base metric enabled state updated.",
-      async () => ({
+    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Base metric enabled state updated.", async (principal) => {
+      const database = getDb();
+      const current = await getDefinitionUsing(database, definitionId);
+      if (!current) throw notFound("Metric definition");
+      requireNamespacePermission(principal, "definitions:write", current.namespaceId, "Metric definition");
+      return {
         result: await setDefinitionEnabledUsing(
-          getDb(),
+          database,
           definitionId,
           enabled,
           expectedRevision,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -315,18 +329,16 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(true),
     },
-    async ({ draft, event }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Base metric preview completed against untrusted event data.",
-      async () => ({
+    async ({ draft, event }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Base metric preview completed against untrusted event data.", async (principal) => {
+      requireNamespacePermission(principal, "definitions:write", draft.namespaceId, "Namespace");
+      return {
         untrusted: true,
         preview: await previewBaseMetric({
           draft,
           eventJson: JSON.stringify(event),
         }),
-      }),
-    ),
+      };
+    },),
   );
 
 
@@ -339,17 +351,21 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(),
     },
-    async ({ draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Equation created.",
-      async () => ({
+    async ({ draft }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Equation created.", async (principal) => {
+      const normalizedDraft = normalizeDerivedDraft(draft as DerivedMetricDraft);
+      requireNamespacePermission(principal, "definitions:write", normalizedDraft.namespaceId, "Namespace");
+      return {
         result: await createDerivedMetricUsing(
           getDb(),
-          normalizeDerivedDraft(draft as DerivedMetricDraft),
+          normalizedDraft,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -361,19 +377,26 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Equation updated.",
-      async () => ({
+    async ({ definitionId, revision: expectedRevision, draft }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Equation updated.", async (principal) => {
+      const database = getDb();
+      const current = await getDerivedMetricUsing(database, definitionId);
+      const normalizedDraft = normalizeDerivedDraft(draft as DerivedMetricDraft);
+      requireNamespacePermission(principal, "definitions:write", current.namespaceId, "Derived metric");
+      requireNamespacePermission(principal, "definitions:write", normalizedDraft.namespaceId, "Namespace");
+      return {
         result: await updateDerivedMetricUsing(
-          getDb(),
+          database,
           definitionId,
           expectedRevision,
-          normalizeDerivedDraft(draft as DerivedMetricDraft),
+          normalizedDraft,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -389,19 +412,24 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Derived metric enabled state updated.",
-      async () => ({
+    async ({ definitionId, revision: expectedRevision, enabled }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Derived metric enabled state updated.", async (principal) => {
+      const database = getDb();
+      const current = await getDerivedMetricUsing(database, definitionId);
+      requireNamespacePermission(principal, "definitions:write", current.namespaceId, "Derived metric");
+      return {
         result: await setDerivedMetricEnabledUsing(
-          getDb(),
+          database,
           definitionId,
           enabled,
           expectedRevision,
+          async (_tx: DatabaseTransaction, namespaceIds: readonly string[]) => {
+            for (const namespaceId of namespaceIds) {
+              requireNamespacePermission(principal, "definitions:write", namespaceId, "Namespace");
+            }
+          },
         ),
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -417,12 +445,10 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(true),
     },
-    async ({ draft, query, stage }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Equation preview completed.",
-      async () => ({ preview: await previewDerivedMetric({ draft, query, stage }) }),
-    ),
+    async ({ draft, query, stage }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Equation preview completed.", async (principal) => {
+      requireNamespacePermission(principal, "definitions:write", draft.namespaceId, "Namespace");
+      return { preview: await previewDerivedMetric({ draft, query, stage }) };
+    },),
   );
 
   server.registerTool(
@@ -434,15 +460,14 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ definitionId, revision: expectedRevision }, context) => runMcpTool(
-      context as McpToolContext,
-      "definitions:write",
-      "Source-update review draft returned; nothing was persisted.",
-      async () => ({
+    async ({ definitionId, revision: expectedRevision }, context) => runMcpTool(context as McpToolContext, "definitions:write", "definitions:write", "Source-update review draft returned; nothing was persisted.", async (principal) => {
+      const current = await getDerivedMetricUsing(getDb(), definitionId);
+      requireNamespacePermission(principal, "definitions:write", current.namespaceId, "Derived metric");
+      return {
         draft: await reviewDerivedMetricSources(definitionId, expectedRevision),
         persisted: false,
-      }),
-    ),
+      };
+    },),
   );
 
   server.registerTool(
@@ -454,12 +479,7 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(),
     },
-    async ({ draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "descriptors:write",
-      "Descriptor created.",
-      async () => ({ result: await createDescriptor(draft) }),
-    ),
+    async ({ draft }, context) => runMcpTool(context as McpToolContext, "descriptors:write", "descriptors:write", "Descriptor created.", async (_principal) => ({ result: await createDescriptor(draft) }),),
   );
 
   server.registerTool(
@@ -471,12 +491,7 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ descriptorId, revision: expectedRevision, draft }, context) => runMcpTool(
-      context as McpToolContext,
-      "descriptors:write",
-      "Descriptor updated.",
-      async () => ({ result: await editDescriptorUsing(getDb(), descriptorId, draft, expectedRevision) }),
-    ),
+    async ({ descriptorId, revision: expectedRevision, draft }, context) => runMcpTool(context as McpToolContext, "descriptors:write", "descriptors:write", "Descriptor updated.", async (_principal) => ({ result: await editDescriptorUsing(getDb(), descriptorId, draft, expectedRevision) }),),
   );
 
   server.registerTool(
@@ -492,19 +507,14 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ descriptorId, revision: expectedRevision, enabled }, context) => runMcpTool(
-      context as McpToolContext,
-      "descriptors:write",
-      "Descriptor enabled state updated.",
-      async () => ({
-        result: await setDescriptorEnabledUsing(
-          getDb(),
-          descriptorId,
-          enabled,
-          expectedRevision,
-        ),
-      }),
-    ),
+    async ({ descriptorId, revision: expectedRevision, enabled }, context) => runMcpTool(context as McpToolContext, "descriptors:write", "descriptors:write", "Descriptor enabled state updated.", async (_principal) => ({
+      result: await setDescriptorEnabledUsing(
+        getDb(),
+        descriptorId,
+        enabled,
+        expectedRevision,
+      ),
+    }),),
   );
 
   server.registerTool(
@@ -521,19 +531,14 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ descriptorId, revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(
-      context as McpToolContext,
-      "sampling:write",
-      "Descriptor sampling settings updated.",
-      async () => ({
-        result: await setDescriptorSamplingUsing(
-          getDb(),
-          descriptorId,
-          { enabled, ttlHours },
-          expectedRevision,
-        ),
-      }),
-    ),
+    async ({ descriptorId, revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(context as McpToolContext, "sampling:write", "sampling:write", "Descriptor sampling settings updated.", async (_principal) => ({
+      result: await setDescriptorSamplingUsing(
+        getDb(),
+        descriptorId,
+        { enabled, ttlHours },
+        expectedRevision,
+      ),
+    }),),
   );
 
   server.registerTool(
@@ -549,17 +554,12 @@ export function registerWriteTools(server: Server): void {
       outputSchema,
       annotations: mutationAnnotations(false, true),
     },
-    async ({ revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(
-      context as McpToolContext,
-      "sampling:write",
-      "Unmatched-event sampling settings updated.",
-      async () => ({
-        result: await setUnmatchedSamplingUsing(
-          getDb(),
-          { enabled, ttlHours },
-          expectedRevision,
-        ),
-      }),
-    ),
+    async ({ revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(context as McpToolContext, "sampling:write", "sampling:write", "Unmatched-event sampling settings updated.", async (_principal) => ({
+      result: await setUnmatchedSamplingUsing(
+        getDb(),
+        { enabled, ttlHours },
+        expectedRevision,
+      ),
+    }),),
   );
 }

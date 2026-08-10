@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { DerivedWizard } from "@/components/console/derived-wizard";
 import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
@@ -8,8 +8,8 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
-
 import { firstParameter, metricNamespaces, resolveNamespace } from "../../data";
 
 export default async function NewDerivedMetricPage({
@@ -20,7 +20,7 @@ export default async function NewDerivedMetricPage({
   const session = await getSession();
   if (!session) redirect("/login");
   const required = ["definitions:read", "definitions:write"] as const;
-  const missing = required.filter((capability) => !session.capabilities.includes(capability));
+  const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
       <View>
@@ -38,8 +38,9 @@ export default async function NewDerivedMetricPage({
     );
   }
 
-  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces()]);
+  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces(session, "definitions:write")]);
   const namespace = resolveNamespace(namespaces, query.namespace);
+  if (query.namespace !== undefined && !namespace) notFound();
   return (
     <DerivedWizard
       namespaces={namespaces}

@@ -10,7 +10,6 @@ import {
   oauthConsent,
   oauthRefreshToken,
 } from "../db/schema";
-import { DEPLOYMENT_ADMIN_USER_ID } from "./better-auth";
 
 export type ConnectedClient = {
   consentId: string;
@@ -24,7 +23,7 @@ export type ConnectedClient = {
 
 export async function listConnectedClientsUsing(
   database: Database,
-  userId = DEPLOYMENT_ADMIN_USER_ID,
+  userId: string,
 ): Promise<ConnectedClient[]> {
   const rows = await database
     .select({
@@ -48,14 +47,14 @@ export async function listConnectedClientsUsing(
   }));
 }
 
-export function listConnectedClients(): Promise<ConnectedClient[]> {
-  return listConnectedClientsUsing(getDb());
+export function listConnectedClients(userId: string): Promise<ConnectedClient[]> {
+  return listConnectedClientsUsing(getDb(), userId);
 }
 
 export async function disconnectConnectedClientUsing(
   database: Database,
   consentId: string,
-  userId = DEPLOYMENT_ADMIN_USER_ID,
+  userId: string,
   now = new Date(),
 ): Promise<void> {
   await database.transaction(async (tx) => {
@@ -88,6 +87,6 @@ export async function disconnectConnectedClientUsing(
   });
 }
 
-export function disconnectConnectedClient(consentId: string): Promise<void> {
-  return disconnectConnectedClientUsing(getDb(), consentId);
+export function disconnectConnectedClient(consentId: string, userId: string): Promise<void> {
+  return disconnectConnectedClientUsing(getDb(), consentId, userId);
 }

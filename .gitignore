@@ -5,6 +5,7 @@
 # Node / Bun
 node_modules
 .next
+.next-*
 *.tsbuildinfo
 __pycache__/
 *.py[cod]
@@ -29,3 +30,4 @@ docker/grafana/
 # Agent scratch
 .superpowers/
 .agents/
+.pi/

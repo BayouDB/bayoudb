@@ -6,6 +6,7 @@ import {
   eq,
   gt,
   ilike,
+  inArray,
   isNull,
   or,
   sql,
@@ -111,6 +112,7 @@ function compareCatalogRows(
 export async function listMcpNamespacesUsing(
   database: Database,
   request: PageRequest = {},
+  authorizedNamespaceIds: "all" | ReadonlySet<string> = "all",
 ): Promise<Page<{
   id: string;
   name: string;
@@ -119,6 +121,11 @@ export async function listMcpNamespacesUsing(
 }>> {
   const limit = pageSize(request.limit);
   const cursor = decodeCursor(request.cursor);
+  const namespaceFilter = authorizedNamespaceIds === "all"
+    ? undefined
+    : authorizedNamespaceIds.size > 0
+      ? inArray(namespaces.id, [...authorizedNamespaceIds])
+      : sql`false`;
   const rows = await database
     .select({
       id: namespaces.id,
@@ -129,6 +136,7 @@ export async function listMcpNamespacesUsing(
     .from(namespaces)
     .where(and(
       isNull(namespaces.deletedAt),
+      namespaceFilter,
       searchCondition(namespaces.name, request.search),
       afterCursor(namespaces.name, namespaces.id, cursor),
     ))
@@ -144,8 +152,11 @@ export async function listMcpNamespacesUsing(
   };
 }
 
-export function listMcpNamespaces(request: PageRequest = {}) {
-  return listMcpNamespacesUsing(getDb(), request);
+export function listMcpNamespaces(
+  request: PageRequest = {},
+  authorizedNamespaceIds: "all" | ReadonlySet<string> = "all",
+) {
+  return listMcpNamespacesUsing(getDb(), request, authorizedNamespaceIds);
 }
 
 export type McpMetricSummary = {

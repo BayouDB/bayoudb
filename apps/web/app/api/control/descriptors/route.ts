@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { listDescriptorsUsing } from "@/lib/db/control-queries";
 import { createDescriptorUsing } from "@/lib/db/descriptors";
@@ -11,17 +12,19 @@ import { optionalUuid, parseJsonObject, requiredString } from "@/lib/validation/
 
 export async function GET(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "descriptors:read");
+    const principal = await authenticateControlRequest(request);
+    requirePermission(principal, "descriptors:read");
     return { descriptors: await listDescriptorsUsing(getDb()) };
   });
 }
 
 export async function POST(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "descriptors:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "descriptors:write");
     const body = await parseJsonObject(request);
     const suggestionId = optionalUuid(body.suggestionId, "suggestionId");
-    if (suggestionId) await authorizeControlRequest(request, "suggestions:write", true);
+    if (suggestionId) requirePermission(principal, "suggestions:write");
     if (!Array.isArray(body.selectors)) throw validationError({ selectors: ["must be a non-empty array"] });
     const database = getDb();
     const result = await createDescriptorUsing(database, {

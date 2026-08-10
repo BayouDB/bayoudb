@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { MetricBrowser } from "@/components/console/metric-browser";
 import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
@@ -8,6 +8,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 
@@ -34,7 +35,7 @@ export default async function MetricsPage({
 }) {
   const session = await getSession();
   if (!session) redirect("/login");
-  if (!session.capabilities.includes("definitions:read")) {
+  if (!hasPermission(session, "definitions:read")) {
     return (
       <View>
         <ViewHeader title="Metrics" />
@@ -51,11 +52,12 @@ export default async function MetricsPage({
     );
   }
 
-  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces()]);
+  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces(session)]);
   const namespace = resolveNamespace(namespaces, query.namespace);
+  if (query.namespace !== undefined && !namespace) notFound();
   const namespaceId = namespace?.id ?? "";
   const [metrics, derived] = namespaceId
-    ? await Promise.all([metricDefinitions(namespaceId), derivedMetrics(namespaceId)])
+    ? await Promise.all([metricDefinitions(session, namespaceId), derivedMetrics(session, namespaceId)])
     : [[], []];
 
   return (
@@ -64,8 +66,8 @@ export default async function MetricsPage({
       initialNamespaceId={namespaceId}
       initialMetrics={metrics}
       initialDerived={derived}
-      canWrite={session.capabilities.includes("definitions:write")}
-      canQuery={session.capabilities.includes("queries:read")}
+      canWrite={namespaceId ? hasPermission(session, "definitions:write", namespaceId) : false}
+      canQuery={namespaceId ? hasPermission(session, "queries:read", namespaceId) : false}
       grafanaConfig={readGrafanaBridgeConfig()}
     />
   );

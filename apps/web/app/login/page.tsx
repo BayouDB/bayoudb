@@ -11,8 +11,12 @@ type LoginPageProps = {
 };
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  if (await getSession()) redirect("/");
   const oauthQuery = signedOAuthQuery(await searchParams) ?? undefined;
+  const session = await getSession();
+  if (session?.passwordChangeRequired) {
+    redirect(`/password/change${oauthQuery ? `?oauth_query=${encodeURIComponent(oauthQuery)}` : ""}`);
+  }
+  if (session) redirect("/");
   return (
     <main className="grid h-dvh place-items-center p-4">
       <Card className="w-full max-w-[22rem] [--card-spacing:--spacing(5)]">

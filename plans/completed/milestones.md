@@ -135,6 +135,16 @@ Operator tools for bounded reads, queries, previews, and revision-checked
 base/derived/descriptor/sampling writes. Legacy MCP, delete operations, DCR,
 ingestion keys, AI controls, resources, and prompts are absent. Complete.
 
+## Control-plane RBAC
+
+Provider-neutral Better Auth sessions with administrator-managed local users,
+immutable Administrator and custom role grants, all/selected namespace scope,
+same-role permission checks, required first-login password changes, disabled
+users, and session-generation invalidation. Migration `0019_control_plane_rbac`
+adds the Postgres authorization graph and lockout/session lineage state.
+Namespace-aware control, query, metadata, MCP, and console surfaces are live;
+deployment-wide machine and engine credentials remain disjoint. Complete.
+
 ## Cross-cutting — observability and performance
 
 OTel `MetricsLayer` seam (off unless `OTEL_EXPORTER_OTLP_ENDPOINT` set);

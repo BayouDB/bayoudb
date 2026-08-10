@@ -226,7 +226,7 @@ export class FullStackFixture {
     const response = await fetch(`${this.controlOrigin}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: this.controlOrigin },
-      body: JSON.stringify(PHASE4_ADMIN),
+      body: JSON.stringify({ identifier: PHASE4_ADMIN.username, password: PHASE4_ADMIN.password }),
     });
     if (!response.ok) throw new Error(`Acceptance login failed (${response.status}): ${await response.text()}`);
     const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];

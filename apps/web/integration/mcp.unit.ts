@@ -9,6 +9,31 @@ import { runMcpTool } from "../lib/mcp/tools/common";
 import { assertMcpQueryBudget } from "../lib/mcp/tools/read";
 import { MCP_TOOL_SCOPES, requiredMcpToolScope } from "../lib/mcp/tools/scopes";
 import { QueryValidationError } from "../lib/query/contract";
+import type { UserPrincipal } from "../lib/auth/session";
+
+const queryPrincipal: UserPrincipal = {
+  kind: "user",
+  subject: "unit-user",
+  name: "Unit User",
+  email: "unit@example.com",
+  roles: [{
+    id: "unit-query-role",
+    name: "Unit Query",
+    systemKey: null,
+    permissions: ["queries:read"],
+    namespaceAccess: { kind: "all" },
+  }],
+  passwordChangeRequired: false,
+};
+const queryAuth = {
+  http: {
+    authInfo: {
+      scopes: ["queries:read"],
+      extra: { principal: queryPrincipal },
+    },
+  },
+};
+
 
 const EXPECTED_TOOLS = [
   "create_base_metric",
@@ -220,7 +245,8 @@ describe("BayouDB MCP server", () => {
   test("checks scope before invoking a handler", async () => {
     let invoked = false;
     await expect(runMcpTool(
-      { http: { authInfo: { scopes: ["queries:read"] } } },
+      queryAuth,
+      "definitions:write",
       "definitions:write",
       "should not run",
       () => {
@@ -233,7 +259,8 @@ describe("BayouDB MCP server", () => {
 
   test("returns bounded structured success results", async () => {
     await expect(runMcpTool(
-      { http: { authInfo: { scopes: ["queries:read"] } } },
+      queryAuth,
+      "queries:read",
       "queries:read",
       "Query complete.",
       () => ({ ok: true }),
@@ -244,9 +271,10 @@ describe("BayouDB MCP server", () => {
   });
 
   test("maps public domain and query validation failures without leaking exceptions", async () => {
-    const auth = { http: { authInfo: { scopes: ["queries:read"] } } };
+    const auth = queryAuth;
     const conflict = await runMcpTool(
       auth,
+      "queries:read",
       "queries:read",
       "unused",
       () => {
@@ -259,6 +287,7 @@ describe("BayouDB MCP server", () => {
     });
     const invalid = await runMcpTool(
       auth,
+      "queries:read",
       "queries:read",
       "unused",
       () => {
@@ -281,7 +310,8 @@ describe("BayouDB MCP server", () => {
 
   test("returns a stable error instead of serializing an oversized tool result", async () => {
     const result = await runMcpTool(
-      { http: { authInfo: { scopes: ["queries:read"] } } },
+      queryAuth,
+      "queries:read",
       "queries:read",
       "unused",
       () => ({ payload: "x".repeat(300 * 1024) }),

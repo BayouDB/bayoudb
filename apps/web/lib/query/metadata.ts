@@ -1,6 +1,4 @@
-import "server-only";
-
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { getDb, type Database } from "../db/client";
 import {
@@ -86,18 +84,23 @@ function publicIssue(issue: DerivedDependencyIssue): DiscoveryDependencyIssue {
 }
 
 /**
- * Every live namespace, default first. This is the entry point for an unscoped
- * caller — a fresh query, a blank Grafana target — which is why it never
- * hard-codes an identifier: `default` is whichever row carries `is_default`.
+ * Every live namespace, default first. `scope` is the already-authorized
+ * browser namespace set; query keys use `"all"`.
  */
-export async function listNamespaceSummariesUsing(database: Database): Promise<NamespaceSummary[]> {
+export async function listNamespaceSummariesUsing(
+  database: Database,
+  scope: "all" | ReadonlySet<string> = "all",
+): Promise<NamespaceSummary[]> {
+  if (scope !== "all" && scope.size === 0) return [];
   return database
     .select({ id: namespaces.id, name: namespaces.name, isDefault: namespaces.isDefault })
     .from(namespaces)
-    .where(isNull(namespaces.deletedAt))
+    .where(and(
+      isNull(namespaces.deletedAt),
+      ...(scope === "all" ? [] : [inArray(namespaces.id, [...scope])]),
+    ))
     .orderBy(sql`${namespaces.isDefault} DESC`, asc(sql`lower(btrim(${namespaces.name}))`), asc(namespaces.id));
 }
-
 /**
  * One namespace by ID. Catalog discovery passes `requireLive` because a browse
  * surface must only ever offer live scopes; explicit version history does not,
@@ -290,8 +293,8 @@ export async function listVersionMetadataUsing(
   });
 }
 
-export function listNamespaceSummaries() {
-  return listNamespaceSummariesUsing(getDb());
+export function listNamespaceSummaries(scope: "all" | ReadonlySet<string> = "all") {
+  return listNamespaceSummariesUsing(getDb(), scope);
 }
 
 export function getNamespaceSummary(namespaceId: string, options: { requireLive: boolean }) {

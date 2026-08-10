@@ -8,13 +8,14 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 
 export default async function QueryPage() {
   const session = await getSession();
   if (!session) redirect("/login");
-  if (!session.capabilities.includes("queries:read")) {
+  if (!hasPermission(session, "queries:read")) {
     return (
       <View>
         <ViewHeader title="Query" />

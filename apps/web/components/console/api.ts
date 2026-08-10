@@ -1,6 +1,7 @@
 import type { QueryRequest } from "@/lib/query/contract";
-
 import type { DescriptorSelector, KeyBindingEntry, RowSource, ScopedLabelDeclaration } from "@/lib/db/metadata-types";
+
+import { ALL_CONTROL_PERMISSIONS, type ControlPermission } from "@/lib/auth/authorization";
 
 /**
  * The client-side view of the control-plane API.
@@ -371,4 +372,149 @@ export function previewRequest(input: {
       aggregation: { kind: input.valueType === "string" ? "approx_distinct" : "sum" },
     },
   };
+}
+export type RoleNamespaceAccess =
+  | { kind: "all" }
+  | { kind: "selected"; namespaceIds: string[] };
+
+export type Role = {
+  id: string;
+  name: string;
+  description: string | null;
+  system: boolean;
+  permissions: ControlPermission[];
+  namespaceAccess: RoleNamespaceAccess;
+  userCount: number;
+  revision: number;
+};
+
+export type ManagedUser = {
+  id: string;
+  name: string;
+  email: string;
+  identityProviders: string[];
+  roles: { id: string; name: string }[];
+  status: "active" | "disabled" | "password_change_required";
+  sessionCount: number;
+  revision: number;
+  createdAt: string | Date;
+};
+
+export { ALL_CONTROL_PERMISSIONS };
+export type { ControlPermission };
+export const ROLE_PERMISSION_LABELS: Record<ControlPermission, string> = {
+  "descriptors:read": "View descriptors",
+  "descriptors:write": "Manage descriptors",
+  "definitions:read": "View metrics",
+  "definitions:write": "Manage metrics",
+  "namespaces:manage": "Manage namespaces",
+  "ingestion_keys:read": "View ingestion keys",
+  "ingestion_keys:write": "Manage ingestion keys",
+  "validation:write": "Publish validation events",
+  "descriptor_samples:read": "View descriptor samples",
+  "unmatched_samples:read": "View unmatched samples",
+  "sampling:write": "Manage sampling",
+  "ai_settings:write": "Manage AI settings",
+  "suggestions:read": "View suggestions",
+  "suggestions:write": "Manage suggestions",
+  "queries:read": "Query metrics",
+};
+
+export const NAMESPACE_PERMISSIONS: Record<ControlPermission, true | undefined> = {
+  "definitions:read": true,
+  "definitions:write": true,
+  "queries:read": true,
+  "descriptors:read": undefined,
+  "descriptors:write": undefined,
+  "namespaces:manage": undefined,
+  "ingestion_keys:read": undefined,
+  "ingestion_keys:write": undefined,
+  "validation:write": undefined,
+  "descriptor_samples:read": undefined,
+  "unmatched_samples:read": undefined,
+  "sampling:write": undefined,
+  "ai_settings:write": undefined,
+  "suggestions:read": undefined,
+  "suggestions:write": undefined,
+};
+
+export function listRolesRequest(signal?: AbortSignal): Promise<{ roles: Role[] }> {
+  return api<{ roles: Role[] }>("/api/control/roles", signal ? { signal } : undefined);
+}
+
+export function createRoleRequest(input: {
+  name: string;
+  description?: string;
+  permissions: ControlPermission[];
+  namespaceAccess: RoleNamespaceAccess;
+}): Promise<Role> {
+  return api<Role>("/api/control/roles", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateRoleRequest(
+  role: Pick<Role, "id" | "revision">,
+  input: { name: string; description?: string; permissions: ControlPermission[]; namespaceAccess: RoleNamespaceAccess },
+): Promise<Role> {
+  return api<Role>(`/api/control/roles/${role.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ ...input, revision: role.revision }),
+  });
+}
+
+export function deleteRoleRequest(role: Pick<Role, "id" | "revision">): Promise<{ id: string; deleted: true }> {
+  return api<{ id: string; deleted: true }>(
+    `/api/control/roles/${role.id}?revision=${encodeURIComponent(String(role.revision))}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listUsersRequest(signal?: AbortSignal): Promise<{ users: ManagedUser[] }> {
+  return api<{ users: ManagedUser[] }>("/api/control/users", signal ? { signal } : undefined);
+}
+
+export function createUserRequest(input: {
+  name: string;
+  email: string;
+  temporaryPassword: string;
+  requirePasswordChange: boolean;
+  roleIds: string[];
+}): Promise<ManagedUser> {
+  return api<ManagedUser>("/api/control/users", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateUserRolesRequest(
+  user: Pick<ManagedUser, "id" | "revision">,
+  roleIds: string[],
+): Promise<{ id: string; revision: number }> {
+  return api<{ id: string; revision: number }>(`/api/control/users/${user.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ revision: user.revision, roleIds }),
+  });
+}
+
+export function updateUserStatusRequest(
+  user: Pick<ManagedUser, "id" | "revision">,
+  disabled: boolean,
+): Promise<{ id: string; revision: number }> {
+  return api<{ id: string; revision: number }>(`/api/control/users/${user.id}/status`, {
+    method: "POST",
+    body: JSON.stringify({ revision: user.revision, disabled }),
+  });
+}
+
+export function resetUserPasswordRequest(
+  user: Pick<ManagedUser, "id" | "revision">,
+  temporaryPassword: string,
+): Promise<{ id: string; revision: number; sessionGeneration: number }> {
+  return api<{ id: string; revision: number; sessionGeneration: number }>(`/api/control/users/${user.id}/reset-password`, {
+    method: "POST",
+    body: JSON.stringify({ revision: user.revision, temporaryPassword }),
+  });
+}
+
+export function revokeUserSessionsRequest(user: Pick<ManagedUser, "id">): Promise<{ id: string; sessionGeneration: number }> {
+  return api<{ id: string; sessionGeneration: number }>(`/api/control/users/${user.id}/revoke-sessions`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
 }

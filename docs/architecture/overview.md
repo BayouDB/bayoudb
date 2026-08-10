@@ -66,7 +66,9 @@ Core property to preserve: **the Rust core engine and runtime are effectively st
 
 **Single tenant for v1 — with one column reserved.**
 
-No tenant filtering anywhere: no `tenant_id` in Postgres, no tenant scoping in UI auth, no key→tenant mapping in the engine. A deployment serves one group of people, and everyone who logs in sees every descriptor, metric, and sample.
+The v1 deployment is one tenant for the engine and ClickHouse data plane, but human visibility is namespace-scoped. Better Auth authenticates local users; Bayou user IDs and role grants determine which namespace-owned definitions and query results a browser user may see. `definitions:read`, `definitions:write`, and `queries:read` may be granted for all current/future namespaces or a selected set, and the permission plus namespace must come from the same role grant. Deployment-wide permissions remain global, and the immutable `Administrator` role bypasses these checks.
+
+Namespaces are Postgres logical control-plane scope only. Their UUIDs never become engine or ClickHouse tenants and never enter metric versions, descriptors, snapshots, ClickHouse rows, or `label_hash`. The constant `tenant_id` reserved in the ClickHouse sort key is a future data-plane tenancy seam, not a human authorization filter.
 
 The one exception is the ClickHouse sort key, which reserves `tenant_id` in the **leading position** from day one, holding a constant value:
 

@@ -1,9 +1,12 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requireNamespacePermission } from "@/lib/auth/authorization";
+import type { BrowserPrincipal } from "@/lib/auth/session";
+import { getDb } from "@/lib/db/client";
+import { getDefinitionUsing } from "@/lib/db/control-queries";
+import { notFound } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
-import { publishValidationEvent } from "@/lib/ingestion/validation-event";
-import type { PublishValidationEventInput } from "@/lib/ingestion/validation-event";
+import { publishValidationEvent, type PublishValidationEventInput } from "@/lib/ingestion/validation-event";
 import type { TestEventResult } from "@/lib/ui/first-run";
-
 const MAX_BODY_BYTES = 256 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CANONICAL_DECIMAL = /^(?:0|[1-9]\d*)$/;
@@ -55,7 +58,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 export async function POSTUsing(request: Request, authorize: Authorize, publish: Publisher): Promise<Response> {
   try {
-    await authorize(request, "validation:write", true);
+    const principal = await authorize(request, "validation:write", true) as BrowserPrincipal | undefined;
     const bytes = await readBoundedBody(request);
     if (!bytes) return rejected("body_too_large", `Request body exceeds ${MAX_BODY_BYTES} bytes`, 413);
 
@@ -95,6 +98,11 @@ export async function POSTUsing(request: Request, authorize: Authorize, publish:
       }
       target = { definitionId: body.target.definitionId, metricId: body.target.metricId };
     }
+    if (target && principal) {
+      const definition = await getDefinitionUsing(getDb(), target.definitionId);
+      if (!definition) throw notFound("Metric definition");
+      requireNamespacePermission(principal, "definitions:read", definition.namespaceId, "Metric definition");
+    }
 
     const result = await publish({
       event: body.event,
@@ -109,5 +117,5 @@ export async function POSTUsing(request: Request, authorize: Authorize, publish:
 }
 
 export function POST(request: Request): Promise<Response> {
-  return POSTUsing(request, authorizeControlRequest, publishValidationEvent);
+  return POSTUsing(request, async (input) => authenticateControlRequest(input, true), publishValidationEvent);
 }

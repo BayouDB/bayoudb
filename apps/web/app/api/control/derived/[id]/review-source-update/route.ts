@@ -1,4 +1,6 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requireNamespacePermission } from "@/lib/auth/authorization";
+import { getDerivedMetric } from "@/lib/db/derived";
 import { reviewDerivedMetricSources } from "@/lib/derived/workflows";
 import { controlHandler } from "@/lib/errors/http";
 import { parseJsonObject, requiredRevision } from "@/lib/validation/request";
@@ -14,9 +16,11 @@ type Context = { params: Promise<{ id: string }> };
  */
 export async function POST(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "definitions:write", true);
-    const body = await parseJsonObject(request);
+    const principal = await authenticateControlRequest(request, true);
     const { id } = await context.params;
+    const view = await getDerivedMetric(id);
+    requireNamespacePermission(principal, "definitions:write", view.namespaceId, "Derived metric");
+    const body = await parseJsonObject(request);
     return reviewDerivedMetricSources(id, requiredRevision(body.revision));
   });
 }

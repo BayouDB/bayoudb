@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { setUnmatchedSamplingUsing } from "@/lib/db/sampling";
@@ -8,7 +9,8 @@ import { parseJsonObject, requiredRevision } from "@/lib/validation/request";
 
 export async function GET(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "unmatched_samples:read");
+    const principal = await authenticateControlRequest(request);
+    requirePermission(principal, "unmatched_samples:read");
     const [config] = await getDb().select({
       enabled: unmatchedSamplingConfig.enabled,
       ttlHours: unmatchedSamplingConfig.ttlHours,
@@ -22,7 +24,8 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function PATCH(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "sampling:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "sampling:write");
     const body = await parseJsonObject(request);
     return setUnmatchedSamplingUsing(
       getDb(),

@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { readBayouAuthConfig } from "../lib/auth/better-auth";
+import { canonicalCredentialEmail, credentialDigest } from "../lib/auth/login-throttle";
 import { requireSameOrigin } from "../lib/auth/request";
+import type { BrowserAuthSession } from "../lib/db/access-control";
+import type { Database } from "../lib/db/client";
 import {
   getSessionUsing,
   requireSessionUsing,
-  verifyAdminCredential,
 } from "../lib/auth/session";
 
 const saved = { ...process.env };
@@ -20,28 +23,73 @@ afterEach(() => {
   process.env = { ...saved };
 });
 
+function databaseForPrincipal(userId = "deployment-admin"): Database {
+  let call = 0;
+  return {
+    execute: async () => {
+      if (call++ === 0) {
+        return [{ userId, storedGeneration: 1, currentGeneration: 1 }];
+      }
+      return [{
+        subject: userId,
+        name: "Deployment administrator",
+        email: "deployment-admin@bayoudb.invalid",
+        passwordChangeRequired: false,
+        roles: [{
+          id: "administrator-role",
+          name: "Administrator",
+          systemKey: "administrator",
+          permissions: null,
+          namespaceAccess: { kind: "all" },
+        }],
+      }];
+    },
+  } as unknown as Database;
+}
+
+function emptyDatabase(): Database {
+  return { execute: async () => [] } as unknown as Database;
+}
+
 describe("UI authentication", () => {
   test("maps only the fixed Better Auth user to the Bayou principal", async () => {
     const expiresAt = new Date(Date.now() + 60_000);
+    const authSession: BrowserAuthSession = {
+      user: { id: "deployment-admin" },
+      session: { id: "deployment-session", expiresAt, userSessionGeneration: 1 },
+    };
     const principal = await getSessionUsing(
-      async () => ({
-        user: { id: "deployment-admin" },
-        session: { expiresAt },
-      }),
+      async () => authSession,
       new Request("https://bayou.test/api/control/descriptors"),
+      databaseForPrincipal(),
     );
     expect(principal).toEqual({
+      kind: "user",
       subject: "deployment-admin",
-      capabilities: expect.arrayContaining(["definitions:write", "queries:read"]),
-      expiresAt,
+      name: "Deployment administrator",
+      email: "deployment-admin@bayoudb.invalid",
+      roles: [{
+        id: "administrator-role",
+        name: "Administrator",
+        systemKey: "administrator",
+        permissions: [],
+        namespaceAccess: { kind: "all" },
+      }],
+      passwordChangeRequired: false,
+      authentication: {
+        kind: "browser",
+        sessionId: "deployment-session",
+        expiresAt,
+      },
     });
 
     expect(await getSessionUsing(
       async () => ({
+        ...authSession,
         user: { id: "another-user" },
-        session: { expiresAt },
       }),
       new Request("https://bayou.test/api/control/descriptors"),
+      emptyDatabase(),
     )).toBeNull();
   });
 
@@ -51,14 +99,22 @@ describe("UI authentication", () => {
     expect(await getSessionUsing(
       async () => ({
         user: { id: "deployment-admin" },
-        session: { expiresAt: new Date("2020-01-01T00:00:00Z") },
+        session: {
+          id: "expired-session",
+          expiresAt: new Date("2020-01-01T00:00:00Z"),
+          userSessionGeneration: 1,
+        },
       }),
       request,
     )).toBeNull();
     expect(await getSessionUsing(
       async () => ({
         user: { id: "deployment-admin" },
-        session: { expiresAt: "not-a-date" },
+        session: {
+          id: "malformed-session",
+          expiresAt: "not-a-date",
+          userSessionGeneration: 1,
+        },
       }),
       request,
     )).toBeNull();
@@ -80,13 +136,16 @@ describe("UI authentication", () => {
       request,
     );
     expect(principal).toBeNull();
-    await expect(requireSessionUsing(async () => null, request, "queries:read"))
+    await expect(requireSessionUsing(async () => null, request))
       .rejects.toMatchObject({ code: "unauthenticated" });
   });
 
   test("checks deployment credentials and mutation origin", () => {
-    expect(verifyAdminCredential("admin", "correct horse battery staple")).toBeTrue();
-    expect(verifyAdminCredential("admin", "wrong")).toBeFalse();
+    const config = readBayouAuthConfig();
+    expect(config.adminUsername).toBe("admin");
+    expect(config.adminPassword).toBe("correct horse battery staple");
+    expect(canonicalCredentialEmail(" Admin@Example.COM ")).toBe("admin@example.com");
+    expect(credentialDigest(" Admin@Example.COM ")).toBe(credentialDigest("admin@example.com"));
     expect(() => requireSameOrigin(new Request("https://bayou.test/api", {
       method: "POST",
       headers: { origin: "https://bayou.test" },

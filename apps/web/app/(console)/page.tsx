@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 
 import {
   Surface,
@@ -13,6 +14,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { getSession } from "@/lib/auth/session";
+import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import {
   getMetricCatalogNavigationSummaryUsing,
@@ -39,18 +41,42 @@ const tileFoot = "text-muted-foreground flex items-center gap-1.5 text-[11px]";
  */
 export default async function Overview() {
   const session = await getSession();
+  if (!session) redirect("/login");
+  const canReadDescriptors = hasPermission(session, "descriptors:read");
+  const canReadDefinitions = hasPermission(session, "definitions:read");
+  const canReadKeys = hasPermission(session, "ingestion_keys:read");
+  const canReadUnmatched = hasPermission(session, "unmatched_samples:read")
+    || hasPermission(session, "sampling:write");
+  const canWriteDescriptors = hasPermission(session, "descriptors:write");
+  const canWriteDefinitions = hasPermission(session, "definitions:write");
+  const definitionNamespaceScope = canReadDefinitions
+    ? authorizedNamespaceIds(session, "definitions:read")
+    : new Set<string>();
   const database = getDb();
   const [descriptors, catalog, keys, [snapshot], [unmatched]] = await Promise.all([
-    listDescriptorsUsing(),
-    getMetricCatalogNavigationSummaryUsing(),
-    listIngestionApiKeysUsing(),
+    canReadDescriptors
+      ? listDescriptorsUsing(database, definitionNamespaceScope)
+      : Promise.resolve([]),
+    canReadDefinitions
+      ? getMetricCatalogNavigationSummaryUsing(database, definitionNamespaceScope)
+      : Promise.resolve({
+          metricCount: 0,
+          derivedMetricCount: 0,
+          scheduledMetricCount: 0,
+          disabledMetricCount: 0,
+          unscheduledMetrics: [],
+          latestEnabledMetric: null,
+        }),
+    canReadKeys ? listIngestionApiKeysUsing(database) : Promise.resolve([]),
+    // Keep the deployment snapshot visible to every authenticated operator.
     database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
-    database
-      .select({ enabled: unmatchedSamplingConfig.enabled, ttlHours: unmatchedSamplingConfig.ttlHours })
-      .from(unmatchedSamplingConfig)
-      .limit(1),
+    canReadUnmatched
+      ? database
+        .select({ enabled: unmatchedSamplingConfig.enabled, ttlHours: unmatchedSamplingConfig.ttlHours })
+        .from(unmatchedSamplingConfig)
+        .limit(1)
+      : Promise.resolve([]),
   ]);
-
   const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
   const retaining = descriptors.filter(({ samplingEnabled }) => samplingEnabled).length;
   const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
@@ -67,15 +93,19 @@ export default async function Overview() {
         caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · single-tenant deployment`}
         actions={
           <>
-            <Link
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-              href="/descriptors/new"
-            >
-              New descriptor
-            </Link>
-            <Link className={buttonVariants({ size: "sm" })} href="/metrics/new">
-              New metric
-            </Link>
+            {canWriteDescriptors ? (
+              <Link
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+                href="/descriptors/new"
+              >
+                New descriptor
+              </Link>
+            ) : null}
+            {canWriteDefinitions ? (
+              <Link className={buttonVariants({ size: "sm" })} href="/metrics/new">
+                New metric
+              </Link>
+            ) : null}
           </>
         }
       />

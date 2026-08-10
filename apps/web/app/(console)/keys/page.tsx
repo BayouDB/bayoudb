@@ -1,11 +1,12 @@
 import { IngestionKeysView } from "@/components/console/ingestion-keys-view";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { listIngestionApiKeysUsing } from "@/lib/db/control-queries";
 
 export default async function IngestionKeysPage() {
   const session = await getSession();
-  const canRead = session?.capabilities.includes("ingestion_keys:read") ?? false;
-  const canWrite = session?.capabilities.includes("ingestion_keys:write") ?? false;
+  const canRead = session ? hasPermission(session, "ingestion_keys:read") : false;
+  const canWrite = session ? hasPermission(session, "ingestion_keys:write") : false;
   const keys = canRead
     ? (await listIngestionApiKeysUsing()).map((key) => ({
         ...key,

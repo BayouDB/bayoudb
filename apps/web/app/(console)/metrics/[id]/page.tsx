@@ -8,8 +8,8 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { hasPermission, requireNamespacePermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
-
 import { firstParameter, metricDefinition, metricDescriptors, metricNamespaces } from "../data";
 
 export default async function EditMetricPage({
@@ -22,7 +22,7 @@ export default async function EditMetricPage({
   const session = await getSession();
   if (!session) redirect("/login");
   const required = ["definitions:read", "definitions:write", "descriptors:read", "descriptor_samples:read"] as const;
-  const missing = required.filter((capability) => !session.capabilities.includes(capability));
+  const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
       <View>
@@ -40,14 +40,14 @@ export default async function EditMetricPage({
     );
   }
 
-  const [{ id }, query, descriptors, namespaces] = await Promise.all([
-    params,
-    searchParams,
-    metricDescriptors(),
-    metricNamespaces(),
-  ]);
-  const definition = await metricDefinition(id);
+  const [{ id }, query] = await Promise.all([params, searchParams]);
+  const definition = await metricDefinition(session, id);
   if (!definition) notFound();
+  requireNamespacePermission(session, "definitions:write", definition.namespaceId, "Metric definition");
+  const [descriptors, namespaces] = await Promise.all([
+    metricDescriptors(session),
+    metricNamespaces(session, "definitions:write"),
+  ]);
   return (
     <MetricWizard
       descriptors={descriptors}

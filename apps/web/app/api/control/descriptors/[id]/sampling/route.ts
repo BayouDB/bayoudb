@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
 import { setDescriptorSamplingUsing } from "@/lib/db/sampling";
 import { controlHandler } from "@/lib/errors/http";
@@ -8,7 +9,8 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: Context): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "sampling:write", true);
+    const principal = await authenticateControlRequest(request, true);
+    requirePermission(principal, "sampling:write");
     const body = await parseJsonObject(request);
     const { id } = await context.params;
     return setDescriptorSamplingUsing(getDb(), id, {

@@ -85,7 +85,7 @@ async function addInput(page: Page, metric: string, alias: string): Promise<void
 
 test("an administrator publishes an error share without writing SQL or an identifier", async ({ page }) => {
   await page.goto(`${fixture.controlOrigin}/login`);
-  await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
@@ -245,7 +245,7 @@ test("an administrator publishes an error share without writing SQL or an identi
  */
 test("an administrator publishes arithmetic over one pinned metric", async ({ page }) => {
   await page.goto(`${fixture.controlOrigin}/login`);
-  await page.getByLabel("Username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();

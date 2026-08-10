@@ -214,7 +214,6 @@ async function reviewDerivedMetricSourcesFromViewUsing(
   );
   return { draft, changedSlots };
 }
-
 export async function reviewDerivedMetricSourcesUsing(
   database: Database,
   definitionId: string,

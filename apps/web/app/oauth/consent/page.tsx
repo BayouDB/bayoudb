@@ -1,5 +1,5 @@
+import { eq } from "drizzle-orm";
 import Image from "next/image";
-import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
@@ -9,9 +9,10 @@ import {
   type McpScope,
 } from "@/lib/auth/better-auth";
 import { signedOAuthQuery, type OAuthSearchParams } from "@/lib/auth/oauth-query";
-import { getAuth } from "@/lib/auth/runtime";
+import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
-
+import { getDb } from "@/lib/db/client";
+import { oauthClient } from "@/lib/db/schema";
 import { ConsentForm, type ConsentScope } from "./consent-form";
 
 type ConsentPageProps = {
@@ -58,16 +59,27 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
   const clientId = firstValue(query.client_id);
   const scopes = requestedScopes(firstValue(query.scope));
   if (!oauthQuery || !clientId || !scopes) notFound();
-  if (!await getSession()) redirect(`/login?${oauthQuery}`);
+  const principal = await getSession();
+  if (!principal) redirect(`/login?oauth_query=${encodeURIComponent(oauthQuery)}`);
+  if (principal.passwordChangeRequired) {
+    redirect(`/password/change?oauth_query=${encodeURIComponent(oauthQuery)}`);
+  }
+  const bayouScopes = scopes.filter((scope) => scope.name !== "offline_access");
+  const eligible = bayouScopes.length > 0 && bayouScopes.every((scope) =>
+    scope.name === "definitions:write"
+      ? hasPermission(principal, "definitions:write") || hasPermission(principal, "namespaces:manage")
+      : isMcpScope(scope.name) && hasPermission(principal, scope.name),
+  );
+  if (!eligible) notFound();
 
-  const requestHeaders = await headers();
-  const client = await getAuth().api.getOAuthClientPublic({
-    headers: requestHeaders,
-    query: { client_id: clientId },
-  }).catch(() => null);
+  const [client] = await getDb()
+    .select({ name: oauthClient.name, uri: oauthClient.uri })
+    .from(oauthClient)
+    .where(eq(oauthClient.clientId, clientId))
+    .limit(1);
   if (!client) notFound();
-  const clientName = client.client_name ?? hostname(clientId) ?? "MCP client";
-  const clientHost = client.client_uri ? hostname(client.client_uri) : hostname(clientId);
+  const clientName = client.name ?? hostname(clientId) ?? "MCP client";
+  const clientHost = client.uri ? hostname(client.uri) : hostname(clientId);
 
   return (
     <main className="grid min-h-dvh place-items-center p-4">

@@ -1,4 +1,5 @@
-import { authorizeControlRequest } from "@/lib/auth/request";
+import { authenticateControlRequest } from "@/lib/auth/request";
+import { requirePermission } from "@/lib/auth/authorization";
 import { queryAvailableRecommendationEvidence } from "@/lib/clickhouse/recommendation-evidence";
 import { getDb } from "@/lib/db/client";
 import { controlHandler } from "@/lib/errors/http";
@@ -6,7 +7,8 @@ import { listSuggestionsUsing } from "@/lib/recommendations/persistence";
 
 export async function GET(request: Request): Promise<Response> {
   return controlHandler(async () => {
-    await authorizeControlRequest(request, "suggestions:read");
+    const principal = await authenticateControlRequest(request);
+    requirePermission(principal, "suggestions:read");
     const scope = new URL(request.url).searchParams.get("scope") ?? undefined;
     const suggestions = await listSuggestionsUsing(getDb(), scope);
     const evidenceIds = suggestions.flatMap(({ evidenceSampleIds }) => evidenceSampleIds);

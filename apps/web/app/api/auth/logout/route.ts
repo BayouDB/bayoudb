@@ -2,15 +2,14 @@ import { NextResponse } from "next/server";
 
 import { requireSameOrigin } from "@/lib/auth/request";
 import { getAuth } from "@/lib/auth/runtime";
-import { requireSession } from "@/lib/auth/session";
+import { requireAuthenticatedSession } from "@/lib/auth/session";
 import { errorResponse } from "@/lib/errors/http";
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    await requireSession(request);
+    await requireAuthenticatedSession(request);
     requireSameOrigin(request);
-    const auth = getAuth();
-    const result = await auth.api.signOut({
+    const result = await getAuth().api.signOut({
       headers: request.headers,
       returnHeaders: true,
     });

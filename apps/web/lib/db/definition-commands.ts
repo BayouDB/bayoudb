@@ -80,6 +80,15 @@ export type DefinitionSaveResult = {
 };
 
 export type ExpressionValidator = (valueExpression: string, filterExpression: string | null) => void | Promise<void>;
+export type DefinitionAuthorization = (
+  tx: DatabaseTransaction,
+  namespaceIds: readonly string[],
+) => Promise<void>;
+type DefinitionAfterCreate = (
+  tx: DatabaseTransaction,
+  draft: DefinitionDraft,
+  result: DefinitionSaveResult,
+) => Promise<void>;
 
 /**
  * A stable identity for one tagged scalar, used only to detect duplicates
@@ -489,8 +498,17 @@ export async function createDefinitionAggregateUsing(
   database: Database,
   input: DefinitionDraft,
   validateExpressions: ExpressionValidator,
-  afterCreate?: (tx: DatabaseTransaction, draft: DefinitionDraft, result: DefinitionSaveResult) => Promise<void>,
+  afterCreateOrAuthorize?: DefinitionAfterCreate | DefinitionAuthorization,
+  authorize?: DefinitionAuthorization,
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
+  const afterCreate = afterCreateOrAuthorize && afterCreateOrAuthorize.length >= 3
+    ? afterCreateOrAuthorize as DefinitionAfterCreate
+    : undefined;
+  const authorizeMutation = authorize ?? (
+    afterCreateOrAuthorize && afterCreateOrAuthorize.length < 3
+      ? afterCreateOrAuthorize as DefinitionAuthorization
+      : undefined
+  );
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
   return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
@@ -500,6 +518,7 @@ export async function createDefinitionAggregateUsing(
       namespaceIds: [draft.namespaceId],
     });
     await assertLiveNamespaceUsing(tx, draft.namespaceId);
+    await authorizeMutation?.(tx, [draft.namespaceId]);
     await assertScheduling(tx, draft);
     const [definition] = await tx.insert(metricDefinitions).values({
       namespaceId: draft.namespaceId,
@@ -533,6 +552,7 @@ export async function editDefinitionAggregateUsing(
   expectedRevision: number,
   input: DefinitionDraft,
   validateExpressions: ExpressionValidator,
+  authorize?: DefinitionAuthorization,
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
@@ -554,10 +574,12 @@ export async function editDefinitionAggregateUsing(
       namespaceIds: moving ? [owner.namespaceId, draft.namespaceId] : [owner.namespaceId],
       mutation: { kind: "metric", definitionId },
     });
+    await assertLiveNamespaceUsing(tx, owner.namespaceId);
     if (moving) {
       await assertLiveNamespaceUsing(tx, draft.namespaceId);
       await assertNotPinnedByDerivedMetric(tx, definitionId);
     }
+    await authorize?.(tx, moving ? [owner.namespaceId, draft.namespaceId] : [owner.namespaceId]);
     const proposed = await assertScheduling(tx, draft);
     const [current] = await tx.select({
       id: metricDefinitionVersions.id,
@@ -650,8 +672,21 @@ export async function softDeleteDefinitionUsing(
   database: Database,
   definitionId: string,
   expectedRevision: number,
+  authorize?: DefinitionAuthorization,
 ): Promise<SnapshotMutationResult<{ definitionId: string; deletedAt: Date }>> {
   return withSnapshotMutationUsing(database, async (tx) => {
+    const [owner] = await tx
+      .select({ namespaceId: metricDefinitions.namespaceId })
+      .from(metricDefinitions)
+      .where(and(eq(metricDefinitions.id, definitionId), isNull(metricDefinitions.deletedAt)))
+      .for("update");
+    if (!owner) throw notFound("Metric definition");
+    await lockNamespaceMutationScopeUsing(tx, {
+      namespaceIds: [owner.namespaceId],
+      mutation: { kind: "metric", definitionId },
+    });
+    await assertLiveNamespaceUsing(tx, owner.namespaceId);
+    await authorize?.(tx, [owner.namespaceId]);
     const deletedAt = new Date();
     const [row] = await tx.update(metricDefinitions).set({
       enabled: false,

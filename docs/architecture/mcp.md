@@ -15,17 +15,19 @@ BayouDB exposes one hosted Model Context Protocol resource for catalog operators
 
 Production origins must use HTTPS. Plain HTTP is permitted only when the configured host is a loopback address for local development. Deployments reject legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE.
 
-The MCP endpoint is the only BayouDB route that accepts OAuth bearer access tokens. Browser cookies and MCP bearer tokens are deliberately non-interchangeable. The existing REST Query API continues to accept either the administrator's browser session or a dedicated `byq_` machine key; it never accepts MCP OAuth tokens. Conversely, `/api/mcp` never accepts browser cookies, `byq_` keys, query-string tokens, or body tokens.
+The MCP endpoint is the only BayouDB route that accepts OAuth bearer access tokens. Browser cookies and MCP bearer tokens are deliberately non-interchangeable. The REST Query API accepts an authorized Better Auth browser session or a dedicated `byq_` machine key; it never accepts MCP OAuth tokens. Conversely, `/api/mcp` never accepts browser cookies, `byq_` keys, query-string tokens, or body tokens.
 
 ## Identity and authorization
 
-A deployment has one administrator identity. Better Auth owns browser sessions, OAuth authorization state, client metadata, grants, authorization codes, access and refresh tokens, and signing keys. BayouDB retains its application-level `Principal` and `Capability` contract for browser and REST authorization.
+Better Auth is the authentication and session provider. It owns browser sessions, OAuth authorization state, client metadata, grants, authorization codes, access and refresh tokens, and signing keys; it does not own Bayou roles or application permissions. A local credential establishes an internal Bayou `user.id`, and each request resolves current authorization from that user rather than from cached session roles or OAuth claims.
 
-The fixed administrator account has user ID `deployment-admin`. Its password remains deployment configuration rather than mutable database state. Public sign-up, direct email sign-in, password reset/change, and profile mutation are not product surfaces; the custom login route preserves same-origin enforcement and deployment-wide progressive lockout.
+The environment-managed `deployment-admin` remains the bootstrap/emergency administrator and source of `BAYOU_ADMIN_PASSWORD`, but it is not the only browser principal. Managed local users may be assigned the immutable `Administrator` system role, which grants every current and future permission, or custom role grants with deployment-wide and namespace-scoped permissions. Disabled users cannot authenticate; reset-required users are limited to logout and their own password-change route; a changed user generation invalidates older browser and OAuth sessions.
 
-OAuth scopes map exactly and one-to-one to existing BayouDB capabilities:
+Public sign-up, direct Better Auth email sign-in, profile mutation, and email-reset endpoints remain blocked. The custom login and password routes preserve same-origin checks, authenticate before parsing or storage, and retain progressive lockout keyed by the canonical credential rather than a deployment-wide identity.
 
-| OAuth scope | BayouDB capability | Permitted MCP surface |
+OAuth scopes are exact tool/action grants, not Bayou role grants:
+
+| OAuth scope | Bayou permission | Permitted MCP surface |
 | --- | --- | --- |
 | `queries:read` | `queries:read` | Query metric data and read public version metadata |
 | `definitions:read` | `definitions:read` | Read namespaces and base/derived definitions |
@@ -37,9 +39,9 @@ OAuth scopes map exactly and one-to-one to existing BayouDB capabilities:
 | `sampling:write` | `sampling:write` | Revision-check descriptor or unmatched sampling changes |
 | `validation:write` | `validation:write` | Publish one bounded validation event |
 
-Tools enforce their exact scope individually. Authorization does not infer broader access from a write scope, combine scopes, or translate OAuth scopes into browser-session capabilities. Insufficient scope produces the OAuth standards challenge naming the missing scope.
+Tools enforce their exact OAuth scope individually, then require the corresponding current Bayou permission. `/api/mcp` requires a human token with string `sub` and positive integer `bayou_session_generation`; it loads that user by subject and compares the token generation with the current Bayou `sessionGeneration` on every request. Unknown, disabled, or stale-generation subjects receive 401; reset-required subjects receive 403 `password_change_required`. A valid OAuth scope without the current Bayou permission fails authorization, and role changes take effect on the next request. A namespace-bearing tool also checks its authoritative namespace owner inside the operation; `definitions:write` remains the OAuth scope for namespace tools, while `namespaces:manage` is the separate Bayou permission.
 
-Base and derived metric definitions remain namespace-owned. Descriptors remain namespace-free, while descriptor-to-definition associations are namespace-scoped through the definitions they reference. MCP reads and writes use the same ownership, membership, validation, and optimistic-concurrency checks as the console and REST routes. IDs come from discovery; a caller-supplied namespace never overrides ownership derived from a definition row.
+Base and derived metric definitions remain namespace-owned. Descriptors remain namespace-free, while descriptor-to-definition associations are namespace-scoped through the definitions they reference. MCP reads and writes use the same role-grant, ownership, membership, validation, and optimistic-concurrency checks as the console and REST routes. A role's `all` scope covers current and future namespaces; selected scope covers only its listed namespace UUIDs, and a caller-supplied namespace never overrides ownership derived from a definition row.
 
 ## OAuth profile
 
@@ -50,7 +52,7 @@ The authorization server implements OAuth 2.1 with:
 - RFC 8707 resource binding to `${BAYOU_PUBLIC_URL}/api/mcp`;
 - RFC 8414 authorization-server and RFC 9728 protected-resource discovery, including path-inserted well-known aliases for the `/api/auth` issuer and `/api/mcp` resource;
 - CIMD draft-00 client metadata, fetched only through `@better-auth/cimd/node` transport controls;
-- durable administrator consent;
+- durable consent keyed to the authorizing Bayou user subject;
 - short-lived JWT access tokens and rotating refresh tokens.
 
 Dynamic Client Registration is disabled in deployments. The local `just demo` process alone enables unauthenticated Dynamic Client Registration so a generic MCP client can obtain its client ID; it remains loopback-only, requires the administrator's explicit consent, and is never enabled by the application without `BAYOU_DEMO_MODE=1`. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
@@ -59,7 +61,7 @@ Better Auth correctly emits RFC 9207 `iss` in authorization callbacks. Codex CLI
 
 Codex CLI 0.146.1 initializes MCP servers with protocol version `2025-06-18`. `just demo` therefore enables the SDK's stateless legacy transport only while `BAYOU_DEMO_MODE=1`; it has no sessions, applies the same bearer and exact-scope checks, and never ships in a deployment.
 
-Access tokens expire after 5 minutes. Refresh tokens expire after 30 days and rotate with the MCP plugin's 30-second retry window. Disconnecting a grant transactionally revokes matching access/refresh-token rows and removes consent immediately. A JWT issued before disconnect can remain valid until its expiry, for at most 5 minutes.
+Access tokens expire after 5 minutes. Refresh tokens expire after 30 days and rotate with the MCP plugin's 30-second retry window. Token issuance preserves the user/session lineage used for generation checks, so a role or status change takes effect on the next MCP request even while a five-minute token remains cryptographically valid. Disconnecting a grant transactionally revokes matching access/refresh-token rows and removes consent immediately. A JWT issued before disconnect can remain valid until its expiry, for at most 5 minutes.
 
 The browser authorization journey is: connect an MCP client to the resource URL, discover the issuer, open the signed authorization continuation, authenticate through BayouDB's custom login, inspect every requested scope, accept or deny, and return an authorization code only to the exact registered redirect URI. Consent displays validated client name/ID and BayouDB-authored scope descriptions; it never renders remote HTML or logos and never derives a redirect from arbitrary page parameters.
 

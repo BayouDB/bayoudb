@@ -2,6 +2,8 @@ import "server-only";
 
 import type { Definition, Descriptor, Namespace } from "@/components/console/api";
 import type { DerivedView } from "@/components/console/derived-types";
+import { authorizedNamespaceIds, requireNamespacePermission, requirePermission, type NamespacePermission } from "@/lib/auth/authorization";
+import type { UserPrincipal } from "@/lib/auth/session";
 import { getDefinitionUsing, listDefinitionsUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
 import type { DefinitionRow } from "@/lib/db/control-queries";
 import { getDb } from "@/lib/db/client";
@@ -33,31 +35,35 @@ function definitionOf(row: DefinitionRow): Definition {
     schedulingStatus: row.schedulingStatus,
   };
 }
-
-export function metricNamespaces(): Promise<Namespace[]> {
-  return listNamespacesUsing(getDb());
+export function metricNamespaces(
+  principal: UserPrincipal,
+  permission: NamespacePermission = "definitions:read",
+): Promise<Namespace[]> {
+  requirePermission(principal, permission);
+  return listNamespacesUsing(getDb(), authorizedNamespaceIds(principal, permission));
 }
 
-export async function metricDefinitions(namespaceId: string): Promise<Definition[]> {
+export async function metricDefinitions(principal: UserPrincipal, namespaceId: string): Promise<Definition[]> {
+  requirePermission(principal, "definitions:read");
+  requireNamespacePermission(principal, "definitions:read", namespaceId, "Namespace");
   return (await listDefinitionsUsing(getDb(), { namespaceId })).map(definitionOf);
 }
 
 /**
- * One definition by ID, at its current version. Edit and detail both learn the
- * namespace from the row rather than from the URL, so a stale `?namespace=` can
- * never be mistaken for a move request.
+ * One definition by ID, at its current version. The owner is resolved before
+ * the namespace grant is checked so an inaccessible object remains a 404.
  */
-export async function metricDefinition(definitionId: string): Promise<Definition | null> {
+export async function metricDefinition(principal: UserPrincipal, definitionId: string): Promise<Definition | null> {
+  requirePermission(principal, "definitions:read");
   const row = await getDefinitionUsing(getDb(), definitionId);
-  return row ? definitionOf(row) : null;
+  if (!row) return null;
+  requireNamespacePermission(principal, "definitions:read", row.namespaceId, "Metric definition");
+  return definitionOf(row);
 }
 
-/**
- * The repository speaks in `Date`; the client shares one wire type with the API
- * it refetches from, so timestamps are serialized here rather than leaving two
- * shapes for the same row.
- */
-export async function derivedMetrics(namespaceId: string): Promise<DerivedView[]> {
+export async function derivedMetrics(principal: UserPrincipal, namespaceId: string): Promise<DerivedView[]> {
+  requirePermission(principal, "definitions:read");
+  requireNamespacePermission(principal, "definitions:read", namespaceId, "Namespace");
   const views = await listDerivedMetricsUsing(getDb(), { namespaceId });
   return views.map((view) => ({
     ...view,
@@ -67,8 +73,9 @@ export async function derivedMetrics(namespaceId: string): Promise<DerivedView[]
   }));
 }
 
-export async function metricDescriptors(): Promise<Descriptor[]> {
-  const rows = await listDescriptorsUsing();
+export async function metricDescriptors(principal: UserPrincipal): Promise<Descriptor[]> {
+  requirePermission(principal, "descriptors:read");
+  const rows = await listDescriptorsUsing(getDb(), authorizedNamespaceIds(principal, "definitions:read"));
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
@@ -84,21 +91,17 @@ export async function metricDescriptors(): Promise<Descriptor[]> {
     definitions: row.definitions,
   }));
 }
-
 /**
- * The namespace a request means, resolved against what actually exists. A
- * missing, malformed, or deleted UUID lands on the row marked `is_default` —
- * never on a hard-coded identifier, and never on an error page, because the
- * browser's job is to show *a* namespace.
+ * Resolve a requested namespace against the authorized live list. An omitted
+ * namespace selects the default (or first) live namespace; an explicit UUID
+ * never falls back when it is absent or inaccessible.
  */
 export function resolveNamespace(namespaces: Namespace[], requested: string | string[] | undefined): Namespace | null {
+  if (requested === undefined) {
+    return namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0] ?? null;
+  }
   const first = Array.isArray(requested) ? requested[0] : requested;
-  return (
-    namespaces.find(({ id }) => id === first) ??
-    namespaces.find(({ isDefault }) => isDefault) ??
-    namespaces[0] ??
-    null
-  );
+  return namespaces.find(({ id }) => id === first) ?? null;
 }
 
 export function firstParameter(value: string | string[] | undefined): string | undefined {

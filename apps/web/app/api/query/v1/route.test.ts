@@ -4,6 +4,16 @@ import { MAX_CLICKHOUSE_RESPONSE_BYTES } from "@/lib/clickhouse/client";
 import { ApplicationError } from "@/lib/errors/application-error";
 import type { QueryResponse } from "@/lib/query/types";
 import { POST, POSTUsing } from "./route";
+import type { QueryKeyPrincipal } from "@/lib/db/access-control";
+
+const queryKeyPrincipal: QueryKeyPrincipal = {
+  kind: "query_key",
+  subject: "query-key:test",
+  permission: "queries:read",
+  namespaceAccess: { kind: "all" },
+};
+
+const authorizeQueryKey = async (_request: Request): Promise<QueryKeyPrincipal> => queryKeyPrincipal;
 
 test("query route authenticates before parsing or reaching storage", async () => {
   const previousDb = process.env.DATABASE_URL;
@@ -27,14 +37,14 @@ test("dependency order prevents denied or malformed requests from reaching query
     throw new Error("storage must not run");
   };
   const denied = await POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: "{}" }), {
-    authorize: async () => { throw new ApplicationError("forbidden", "Capability required"); },
+    authorize: async (_request: Request) => { throw new ApplicationError("forbidden", "Permission required"); },
     execute,
   });
   expect(denied.status).toBe(403);
   expect(executions).toBe(0);
 
   const malformed = await POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: "not json" }), {
-    authorize: async () => ({ subject: "machine", capabilities: ["queries:read"], expiresAt: new Date(8640000000000000) }),
+    authorize: authorizeQueryKey,
     execute,
   });
   expect(malformed.status).toBe(400);
@@ -45,7 +55,7 @@ test("dependency order prevents denied or malformed requests from reaching query
 test("requires namespaceId before execution and preserves it in the response envelope", async () => {
   const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
   const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
-  const authorize = async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) });
+  const authorize = authorizeQueryKey;
   let executions = 0;
   const execute = async (): Promise<QueryResponse> => {
     executions += 1;
@@ -89,7 +99,7 @@ test("a source resolved outside the named namespace is a 404", async () => {
       to: "2027-01-15T09:00:00Z",
     }),
   }), {
-    authorize: async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) }),
+    authorize: authorizeQueryKey,
     execute: async () => {
       executions += 1;
       throw new ApplicationError("not_found", "Metric not found");
@@ -129,7 +139,7 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
   });
   const fixedBytes = Buffer.byteLength(JSON.stringify(result(0)));
   const dependencies = (size: number) => ({
-    authorize: async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) }),
+    authorize: authorizeQueryKey,
     execute: async () => result(size),
   });
 
@@ -148,7 +158,7 @@ test("serialized responses accept exactly 8 MiB and reject the next byte", async
 test("a derived body reaches the service and the removed flat body is rejected without storage", async () => {
   const definitionId = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
   const namespaceId = "018f47a8-20cf-7af7-8f14-4fe57df09800";
-  const authorize = async () => ({ subject: "machine", capabilities: ["queries:read"] as const, expiresAt: new Date(8640000000000000) });
+  const authorize = authorizeQueryKey;
   const post = (body: unknown, execute: () => Promise<QueryResponse>) =>
     POSTUsing(new Request("http://localhost/api/query/v1", { method: "POST", body: JSON.stringify(body) }), { authorize, execute });
 

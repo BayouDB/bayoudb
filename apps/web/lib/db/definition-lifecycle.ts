@@ -1,21 +1,35 @@
-import "server-only";
-
 import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import type { Database } from "./client";
+import { assertLiveNamespaceUsing } from "./namespaces";
+import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
 import { descriptors, metricDefinitionDescriptors, metricDefinitions } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
 import { withSnapshotMutationUsing, type SnapshotMutationResult } from "./snapshot-transaction";
+import type { DefinitionAuthorization } from "./definition-commands";
 
 export async function setDefinitionEnabledUsing(
   database: Database,
   definitionId: string,
   enabled: boolean,
   expectedRevision: number,
+  authorize?: DefinitionAuthorization,
 ): Promise<SnapshotMutationResult<{ definitionId: string; enabled: boolean; revision: number }>> {
   return withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
+    const [owner] = await tx
+      .select({ namespaceId: metricDefinitions.namespaceId })
+      .from(metricDefinitions)
+      .where(and(eq(metricDefinitions.id, definitionId), isNull(metricDefinitions.deletedAt)))
+      .for("update");
+    if (!owner) throw notFound("Metric definition");
+    await lockNamespaceMutationScopeUsing(tx, {
+      namespaceIds: [owner.namespaceId],
+      mutation: { kind: "metric", definitionId },
+    });
+    await assertLiveNamespaceUsing(tx, owner.namespaceId);
+    await authorize?.(tx, [owner.namespaceId]);
     if (enabled) {
       const [active] = await tx.select({ id: descriptors.id })
         .from(metricDefinitionDescriptors)

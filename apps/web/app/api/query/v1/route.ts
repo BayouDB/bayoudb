@@ -1,8 +1,10 @@
-import { authorizeQueryRequest } from "@/lib/auth/query";
+import { authorizeQueryRequest, type QueryPrincipal } from "@/lib/auth/query";
+import { requireNamespacePermission } from "@/lib/auth/authorization";
 import { MAX_CLICKHOUSE_RESPONSE_BYTES } from "@/lib/clickhouse/client";
 import { ApplicationError, validationError } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
-import { parseQueryRequest, QueryValidationError } from "@/lib/query/contract";
+import { parseQueryRequest, QueryValidationError, type QueryRequest } from "@/lib/query/contract";
+import type { QueryResponse } from "@/lib/query/types";
 import { executeQuery } from "@/lib/query/service";
 
 const MAX_REQUEST_BYTES = 64 * 1024;
@@ -32,15 +34,14 @@ async function boundedRequestText(request: Request): Promise<string> {
     throw validationError({ body: ["must be valid UTF-8 JSON"] });
   }
 }
-
 export type QueryRouteDependencies = {
   authorize: typeof authorizeQueryRequest;
-  execute: typeof executeQuery;
+  execute: (request: QueryRequest, principal: QueryPrincipal) => Promise<QueryResponse>;
 };
 
 export async function POSTUsing(request: Request, dependencies: QueryRouteDependencies): Promise<Response> {
   try {
-    await dependencies.authorize(request);
+    const principal = await dependencies.authorize(request);
     const text = await boundedRequestText(request);
     let body: unknown;
     try { body = JSON.parse(text); } catch { throw validationError({ body: ["must be valid JSON"] }); }
@@ -49,7 +50,10 @@ export async function POSTUsing(request: Request, dependencies: QueryRouteDepend
       if (error instanceof QueryValidationError) throw validationError(error.fields);
       throw error;
     }
-    const result = JSON.stringify(await dependencies.execute(parsed));
+    if (principal.kind === "user") {
+      requireNamespacePermission(principal, "queries:read", parsed.namespaceId, "Query source");
+    }
+    const result = JSON.stringify(await dependencies.execute(parsed, principal));
     if (Buffer.byteLength(result) > MAX_CLICKHOUSE_RESPONSE_BYTES) {
       throw validationError({ pointLimit: ["serialized result exceeds 8 MiB"] });
     }

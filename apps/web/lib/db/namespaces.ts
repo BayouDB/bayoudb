@@ -1,12 +1,10 @@
-import "server-only";
-
-import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { conflict, lifecycleConflict, notFound } from "../errors/application-error";
 import { withCatalogConstraints } from "./catalog-constraints";
 import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
 import { getDb, type Database, type DatabaseTransaction } from "./client";
-import { derivedMetricDefinitions, metricDefinitions, namespaces } from "./schema";
+import { derivedMetricDefinitions, metricDefinitions, namespaces, roleNamespaces } from "./schema";
 
 export type NamespaceView = {
   id: string;
@@ -52,7 +50,11 @@ async function liveCounts(
   };
 }
 
-export async function listNamespacesUsing(database: Database = getDb()): Promise<NamespaceView[]> {
+export async function listNamespacesUsing(
+  database: Database = getDb(),
+  scope: "all" | ReadonlySet<string> = "all",
+): Promise<NamespaceView[]> {
+  if (scope !== "all" && scope.size === 0) return [];
   const [rows, counts] = await Promise.all([
     database
       .select({
@@ -62,7 +64,10 @@ export async function listNamespacesUsing(database: Database = getDb()): Promise
         revision: namespaces.revision,
       })
       .from(namespaces)
-      .where(isNull(namespaces.deletedAt))
+      .where(and(
+        isNull(namespaces.deletedAt),
+        ...(scope === "all" ? [] : [inArray(namespaces.id, [...scope])]),
+      ))
       // The default sorts first because it is where an unscoped caller lands;
       // everything else is ordered the way its uniqueness is decided, with the
       // UUID as the final tiebreaker so the list is total.
@@ -195,6 +200,7 @@ export async function softDeleteNamespaceUsing(
       .where(and(eq(namespaces.id, id), eq(namespaces.revision, expectedRevision), isNull(namespaces.deletedAt)))
       .returning({ id: namespaces.id, revision: namespaces.revision });
     if (!row) throw conflict("Namespace was changed by another request");
+    await tx.delete(roleNamespaces).where(eq(roleNamespaces.namespaceId, row.id));
     return { namespaceId: row.id, revision: row.revision };
   });
 }
@@ -230,7 +236,6 @@ export async function assertLiveNamespaceUsing(
     .where(and(eq(namespaces.id, namespaceId), isNull(namespaces.deletedAt)));
   if (!row) throw notFound("Namespace");
 }
-
-export function listNamespaces() {
-  return listNamespacesUsing(getDb());
+export function listNamespaces(scope: "all" | ReadonlySet<string> = "all") {
+  return listNamespacesUsing(getDb(), scope);
 }

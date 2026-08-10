@@ -4,6 +4,7 @@ const STATUS_BY_CODE = {
   validation: 400,
   unauthenticated: 401,
   forbidden: 403,
+  password_change_required: 403,
   not_found: 404,
   conflict: 409,
   lifecycle_conflict: 409,

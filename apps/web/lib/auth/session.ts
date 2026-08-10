@@ -1,55 +1,29 @@
 import "server-only";
 
-import { createHash, timingSafeEqual } from "node:crypto";
 import { headers as nextHeaders } from "next/headers";
 
-import { DEPLOYMENT_ADMIN_USER_ID } from "./better-auth";
-import { getSessionAuth } from "./runtime";
+import { getDb, type Database } from "../db/client";
+import {
+  loadBrowserPrincipalUsing,
+  type BrowserAuthSession,
+  type BrowserPrincipal,
+  type NamespaceAccess,
+  type QueryKeyPrincipal,
+  type RoleGrant,
+  type UserPrincipal,
+} from "../db/access-control";
 import { ApplicationError } from "../errors/application-error";
+import { getSessionAuth } from "./runtime";
 
-export type Capability =
-  | "descriptors:read"
-  | "descriptors:write"
-  | "definitions:read"
-  | "definitions:write"
-  | "ingestion_keys:read"
-  | "ingestion_keys:write"
-  | "validation:write"
-  | "descriptor_samples:read"
-  | "unmatched_samples:read"
-  | "sampling:write"
-  | "ai_settings:write"
-  | "suggestions:read"
-  | "suggestions:write"
-  | "queries:read";
-
-export type Principal = {
-  subject: string;
-  capabilities: readonly Capability[];
-  expiresAt: Date;
-};
-
-export const ADMIN_CAPABILITIES: readonly Capability[] = [
-  "descriptors:read",
-  "descriptors:write",
-  "definitions:read",
-  "definitions:write",
-  "ingestion_keys:read",
-  "ingestion_keys:write",
-  "validation:write",
-  "descriptor_samples:read",
-  "unmatched_samples:read",
-  "sampling:write",
-  "ai_settings:write",
-  "suggestions:read",
-  "suggestions:write",
-  "queries:read",
-];
-
-export type BrowserAuthSession = {
-  user: { id: string };
-  session: { expiresAt: Date | string };
-};
+export type {
+  BrowserAuthSession,
+  BrowserPrincipal,
+  NamespaceAccess,
+  QueryKeyPrincipal,
+  RoleGrant,
+  UserPrincipal,
+} from "../db/access-control";
+export type { ControlPermission, NamespacePermission } from "./authorization";
 
 export type ReadBrowserAuthSession = (headers: Headers) => Promise<BrowserAuthSession | null>;
 
@@ -57,84 +31,71 @@ async function requestHeaders(request?: Request): Promise<Headers> {
   return request ? new Headers(request.headers) : new Headers(await nextHeaders());
 }
 
-function hasSessionCookie(headers: Headers): boolean {
-  const cookie = headers.get("cookie");
+function hasSessionCookie(requestHeaders: Headers): boolean {
+  const cookie = requestHeaders.get("cookie");
   return cookie !== null && /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/.test(cookie);
 }
 
 async function principalFromHeaders(
   readSession: ReadBrowserAuthSession,
   requestHeaders: Headers,
-): Promise<Principal | null> {
+  database?: Database,
+): Promise<BrowserPrincipal | null> {
   const authSession = await readSession(requestHeaders);
-  if (!authSession || authSession.user.id !== DEPLOYMENT_ADMIN_USER_ID) return null;
-
-  const expiresAt = new Date(authSession.session.expiresAt);
-  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) return null;
-  return {
-    subject: DEPLOYMENT_ADMIN_USER_ID,
-    capabilities: ADMIN_CAPABILITIES,
-    expiresAt,
-  };
+  if (!authSession) return null;
+  return loadBrowserPrincipalUsing(database ?? getDb(), authSession);
 }
 
 export async function getSessionUsing(
   readSession: ReadBrowserAuthSession,
   request?: Request,
-): Promise<Principal | null> {
-  return principalFromHeaders(readSession, await requestHeaders(request));
+  database?: Database,
+): Promise<BrowserPrincipal | null> {
+  return principalFromHeaders(readSession, await requestHeaders(request), database);
 }
 
-export async function getSession(request?: Request): Promise<Principal | null> {
-  const headers = await requestHeaders(request);
-  if (!hasSessionCookie(headers)) return null;
+export async function getSession(request?: Request): Promise<BrowserPrincipal | null> {
+  const requestHeadersValue = await requestHeaders(request);
+  if (!hasSessionCookie(requestHeadersValue)) return null;
   const auth = getSessionAuth();
   return principalFromHeaders(
-    (requestHeaders) => auth.api.getSession({ headers: requestHeaders }),
-    headers,
+    (headersValue) => auth.api.getSession({ headers: headersValue }) as Promise<BrowserAuthSession | null>,
+    requestHeadersValue,
   );
+}
+
+export async function requireAuthenticatedSessionUsing(
+  readSession: ReadBrowserAuthSession,
+  request?: Request,
+  database?: Database,
+): Promise<BrowserPrincipal> {
+  const principal = await getSessionUsing(readSession, request, database);
+  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
+  return principal;
+}
+
+export async function requireAuthenticatedSession(request?: Request): Promise<BrowserPrincipal> {
+  const principal = await getSession(request);
+  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
+  return principal;
 }
 
 export async function requireSessionUsing(
   readSession: ReadBrowserAuthSession,
   request?: Request,
-  capability?: Capability,
-): Promise<Principal> {
-  const principal = await getSessionUsing(readSession, request);
-  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
-  if (capability && !principal.capabilities.includes(capability)) {
-    throw new ApplicationError("forbidden", "Capability required");
+  database?: Database,
+): Promise<BrowserPrincipal> {
+  const principal = await requireAuthenticatedSessionUsing(readSession, request, database);
+  if (principal.passwordChangeRequired) {
+    throw new ApplicationError("password_change_required", "Password change required");
   }
   return principal;
 }
 
-export async function requireSession(
-  request?: Request,
-  capability?: Capability,
-): Promise<Principal> {
-  const headers = await requestHeaders(request);
-  if (!hasSessionCookie(headers)) {
-    throw new ApplicationError("unauthenticated", "Authentication required");
-  }
-  const auth = getSessionAuth();
-  const principal = await principalFromHeaders(
-    (requestHeaders) => auth.api.getSession({ headers: requestHeaders }),
-    headers,
-  );
-  if (!principal) throw new ApplicationError("unauthenticated", "Authentication required");
-  if (capability && !principal.capabilities.includes(capability)) {
-    throw new ApplicationError("forbidden", "Capability required");
+export async function requireSession(request?: Request): Promise<BrowserPrincipal> {
+  const principal = await requireAuthenticatedSession(request);
+  if (principal.passwordChangeRequired) {
+    throw new ApplicationError("password_change_required", "Password change required");
   }
   return principal;
-}
-
-export function verifyAdminCredential(username: unknown, password: unknown): boolean {
-  const expectedUsername = process.env.BAYOU_ADMIN_USERNAME;
-  const expectedPassword = process.env.BAYOU_ADMIN_PASSWORD;
-  if (!expectedUsername || !expectedPassword || typeof username !== "string" || typeof password !== "string") {
-    return false;
-  }
-  const actual = createHash("sha256").update(`${username}\0${password}`).digest();
-  const expected = createHash("sha256").update(`${expectedUsername}\0${expectedPassword}`).digest();
-  return timingSafeEqual(actual, expected);
 }

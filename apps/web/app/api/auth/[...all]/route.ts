@@ -17,6 +17,7 @@ const BLOCKED_PATHS: Record<string, true> = {
   "/reset-password": true,
   "/verify-password": true,
   "/change-password": true,
+  "/set-password": true,
   "/update-user": true,
   "/delete-user": true,
   "/change-email": true,

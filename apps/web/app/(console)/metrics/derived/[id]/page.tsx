@@ -8,6 +8,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { hasPermission, requireNamespacePermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
 import { getDerivedMetricUsing } from "@/lib/db/derived";
@@ -25,7 +26,7 @@ export default async function EditDerivedMetricPage({
   const session = await getSession();
   if (!session) redirect("/login");
   const required = ["definitions:read", "definitions:write"] as const;
-  const missing = required.filter((capability) => !session.capabilities.includes(capability));
+  const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
       <View>
@@ -43,12 +44,15 @@ export default async function EditDerivedMetricPage({
     );
   }
 
-  const [{ id }, query, namespaces] = await Promise.all([params, searchParams, metricNamespaces()]);
+  const [{ id }, query] = await Promise.all([params, searchParams]);
   const view = await getDerivedMetricUsing(getDb(), id).catch((cause: unknown) => {
     if (cause instanceof ApplicationError && cause.code === "not_found") return null;
     throw cause;
   });
   if (!view) notFound();
+  requireNamespacePermission(session, "definitions:read", view.namespaceId, "Derived metric");
+  requireNamespacePermission(session, "definitions:write", view.namespaceId, "Derived metric");
+  const namespaces = await metricNamespaces(session, "definitions:write");
   return (
     <DerivedWizard
       namespaces={namespaces}
