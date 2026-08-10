@@ -230,7 +230,7 @@ function RoleDialog({
               ))}
             </div>
           </fieldset>
-          <fieldset className="grid gap-2" disabled={!hasScopedPermission || pending}>
+          <fieldset className="grid gap-2" disabled={pending}>
             <legend className="text-xs font-medium">Namespace scope</legend>
             <label className="flex items-center gap-2 text-xs">
               <input
@@ -250,7 +250,7 @@ function RoleDialog({
               />
               Selected namespaces
             </label>
-            {draft.namespaceScope === "selected" && hasScopedPermission ? (
+            {draft.namespaceScope === "selected" ? (
               <div className="grid gap-1 rounded-md border p-2 sm:grid-cols-2">
                 {namespaces.map((namespace) => (
                   <label key={namespace.id} className="flex items-center gap-2 px-1 py-1 text-xs">
