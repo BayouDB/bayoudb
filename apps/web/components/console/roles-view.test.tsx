@@ -53,10 +53,11 @@ test("role editor groups scoped permissions and submits the implied read grant",
     renderWithClient(<RolesView initialRoles={[administrator]} initialNamespaces={[namespace]} />);
     await user.click(screen.getByRole("button", { name: "New role" }));
     await user.type(screen.getByLabelText("Role name"), "Team editor");
+    await user.click(screen.getByRole("radio", { name: "Selected namespaces" }));
+    expect((screen.getByRole("radio", { name: "Selected namespaces" }) as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "Team A" }));
     await user.click(screen.getByRole("checkbox", { name: /Manage metrics/ }));
     expect(screen.getByRole("checkbox", { name: /View metrics/ }).getAttribute("data-disabled")).toBe("");
-    await user.click(screen.getByLabelText("Selected namespaces"));
-    await user.click(screen.getByRole("checkbox", { name: "Team A" }));
     await user.click(screen.getByRole("button", { name: "Create role" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
     const request = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
