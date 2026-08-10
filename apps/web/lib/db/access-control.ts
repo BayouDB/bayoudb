@@ -223,7 +223,7 @@ export async function loadBrowserPrincipalUsing(
   };
 }
 
-export const MIN_LOCAL_PASSWORD_LENGTH = 12;
+export const MIN_LOCAL_PASSWORD_LENGTH = 8;
 export const MAX_LOCAL_PASSWORD_LENGTH = 128;
 
 export function validateLocalPassword(password: unknown, field = "password"): asserts password is string {
@@ -386,6 +386,26 @@ export async function changeOwnPasswordUsing(
       password: input.currentPassword,
     }))) {
       throw new ApplicationError("unauthenticated", "Invalid credentials");
+    }
+    return updateLocalPasswordInTransactionUsing(tx, {
+      userId: input.userId,
+      password: input.newPassword,
+      mustChangePassword: false,
+      now: input.now ?? new Date(),
+    });
+  });
+}
+
+export async function completeRequiredPasswordChangeUsing(
+  database: Database,
+  input: { userId: string; newPassword: string; now?: Date },
+): Promise<{ authorizationRevision: number; sessionGeneration: number }> {
+  validateLocalPassword(input.newPassword, "newPassword");
+  const email = await canonicalCredentialEmailUsing(database, input.userId);
+  return withCredentialAdvisoryLockUsing(database, email, async (tx) => {
+    const credential = await lockLocalCredentialUsing(tx, input.userId);
+    if (!credential.user.mustChangePassword) {
+      throw new ApplicationError("conflict", "Password change is not required");
     }
     return updateLocalPasswordInTransactionUsing(tx, {
       userId: input.userId,

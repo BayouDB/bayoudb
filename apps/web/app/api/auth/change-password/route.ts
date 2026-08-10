@@ -4,7 +4,11 @@ import { readBayouAuthConfig, validateSignedOAuthQuery } from "@/lib/auth/better
 import { requireSameOrigin } from "@/lib/auth/request";
 import { getAuth } from "@/lib/auth/runtime";
 import { requireAuthenticatedSession } from "@/lib/auth/session";
-import { changeOwnPasswordUsing } from "@/lib/db/access-control";
+import {
+  changeOwnPasswordUsing,
+  completeRequiredPasswordChangeUsing,
+} from "@/lib/db/access-control";
+import { validationError } from "@/lib/errors/application-error";
 import { getDb } from "@/lib/db/client";
 import { errorResponse } from "@/lib/errors/http";
 
@@ -26,18 +30,36 @@ export async function POST(request: Request): Promise<Response> {
         { status: 400, headers: { "Cache-Control": "private, no-store" } },
       );
     }
-    if (typeof fields.currentPassword !== "string" || typeof fields.newPassword !== "string") {
+    const newPassword = fields.newPassword;
+    const confirmPassword = fields.confirmPassword;
+    const currentPassword = typeof fields.currentPassword === "string" ? fields.currentPassword : null;
+    if (
+      typeof newPassword !== "string" ||
+      typeof confirmPassword !== "string" ||
+      (!principal.passwordChangeRequired && currentPassword === null)
+    ) {
       return NextResponse.json(
         { error: { code: "validation", message: "Request validation failed" } },
         { status: 400, headers: { "Cache-Control": "private, no-store" } },
       );
     }
+    if (newPassword !== confirmPassword) {
+      throw validationError({ confirmPassword: ["must match newPassword"] });
+    }
 
-    await changeOwnPasswordUsing(getDb(), {
-      userId: principal.subject,
-      currentPassword: fields.currentPassword,
-      newPassword: fields.newPassword,
-    });
+    if (principal.passwordChangeRequired) {
+      await completeRequiredPasswordChangeUsing(getDb(), {
+        userId: principal.subject,
+        newPassword,
+      });
+    } else {
+      if (currentPassword === null) throw validationError({ currentPassword: ["is required"] });
+      await changeOwnPasswordUsing(getDb(), {
+        userId: principal.subject,
+        currentPassword,
+        newPassword,
+      });
+    }
 
     const signOut = await getAuth().api.signOut({
       headers: request.headers,

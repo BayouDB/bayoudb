@@ -180,8 +180,8 @@ test("administrator-managed local users receive namespace-scoped access and inva
   const consent = await page.request.get(`${fixture.controlOrigin}/oauth/consent`);
   expect(await consent.text()).not.toContain("Authorize ");
 
-  await page.getByLabel("Current password").fill("temporary-password");
-  await page.getByLabel("New password").fill("operator-password-123");
+  await page.getByLabel("New password", { exact: true }).fill("operator-password-123");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("operator-password-123");
   await page.getByRole("button", { name: "Change password" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await login(page, "operator@example.com", "operator-password-123");
@@ -231,7 +231,7 @@ test("administrator-managed local users receive namespace-scoped access and inva
   const deniedBeforeGrant = await browserJson(page, `/api/control/definitions?namespaceId=${namespaceB.id}`);
   expect(deniedBeforeGrant.status).toBe(404);
   const expandedRole = await updateRole(role, [namespaceA.id, namespaceB.id]);
-  expect(expandedRole.namespaceAccess).toEqual({ kind: "selected", namespaceIds: [namespaceA.id, namespaceB.id] });
+  expect(expandedRole.namespaceAccess).toEqual({ kind: "selected", namespaceIds: [namespaceA.id, namespaceB.id].sort() });
   const visibleNamespaces = await browserJson(page, "/api/control/namespaces");
   expect(visibleNamespaces.status).toBe(200);
   const visibleNamespaceNames = namespaceListSchema.parse(visibleNamespaces.body).namespaces.map(({ name }) => name);

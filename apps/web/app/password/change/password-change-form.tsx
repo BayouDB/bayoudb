@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
-const MIN_PASSWORD_LENGTH = 12;
+const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
 
 export function PasswordChangeForm({ oauthQuery }: { oauthQuery?: string }) {
@@ -20,9 +20,13 @@ export function PasswordChangeForm({ oauthQuery }: { oauthQuery?: string }) {
     event.preventDefault();
     if (pending) return;
     const data = new FormData(event.currentTarget);
-    const currentPassword = data.get("currentPassword");
     const newPassword = data.get("newPassword");
-    if (typeof currentPassword !== "string" || typeof newPassword !== "string") return;
+    const confirmPassword = data.get("confirmPassword");
+    if (typeof newPassword !== "string" || typeof confirmPassword !== "string") return;
+    if (newPassword !== confirmPassword) {
+      setError("New password and confirmation must match.");
+      return;
+    }
     if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
       setError(`New password must be ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters.`);
       return;
@@ -33,7 +37,7 @@ export function PasswordChangeForm({ oauthQuery }: { oauthQuery?: string }) {
       const response = await fetch("/api/auth/change-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword, newPassword, ...(oauthQuery ? { oauth_query: oauthQuery } : {}) }),
+        body: JSON.stringify({ newPassword, confirmPassword, ...(oauthQuery ? { oauth_query: oauthQuery } : {}) }),
       });
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
@@ -55,8 +59,8 @@ export function PasswordChangeForm({ oauthQuery }: { oauthQuery?: string }) {
 
   return (
     <form onSubmit={submit} className="grid gap-3">
-      <Field><FieldLabel htmlFor="current-password">Current password</FieldLabel><Input id="current-password" name="currentPassword" type="password" autoComplete="current-password" required disabled={pending} /></Field>
-      <Field><FieldLabel htmlFor="new-password">New password</FieldLabel><Input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH} required disabled={pending} /><FieldDescription>{MIN_PASSWORD_LENGTH}–{MAX_PASSWORD_LENGTH} characters. Use a password different from your current one.</FieldDescription></Field>
+      <Field><FieldLabel htmlFor="new-password">New password</FieldLabel><Input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH} required disabled={pending} /><FieldDescription>{MIN_PASSWORD_LENGTH}–{MAX_PASSWORD_LENGTH} characters.</FieldDescription></Field>
+      <Field><FieldLabel htmlFor="confirm-new-password">Confirm new password</FieldLabel><Input id="confirm-new-password" name="confirmPassword" type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH} required disabled={pending} /></Field>
       {error ? <Alert variant="danger" role="alert"><AlertDescription className="text-xs text-inherit">{error}</AlertDescription></Alert> : null}
       <Button className="w-full" type="submit" disabled={pending}>{pending ? "Changing password…" : "Change password"}</Button>
     </form>

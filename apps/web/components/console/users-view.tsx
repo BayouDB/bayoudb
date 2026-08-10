@@ -35,7 +35,7 @@ import {
 import { DataTable } from "./data-table";
 import { Surface, Toolbar, View, ViewHeader } from "./primitives";
 
-const MIN_PASSWORD_LENGTH = 12;
+const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
 
 type CreateDraft = {

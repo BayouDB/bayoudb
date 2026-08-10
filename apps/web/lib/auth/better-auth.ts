@@ -276,7 +276,7 @@ function createBayouAuthOptions(
       enabled: true,
       disableSignUp: true,
       autoSignIn: false,
-      minPasswordLength: 12,
+      minPasswordLength: 8,
       maxPasswordLength: 128,
       password: {
         hash: hashPassword,
