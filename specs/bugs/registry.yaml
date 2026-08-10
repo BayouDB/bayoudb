@@ -81,3 +81,17 @@ bugs:
     approach: Disable idle pooling and retries for sparse sample POSTs, then refresh the visible Event Explorer across the asynchronous commit boundary.
     risk_level: medium
     commit_message: "fix(catalog): retain first event after idle"
+  - bug_id: BUG-2026-08-10T150000
+    date: 2026-08-10
+    severity: low
+    priority: medium
+    scope: console role authoring
+    summary: The selected namespace scope radio is inert until a scoped permission is chosen.
+    file: specs/bugs/BUG-2026-08-10T150000-role-namespace-radio.md
+    status: fixed
+    files_changed:
+      - apps/web/components/console/roles-view.tsx
+      - apps/web/components/console/roles-view.test.tsx
+    approach: Keep namespace scope controls interactive regardless of permission selection order and render selected namespaces from the scope state.
+    risk_level: low
+    commit_message: "fix(console): allow role scope selection first"
