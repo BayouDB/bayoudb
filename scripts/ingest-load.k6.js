@@ -15,8 +15,9 @@
 // the prior response arrives. Increase VUS until the client or endpoint
 // saturates; watch `http_req_failed`, `checks_failed`, and latency.
 //
-// Producers are advised to batch, and the endpoint caps a request at 10,000
-// events / 16 MiB, so throughput is driven with BATCH_SIZE, not just RATE.
+// Producers are advised to batch. Requests are gzip-compressed, and the endpoint
+// caps a request at 10,000 events / 16 MiB after decoding, so throughput is
+// driven with BATCH_SIZE, not just RATE.
 
 import http from "k6/http";
 import { check } from "k6";
@@ -64,6 +65,7 @@ const rejectedEvents = new Counter("ingest_rejected_events");
 const commitLatency = new Trend("ingest_commit_ms", true);
 
 const params = {
+  compression: "gzip",
   headers: {
     Authorization: `Bearer ${API_KEY}`,
     "Content-Type": "application/json",

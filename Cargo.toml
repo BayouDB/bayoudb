@@ -76,6 +76,8 @@ axum = "0.8"
 # layer in `bayou_engine::app`; see `bayou_engine::app` and
 # `bayou_clickhouse::ClickHouseConfig::write_concurrency`.
 tower = { version = "0.5", default-features = false }
+tower-http = { version = "0.6", default-features = false, features = ["decompression-gzip"] }
+flate2 = "1"
 # So the engine's warnings — a batch that could not be written, a schema check
 # that could not run — reach an operator instead of being compiled into no-ops.
 tracing-subscriber = { version = "0.3", default-features = false, features = [

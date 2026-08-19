@@ -16,7 +16,9 @@ Rust. Stateless. Owns the **ingestion and extraction path**.
 
 The remaining headroom is a different shape of change. Since ~50% of per-event cost goes to materializing `Variable` nodes for fields no rule ever reads, a path-aware `DeserializeSeed` initially looked promising. The Phase 2 investigation found it is not sound with the current rule model: Zen expressions may inspect whole objects, dynamic keys, comprehensions, and functions, so the engine cannot derive a complete static path set without constraining the expression language or adding compiler-supported dependency analysis. Pruning fields speculatively would change filter/extraction semantics. Keep full `Variable` construction for correctness; revisit only if Zen exposes authoritative dependencies or BayouDB deliberately restricts rules, and benchmark that design before adoption.
 
-**The request body limit is 16 MiB**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](events.md#partial-failure); a request has to clear both.
+**The request body limit is 16 MiB of decoded JSON bytes**, raised deliberately from axum's 2 MB default because producers are advised to batch. It pairs with the 10,000-event cap in [Partial Failure](events.md#partial-failure); a request has to clear both.
+
+Both authenticated ingest POST routes — `/ingest` and `/ingest/validation` — accept identity/plain JSON and `Content-Encoding: gzip`. Authentication runs before content-encoding validation and body decoding. Gzip is decoded only after authentication; an unsupported content encoding returns `415 Unsupported Media Type`, and malformed gzip rejects the whole request with `400 body_unreadable`. `MAX_BODY_BYTES` applies to the decoded JSON bytes, so compression cannot bypass the memory boundary.
 
 - Receives producer events directly at `POST /ingest`; this public hot path never passes through the frontend API.
 - Fetches metric definitions and descriptors from the frontend API and builds/refreshes the in-memory index.

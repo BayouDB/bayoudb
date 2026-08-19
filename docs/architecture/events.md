@@ -19,7 +19,7 @@ A bare object is accepted as a single-event batch, so trivial producers stay tri
 
 ### Partial Failure
 
-The request body is parsed once as JSON. If parsing fails, or the top level is neither an object nor an array, reject the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
+The request body is decoded when it has `Content-Encoding: gzip`, then parsed once as JSON. Identity/plain JSON remains supported. Malformed gzip or another body-read failure rejects the whole request with `400 body_unreadable`; a top level that is neither an object nor an array still rejects the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
 
 **That single parse establishes element boundaries and nothing more. Each element is then converted individually**, and a per-element conversion failure rejects that element alone. This is a constraint on the implementation, not an incidental detail of one: deserializing the batch as a single `Vec<Variable>` — or any whole-array typed deserialization — is **incompatible with the partial-failure contract**, because one unrepresentable number anywhere in the array fails the whole body and takes every valid event in it along. Batching the conversion looks like an obvious optimization, which is exactly why it is written down here as a thing not to do.
 
@@ -35,7 +35,7 @@ The definition evaluator adds a second bounded partial-failure layer after event
 
 **Write failures are write-group-scoped, not request-atomic.** After validation, the engine creates single-partition, single-block groups and acknowledges each independently. If a later group fails after an earlier group committed, the response reports both states; it never claims the full request rolled back. This is distinct from validation rejection and remains compatible with the accepted-duplicates delivery model described above. Note that group scoping describes how outcomes are reported, not that groups fail independently — see [Delivery Semantics](engine.md#delivery-semantics).
 
-**Batches are capped at 10,000 events per request**, against a 16 MiB body limit. Both are enforced, and exceeding either is a rejection — `413` with the reason code `batch_too_large` — rather than a truncation. Silently dropping the tail of an oversized batch would be worse than refusing it outright, since the producer would have no way to learn which events it lost.
+**Batches are capped at 10,000 events per request, and decoded JSON bodies at 16 MiB.** Exceeding the event cap is a rejection with `413 batch_too_large`; exceeding the decoded body cap is a rejection with `413 body_too_large`. Neither limit truncates the request. Silently dropping the tail of an oversized batch would be worse than refusing it outright, since the producer would have no way to learn which events it lost.
 ### Opt-in single-event diagnostics
 
 `POST /ingest?diagnostics=summary` remains an opt-in producer diagnostic mode authenticated only by a snapshot-distributed `byu_` key. `POST /ingest/validation?diagnostics=summary` runs the same ingestion and diagnostic handler but accepts only the distinct control-plane → engine validation credential. Neither route accepts the other's credential, and the engine accepts no browser cookie or MCP OAuth token.

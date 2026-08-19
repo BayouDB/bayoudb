@@ -16,6 +16,7 @@ use bayou_clickhouse::{AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind
 use bayou_core::{DescriptorId, MetricId, descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower_http::decompression::RequestDecompressionLayer;
 
 use crate::auth::{
     ValidationIngestToken, require_ingestion_api_key, require_validation_ingest_token,
@@ -189,11 +190,14 @@ async fn body_admission(
 /// authenticate with disjoint credentials before the shared body extractor
 /// runs. The body-memory admission layer and body cap cover both routes.
 pub fn router(state: EngineState) -> Router {
-    let producer_ingest = post(ingest).route_layer(middleware::from_fn_with_state(
-        state.clone(),
-        require_ingestion_api_key,
-    ));
-    let validation_ingest = post(ingest).route_layer(middleware::from_fn_with_state(
+    let ingest_route = post(ingest).layer(RequestDecompressionLayer::new().gzip(true));
+    let producer_ingest = ingest_route
+        .clone()
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_ingestion_api_key,
+        ));
+    let validation_ingest = ingest_route.route_layer(middleware::from_fn_with_state(
         state.clone(),
         require_validation_ingest_token,
     ));
@@ -966,6 +970,9 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use bayou_clickhouse::ClickHouseConfig;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
     use tower::Service as _;
     use tracing_subscriber::EnvFilter;
 
@@ -1094,6 +1101,16 @@ mod tests {
         body: Vec<u8>,
         credential: Option<&str>,
     ) -> (Recorder, StatusCode, serde_json::Value) {
+        post_route_under_with_auth_and_encoding(filter, uri, body, credential, None)
+    }
+
+    fn post_route_under_with_auth_and_encoding(
+        filter: EnvFilter,
+        uri: &str,
+        body: Vec<u8>,
+        credential: Option<&str>,
+        content_encoding: Option<&str>,
+    ) -> (Recorder, StatusCode, serde_json::Value) {
         let writer = bayou_clickhouse::MetricWriter::new(ClickHouseConfig {
             // Refused immediately rather than hanging.
             url: "http://127.0.0.1:1".to_owned(),
@@ -1132,6 +1149,9 @@ mod tests {
                 let mut request = Request::post(uri).header("content-type", "application/json");
                 if let Some(credential) = credential {
                     request = request.header("authorization", format!("Bearer {credential}"));
+                }
+                if let Some(content_encoding) = content_encoding {
+                    request = request.header("content-encoding", content_encoding);
                 }
                 let request = request.body(Body::from(body)).expect("build the request");
                 let response = service
@@ -1695,6 +1715,77 @@ mod tests {
         let tail = body.len() - suffix.len();
         body[tail..].copy_from_slice(suffix);
         body
+    }
+    fn gzip(body: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(body).expect("write gzip body");
+        encoder.finish().expect("finish gzip body")
+    }
+
+    #[test]
+    fn gzip_request_bodies_are_authenticated_decoded_and_bounded() {
+        let filter = || EnvFilter::new("bayou::metrics=off");
+        let routes = [
+            (
+                "/ingest",
+                "unit-test-api-key",
+                crate::auth::UNAUTHORIZED_CODE,
+            ),
+            (
+                "/ingest/validation",
+                "unit-test-validation-token",
+                crate::auth::INVALID_VALIDATION_CREDENTIAL_CODE,
+            ),
+        ];
+
+        for (uri, credential, _) in routes {
+            let (_, status, response) = post_route_under_with_auth_and_encoding(
+                filter(),
+                uri,
+                gzip(b"{}"),
+                Some(credential),
+                Some("gzip"),
+            );
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response["accepted"], 1);
+        }
+
+        for (uri, _, auth_code) in routes {
+            let (_, status, response) = post_route_under_with_auth_and_encoding(
+                filter(),
+                uri,
+                b"not gzip".to_vec(),
+                None,
+                Some("gzip"),
+            );
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(response["error"]["code"], auth_code);
+        }
+
+        for (uri, credential, _) in routes {
+            let (_, status, response) = post_route_under_with_auth_and_encoding(
+                filter(),
+                uri,
+                b"not gzip".to_vec(),
+                Some(credential),
+                Some("gzip"),
+            );
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(response["error"]["code"], BODY_UNREADABLE);
+        }
+
+        for (uri, credential, _) in routes {
+            let (_, status, response) = post_route_under_with_auth_and_encoding(
+                filter(),
+                uri,
+                gzip(&oversized_body()),
+                Some(credential),
+                Some("gzip"),
+            );
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(response["error"]["code"], BODY_TOO_LARGE);
+            assert_eq!(response["accepted"], 0);
+        }
     }
 
     #[test]
