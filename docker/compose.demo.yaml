@@ -13,6 +13,10 @@ services:
     ports:
       - "${GRAFANA_PORT:-3001}:3000"
     environment:
+      # Grafana expands this into secureJsonData while provisioning. Keeping the
+      # key out of the bind-mounted YAML lets non-root Grafana read that file on
+      # Linux without making a host credential world-readable.
+      BAYOU_DEMO_QUERY_KEY: ${BAYOU_DEMO_QUERY_KEY:?BAYOU_DEMO_QUERY_KEY must be set}
       GF_SECURITY_ADMIN_USER: ${BAYOU_ADMIN_USERNAME:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${BAYOU_ADMIN_PASSWORD:-admin}
       # This repository does not sign plugin artifacts. Local development only —

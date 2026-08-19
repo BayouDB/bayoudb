@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
-import { ensureDemoAuthEnvironment } from "./demo.mjs";
+import { ensureDemoAuthEnvironment, writeProvisioning } from "./demo.mjs";
 
 function assignment(text, key) {
   return text.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1];
@@ -66,5 +69,26 @@ describe("demo Better Auth environment", () => {
     expect(assignment(result, "BAYOU_ENGINE_SYNC_TOKEN")).toBe("custom-engine-token");
     expect(assignment(result, "BAYOU_VALIDATION_INGEST_TOKEN")).toBe("custom-validation-token");
     expect(assignment(result, "BAYOU_VALIDATION_INGEST_URL")).toBe("https://engine.example/ingest/validation");
+  });
+});
+
+describe("demo Grafana provisioning", () => {
+  test("is readable by non-root Grafana without exposing the query key", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bayoudb-demo-"));
+    const datasourceDir = path.join(root, "datasources");
+    const datasourcePath = path.join(datasourceDir, "bayoudb.yaml");
+    try {
+      await mkdir(datasourceDir, { recursive: true });
+      await writeFile(datasourcePath, "legacy provisioning with a credential\n", { mode: 0o600 });
+
+      await writeProvisioning("namespace-id", "definition-id", root);
+
+      const provisioning = await readFile(datasourcePath, "utf8");
+      expect(provisioning).toContain("queryKey: $__env{BAYOU_DEMO_QUERY_KEY}");
+      expect(provisioning).not.toContain("byq_");
+      expect((await stat(datasourcePath)).mode & 0o777).toBe(0o644);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
