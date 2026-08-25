@@ -68,27 +68,46 @@ just demo
 just demo --release
 ```
 
-That runs the entire product on your machine and puts data through it: it
-generates a `.env` with an `admin` / `admin` login, starts ClickHouse and
-Postgres, applies migrations, starts the Next.js control plane and the Rust
-engine, authors a demo descriptor and metric definition, mints an ingestion key,
-backfills an hour of `login` events, and provisions a local Grafana with the
-BayouDB datasource and a dashboard already pointed at the demo metric. Fresh
-events keep arriving every five seconds while it runs.
+That runs the entire product on machine A and puts data through it: on a fresh
+checkout it generates a `.env` with an `admin` / `bayoudb-demo-admin` login,
+starts ClickHouse and Postgres, applies migrations, starts the Next.js control
+plane and Rust engine, authors a demo descriptor and metric definition, mints an
+ingestion key, backfills an hour of `login` events, and provisions Grafana with
+the BayouDB datasource and a dashboard already pointed at the demo metric.
+Fresh events keep arriving every five seconds while it runs.
 
 The default runs the Rust engine with Cargo's debug profile. Use
 `just demo --release` to run it with Cargo's release profile; the Next.js
 control plane still runs in dev mode.
 
-| | |
-| --- | --- |
-| Control plane | <http://localhost:3100> — `admin` / `admin` |
-| Grafana | <http://localhost:3001> — `admin` / `admin`, dashboard *BayouDB demo — login duration* |
-| Ingest engine | `http://127.0.0.1:8080/ingest` |
+When startup finishes, `just demo` prints one detected host plus the canonical
+URLs and credentials. Open those printed URLs from machine A or any machine B
+on the same trusted LAN; do not replace the host with `localhost`.
 
-The demo MCP resource is <http://127.0.0.1:3100/api/mcp>. It enables local-only
-Dynamic Client Registration, so an MCP client can register and begin the
-administrator consent flow without a preconfigured client ID.
+| Service | Default port | Entry point |
+| --- | ---: | --- |
+| Control plane | 3100 | Printed control-plane URL — `admin` / `bayoudb-demo-admin` on a fresh `.env` |
+| Grafana | 3001 | Printed Grafana URL — same login, dashboard *BayouDB demo — login duration* |
+| Ingest engine | 8080 | Printed `/ingest` URL for remote producers |
+| MCP resource | 3100 | Printed `/api/mcp` URL |
+
+The demo-only MCP surface enables Dynamic Client Registration so a generic MCP
+client can register and begin the administrator consent flow without a
+preconfigured client ID. All advertised issuer, resource, JWKS, redirect, and
+registration URLs use the same detected host.
+
+**Trusted-LAN boundary:** the zero-configuration demo intentionally uses
+plaintext HTTP. Passwords, session and OAuth credentials, query keys, and
+ingestion keys are observable on ports 3100, 3001, and 8080. Run it only on a
+network you trust and allow those inbound ports through machine A's firewall;
+Postgres and ClickHouse remain bound to machine A's loopback interface.
+
+Default-route detection is normally sufficient. On a VPN or multi-NIC machine
+where it selects the wrong address, use the rare explicit override:
+
+```sh
+BAYOU_DEMO_HOST=<reachable-hostname-or-LAN-IPv4> just demo
+```
 
 Ctrl-C stops the control plane, engine, and traffic generator; the containers
 keep running so a re-run is fast. `just demo-down` stops only the containers

@@ -13,7 +13,10 @@ export function readGrafanaBridgeConfig(env: GrafanaEnv = process.env): GrafanaB
 
   const url = new URL(origin);
   const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback && env.NODE_ENV !== "production")) {
+  const demoHttp = url.protocol === "http:" && env.BAYOU_DEMO_MODE === "1";
+  const developmentLoopbackHttp =
+    url.protocol === "http:" && loopback && env.NODE_ENV !== "production";
+  if (url.protocol !== "https:" && !developmentLoopbackHttp && !demoHttp) {
     throw new Error("BAYOU_GRAFANA_URL must use HTTPS; loopback HTTP is development-only");
   }
   const orgId = Number(orgIdText);

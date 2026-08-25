@@ -125,11 +125,12 @@ async function main(): Promise<void> {
       },
     });
 
-    run([process.execPath, "run", "scripts/build.mjs"], {
-      BAYOU_GRAFANA_API_URL: `http://host.docker.internal:${new URL(fixture.controlOrigin).port}`,
-      BAYOU_GRAFANA_ALLOW_LOCAL_HTTP: "1",
-    }, pluginRoot);
-    run(["docker", "compose", "-f", "docker/compose.yaml", "-f", "docker/compose.demo.yaml", "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "180", "grafana"], { GRAFANA_PORT: String(grafanaPort) });
+    const apiUrl = `http://host.docker.internal:${new URL(fixture.controlOrigin).port}`;
+    run([process.execPath, "run", "scripts/build.mjs"], {}, pluginRoot);
+    run(["docker", "compose", "-f", "docker/compose.yaml", "-f", "docker/compose.demo.yaml", "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "180", "grafana"], {
+      GRAFANA_PORT: String(grafanaPort),
+      BAYOU_GRAFANA_API_URL: apiUrl,
+    });
     composeStarted = true;
 
     const plugin = await grafana("/api/plugins/bayoudb-datasource/settings");
@@ -141,7 +142,7 @@ async function main(): Promise<void> {
         uid: "bayou-runtime-acceptance",
         type: "bayoudb-datasource",
         access: "proxy",
-        jsonData: {},
+        jsonData: { apiUrl },
         secureJsonData: { queryKey },
       }),
     });
@@ -252,6 +253,12 @@ async function main(): Promise<void> {
       })).status, { admin, password });
       if (loginStatus !== 200) throw new Error(`Grafana browser login failed (${loginStatus})`);
       await page.goto(`${grafanaOrigin}/connections/datasources/edit/bayou-runtime-acceptance`);
+      const apiOriginInput = page.getByLabel("BayouDB API origin");
+      await apiOriginInput.waitFor({ timeout: 30_000 });
+      if (await apiOriginInput.inputValue() !== apiUrl) {
+        throw new Error(`Grafana settings loaded API origin ${await apiOriginInput.inputValue()}, expected ${apiUrl}`);
+      }
+      await apiOriginInput.fill(apiUrl);
       await page.getByRole("button", { name: /save & test/i }).click();
       await page.getByText(/Query API is reachable and the machine credential is authorized/i).waitFor({ timeout: 30_000 });
 

@@ -9,11 +9,12 @@ BayouDB exposes one hosted Model Context Protocol resource for catalog operators
 - MCP protected resource: `${BAYOU_PUBLIC_URL}/api/mcp`.
 - JSON Web Key Set: `${BAYOU_PUBLIC_URL}/api/auth/jwks`.
 - Transport: stateless Streamable HTTP at `POST /api/mcp`.
-- Protocol version: deployments accept `2026-07-28` only. The local `just demo`
-  process additionally serves the stateless `2025-06-18` compatibility transport
-  required by Codex CLI 0.146.1.
+- Protocol version: deployments accept `2026-07-28` only. Exact `BAYOU_DEMO_MODE=1`
+  additionally serves the stateless `2025-06-18` compatibility transport required by
+  Codex CLI 0.146.1 over the same trusted-LAN demo origin.
 
-Production origins must use HTTPS. Plain HTTP is permitted only when the configured host is a loopback address for local development. Deployments reject legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE.
+Production origins must use HTTPS. Plain HTTP is permitted for loopback development and for the one canonical non-loopback trusted-LAN origin advertised by exact demo mode. Deployments reject legacy MCP initialization, the 2025 protocol fallback, stateful sessions, GET/SSE, and DELETE. Every mode retains exact advertised `Host`/`Origin`, issuer, resource, JWKS, redirect, consent, and bearer validation.
+The pinned `@better-auth/mcp` and `@better-auth/oauth-provider` patches expose an opt-in `allowInsecureHttp` transport exception because the upstream packages otherwise reject a non-loopback HTTP resource and rewrite its issuer to HTTPS before application policy runs. BayouDB passes that option only under exact demo mode; both dependencies' default HTTPS/loopback validation remains unchanged.
 
 The MCP endpoint is the only BayouDB route that accepts OAuth bearer access tokens. Browser cookies and MCP bearer tokens are deliberately non-interchangeable. The REST Query API accepts an authorized Better Auth browser session or a dedicated `byq_` machine key; it never accepts MCP OAuth tokens. Conversely, `/api/mcp` never accepts browser cookies, `byq_` keys, query-string tokens, or body tokens.
 
@@ -55,7 +56,7 @@ The authorization server implements OAuth 2.1 with:
 - durable consent keyed to the authorizing Bayou user subject;
 - short-lived JWT access tokens and rotating refresh tokens.
 
-Dynamic Client Registration is disabled in deployments. The local `just demo` process alone enables unauthenticated Dynamic Client Registration so a generic MCP client can obtain its client ID; it remains loopback-only, requires the administrator's explicit consent, and is never enabled by the application without `BAYOU_DEMO_MODE=1`. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
+Dynamic Client Registration is disabled in deployments. Exact `BAYOU_DEMO_MODE=1` alone enables unauthenticated Dynamic Client Registration on the trusted-LAN demo origin so a generic MCP client can obtain its client ID; it still requires the administrator's explicit consent and is never enabled by the application outside demo mode. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
 
 Better Auth correctly emits RFC 9207 `iss` in authorization callbacks. Codex CLI 0.143.0 through at least 0.146.1 discards that callback parameter while requiring it when discovery advertises `authorization_response_iss_parameter_supported`; [openai/codex#31573](https://github.com/openai/codex/issues/31573) tracks the client defect. `just demo` suppresses only that metadata flag, preserving the callback parameter and production RFC 9207 metadata while allowing the affected local client to complete authorization.
 

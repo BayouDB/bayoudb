@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { ensureDemoAuthEnvironment, writeProvisioning } from "./demo.mjs";
+import {
+  ensureDemoAuthEnvironment,
+  localEngineOrigin,
+  selectDemoHost,
+  writeProvisioning,
+} from "./demo.mjs";
 
 function assignment(text, key) {
   return text.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1];
@@ -72,6 +77,59 @@ describe("demo Better Auth environment", () => {
   });
 });
 
+describe("demo host selection", () => {
+  test.each([
+    ["demo.lan", "demo.lan"],
+    ["192.168.10.25", "192.168.10.25"],
+  ])("uses valid explicit host %s before detected addresses", (explicitHost, expected) => {
+    expect(selectDemoHost(explicitHost, "192.168.1.20", ["192.168.1.30"])).toBe(expected);
+  });
+
+  test.each([
+    "http://demo.lan",
+    "user@demo.lan",
+    "demo.lan:3100",
+    "demo.lan/path",
+    " demo.lan",
+    "demo.lan ",
+    "0.0.0.0",
+    "127.0.0.1",
+    "169.254.1.10",
+    "224.0.0.1",
+  ])("rejects invalid explicit host %s", (explicitHost) => {
+    expect(() => selectDemoHost(explicitHost, "192.168.1.20", [])).toThrow(
+      "BAYOU_DEMO_HOST must be a hostname or non-loopback IPv4 address without a scheme, port, or path",
+    );
+  });
+
+  test("prefers the routed IPv4 address", () => {
+    expect(selectDemoHost(undefined, "10.20.30.40", ["192.168.2.20", "192.168.1.10"])).toBe(
+      "10.20.30.40",
+    );
+  });
+
+  test("falls back deterministically to sorted usable interface addresses", () => {
+    expect(
+      selectDemoHost(undefined, "127.0.0.1", [
+        "192.168.2.20",
+        "169.254.10.10",
+        "192.168.1.10",
+      ]),
+    ).toBe("192.168.1.10");
+  });
+
+  test("fails instead of advertising localhost when no address is usable", () => {
+    expect(() => selectDemoHost(undefined, undefined, ["127.0.0.1", "169.254.1.10"])).toThrow(
+      "Could not determine a remotely reachable demo host; set BAYOU_DEMO_HOST to this machine's LAN IPv4 or hostname",
+    );
+  });
+
+  test("maps only the demo wildcard engine listener to loopback", () => {
+    expect(localEngineOrigin("0.0.0.0:8080")).toBe("http://127.0.0.1:8080");
+    expect(localEngineOrigin("192.168.1.20:9090")).toBe("http://192.168.1.20:9090");
+  });
+});
+
 describe("demo Grafana provisioning", () => {
   test("is readable by non-root Grafana without exposing the query key", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bayoudb-demo-"));
@@ -85,6 +143,7 @@ describe("demo Grafana provisioning", () => {
 
       const provisioning = await readFile(datasourcePath, "utf8");
       expect(provisioning).toContain("queryKey: $__env{BAYOU_DEMO_QUERY_KEY}");
+      expect(provisioning).toContain("apiUrl: $__env{BAYOU_GRAFANA_API_URL}");
       expect(provisioning).not.toContain("byq_");
       expect((await stat(datasourcePath)).mode & 0o777).toBe(0o644);
     } finally {

@@ -1,0 +1,115 @@
+diff --git a/node_modules/@better-auth/mcp/.bun-tag-49545dc1582d6ad9 b/.bun-tag-49545dc1582d6ad9
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/@better-auth/mcp/.bun-tag-64f1e55cee2acc21 b/.bun-tag-64f1e55cee2acc21
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/dist/index.d.mts b/dist/index.d.mts
+index 6385cc4424b99aad3222cd84264f05ff122d2b91..e23d8a9e802f35b30f063fe465ef503ab7aff17c 100644
+--- a/dist/index.d.mts
++++ b/dist/index.d.mts
+@@ -9,6 +9,8 @@ interface McpProtectedRequestHandlerOptions {
+   issuer: string;
+   /** Canonical MCP protected-resource URL expected in the token audience. */
+   audience: string;
++  /** Permit a non-loopback HTTP audience for an explicitly scoped trusted demo. */
++  allowInsecureHttp?: boolean;
+   /**
+    * Additional JOSE verification constraints. `issuer` and `audience` remain
+    * authoritative from the top-level fields.
+@@ -79,6 +81,8 @@ interface McpOptions extends OAuthOptions<Scope[]> {
+    * accepted only on loopback hosts for local development.
+    */
+   resource: string;
++  /** Permit a non-loopback HTTP resource for an explicitly scoped trusted demo. */
++  allowInsecureHttp?: boolean;
+ }
+ /**
+  * Model Context Protocol authorization server.
+@@ -133,6 +137,8 @@ interface RequireMcpAuthOptions {
+    * Defaults to the server's resolved base URL.
+    */
+   resource?: string;
++  /** Permit a non-loopback HTTP resource for an explicitly scoped trusted demo. */
++  allowInsecureHttp?: boolean;
+   /**
+    * Expected token issuer. Defaults to the server's resolved base URL. Override
+    * when the JWT plugin is configured with a custom `jwt.issuer`.
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 643f01f07689e5aab8a9224c77b0e0313848eaf3..0bc71e22901d1cbb57896b5b41b838705f3d698e 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -11,7 +11,7 @@ function isLoopbackHost(hostname) {
+ *
+ * @internal
+ */
+-function validateMcpResource(resource) {
++function validateMcpResource(resource, allowInsecureHttp = false) {
+ 	if (typeof resource !== "string") throw new TypeError("MCP resource must be a single URL string");
+ 	let url;
+ 	try {
+@@ -22,7 +22,7 @@ function validateMcpResource(resource) {
+ 	if (url.username || url.password) throw new TypeError("MCP resource URL must not contain credentials");
+ 	if (resource.includes("#")) throw new TypeError("MCP resource URL must not contain a fragment");
+ 	if (resource.includes("?")) throw new TypeError("MCP resource URL must not contain a query; to protect a query-carrying resource, verify tokens with verifyAccessTokenRequest and build challenges with createResourceServerChallenge");
+-	if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) throw new TypeError("MCP resource URL must use HTTPS, except for localhost or loopback IP development URLs");
++	if (url.protocol !== "https:" && !(url.protocol === "http:" && (isLoopbackHost(url.hostname) || allowInsecureHttp))) throw new TypeError("MCP resource URL must use HTTPS, except for localhost or loopback IP development URLs");
+ 	return resource;
+ }
+ function toChallengeResponse(error, resource, opts) {
+@@ -51,7 +51,7 @@ function toChallengeResponse(error, resource, opts) {
+ * @external
+ */
+ const createMcpProtectedRequestHandler = (options, handler) => {
+-	const resource = validateMcpResource(options.audience);
++	const resource = validateMcpResource(options.audience, options.allowInsecureHttp);
+ 	const resolvedChallengeOptions = {
+ 		challengeScopes: options.challengeScopes ?? options.requiredScopes,
+ 		dpopSigningAlgorithms: options.dpop?.signingAlgorithms
+@@ -167,14 +167,16 @@ const buildResourceServerMetadata = (ctx, providerOptions, resource) => {
+ * ```
+ */
+ const mcp = (options) => {
+-	const { resource: configuredResource, refreshTokenReuseInterval = 30, ...oauthOptions } = options;
+-	const resource = validateMcpResource(configuredResource);
+-	const provider = oauthProvider({
++	const { resource: configuredResource, refreshTokenReuseInterval = 30, allowInsecureHttp = false, ...oauthOptions } = options;
++	const resource = validateMcpResource(configuredResource, allowInsecureHttp);
++	const providerOptions = {
+ 		refreshTokenReuseInterval,
++		allowInsecureHttp,
+ 		...oauthOptions,
+ 		resources: appendProtectedResource(oauthOptions.resources, resource),
+ 		clientRegistrationDefaultResources: appendResourceIdentifier(oauthOptions.clientRegistrationDefaultResources, resource)
+-	});
++	};
++	const provider = oauthProvider(providerOptions);
+ 	const serveProviderDiscovery = provider.onRequest;
+ 	return {
+ 		...provider,
+@@ -194,7 +196,7 @@ const mcp = (options) => {
+ 				status: 405,
+ 				headers: { Allow: "GET, HEAD" }
+ 			}) };
+-			const response = metadataResponse(buildResourceServerMetadata({ context: ctx }, oauthOptions, resource));
++			const response = metadataResponse(buildResourceServerMetadata({ context: ctx }, providerOptions, resource));
+ 			if (request.method === "HEAD") return { response: new Response(null, {
+ 				status: response.status,
+ 				headers: response.headers
+@@ -224,7 +226,7 @@ const mcp = (options) => {
+ * @external
+ */
+ const requireMcpAuth = (auth, handler, opts) => {
+-	if (opts?.resource !== void 0) validateMcpResource(opts.resource);
++	if (opts?.resource !== void 0) validateMcpResource(opts.resource, opts.allowInsecureHttp);
+ 	return async (req) => {
+ 		const { baseURL, internalAdapter } = await auth.$context;
+ 		if (!baseURL) throw new Error("requireMcpAuth requires a resolvable base URL. For dynamic base URLs use `createMcpProtectedRequestHandler` with explicit verification options.");
+@@ -234,6 +236,7 @@ const requireMcpAuth = (auth, handler, opts) => {
+ 		return createMcpProtectedRequestHandler({
+ 			issuer,
+ 			audience: resource,
++			allowInsecureHttp: opts?.allowInsecureHttp,
+ 			requiredScopes: opts?.requiredScopes,
+ 			challengeScopes: opts?.challengeScopes,
+ 			isScopeSatisfied: opts?.isScopeSatisfied,

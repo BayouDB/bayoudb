@@ -11,12 +11,15 @@ services:
   grafana:
     image: grafana/grafana:12.4.6
     ports:
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "0.0.0.0:${GRAFANA_PORT:-3001}:3000"
     environment:
       # Grafana expands this into secureJsonData while provisioning. Keeping the
       # key out of the bind-mounted YAML lets non-root Grafana read that file on
       # Linux without making a host credential world-readable.
       BAYOU_DEMO_QUERY_KEY: ${BAYOU_DEMO_QUERY_KEY:?BAYOU_DEMO_QUERY_KEY must be set}
+      # Provisioned into jsonData so Grafana administrators can override it in
+      # the datasource settings without rebuilding the plugin.
+      BAYOU_GRAFANA_API_URL: ${BAYOU_GRAFANA_API_URL:-http://host.docker.internal:3100}
       GF_SECURITY_ADMIN_USER: ${BAYOU_ADMIN_USERNAME:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${BAYOU_ADMIN_PASSWORD:-admin}
       # This repository does not sign plugin artifacts. Local development only —

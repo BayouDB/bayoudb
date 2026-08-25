@@ -710,3 +710,29 @@ test("switching a target between kinds fixes its source kind and keeps only what
   choose(dropdown(versioned.tree, "bayou-version"), "all");
   expect(versioned.patches).toHaveLength(1);
 });
+
+test("datasource settings expose an editable API origin without disturbing credentials", async () => {
+  // React and Grafana UI mocks must be installed before loading the editor module.
+  const { ConfigEditor } = await import("../src/editors");
+  const changes: unknown[] = [];
+  const tree = ConfigEditor({
+    options: {
+      jsonData: { apiUrl: "http://host.docker.internal:3100", excludeInProgress: true },
+      secureJsonData: { queryKey: "unchanged" },
+      secureJsonFields: { queryKey: true },
+    },
+    onOptionsChange: (next) => changes.push(next),
+  });
+
+  expect(text(tree)).toContain("BayouDB API origin");
+  const origin = elements(tree, "input").find((element) => element.props.type === "url");
+  expect(origin?.props.value).toBe("http://host.docker.internal:3100");
+  (origin?.props.onChange as (event: { target: { value: string } }) => void)({
+    target: { value: "https://bayou.example.com" },
+  });
+  expect(changes).toEqual([{
+    jsonData: { apiUrl: "https://bayou.example.com", excludeInProgress: true },
+    secureJsonData: { queryKey: "unchanged" },
+    secureJsonFields: { queryKey: true },
+  }]);
+});

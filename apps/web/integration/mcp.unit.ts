@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mcp } from "@better-auth/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 
@@ -354,4 +355,20 @@ describe("BayouDB MCP server", () => {
     })).not.toThrow();
   });
 
+});
+
+describe("MCP trusted-demo dependency patch", () => {
+  const options: Parameters<typeof mcp>[0] = {
+    loginPage: "/login",
+    consentPage: "/oauth/consent",
+    resource: "http://192.0.2.10:3100/api/mcp",
+    scopes: ["definitions:read"],
+  };
+
+  test("retains upstream HTTPS rejection unless the caller opts in explicitly", () => {
+    expect(() => mcp(options)).toThrow(
+      "MCP resource URL must use HTTPS, except for localhost or loopback IP development URLs",
+    );
+    expect(() => mcp({ ...options, allowInsecureHttp: true })).not.toThrow();
+  });
 });

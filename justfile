@@ -157,16 +157,28 @@ demo *args: check-tools
 
     # .env is written before anything reads it, and sourced here rather than
     # relying on just's dotenv-load: that runs at parse time, which is before
-    # this recipe could have created the file on a fresh clone.
+    # this recipe could have created the file on a fresh clone. Persistent
+    # deployment URLs stay untouched; this process splits bind, host-local,
+    # browser, and container perspectives explicitly.
     node scripts/demo.mjs env
     set -a; source .env; set +a
-    export BAYOU_CONTROL_PLANE_URL="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3100}"
-    export BAYOU_PUBLIC_URL="${BAYOU_PUBLIC_URL:-$BAYOU_CONTROL_PLANE_URL}"
-    export BAYOU_ENGINE_ADDR="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
-    control_port="$(node -e 'process.stdout.write(new URL(process.env.BAYOU_CONTROL_PLANE_URL).port || "3100")')"
+    configured_control_url="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3100}"
+    configured_engine_addr="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
+    control_port="$(node -e 'process.stdout.write(new URL(process.argv[1]).port || "3100")' "$configured_control_url")"
+    engine_port="$(node -e 'process.stdout.write(new URL(`http://${process.argv[1]}`).port || "8080")' "$configured_engine_addr")"
     grafana_port="${GRAFANA_PORT:-3001}"
+    demo_host="$(node scripts/demo.mjs host)"
+
     export BAYOU_DEMO_MODE=1
-    export BAYOU_GRAFANA_URL="http://127.0.0.1:${grafana_port}"
+    export BAYOU_DEMO_HOST="$demo_host"
+    export BAYOU_CONTROL_PLANE_URL="http://127.0.0.1:${control_port}"
+    export BAYOU_PUBLIC_URL="http://${demo_host}:${control_port}"
+    export BAYOU_ENGINE_ADDR="0.0.0.0:${engine_port}"
+    local_engine_origin="http://127.0.0.1:${engine_port}"
+    export BAYOU_VALIDATION_INGEST_URL="${local_engine_origin}/ingest/validation"
+    export BAYOU_PUBLIC_INGEST_URL="http://${demo_host}:${engine_port}/ingest"
+    export BAYOU_GRAFANA_URL="http://${demo_host}:${grafana_port}"
+    export BAYOU_GRAFANA_API_URL="http://host.docker.internal:${control_port}"
     export BAYOU_GRAFANA_DATASOURCE_UID=bayoudb-demo
     export BAYOU_GRAFANA_ORG_ID=1
     export BAYOU_GRAFANA_DASHBOARD_UID=bayoudb-demo-dashboard
@@ -220,12 +232,10 @@ demo *args: check-tools
         exit 1
     fi
 
-    # The proxy origin is compiled into the plugin, so the demo build targets
-    # the control plane as seen from inside the Grafana container.
+    # The plugin artifact is origin-agnostic; Compose provisions the control
+    # plane origin into this demo's editable datasource.
     echo "==> Building the Grafana datasource plugin"
-    (cd apps/grafana-datasource && \
-        BAYOU_GRAFANA_API_URL="http://host.docker.internal:${control_port}" \
-        BAYOU_GRAFANA_ALLOW_LOCAL_HTTP=1 bun run build >/dev/null)
+    (cd apps/grafana-datasource && bun run build >/dev/null)
 
     # Turbopack's persistent dev cache survives across sessions and can retain
     # corrupted Tailwind class candidates from an earlier editing session; the
@@ -270,7 +280,7 @@ demo *args: check-tools
         [ $SECONDS -lt $deadline ] || { echo "control plane did not start; see .demo/logs/web.log"; exit 1; }
         sleep 1
     done
-    until curl -sf "http://$BAYOU_ENGINE_ADDR/health" >/dev/null 2>&1; do
+    until curl -sf "${local_engine_origin}/health" >/dev/null 2>&1; do
         [ $SECONDS -lt $deadline ] || { echo "engine did not start; see .demo/logs/engine.log"; exit 1; }
         sleep 2
     done
@@ -284,10 +294,15 @@ demo *args: check-tools
     pids+=($!)
 
     echo ""
-    echo "  Control plane   $BAYOU_CONTROL_PLANE_URL          (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
-    echo "  Grafana         http://localhost:${grafana_port}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
+    echo "  Detected host   ${demo_host}"
+    echo "  Control plane   ${BAYOU_PUBLIC_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
+    echo "  Grafana         ${BAYOU_GRAFANA_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "                  dashboard 'BayouDB demo — login duration', datasource provisioned"
-    echo "  Ingest engine   http://$BAYOU_ENGINE_ADDR/ingest"
+    echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
+    echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
+    echo ""
+    echo "  WARNING: Trusted-LAN demo: HTTP credentials and API keys are plaintext on ports"
+    echo "           ${control_port}, ${grafana_port}, and ${engine_port}."
     echo ""
     echo "  An hour of history is loaded and fresh events keep arriving every 5s."
     echo "  Logs: .demo/logs/{web,engine,traffic}.log      Ctrl-C stops the host processes."

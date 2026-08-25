@@ -105,8 +105,9 @@ export function readBayouAuthConfig(): BayouAuthConfig {
     publicUrl.hostname === "127.0.0.1" ||
     publicUrl.hostname === "[::1]" ||
     publicUrl.hostname === "::1";
-  if (publicUrl.protocol !== "https:" && !(publicUrl.protocol === "http:" && loopback)) {
-    throw new Error("BAYOU_PUBLIC_URL must use HTTPS except on a loopback host");
+  const demoHttp = process.env.BAYOU_DEMO_MODE === "1" && publicUrl.protocol === "http:";
+  if (publicUrl.protocol !== "https:" && !(publicUrl.protocol === "http:" && loopback) && !demoHttp) {
+    throw new Error("BAYOU_PUBLIC_URL must use HTTPS except on loopback or in demo mode");
   }
 
   const secret = requiredEnvironment("BAYOU_AUTH_SECRET");
@@ -303,6 +304,7 @@ function createBayouAuthOptions(
         loginPage: "/login",
         consentPage: "/oauth/consent",
         resource: config.resource,
+        allowInsecureHttp: allowDemoClientRegistration,
         scopes: [...ALL_MCP_SCOPES, "offline_access"],
         accessTokenExpiresIn: dependencies.accessTokenExpiresIn ?? ACCESS_TOKEN_SECONDS,
         refreshTokenExpiresIn: dependencies.refreshTokenExpiresIn ?? REFRESH_TOKEN_SECONDS,

@@ -8,6 +8,7 @@ pub const ENV_CONTROL_PLANE_URL: &str = "BAYOU_CONTROL_PLANE_URL";
 pub const ENV_SYNC_TOKEN: &str = "BAYOU_ENGINE_SYNC_TOKEN";
 pub const ENV_VALIDATION_INGEST_TOKEN: &str = "BAYOU_VALIDATION_INGEST_TOKEN";
 pub const ENV_TRUSTED_TLS_PROXY: &str = "BAYOU_TRUSTED_TLS_PROXY";
+const ENV_DEMO_MODE: &str = "BAYOU_DEMO_MODE";
 pub const POLL_MIN: Duration = Duration::from_secs(5);
 pub const POLL_MAX: Duration = Duration::from_secs(10);
 
@@ -97,14 +98,16 @@ pub fn validate_ingress_bind(addr: std::net::SocketAddr) -> Result<(), IngressCo
             return Err(IngressConfigError::InvalidTrustedTlsProxy);
         }
     };
-    validate_ingress_bind_with(addr, trusted_tls_proxy)
+    let demo_mode = matches!(std::env::var(ENV_DEMO_MODE).as_deref(), Ok("1"));
+    validate_ingress_bind_with(addr, trusted_tls_proxy, demo_mode)
 }
 
 fn validate_ingress_bind_with(
     addr: std::net::SocketAddr,
     trusted_tls_proxy: bool,
+    demo_mode: bool,
 ) -> Result<(), IngressConfigError> {
-    if !addr.ip().is_loopback() && !trusted_tls_proxy {
+    if !addr.ip().is_loopback() && !(trusted_tls_proxy || demo_mode) {
         return Err(IngressConfigError::TrustedTlsProxyRequired);
     }
     Ok(())
@@ -123,15 +126,48 @@ mod tests {
     }
 
     #[test]
+    fn demo_mode_does_not_allow_plaintext_remote_control_plane_sync() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::demo_mode_remote_sync_child",
+                "--nocapture",
+            ])
+            .env("BAYOU_DEMO_REMOTE_SYNC_CHILD", "1")
+            .env(ENV_DEMO_MODE, "1")
+            .env(ENV_CONTROL_PLANE_URL, "http://192.0.2.10:3100")
+            .env(ENV_SYNC_TOKEN, "test-sync-token")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child test failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn demo_mode_remote_sync_child() {
+        if std::env::var("BAYOU_DEMO_REMOTE_SYNC_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        assert!(matches!(
+            SyncConfig::from_env(),
+            Err(SyncConfigError::TlsRequired)
+        ));
+    }
+
+    #[test]
     fn ingestion_requires_an_explicit_tls_proxy_for_non_loopback_binds() {
         let local = "127.0.0.1:8080".parse().unwrap();
         let public = "0.0.0.0:8080".parse().unwrap();
-        assert!(validate_ingress_bind_with(local, false).is_ok());
+        assert!(validate_ingress_bind_with(local, false, false).is_ok());
         assert!(matches!(
-            validate_ingress_bind_with(public, false),
+            validate_ingress_bind_with(public, false, false),
             Err(IngressConfigError::TrustedTlsProxyRequired)
         ));
-        assert!(validate_ingress_bind_with(public, true).is_ok());
+        assert!(validate_ingress_bind_with(public, true, false).is_ok());
+        assert!(validate_ingress_bind_with(public, false, true).is_ok());
     }
 
     #[test]

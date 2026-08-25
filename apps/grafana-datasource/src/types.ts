@@ -40,6 +40,8 @@ export type BayouQuery = {
 };
 
 export type BayouOptions = {
+  /** HTTP(S) origin the Grafana server uses for Query API proxy requests. */
+  apiUrl?: string;
   /**
    * When the datasource is used for live Grafana dashboards, hold back the
    * still-filling "current" bucket so a half-empty interval does not read as a

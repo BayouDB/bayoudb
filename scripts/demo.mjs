@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Support script for `just demo` — the one-command local demonstration stack.
+// Support script for `just demo` — the one-command demonstration stack.
 //
 //   node scripts/demo.mjs env      ensure .env holds working demo credentials
+//   node scripts/demo.mjs host     print the advertised hostname or LAN IPv4
 //   node scripts/demo.mjs seed     author the demo metric, backfill an hour of
 //                                  events, and write Grafana provisioning
 //   node scripts/demo.mjs traffic  keep posting live events until killed
@@ -11,7 +12,10 @@
 // committed constant.
 
 import { createHash, randomBytes } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { isIPv4 } from "node:net";
+import { networkInterfaces } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -42,6 +46,82 @@ const SERIES = [
   { region: "eu", platform: "pc", base: 55 },
   { region: "eu", platform: "mobile", base: 95 },
 ];
+
+const INVALID_DEMO_HOST =
+  "BAYOU_DEMO_HOST must be a hostname or non-loopback IPv4 address without a scheme, port, or path";
+const MISSING_DEMO_HOST =
+  "Could not determine a remotely reachable demo host; set BAYOU_DEMO_HOST to this machine's LAN IPv4 or hostname";
+
+function isUsableIpv4(value) {
+  if (!isIPv4(value)) return false;
+  const [first, second] = value.split(".").map(Number);
+  return value !== "0.0.0.0"
+    && first !== 127
+    && !(first === 169 && second === 254)
+    && !(first >= 224 && first <= 239);
+}
+
+function isDnsHostname(value) {
+  if (value.length > 253 || value.toLowerCase() === "localhost" || value.toLowerCase().endsWith(".localhost")) {
+    return false;
+  }
+  if (/^[0-9.]+$/.test(value)) return false;
+  return value.split(".").every(
+    (label) => label.length > 0
+      && label.length <= 63
+      && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+  );
+}
+
+function validateExplicitDemoHost(value) {
+  if (value !== value.trim() || /\s/.test(value) || (!isUsableIpv4(value) && !isDnsHostname(value))) {
+    throw new Error(INVALID_DEMO_HOST);
+  }
+  return value;
+}
+
+export function selectDemoHost(explicitHost, routedIpv4, interfaceIpv4s) {
+  if (explicitHost !== undefined && explicitHost !== "") return validateExplicitDemoHost(explicitHost);
+  if (routedIpv4 !== undefined && isUsableIpv4(routedIpv4)) return routedIpv4;
+  const fallback = interfaceIpv4s.filter(isUsableIpv4).sort()[0];
+  if (fallback) return fallback;
+  throw new Error(MISSING_DEMO_HOST);
+}
+
+async function routedDemoIpv4() {
+  return new Promise((resolve) => {
+    const socket = createSocket("udp4");
+    let settled = false;
+    const finish = (address) => {
+      if (settled) return;
+      settled = true;
+      socket.removeAllListeners("error");
+      try {
+        socket.close(() => resolve(address));
+      } catch {
+        resolve(address);
+      }
+    };
+
+    socket.once("error", () => finish(undefined));
+    socket.connect(53, "1.1.1.1", () => {
+      const address = socket.address();
+      finish(typeof address === "object" ? address.address : undefined);
+    });
+  });
+}
+
+export async function detectDemoHost(explicitHost = process.env.BAYOU_DEMO_HOST) {
+  if (explicitHost !== undefined && explicitHost !== "") {
+    return selectDemoHost(explicitHost, undefined, []);
+  }
+  const routedIpv4 = await routedDemoIpv4();
+  const interfaceIpv4s = Object.values(networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .filter((entry) => entry.family === "IPv4" && !entry.internal)
+    .map((entry) => entry.address);
+  return selectDemoHost(undefined, routedIpv4, interfaceIpv4s);
+}
 
 // ---------------------------------------------------------------------------
 // .env
@@ -146,11 +226,19 @@ function required(name) {
 }
 
 const controlOrigin = () => required("BAYOU_CONTROL_PLANE_URL").replace(/\/$/, "");
-const engineOrigin = () => `http://${process.env.BAYOU_ENGINE_ADDR ?? "127.0.0.1:8080"}`;
+const publicControlOrigin = () => required("BAYOU_PUBLIC_URL").replace(/\/$/, "");
+export function localEngineOrigin(bindAddress) {
+  const origin = new URL(`http://${bindAddress}`);
+  if (origin.hostname === "0.0.0.0") origin.hostname = "127.0.0.1";
+  return origin.origin;
+}
+
+const engineOrigin = () => localEngineOrigin(process.env.BAYOU_ENGINE_ADDR ?? "127.0.0.1:8080");
 
 async function control(cookie, method, pathname, body) {
-  const origin = controlOrigin();
-  const response = await fetch(`${origin}${pathname}`, {
+  const targetOrigin = controlOrigin();
+  const origin = publicControlOrigin();
+  const response = await fetch(`${targetOrigin}${pathname}`, {
     method,
     headers: { "content-type": "application/json", origin, ...(cookie ? { cookie } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -160,8 +248,9 @@ async function control(cookie, method, pathname, body) {
 }
 
 async function login() {
-  const origin = controlOrigin();
-  const response = await fetch(`${origin}/api/auth/login`, {
+  const targetOrigin = controlOrigin();
+  const origin = publicControlOrigin();
+  const response = await fetch(`${targetOrigin}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
     body: JSON.stringify({ identifier: required("BAYOU_ADMIN_USERNAME"), password: required("BAYOU_ADMIN_PASSWORD") }),
@@ -430,9 +519,10 @@ export async function writeProvisioning(namespaceId, definitionId, targetRoot = 
 
   // The datasource file is bind-mounted into a non-root Grafana container.
   // Keep the credential in the container environment so this file can be
-  // world-readable without exposing the key on the host.
+  // world-readable without exposing the key on the host. The non-secret API
+  // origin is also expanded from Compose so operators can override it.
   const datasourcePath = path.join(targetRoot, "datasources", "bayoudb.yaml");
-  await writeFile(datasourcePath, `# Generated by 'just demo'. The Query API credential is supplied through the Grafana container environment.
+  await writeFile(datasourcePath, `# Generated by 'just demo'. The API origin and Query API credential are supplied through the Grafana container environment.
 apiVersion: 1
 datasources:
   - name: BayouDB
@@ -441,7 +531,8 @@ datasources:
     access: proxy
     isDefault: true
     editable: true
-    jsonData: {}
+    jsonData:
+      apiUrl: $__env{BAYOU_GRAFANA_API_URL}
     secureJsonData:
       queryKey: $__env{BAYOU_DEMO_QUERY_KEY}
 `);
@@ -549,7 +640,11 @@ async function traffic() {
   }
 }
 
-const commands = { env: ensureEnv, seed, traffic };
+async function printHost() {
+  console.log(await detectDemoHost());
+}
+
+const commands = { env: ensureEnv, host: printHost, seed, traffic };
 const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsScript) {

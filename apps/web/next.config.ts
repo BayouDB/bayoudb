@@ -22,7 +22,13 @@ const nextConfig: NextConfig = {
   // fall back to native GET submits, which sends the login form's password
   // through the URL. Both loopback spellings are the same host here, and the
   // rest of the repository (.env.example, the engine, the demo) says 127.0.0.1.
-  allowedDevOrigins: ["localhost", "127.0.0.1"],
+  allowedDevOrigins: [
+    "localhost",
+    "127.0.0.1",
+    ...(process.env.BAYOU_DEMO_MODE === "1" && process.env.BAYOU_DEMO_HOST
+      ? [process.env.BAYOU_DEMO_HOST]
+      : []),
+  ],
 };
 
 export default nextConfig;

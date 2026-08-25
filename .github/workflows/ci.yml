@@ -104,6 +104,10 @@ jobs:
       - name: test
         run: bun run test
 
+      - name: demo script test
+        working-directory: .
+        run: bun test scripts/demo.test.mjs
+
       # Last, because it is the slowest and the three above fail faster. It is
       # also the only step that exercises the app as it actually runs: config
       # that typechecks can still fail to build (next.config.ts uses __dirname,

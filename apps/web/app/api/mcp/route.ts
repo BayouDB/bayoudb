@@ -140,6 +140,7 @@ function createProtectedMcpEndpoint() {
     },
     {
       resource: config.resource,
+      allowInsecureHttp: process.env.BAYOU_DEMO_MODE === "1",
       issuer: config.issuer,
       jwksUrl: config.jwksUrl,
       challengeScopes: ALL_MCP_SCOPES,

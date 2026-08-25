@@ -11,7 +11,7 @@
   "routes": [
     {
       "path": "bayou",
-      "url": "__BAYOU_API_URL__",
+      "url": "{{ .JsonData.apiUrl }}",
       "headers": [{ "name": "Authorization", "content": "Bearer {{ .SecureJsonData.queryKey }}" }]
     }
   ],

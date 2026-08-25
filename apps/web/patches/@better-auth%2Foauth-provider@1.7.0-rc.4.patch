@@ -1,0 +1,61 @@
+diff --git a/node_modules/@better-auth/oauth-provider/.bun-tag-46319cb0405710aa b/.bun-tag-46319cb0405710aa
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 4d9d13deeddca3760be6d505d26d40570c37d4e2..19c0738d5da07493c082d1b2ce25287f0483ab2b 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -2318,7 +2318,7 @@ function authServerMetadata(ctx, opts, overrides) {
+ 	const backchannelSupported = !overrides?.jwt_disabled;
+ 	return {
+ 		scopes_supported: overrides?.scopes_supported,
+-		issuer: validateIssuerUrl(opts?.jwt?.issuer ?? baseURL),
++		issuer: validateIssuerUrl(opts?.jwt?.issuer ?? baseURL, opts?.allowInsecureHttp ?? overrides?.allowInsecureHttp),
+ 		authorization_endpoint: `${baseURL}/oauth2/authorize`,
+ 		token_endpoint: `${baseURL}/oauth2/token`,
+ 		jwks_uri: overrides?.jwt_disabled ? void 0 : opts?.jwks?.remoteUrl ?? `${baseURL}${opts?.jwks?.jwksPath ?? "/jwks"}`,
+@@ -2378,7 +2378,8 @@ function buildAuthServerMetadata(ctx, opts) {
+ 			token_endpoint_auth_methods_supported: getSupportedAuthMethods(opts, { includeNone: publicClientSupported }),
+ 			endpoint_auth_methods_supported: getSupportedAuthMethods(opts),
+ 			jwt_disabled: opts.disableJwtPlugin,
+-			dpop_signing_alg_values_supported: opts.dpop?.signingAlgorithms
++			dpop_signing_alg_values_supported: opts.dpop?.signingAlgorithms,
++			allowInsecureHttp: opts.allowInsecureHttp
+ 		})
+ 	};
+ }
+@@ -5626,10 +5627,10 @@ function redirectWithPromptNoneError(ctx, opts, query, error, description) {
+ *
+ * @returns The validated issuer URL, or a sanitized version if invalid
+ */
+-function validateIssuerUrl(issuer) {
++function validateIssuerUrl(issuer, allowInsecureHttp = false) {
+ 	try {
+ 		const url = new URL(issuer);
+-		if (url.protocol !== "https:" && !isLoopbackHost(url.host)) url.protocol = "https:";
++		if (url.protocol !== "https:" && !(allowInsecureHttp && url.protocol === "http:") && !isLoopbackHost(url.host)) url.protocol = "https:";
+ 		url.search = "";
+ 		url.hash = "";
+ 		return url.toString().replace(/\/$/, "");
+@@ -5648,7 +5649,7 @@ function getIssuer(ctx, opts) {
+ 	} catch {
+ 		issuer = ctx.context.baseURL;
+ 	}
+-	return validateIssuerUrl(issuer);
++	return validateIssuerUrl(issuer, opts.allowInsecureHttp);
+ }
+ /**
+ * Error page url if redirect_uri has not been verified yet
+diff --git a/dist/oauth-Bi2PA_d1.d.mts b/dist/oauth-Bi2PA_d1.d.mts
+index e3ee051e8bf87b55b4927189246e5e3bcb9aa231..fbffa893b5f5e0859031e60dad57c35033afb629 100644
+--- a/dist/oauth-Bi2PA_d1.d.mts
++++ b/dist/oauth-Bi2PA_d1.d.mts
+@@ -1079,6 +1079,8 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
+    * Custom schema definitions
+    */
+   schema?: InferOptionSchema<typeof schema>;
++  /** Permit a non-loopback HTTP issuer for an explicitly scoped trusted demo. */
++  allowInsecureHttp?: boolean;
+   /**
+    * The scopes that the client is allowed to request.
+    * Must contain "openid" to be considered an OIDC server,

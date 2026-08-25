@@ -17,6 +17,7 @@ beforeEach(() => {
   process.env.BAYOU_ADMIN_USERNAME = "admin";
   process.env.BAYOU_ADMIN_PASSWORD = "correct horse battery staple";
   process.env.BAYOU_PUBLIC_URL = "https://bayou.test";
+  delete process.env.BAYOU_DEMO_MODE;
 });
 
 afterEach(() => {
@@ -153,6 +154,36 @@ describe("UI authentication", () => {
     expect(() => requireSameOrigin(new Request("https://bayou.test/api", {
       method: "POST",
       headers: { origin: "https://evil.test" },
+    }))).toThrow("Same-origin");
+  });
+
+  test("rejects non-loopback HTTP outside exact demo mode", () => {
+    process.env.BAYOU_PUBLIC_URL = "http://192.0.2.10:3100";
+    for (const demoMode of [undefined, "true"]) {
+      if (demoMode === undefined) delete process.env.BAYOU_DEMO_MODE;
+      else process.env.BAYOU_DEMO_MODE = demoMode;
+      expect(() => readBayouAuthConfig()).toThrow(
+        "BAYOU_PUBLIC_URL must use HTTPS except on loopback or in demo mode",
+      );
+    }
+  });
+
+  test("accepts one LAN HTTP origin in exact demo mode without weakening same-origin checks", () => {
+    process.env.BAYOU_PUBLIC_URL = "http://192.0.2.10:3100";
+    process.env.BAYOU_DEMO_MODE = "1";
+
+    const config = readBayouAuthConfig();
+    expect(config.publicUrl.origin).toBe("http://192.0.2.10:3100");
+    expect(config.issuer).toBe("http://192.0.2.10:3100/api/auth");
+    expect(config.resource).toBe("http://192.0.2.10:3100/api/mcp");
+    expect(config.jwksUrl).toBe("http://192.0.2.10:3100/api/auth/jwks");
+    expect(() => requireSameOrigin(new Request("http://192.0.2.10:3100/api", {
+      method: "POST",
+      headers: { origin: "http://192.0.2.10:3100" },
+    }))).not.toThrow();
+    expect(() => requireSameOrigin(new Request("http://192.0.2.10:3100/api", {
+      method: "POST",
+      headers: { origin: "http://192.0.2.11:3100" },
     }))).toThrow("Same-origin");
   });
 });

@@ -9,7 +9,7 @@ From the repository root:
 ```sh
 cd apps/grafana-datasource
 bun install --frozen-lockfile
-BAYOU_GRAFANA_API_URL=https://bayou.example.com bun run check
+bun run check
 ```
 
 The reproducible build writes `dist/module.js`, `dist/plugin.json`, the logo, source map, and this README. Grafana supplies `react`, `@grafana/data`, `@grafana/runtime`, and `@grafana/ui` at runtime through its SystemJS import map, so they remain external rather than being bundled — the editor's dropdowns are Grafana's own `Combobox` and cost the bundle nothing. `plugin.json` therefore pins `grafanaDependency: ">=12.4.0"`, the version whose `Combobox` API this editor targets.
@@ -21,11 +21,12 @@ The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version
 1. Build the plugin.
 2. Copy or mount `apps/grafana-datasource/dist` as `<grafana-plugins-dir>/bayoudb-datasource`.
 3. This repository does not sign release artifacts. For local development only, set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=bayoudb-datasource`, then restart Grafana. Sign the plugin before production distribution.
-4. Build with `BAYOU_GRAFANA_API_URL` set to the administrator-approved HTTPS control-plane origin. The build rejects HTTP, credentials, paths, queries, and fragments. The origin is compiled into the proxy route and cannot be changed by datasource editors or Grafana API writes; rebuilding for another origin requires reprovisioning credentials.
-5. Add a **BayouDB** datasource and configure:
-   - **Health-check numeric definition UUID**: an existing non-deleted numeric definition;
+4. Add a **BayouDB** datasource and configure:
+   - **BayouDB API origin**: an HTTP(S) origin reachable from the Grafana server;
    - **Query key**: a distinct `byq_` credential whose SHA-256 digest is in `BAYOU_QUERY_KEY_SHA256` on the control plane.
-6. Choose **Save & test**. The health check performs a bounded five-minute `count` query through the same API and credential used by panels.
+5. Choose **Save & test**. The health check discovers namespaces through the same origin and credential used by panels.
+
+The demo Compose stack provisions `jsonData.apiUrl` from `BAYOU_GRAFANA_API_URL`, defaulting to `http://host.docker.internal:3100`. The datasource remains editable in Grafana, so an administrator can override that origin without rebuilding the plugin.
 
 Each panel target selects a metric definition by name, a current/specific/all-history version, any number of aggregation functions, an optional output rollup, and label filters — all through dropdowns and toggles, with the resulting query shown as a one-line expression. Every dropdown is a `Combobox`: it filters as you type, virtualizes its menu, and carries a description under each option. The `+ function` picker stays pinned beside the row label and the selected functions sit on the row beneath it, flowing left to right. Grafana's dashboard time range supplies the Query API's half-open UTC bounds.
 

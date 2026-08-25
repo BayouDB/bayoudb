@@ -952,7 +952,21 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
 export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {
   return h("div", { style: STYLES.config },
-    h("p", null, "The API origin is administrator-controlled at plugin build time. Metric definitions are discovered automatically after the query credential is configured."),
+    h("p", null, "Grafana sends BayouDB requests through its server-side datasource proxy. Configure an origin that the Grafana server can reach."),
+    h("label", { style: STYLES.field },
+      h("span", { style: STYLES.fieldLabel }, "BayouDB API origin"),
+      h("input", {
+        style: STYLES.input,
+        type: "url",
+        value: options.jsonData.apiUrl ?? "",
+        placeholder: "https://bayou.example.com",
+        required: true,
+        onChange: (event: InputEvent) => onOptionsChange({
+          ...options,
+          jsonData: { ...options.jsonData, apiUrl: event.target.value },
+        }),
+      }),
+    ),
     h("label", { style: STYLES.field },
       h("span", { style: STYLES.fieldLabel }, options.secureJsonFields?.queryKey ? "Query key (configured; enter to replace)" : "Query key"),
       h("input", {
