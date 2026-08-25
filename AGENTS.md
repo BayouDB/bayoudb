@@ -54,5 +54,5 @@ Keep planning docs small, scoped, and current so they are cheap and reliable to 
 
 ## Version control
 
-- This repo uses GitButler (`but`), not raw git write commands. Each agent session gets its own branch; don't modify another agent's in-flight work.
-- Default to direct-to-main integration with `but land` after verification. Do not open pull requests unless the user explicitly requests one.
+- GitButler (`but`) is optional. Use it or standard Git; don't modify another agent's in-flight work.
+- Default to direct-to-main integration after verification (`but land` when using GitButler). Do not open pull requests unless the user explicitly requests one.
