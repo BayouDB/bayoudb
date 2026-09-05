@@ -11,9 +11,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import { normalizeDerivedDraft, type DerivedMetricDraft } from "@/lib/derived/draft";
+import { useConfirmationDialog } from "./confirmation-dialog";
 import {
   blankDerivedState,
-  blockedReason,
   buildDerivedPreviewQuery,
   draftForExecution,
   draftFromVersion,
@@ -23,7 +23,6 @@ import {
   sourceVersionsFromDefinitions,
   stateFromDraft,
   stepDiagnostics,
-  stepOfField,
   type DerivedAuthoringState,
   type DerivedPreviewQueryState,
   type DerivedStepId,
@@ -42,20 +41,19 @@ import { DerivedInputsStep } from "./derived-input-dialog";
 import { DerivedPreviewPanel } from "./derived-preview-panel";
 import { DerivedReviewStep } from "./derived-review-step";
 import type { DerivedPreviewResponse, DerivedView, PreviewIssue, PreviewStatus } from "./derived-types";
-import { Surface, Toolbar, View, ViewHeader } from "./primitives";
-import { Wizard, WizardStepBody, WizardWorkspace, type WizardStep } from "./wizard";
+import { useFirstRun } from "./first-run-provider";
+import { scheduleAuthoringValidation } from "./authoring-evidence";
+import { View, ViewHeader } from "./primitives";
+import { GuidedAuthoringWorkspace, type GuidedAuthoringStep } from "./wizard";
 
 export type { DerivedPreviewColumn, DerivedPreviewResponse, DerivedView } from "./derived-types";
 
 /**
- * The four-step derived-metric workspace.
+ * The mounted equation authoring workspace.
  *
- * This file owns the route calls, the step the operator is on, and preview
- * freshness. Every decision about the *draft* lives in
- * `lib/ui/derived-authoring-model.ts`, and each step's rendering lives in its
- * own component, because dialog focus, pointer geometry, formula autocomplete,
- * preview freshness, and review navigation are five independent state machines
- * that have no business sharing one function body.
+ * This file owns route calls and preview freshness. Every decision about the
+ * draft lives in `lib/ui/derived-authoring-model.ts`, while the source,
+ * definition, and result editors retain their own interaction state machines.
  */
 
 type ValidationResponse = {
@@ -70,20 +68,13 @@ const STATUS_TONE: Record<DerivedMetricStatus, "ok" | "warn" | "off"> = {
   disabled: "off",
 };
 
-const STEP_LABELS: Record<DerivedStepId, string> = {
-  inputs: "Inputs",
-  align: "Align",
-  calculate: "Calculate",
-  review: "Review & publish",
-};
-
-/** Which question each step's preview asks. Inputs has no preview at all. */
-const STAGE_OF_STEP: Record<DerivedStepId, "alignment" | "calculation" | null> = {
-  inputs: null,
-  align: "alignment",
-  calculate: "calculation",
-  review: "calculation",
-};
+function useDebouncedValue<T>(value: T): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    return scheduleAuthoringValidation(() => setDebounced(value));
+  }, [value]);
+  return debounced;
+}
 
 export function DerivedWizard({
   namespaces,
@@ -103,12 +94,13 @@ export function DerivedWizard({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const journey = useFirstRun();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [state, setState] = useState<DerivedAuthoringState>(() =>
     (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
-  const [current, setCurrent] = useState<DerivedStepId>("inputs");
   const [activeAlignmentSlot, setActiveAlignmentSlot] = useState<number | null>(null);
   const [previewStatus, setPreviewStatus] = useState<PreviewStatus>({ kind: "idle" });
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [guidedStep, setGuidedStep] = useState<DerivedStepId>(definition ? "calculate" : "inputs");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewQuery, setPreviewQuery] = useState<DerivedPreviewQueryState>(() =>
@@ -153,12 +145,15 @@ export function DerivedWizard({
    * it is confirmed and then rebuilt from blank, preserving only the identity
    * fields the operator typed rather than silently dropping their work.
    */
-  function changeNamespace(nextNamespaceId: string) {
+  async function changeNamespace(nextNamespaceId: string) {
     if (nextNamespaceId === namespaceId) return;
     if (state.draft.inputs.length) {
-      const confirmed = window.confirm(
-        "Changing namespace clears the pinned inputs, alignment, and formula, because an equation may only read metrics in its own namespace. Continue?",
-      );
+      const confirmed = await confirm({
+        title: "Change namespace and clear the equation?",
+        description: "Changing namespace clears the pinned inputs, alignment, and formula because an equation may only read metrics in its own namespace.",
+        confirmLabel: "Change namespace",
+        variant: "destructive",
+      });
       if (!confirmed) return;
     }
     const blank = blankDerivedState(nextNamespaceId);
@@ -173,7 +168,6 @@ export function DerivedWizard({
       },
     });
     setPreviewStatus({ kind: "idle" });
-    setCurrent("inputs");
     setActiveAlignmentSlot(null);
     router.replace(`/metrics/derived/new?namespace=${nextNamespaceId}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
   }
@@ -181,7 +175,20 @@ export function DerivedWizard({
   const { draft } = state;
   const minimumBucket = minimumBucketFor(draft, catalog);
   const publishDiagnostics = stepDiagnostics(state, catalog, "publish");
-  const stage = STAGE_OF_STEP[current];
+  const readinessCandidate = useMemo(() => draftForExecution(state, "publish"), [state]);
+  const debouncedReadinessCandidate = useDebouncedValue(readinessCandidate);
+  const readinessQuery = useQuery({
+    queryKey: ["control", "derived", "authoring-readiness", debouncedReadinessCandidate],
+    queryFn: ({ signal }) => api<ValidationResponse>("/api/control/derived/validate", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ draft: debouncedReadinessCandidate }),
+    }),
+    enabled: debouncedReadinessCandidate !== null,
+  });
+  const readinessCurrent = readinessCandidate !== null
+    && JSON.stringify(readinessCandidate) === JSON.stringify(debouncedReadinessCandidate);
+  const readinessDiagnostics = readinessCurrent ? readinessQuery.data?.diagnostics ?? [] : [];
 
   // The preview question tracks the draft until the operator takes it over.
   // Effects, not render-time state writes: a render that calls `setState` on
@@ -219,12 +226,12 @@ export function DerivedWizard({
    */
   const fingerprint = useMemo(
     () => JSON.stringify({
-      stage,
+      stage: "calculation",
       draft: normalizeDerivedDraft(draft),
-      formulaText: stage === "calculation" ? state.formulaText : null,
+      formulaText: state.formulaText,
       query: previewQuery,
     }),
-    [stage, draft, state.formulaText, previewQuery],
+    [draft, state.formulaText, previewQuery],
   );
 
   const validateMutation = useMutation({
@@ -265,28 +272,32 @@ export function DerivedWizard({
    * here" after the operator supplied one is worse than saying nothing.
    */
   const previewBlockers: PreviewIssue[] = useMemo(() => {
-    if (!stage) return [];
-    const mode = stage === "alignment" ? "alignment_preview" : "calculation_preview";
-    const diagnostics = stepDiagnostics(state, catalog, mode);
+    const diagnostics = stepDiagnostics(state, catalog, "calculation_preview");
     return (["inputs", "align", "calculate", "review"] as const).flatMap((step) =>
       diagnostics[step].map((message) => ({ step, field: step, message })));
-  }, [stage, state, catalog]);
+  }, [state, catalog]);
 
   // A live blocker outranks whatever the last request produced: the panel must
   // not offer to re-run a draft that cannot execute.
+  const previousPreview = previewStatus.kind === "success"
+    ? previewStatus.result
+    : previewStatus.kind === "loading" || previewStatus.kind === "error"
+      ? previewStatus.previous
+      : previewStatus.kind === "blocked"
+        ? previewStatus.previous ?? null
+        : null;
   const effectivePreviewStatus: PreviewStatus = previewBlockers.length
-    ? { kind: "blocked", reasons: previewBlockers }
+    ? { kind: "blocked", reasons: previewBlockers, previous: previousPreview }
     : previewStatus;
 
   async function runPreview() {
-    if (!stage || previewBlockers.length) return;
+    if (previewBlockers.length) return;
     setMessage(null);
     setError(null);
-    const candidate = draftForExecution(state, stage === "alignment" ? "alignment_preview" : "calculation_preview");
+    const candidate = draftForExecution(state, "calculation_preview");
     if (!candidate) {
       // The visible formula does not compile. Previewing the last valid tree
       // would show numbers for an expression that is not on screen.
-      setCurrent("calculate");
       return;
     }
     const previous = previewStatus.kind === "success"
@@ -295,7 +306,7 @@ export function DerivedWizard({
     setPreviewStatus({ kind: "loading", previous });
     const requested = fingerprint;
     try {
-      const result = await previewMutation.mutateAsync({ draft: candidate, stage });
+      const result = await previewMutation.mutateAsync({ draft: candidate, stage: "calculation" });
       setPreviewStatus({ kind: "success", result, fingerprint: requested });
     } catch (cause) {
       setPreviewStatus({
@@ -312,7 +323,6 @@ export function DerivedWizard({
     setError(null);
     const candidate = draftForExecution(state, "publish");
     if (!candidate) {
-      setCurrent("calculate");
       setError(state.formulaCompilation.ok ? null : state.formulaCompilation.message);
       return;
     }
@@ -320,13 +330,22 @@ export function DerivedWizard({
       const validation = await validateMutation.mutateAsync(candidate);
       if (validation.diagnostics.length) {
         setError(validation.diagnostics.map(({ field, message: text }) => `${field}: ${text}`).join("; "));
-        setCurrent(stepOfField(validation.diagnostics[0]!.field));
         return;
       }
       const result = await publishMutation.mutateAsync(candidate);
       setMessage(result.versionCreated
         ? `Published as version v${result.version}.`
         : "Saved; no new version was needed.");
+      if (journey.seed) {
+        journey.setSeed({
+          ...journey.seed,
+          equation: {
+            namespaceId: candidate.namespaceId,
+            definitionId: result.definitionId,
+            name: candidate.name,
+          },
+        });
+      }
       // A successful save ignores `returnTo`: the operator wants the row they
       // just wrote, selected, in the namespace it landed in.
       await queryClient.invalidateQueries({ queryKey: ["control", "catalog", candidate.namespaceId], exact: true });
@@ -349,9 +368,8 @@ export function DerivedWizard({
     try {
       const result = await reviewMutation.mutateAsync();
       setState(stateFromDraft(result.draft));
-      setPreviewStatus({ kind: "idle" });
-      setCurrent("inputs");
       setActiveAlignmentSlot(result.changedSlots[0] ?? null);
+      setGuidedStep("inputs");
       setMessage(result.changedSlots.length
         ? `Re-pinned ${result.changedSlots.length} input(s). Review the affected inputs and reconnect alignment.`
         : "Every input is already pinned to its source's current version.");
@@ -361,24 +379,15 @@ export function DerivedWizard({
   }
 
   function editStep(step: DerivedStepId) {
-    setCurrent(step);
+    setGuidedStep(step);
   }
-
-  const steps: WizardStep[] = (["inputs", "align", "calculate", "review"] as const)
-    .filter((id) => id !== "align" || state.alignmentMode === "custom" || draft.inputs.length > 1)
-    .map((id) => ({
-      id,
-      label: STEP_LABELS[id],
-      blocked: blockedReason(publishDiagnostics, id),
-    }));
-  const stepIndex = steps.findIndex((step) => step.id === current);
   const pending = validateMutation.isPending || previewMutation.isPending || publishMutation.isPending;
   const willMint = definition ? mintsNewVersion(definition.currentVersion, draft) : false;
 
-  const previewPanel = stage ? (
+  const previewPanel = (
     <DerivedPreviewPanel
-      step={current}
-      stage={stage}
+      step="calculate"
+      stage="calculation"
       draft={draft}
       formulaText={state.formulaText}
       query={previewQuery}
@@ -392,69 +401,117 @@ export function DerivedWizard({
       onRun={() => void runPreview()}
       onEditStep={editStep}
     />
-  ) : null;
-
-  const body = (
-    <>
-      {error ? <Alert variant="danger" role="alert" className="mb-3"><AlertDescription>{error}</AlertDescription></Alert> : null}
-      {current === "inputs" ? (<>
-        <DerivedInputsStep
-          state={state}
-          catalog={catalog}
-          catalogStatus={catalogStatus}
-          valueDiscoveryRange={previewQuery}
-          onChange={setState}
-          onRetryCatalog={() => void catalogQuery.refetch()}
-        />
-        {state.alignmentMode === "automatic" && draft.inputs.length === 1 ? (
-          <Alert variant="info" className="mt-3">
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>Automatic alignment: every Base metric label becomes a same-named output dimension.</span>
-              <Button type="button" size="xs" variant="outline" onClick={() => {
-                setState((currentState) => ({ ...currentState, alignmentMode: "custom" }));
-                setCurrent("align");
-              }}>Customize dimensions</Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-      </>) : null}
-      {current === "align" ? (
-        <DerivedAlignmentStep
-          state={state}
-          catalog={catalog}
-          activeInputSlot={activeAlignmentSlot}
-          onActiveInputChange={setActiveAlignmentSlot}
-          onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
-        />
-      ) : null}
-      {current === "calculate" ? (
-        <DerivedCalculateStep state={state} catalog={catalog} onChange={setState} />
-      ) : null}
-      {current === "review" ? (
-        <DerivedReviewStep
-          state={state}
-          definition={definition ?? null}
-          catalog={catalog}
-          minimumBucketSeconds={minimumBucket}
-          previewStatus={effectivePreviewStatus}
-          publishDiagnostics={publishDiagnostics}
-          onChange={setState}
-          onEditStep={editStep}
-          onReviewSourceUpdate={() => void reviewSourceUpdate()}
-        />
-      ) : null}
-    </>
   );
 
-  const lede: Record<DerivedStepId, string> = {
-    inputs: "Pin the published metric versions this equation reads. The base metric decides which buckets and label combinations appear.",
-    align: "Connect the Base metric labels to result dimensions, then connect every other input to them.",
-    calculate: "Write the calculation using the names you gave the inputs.",
-    review: "Everything this version will retain, exactly as it will be published.",
-  };
+  const showAlignment = draft.inputs.length > 1 || state.alignmentMode === "custom";
+  const publishBlocked = (["inputs", "align", "calculate", "review"] as const)
+    .flatMap((step) => publishDiagnostics[step])[0] ?? null;
+
+  useEffect(() => {
+    if (guidedStep !== "align" || showAlignment) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- removes a stage that no longer exists after an input edit
+    setGuidedStep("calculate");
+  }, [guidedStep, showAlignment]);
+
+  const guidedSteps: GuidedAuthoringStep[] = [
+    {
+      id: "derived-inputs",
+      label: "Inputs",
+      title: draft.inputs.length ? "Choose the metrics this equation reads" : "Add the first metric",
+      description: "Each input pins one published metric version. The Base metric shapes the result rows.",
+      blocked: publishDiagnostics.inputs[0] ?? null,
+      content: (
+        <div className="grid max-w-4xl gap-4">
+          {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
+          <div className="grid max-w-sm gap-1">
+            <Label htmlFor="derived-namespace" className="text-xs">Namespace</Label>
+            <Select
+              items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+              value={namespaceId}
+              disabled={Boolean(definition)}
+              onValueChange={(value) => { if (value) void changeNamespace(value); }}
+            >
+              <SelectTrigger id="derived-namespace" size="sm" title={definition ? "Published equations cannot move between namespaces" : undefined}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>{namespaces.map((item) => <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+            </Select>
+            {definition ? <span className="text-muted-foreground text-xs">Published equations cannot move between namespaces.</span> : null}
+          </div>
+          <DerivedInputsStep
+            state={state}
+            catalog={catalog}
+            catalogStatus={catalogStatus}
+            valueDiscoveryRange={previewQuery}
+            onChange={setState}
+            onRetryCatalog={() => void catalogQuery.refetch()}
+          />
+          {state.alignmentMode === "automatic" && draft.inputs.length === 1 ? (
+            <Alert variant="info">
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>Result labels follow the Base metric automatically.</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => { setState((currentState) => ({ ...currentState, alignmentMode: "custom" })); setGuidedStep("align"); }}>Customize dimensions</Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: "derived-calculate",
+      label: "Formula",
+      title: "Write the calculation",
+      description: "Use the input names as variables. The formula is compiled locally as you type.",
+      blocked: publishDiagnostics.calculate[0] ?? null,
+      content: <div className="max-w-4xl"><DerivedCalculateStep state={state} catalog={catalog} onChange={setState} /></div>,
+    },
+    ...(showAlignment ? [{
+      id: "derived-align",
+      label: "Align",
+      title: "Decide how input labels line up",
+      description: "Only the unresolved relationships are decisions; exact matches remain suggestions until confirmed.",
+      blocked: publishDiagnostics.align[0] ?? null,
+      content: (
+        <section aria-label="Input alignment" className="max-w-5xl">
+          <DerivedAlignmentStep
+            state={state}
+            catalog={catalog}
+            activeInputSlot={activeAlignmentSlot}
+            onActiveInputChange={setActiveAlignmentSlot}
+            onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
+          />
+        </section>
+      ),
+    } satisfies GuidedAuthoringStep] : []),
+    {
+      id: "derived-review",
+      label: "Review",
+      title: definition ? "Review and save this equation" : "Review and publish this equation",
+      description: "Run an exact calculation preview when you need it, then confirm the version that will be written.",
+      blocked: publishDiagnostics.review[0] ?? null,
+      content: (
+        <div className="grid max-w-5xl gap-3">
+          {error ? <Alert variant="danger" role="alert"><AlertDescription>{error}</AlertDescription></Alert> : null}
+          {previewPanel}
+          <DerivedReviewStep
+            state={state}
+            definition={definition ?? null}
+            catalog={catalog}
+            minimumBucketSeconds={minimumBucket}
+            previewStatus={effectivePreviewStatus}
+            publishDiagnostics={publishDiagnostics}
+            onChange={setState}
+            onEditStep={editStep}
+            onReviewSourceUpdate={() => void reviewSourceUpdate()}
+          />
+        </div>
+      ),
+    },
+  ];
+  const guidedStepIndex = Math.max(0, guidedSteps.findIndex(({ id }) => id === `derived-${guidedStep}`));
 
   return (
-    <View>
+    <View hasToolbar={false}>
       <ViewHeader
         title={definition ? `Edit ${definition.name}` : "New equation"}
         caption={definition
@@ -462,76 +519,33 @@ export function DerivedWizard({
           : "Combine published metrics with arithmetic"}
         actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to equations</Button>}
       />
-      <Toolbar>
-        <Label htmlFor="derived-namespace">Namespace</Label>
-        <Select
-          items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
-          value={namespaceId}
-          // A published derived metric is namespace-immutable, so on an edit the
-          // control is present but inert and says why rather than disappearing.
-          disabled={Boolean(definition)}
-          onValueChange={(value) => { if (value) changeNamespace(value); }}
-        >
-          <SelectTrigger
-            id="derived-namespace"
-            size="sm"
-            title={definition ? "Published equations cannot move between namespaces" : undefined}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {namespaces.map((item) => (
-              <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {definition ? (
-          <span className="text-muted-foreground">Published equations cannot move between namespaces</span>
-        ) : null}
-        {definition ? <Badge variant={STATUS_TONE[definition.status]}>{definition.status.replace("_", " ")}</Badge> : null}
-        {willMint ? <Badge variant="warn">New version required</Badge> : null}
-        {minimumBucket ? <span>Minimum bucket <strong className="font-mono tabular-nums">{minimumBucket}s</strong></span> : null}
-        <span className="ml-auto" />
-        {message ? <span role="status">{message}</span> : <span className="text-muted-foreground">Preview and publishing run against the same server rules.</span>}
-      </Toolbar>
-      <Surface label="Equation authoring wizard">
-        <Wizard
-          steps={steps}
-          current={current}
-          onStep={(id) => setCurrent(id as DerivedStepId)}
-          status={steps[stepIndex]?.blocked ?? (current === "review" ? "Publishing writes an immutable version." : "Ready to continue.")}
-          back={stepIndex > 0
-            ? <Button variant="outline" size="sm" type="button" onClick={() => setCurrent(steps[stepIndex - 1]!.id as DerivedStepId)}>Back</Button>
-            : undefined}
-          next={stepIndex < steps.length - 1
-            ? (
-              <Button
-                size="sm"
-                type="button"
-                disabled={Boolean(steps[stepIndex]?.blocked)}
-                onClick={() => setCurrent(steps[stepIndex + 1]!.id as DerivedStepId)}
-              >
-                Continue
-              </Button>
-            )
-            : undefined}
-          commit={current === "review"
-            ? (
-              <Button size="sm" type="button" disabled={pending || Boolean(blockedReason(publishDiagnostics, "review"))} onClick={() => void publish()}>
-                {publishMutation.isPending ? "Publishing…" : definition ? "Save equation" : "Publish equation"}
-              </Button>
-            )
-            : undefined}
-        >
-          {previewPanel ? (
-            <WizardWorkspace preview={previewPanel} previewOpen={previewOpen} onPreviewOpenChange={setPreviewOpen}>
-              <WizardStepBody full lede={lede[current]}>{body}</WizardStepBody>
-            </WizardWorkspace>
-          ) : (
-            <WizardStepBody full lede={lede[current]}>{body}</WizardStepBody>
-          )}
-        </Wizard>
-      </Surface>
+      <GuidedAuthoringWorkspace
+        steps={guidedSteps}
+        currentStep={guidedStepIndex}
+        onStepChange={(index) => setGuidedStep(guidedSteps[index]!.id.replace("derived-", "") as DerivedStepId)}
+        recipe={(
+          <>
+            <strong>{draft.inputs.length ? draft.inputs.map(({ alias }) => alias).join(" + ") : "No inputs"}</strong>
+            <span aria-hidden="true">→</span>
+            <span className="font-mono">{state.formulaText || "No formula"}</span>
+            <span aria-hidden="true">→</span>
+            <span>{draft.outputDimensions.length ? `${draft.outputDimensions.length} dimensions` : "one series"}</span>
+            {definition ? <Badge variant={STATUS_TONE[definition.status]}>{definition.status.replace("_", " ")}</Badge> : null}
+            {willMint ? <Badge variant="warn">New version</Badge> : null}
+          </>
+        )}
+        status={message
+          ?? publishBlocked
+          ?? readinessQuery.error?.message
+          ?? readinessDiagnostics[0]?.message
+          ?? (!readinessCurrent || readinessQuery.isFetching ? "Checking server readiness…" : "Ready to publish.")}
+        actions={(
+          <Button size="sm" type="button" disabled={pending || Boolean(publishBlocked)} onClick={() => void publish()}>
+            {publishMutation.isPending ? "Publishing…" : definition ? "Save equation" : "Publish equation"}
+          </Button>
+        )}
+      />
+      {confirmationDialog}
     </View>
   );
 }

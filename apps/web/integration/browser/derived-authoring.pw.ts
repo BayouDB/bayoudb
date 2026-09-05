@@ -57,30 +57,32 @@ async function localInput(page: Page, iso: string): Promise<string> {
   }, iso);
 }
 
-/**
- * The preview panel is mounted twice — a disclosure below the breakpoint and a
- * column above it — so every preview control has to be narrowed to the copy
- * this viewport is actually showing.
- */
+/** Narrow controls to the currently disclosed result at phone width. */
 function onScreen(locator: Locator): Locator {
   return locator.filter({ visible: true });
 }
 
 
-/** Add one input through the transactional dialog: nothing lands until Save. */
+/** Add one input through the modal transaction: nothing lands until Save. */
 async function addInput(page: Page, metric: string, alias: string): Promise<void> {
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Add input" })).toBeVisible();
-  const source = dialog.getByLabel("Metric version");
+  const editor = page.getByRole("dialog", { name: "Add input" });
+  await expect(editor.getByRole("heading", { name: "Add input" })).toBeVisible();
+  const editorBox = await editor.boundingBox();
+  const viewport = page.viewportSize();
+  expect(editorBox).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(Math.abs(editorBox!.x + editorBox!.width / 2 - viewport!.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(editorBox!.y + editorBox!.height / 2 - viewport!.height / 2)).toBeLessThanOrEqual(2);
+  const source = editor.getByLabel("Metric version");
   await source.click();
   // Real keystrokes: the searchable list opens on typing, and the option text
   // carries metric, version, current/historical, type, grain, and labels —
   // metric plus version is enough to identify it unambiguously.
   await source.pressSequentially(metric);
   await page.getByRole("option", { name: new RegExp(`^${metric} v1\\b`) }).click();
-  await expect(dialog.getByLabel("Name in the formula")).toHaveValue(alias);
-  await dialog.getByRole("button", { name: "Add input" }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(editor.getByLabel("Name in the formula")).toHaveValue(alias);
+  await editor.getByRole("button", { name: "Add input" }).click();
+  await expect(editor).toHaveCount(0);
 }
 
 test("an administrator publishes an error share without writing SQL or an identifier", async ({ page }) => {
@@ -94,8 +96,9 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByRole("heading", { name: "Metric catalog", level: 1 })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
 
-  // Step 1 — inputs. The workspace starts blank and each input is one dialog
+  // The workspace starts blank and each input is one inline
   // transaction; there is no confirmation checkbox anywhere.
   await expect(page.getByText("No inputs yet")).toBeVisible();
   await page.getByRole("button", { name: "Add input" }).first().click();
@@ -106,40 +109,35 @@ test("an administrator publishes an error share without writing SQL or an identi
   // The first input drives, so it always supplies a value and has no missing
   // policy at all. The question only exists for the other input.
   await page.getByRole("button", { name: "Edit input acceptance_successes" }).click();
-  const editDialog = page.getByRole("dialog");
-  await editDialog.getByRole("group", { name: "Missing value policy" }).getByRole("button", { name: "Use zero" }).click();
-  await editDialog.getByRole("button", { name: "Save input" }).click();
-  await expect(editDialog).toHaveCount(0);
-  await expect(page.getByText("missing → zero")).toBeVisible();
+  const editEditor = page.getByRole("dialog", { name: "Edit acceptance_successes" });
+  await editEditor.getByRole("group", { name: "Missing value policy" }).getByRole("button", { name: "Use zero" }).click();
+  await editEditor.getByRole("button", { name: "Add region condition" }).click();
+  await editEditor.getByRole("textbox", { name: "Filter 1 value" }).fill("us");
+  await editEditor.getByRole("button", { name: "Add value" }).click();
+  await expect(editEditor.getByLabel("Selected values for region").getByText("us")).toBeVisible();
+  await editEditor.getByRole("button", { name: "Remove region filter" }).click();
+  await editEditor.getByRole("button", { name: "Save input" }).click();
+  await expect(editEditor).toHaveCount(0);
+  await expect(page.getByText("Missing values use zero.")).toBeVisible();
 
   const primaries = page.getByRole("radiogroup", { name: "Input that shapes result rows" }).getByRole("radio");
   await expect(primaries).toHaveCount(2);
   await expect(page.getByRole("radio", { name: "acceptance_errors shapes result rows" })).toBeChecked();
   await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
+  const firstCardBox = await page.getByRole("article", { name: "acceptance_errors input" }).boundingBox();
+  const secondCardBox = await page.getByRole("article", { name: "acceptance_successes input" }).boundingBox();
+  const addCardBox = await page.getByRole("button", { name: "Add input" }).boundingBox();
+  expect(firstCardBox).not.toBeNull();
+  expect(secondCardBox).not.toBeNull();
+  expect(addCardBox).not.toBeNull();
+  expect(Math.abs(firstCardBox!.y - secondCardBox!.y)).toBeLessThanOrEqual(2);
+  expect(addCardBox!.x).toBeGreaterThan(secondCardBox!.x);
+  expect(addCardBox!.height).toBeLessThan(firstCardBox!.height);
+  expect(Math.abs(addCardBox!.y - firstCardBox!.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(addCardBox!.width - firstCardBox!.width)).toBeLessThanOrEqual(2);
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Step 2 — align. Exact-name labels are connected automatically; the
-  // operator can still customize either side before previewing.
-  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
-  await expect(page.getByText("region: matched on region")).toBeVisible();
-  await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
-
-  // Step 2 — evidence. Alignment previews raw aggregated inputs before any
-  // formula or name exists, which is the whole point of the stage split.
-  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
-  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
-  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
-  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
-
-  const aligned = onScreen(page.getByRole("table", { name: "Aligned inputs" }));
-  await expect(aligned).toBeVisible();
-  const alignedRow = (region: string) =>
-    aligned.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
-  await expect(alignedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8"]);
-  await expect(alignedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16"]);
-  await page.getByRole("button", { name: "Continue" }).click();
-
-  // Step 3 — calculate. Free text over the operator's own aliases, completed
+  // Free text over the operator's own aliases, completed
   // from the caret; templates stay behind their disclosure, untouched.
   const formula = page.getByLabel("Formula", { exact: true });
   await formula.click();
@@ -150,24 +148,18 @@ test("an administrator publishes an error share without writing SQL or an identi
   await formula.press("Tab");
   await formula.pressSequentially(")");
   await expect(formula).toHaveValue("100 * acceptance_errors / (acceptance_errors + acceptance_successes)");
-  await expect(page.getByText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)")).toBeVisible();
+  await expect(page.locator("#derived-formula-parsed")).toHaveText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)");
 
-  // The name is still blank: publish metadata must never gate a preview.
-  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
-  const calculated = onScreen(page.getByRole("table", { name: "Equation preview" }));
-  await expect(calculated).toBeVisible();
-  const calculatedRow = (region: string) =>
-    calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
-  await expect(calculatedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "20"]);
-  await expect(calculatedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16", "20"]);
-  await expect(page.getByText("Request validation failed")).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
+  await expect(page.getByLabel("Input alignment").getByText("region: matched on region", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
 
   // A phone has to be able to author the same alignment, through the
   // select-then-target path, without the page acquiring horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Align" }).click();
   await page.getByRole("button", { name: "Clear region" }).click();
-  await expect(page.getByText("region: unanswered")).toBeVisible();
+  await expect(page.getByLabel("Input alignment").getByText("region: unanswered", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "region", exact: true }).click();
   await page.getByRole("button", { name: "region: unanswered" }).click();
   const reconnected = page.getByRole("button", { name: "region: matched on region" });
@@ -183,18 +175,30 @@ test("an administrator publishes an error share without writing SQL or an identi
     return false;
   });
   expect(scrolling).toBe(true);
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
-  await expect(onScreen(page.getByLabel("From (local time)"))).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  // Step 4 — review and publish.
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("heading", { name: "Review and publish this equation" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
+  await expect(onScreen(page.getByLabel("Bucket (seconds)"))).toHaveValue("30");
+
+  // The name is still blank: publish metadata must never gate a preview.
+  await onScreen(page.getByRole("button", { name: "Run preview" })).click();
+  const calculated = onScreen(page.getByRole("table", { name: "Equation preview" }));
+  await expect(calculated).toBeVisible();
+  const calculatedRow = (region: string) =>
+    calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
+  await expect(calculatedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "20"]);
+  await expect(calculatedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16", "20"]);
+  await expect(page.getByText("Request validation failed")).toHaveCount(0);
   const equationName = page.getByLabel("Name", { exact: true });
   await equationName.fill("Checkout error share");
   await expect(page.getByText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Publish equation" })).toBeDisabled();
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await page.getByRole("button", { name: "Run preview", exact: true }).click();
   await expect(onScreen(page.getByRole("table", { name: "Equation preview" }))).toBeVisible();
   await equationName.fill("acceptance_error_share");
   await page.getByLabel("Output unit").fill("percent");
@@ -204,7 +208,7 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(pinned.getByRole("row").filter({ hasText: "acceptance_successes" })).toContainText("matched on region");
   await expect(page.getByText("30 seconds")).toBeVisible();
   // Nothing in the journey exposed the compiled statement.
-  await expect(page.getByText("SELECT", { exact: false })).toHaveCount(0);
+  await expect(page.getByText(/\bSELECT\b/)).toHaveCount(0);
   await page.getByRole("button", { name: "Publish equation" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
@@ -254,31 +258,33 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
 
-  // Step 1 — one input, which is the driver by construction.
+  // One input is the driver by construction.
   await page.getByRole("button", { name: "Add input" }).first().click();
-  await addInput(page, "Acceptance errors", "acceptance_errors");
+  await addInput(page, "acceptance_errors", "acceptance_errors");
   const primaries = page.getByRole("radiogroup", { name: "Input that shapes result rows" }).getByRole("radio");
   await expect(primaries).toHaveCount(1);
   await expect(page.getByRole("radio", { name: "acceptance_errors shapes result rows" })).toBeChecked();
 
-  // The driver always supplies a value, so the dialog never asks what to do
+  // The driver always supplies a value, so the inline editor never asks what to do
   // when it is missing.
   await page.getByRole("button", { name: "Edit input acceptance_errors" }).click();
-  const editDialog = page.getByRole("dialog");
-  await expect(editDialog.getByRole("group", { name: "Missing value policy" })).toHaveCount(0);
-  await editDialog.getByRole("button", { name: "Save input" }).click();
-  await expect(editDialog).toHaveCount(0);
-  await page.getByRole("button", { name: "Continue" }).click();
+  const editEditor = page.getByRole("dialog", { name: "Edit acceptance_errors" });
+  await expect(editEditor.getByRole("group", { name: "Missing value policy" })).toHaveCount(0);
+  await editEditor.getByRole("button", { name: "Save input" }).click();
+  await expect(editEditor).toHaveCount(0);
 
 
-  // Step 3 — calculate. One alias plus a constant is a complete formula, and
+  // One alias plus a constant is a complete formula, and
   // nothing asks for a second input.
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("Pin an input before writing the calculation.")).toHaveCount(0);
   const formula = page.getByLabel("Formula", { exact: true });
   await formula.click();
   await formula.pressSequentially("acceptance_errors * 2");
+  await formula.press("Escape");
   await expect(formula).toHaveValue("acceptance_errors * 2");
-  await expect(page.getByText("acceptance_errors × 2")).toBeVisible();
+  await expect(page.locator("#derived-formula-parsed")).toHaveText("acceptance_errors × 2");
+  await page.getByRole("button", { name: "Continue" }).click();
   await onScreen(page.getByLabel("From (local time)")).fill(await localInput(page, "2027-02-10T09:00:00Z"));
   await onScreen(page.getByLabel("To (local time)")).fill(await localInput(page, "2027-02-10T09:01:00Z"));
   // One input's own stored grain is the minimum honest bucket.
@@ -293,15 +299,14 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   }
   await expect(page.getByText("Request validation failed")).toHaveCount(0);
 
-  // Step 4 — review and publish.
-  await page.getByRole("navigation", { name: "Wizard steps" }).getByRole("button", { name: "Review & publish" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Acceptance doubled errors");
+  // Review and publish.
+  await page.getByLabel("Name", { exact: true }).fill("acceptance_doubled_errors");
   await page.getByLabel("Output unit").fill("errors");
   const pinned = onScreen(page.getByRole("table", { name: "Source versions" }));
-  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("Acceptance errors v1");
+  await expect(pinned.getByRole("row").filter({ hasText: "acceptance_errors" })).toContainText("acceptance_errors v1");
   await expect(pinned.getByRole("row")).toHaveCount(2);
   await page.getByRole("button", { name: "Publish equation" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
-  await expect(metricsPane.getByText("Acceptance doubled errors", { exact: true })).toBeVisible();
+  await expect(metricsPane.getByText("acceptance_doubled_errors", { exact: true })).toBeVisible();
 });

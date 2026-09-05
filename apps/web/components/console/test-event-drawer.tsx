@@ -3,9 +3,10 @@
 import { CheckIcon, XIcon } from "lucide-react";
 import CodeEditor from "react-simple-code-editor";
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { TestEventResult } from "@/lib/ui/first-run";
 
@@ -23,19 +24,69 @@ function parseEventJson(json: string): Record<string, unknown> | null {
   }
 }
 
-function boundaryText(receipt: TestEventResult | null): string[] {
-  if (!receipt) return ["Not sent", "Waiting", "Waiting", "Waiting", "Waiting"];
-  if (receipt.outcome === "not_ready") return ["Waiting for engine", "Waiting", "Waiting", "Waiting", "Waiting"];
-  if (receipt.outcome === "rejected") return ["Rejected", "Not evaluated", "Not evaluated", "Not stored", "Not retained"];
+export type TestEventTraceStep = {
+  label: "Accepted" | "Matched" | "Extracted" | "Stored / retained";
+  text: string;
+  tone: "ok" | "warn" | "danger" | "off";
+};
+
+export function testEventTrace(
+  receipt: TestEventResult | null,
+  retainedKeyHash: string | null = null,
+): TestEventTraceStep[] {
+  if (!receipt) return [
+    { label: "Accepted", text: "Not sent", tone: "off" },
+    { label: "Matched", text: "Waiting", tone: "off" },
+    { label: "Extracted", text: "Waiting", tone: "off" },
+    { label: "Stored / retained", text: "Waiting", tone: "off" },
+  ];
+  if (receipt.outcome === "not_ready") return [
+    { label: "Accepted", text: "Not sent; waiting for the engine snapshot", tone: "warn" },
+    { label: "Matched", text: "Not evaluated", tone: "off" },
+    { label: "Extracted", text: "Not evaluated", tone: "off" },
+    { label: "Stored / retained", text: "Nothing stored", tone: "off" },
+  ];
+  if (receipt.outcome === "rejected") return [
+    { label: "Accepted", text: `Rejected: ${receipt.message}`, tone: "danger" },
+    { label: "Matched", text: "Not evaluated", tone: "off" },
+    { label: "Extracted", text: "Not evaluated", tone: "off" },
+    { label: "Stored / retained", text: "Nothing stored", tone: "off" },
+  ];
   const diagnostics = receipt.report.diagnostics;
   const target = diagnostics.target;
   const sample = diagnostics.target_sample;
+  const storage = target
+    ? [
+      target.rows_committed ? `${target.rows_committed} committed` : null,
+      target.rows_buffered ? `${target.rows_buffered} buffered` : null,
+      target.rows_failed ? `${target.rows_failed} failed` : null,
+      target.rows_unwritable ? `${target.rows_unwritable} unwritable` : null,
+    ].filter((value): value is string => value !== null)
+    : [`${receipt.report.rows} row${receipt.report.rows === 1 ? "" : "s"} planned`];
+  const retained = sample?.outcome === "planned" && sample.key_hash === retainedKeyHash
+    ? "retained sample confirmed"
+    : sample?.outcome === "planned"
+      ? "retained sample planned"
+      : sample ? `sample ${sample.outcome.replaceAll("_", " ")}` : diagnostics.planned_sample_count ? "sample planned" : "not retained";
   return [
-    `Accepted ${receipt.report.accepted}`,
-    diagnostics.descriptor_matches ? `${diagnostics.descriptor_matches} descriptor match${diagnostics.descriptor_matches === 1 ? "" : "es"}` : "No descriptor match",
-    target ? target.outcome.replaceAll("_", " ") : `${diagnostics.candidate_evaluations} candidate evaluations`,
-    target ? `${target.rows_committed} target rows committed` : `${receipt.report.rows} rows planned`,
-    sample ? sample.outcome.replaceAll("_", " ") : diagnostics.planned_sample_count ? "Sample planned" : "Not retained",
+    { label: "Accepted", text: `${receipt.report.accepted} event${receipt.report.accepted === 1 ? "" : "s"} accepted`, tone: "ok" },
+    {
+      label: "Matched",
+      text: diagnostics.descriptor_matches ? `${diagnostics.descriptor_matches} descriptor match${diagnostics.descriptor_matches === 1 ? "" : "es"}` : "No descriptor matched",
+      tone: diagnostics.descriptor_matches ? "ok" : "warn",
+    },
+    {
+      label: "Extracted",
+      text: target
+        ? `${target.outcome.replaceAll("_", " ")} · ${target.rows_planned} target row${target.rows_planned === 1 ? "" : "s"} planned`
+        : `${diagnostics.candidate_evaluations} candidate evaluation${diagnostics.candidate_evaluations === 1 ? "" : "s"}`,
+      tone: target?.outcome === "row_planned" || (!target && diagnostics.candidate_evaluations > 0) ? "ok" : "warn",
+    },
+    {
+      label: "Stored / retained",
+      text: `${storage.join(" · ") || "No target rows committed"} · ${retained}`,
+      tone: target?.rows_committed || retained.includes("confirmed") ? "ok" : target?.rows_failed || target?.rows_unwritable ? "danger" : "warn",
+    },
   ];
 }
 
@@ -116,7 +167,7 @@ export function TestEventDrawer() {
       setPending(false);
     }
   }
-  const boundaries = boundaryText(firstRun.receipt);
+  const boundaries = testEventTrace(firstRun.receipt, seed?.keyHash ?? null);
 
   const notice = receiptNotice(firstRun.receipt, pending);
   const eventJsonValid = parseEventJson(eventJson) !== null;
@@ -178,10 +229,32 @@ export function TestEventDrawer() {
           <section aria-busy={pending} aria-label="Test event receipt" className="grid gap-4">
             {notice}
             <ol aria-label="Test event status" className="grid gap-2">
-              {["Receipt", "Descriptor match", "Definition/extraction", "Storage", "Retained sample"].map((label, index) => (
-                <li className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 border-b py-2" key={label}><strong>{label}</strong><span>{boundaries[index]}</span></li>
+              {boundaries.map((boundary, index) => (
+                <li className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 rounded-lg border p-3" key={boundary.label}>
+                  <span aria-hidden="true" className={`grid size-6 place-items-center rounded-full border text-xs ${boundary.tone === "ok" ? "border-status-ok-border bg-status-ok-bg text-status-ok" : boundary.tone === "danger" ? "border-status-danger-border bg-status-danger-bg text-status-danger" : boundary.tone === "warn" ? "border-status-warn-border bg-status-warn-bg text-status-warn" : "border-border bg-muted text-muted-foreground"}`}>{index + 1}</span>
+                  <span className="grid gap-0.5"><strong>{boundary.label}</strong><span className="text-sm">{boundary.text}</span></span>
+                </li>
               ))}
             </ol>
+            {firstRun.receipt?.outcome === "report" ? (
+              <nav aria-label="Test event result links" className="flex flex-wrap gap-2">
+                {seed?.descriptorId ? (
+                  <Link className={buttonVariants({ variant: "link", size: "sm" })} href={`/descriptors/${seed.descriptorId}`} onClick={firstRun.closeSender}>Open descriptor</Link>
+                ) : null}
+                {seed?.metric ? (
+                  <Link className={buttonVariants({ variant: "link", size: "sm" })} href={`/metrics?namespace=${seed.metric.namespaceId}&selected=${seed.metric.definitionId}`} onClick={firstRun.closeSender}>Open metric</Link>
+                ) : null}
+                {seed?.equation ? (
+                  <Link className={buttonVariants({ variant: "link", size: "sm" })} href={`/metrics?namespace=${seed.equation.namespaceId}&selected=${seed.equation.definitionId}`} onClick={firstRun.closeSender}>Open equation</Link>
+                ) : null}
+                {seed?.descriptorId
+                  && seed.keyHash
+                  && firstRun.receipt.report.diagnostics.target_sample?.outcome === "planned"
+                  && firstRun.receipt.report.diagnostics.target_sample.key_hash === seed.keyHash ? (
+                    <Link className={buttonVariants({ variant: "link", size: "sm" })} href={`/catalog?scope=descriptor&descriptor=${seed.descriptorId}&key=${encodeURIComponent(seed.keyHash)}`} onClick={firstRun.closeSender}>View retained sample</Link>
+                  ) : null}
+              </nav>
+            ) : null}
           </section>
 
         </div>

@@ -242,6 +242,26 @@ test("the missing-value policy is offered as a decision", async () => {
   expect(values[0]?.missingPolicy).toBe("zero");
 });
 
+test("a filter condition and typed value are each committed with one explicit click", async () => {
+  const user = userEvent.setup();
+  const values: DerivedInputEditorValue[] = [];
+  render(<Harness onConfirm={(value) => values.push(value)} />);
+
+  await pickSource(user, "Checkout errors", /Checkout errors/);
+  await user.click(screen.getByRole("button", { name: "Add region condition" }));
+
+  expect(screen.queryByRole("button", { name: "Add region condition" })).toBeNull();
+  expect(saveButton().disabled).toBeTrue();
+  const value = screen.getByRole("textbox", { name: "Filter 1 value" });
+  await user.type(value, "us");
+  await user.click(screen.getByRole("button", { name: "Add value" }));
+
+  expect(within(screen.getByLabelText("Selected values for region")).getByText("us")).toBeTruthy();
+  expect(saveButton().disabled).toBeFalse();
+  await user.click(saveButton());
+  expect(values[0]?.filters).toEqual([{ label: "region", op: "in", values: ["us"] }]);
+});
+
 test("the driver is never asked what to do when it has no value", async () => {
   const user = userEvent.setup();
   render(<Harness isDriver />);
@@ -291,11 +311,12 @@ function Step({ initial }: { initial: DerivedAuthoringState }) {
   );
 }
 
-/** Drive the real dialog, because the step's only way to add an input is that dialog. */
+/** Drive the real modal transaction, because the step owns the complete input commit. */
 async function addInput(user: UserEvent, needle: string, optionName: RegExp) {
   await user.click(screen.getByRole("button", { name: "Add input" }));
   await pickSource(user, needle, optionName);
-  await user.click(screen.getByRole("button", { name: "Add input", hidden: false }));
+  const editor = screen.getByRole("dialog", { name: "Add input" });
+  await user.click(within(editor).getByRole("button", { name: "Add input" }));
 }
 
 /** A configured input, built through the same transition the dialog commits. */
@@ -326,21 +347,21 @@ test("two added inputs read back as dense rows carrying every decision", async (
   await addInput(user, "Checkout errors", /Checkout errors/);
   await addInput(user, "Checkout successes", /Checkout successes/);
 
-  const rows = screen.getAllByRole("radio").map((radio) => radio.closest<HTMLElement>("[role=radiogroup] > div")!);
+  const rows = screen.getAllByRole("article");
   expect(rows).toHaveLength(2);
 
   const first = within(rows[0]!);
   expect(first.getByText("checkout_errors")).toBeTruthy();
   expect(first.getByText("Checkout errors v1")).toBeTruthy();
-  expect(first.getByText(/^Sum/)).toBeTruthy();
-  expect(first.getByText(/no filters/)).toBeTruthy();
+  expect(first.getByText("Sum")).toBeTruthy();
+  expect(first.getByText("None")).toBeTruthy();
   // Driver rows intentionally omit a missing-policy summary.
   expect(first.queryByText("shapes rows")).toBeNull();
 
   const second = within(rows[1]!);
   expect(second.getByText("checkout_successes")).toBeTruthy();
   expect(second.getByText("Checkout successes v1")).toBeTruthy();
-  expect(second.getByText("missing → omit")).toBeTruthy();
+  expect(second.getByText("Missing values omit the result.")).toBeTruthy();
 });
 
 test("exactly one input is primary and choosing another moves the selection", async () => {

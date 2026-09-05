@@ -62,43 +62,60 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("heading", { name: "Descriptors" })).toBeVisible();
   await page.getByRole("link", { name: "New descriptor" }).click();
   await expect(page.getByRole("heading", { name: "New descriptor" })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("heading", { name: "Choose one example event" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What makes this event recognizable?" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await page.getByRole("button", { name: "Paste example JSON" }).click();
   await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
-  await page.getByRole("button", { name: "Use this event" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("heading", { name: "What makes this event recognizable?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
 
-  await page.getByLabel("Descriptor name").fill("Browser acceptance");
+  const descriptorName = page.getByLabel("Descriptor name");
+  const localResponse = await descriptorName.evaluate(async (element) => {
+    const input = element as HTMLInputElement;
+    const value = "Browser timing sample";
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!setter) throw new Error("HTML input value setter is unavailable");
+    const started = performance.now();
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    return {
+      elapsedMs: performance.now() - started,
+      reflected: document.body.textContent?.includes(value) ?? false,
+    };
+  });
+  expect(localResponse.reflected).toBe(true);
+  expect(localResponse.elapsedMs).toBeLessThan(100);
+  console.log(`authoring-local-response-ms=${localResponse.elapsedMs.toFixed(2)}`);
+  await descriptorName.fill("Browser acceptance");
   // Plain language, not Key/Match: the rule is chosen from what the example
   // actually carries.
   await expect(page.getByRole("button", { name: "Match", exact: true })).toHaveCount(0);
   const identityRule = page.getByLabel("Identity rule for acceptance");
-  await identityRule.click();
-  // Select's popup is transiently mounted by Base UI; keyboard selection
-  // keeps this journey on the accessible listbox rather than racing its
-  // portal's opening animation.
-  await expect(page.getByRole("option", { name: /^Ignore this field/ })).toBeFocused();
-  await page.keyboard.press("End");
-  await page.keyboard.press("Enter");
-  await expect(identityRule).toContainText("Require true");
-  await page.getByRole("button", { name: "Continue" }).click();
-  // Creation leaves the new Timestamp step on its arrival-time default; the
-  // edit pass below is what switches this descriptor to the event field.
-  await page.getByRole("button", { name: "Continue" }).click();
-
+  await chooseSelectOption(page, identityRule, /^Require true\b/);
 
   if (phase5) {
+    await page.getByRole("button", { name: "Samples" }).click();
     await page.getByRole("checkbox", { name: "Retain future matching events" }).click();
     await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
     await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
     await page.getByLabel("Retention (hours)").fill("48");
   }
-  await page.getByRole("button", { name: "Continue" }).click();
 
-  // Review speaks the descriptor's behaviour before it speaks its selectors.
+  // The mounted result speaks the descriptor's behaviour before technical selectors.
   await expect(page.getByText(
     "Matches when acceptance is exactly true.",
     { exact: false },
   ).first()).toBeVisible();
+  await page.getByRole("button", { name: "Recognition" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Technical selector details" }).click();
   const descriptorReview = page.getByRole("table", { name: "Ordered descriptor selectors" });
   await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("match");
@@ -113,17 +130,10 @@ test("an administrator authors a metric and visibly observes collection", async 
     page.getByRole("status").filter({ hasText: "Descriptor created and active." }).first(),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/descriptors\/[0-9a-f-]+$/);
-  await page
-    .getByRole("navigation", { name: "Wizard steps" })
-    .getByRole("button", { name: "Identify" })
-    .click();
   await page.getByLabel("Descriptor name").fill("Browser acceptance edited");
   // The timestamp policy is authored once here, on the descriptor. The metric
   // below deliberately leaves it alone and inherits it.
-  await page
-    .getByRole("navigation", { name: "Wizard steps" })
-    .getByRole("button", { name: "Timestamp" })
-    .click();
+  await page.getByRole("button", { name: "Time" }).click();
   await page
     .getByRole("group", { name: "Timestamp source" })
     .getByRole("button", { name: "Event field" })
@@ -131,20 +141,14 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByLabel("Timestamp event path").fill("payload.timestamp");
   await chooseSelectOption(page, page.getByLabel("Timestamp encoding"), "Epoch milliseconds");
   if (phase5) {
-    await page
-      .getByRole("navigation", { name: "Wizard steps" })
-      .getByRole("button", { name: "Retention" })
-      .click();
+    await page.getByRole("button", { name: "Samples" }).click();
     await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
     await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Retention (hours)")).toHaveValue("48");
   }
-  await page
-    .getByRole("navigation", { name: "Wizard steps" })
-    .getByRole("button", { name: "Review" })
-    .click();
+  await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Save descriptor" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Descriptor and retention settings saved." })).toBeVisible();
+  await expect(page.locator("footer").getByText("Descriptor and retention settings saved.", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Back to descriptors" }).click();
 
   const descriptorsTable = page.getByRole("table", { name: "Descriptors" });
@@ -165,43 +169,57 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("heading", { name: "What should this metric measure?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "How should people use it?" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Review and create this metric" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
   await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
-  await page.getByRole("button", { name: "Use this index" }).click();
+  await page.getByRole("option", { name: /payload\.amount/ }).click();
+  await page.getByRole("button", { name: "Measure payload.amount" }).click();
+  await page.getByRole("option", { name: /payload\.region/ }).click();
+  await page.getByRole("button", { name: "Add payload.region as label" }).click();
+  await expect(page.getByRole("button", { name: "Remove payload.region label" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "payload.amount" })).toContainText("Broken down by region");
   await page.getByRole("button", { name: "Continue" }).click();
-
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("heading", { name: "How should people use it?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByLabel("Metric name").fill("Checkout latency");
+  await expect(page.getByRole("alert").filter({ hasText: "Use 1–63 lowercase letters" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await page.getByLabel("Metric name").fill("browser_amount");
+  await page.getByLabel("Description").fill("Browser-created numeric metric");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Define the advanced extraction" })).toBeVisible();
   const valueExpression = page.getByRole("combobox", { name: "Value path", exact: true });
   await valueExpression.fill("payload.");
   await expect(valueExpression).toHaveAttribute("aria-invalid", "true");
   await valueExpression.fill("payload.amount");
   await valueExpression.press("Escape");
-
   await page.getByRole("button", { name: "Add filter" }).click();
   await page.getByLabel("Filter expression").fill("acceptance == true");
-  await page.getByRole("button", { name: "Add label" }).click();
-  // The display name is derived from the path as it is typed.
-  await page.getByLabel("Label 1 event path").fill("payload.region");
   await expect(page.getByLabel("Label 1 display name")).toHaveValue("region");
-  // Left on the inherited default: the descriptor's field policy is what the
-  // preview below must resolve and report.
   await expect(
     page.getByRole("group", { name: "Timestamp source" })
       .getByRole("button", { name: "Descriptor default" }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-
-  await page.getByLabel("Metric name").fill("Checkout latency");
-  await expect(page.getByLabel("Metric authoring wizard").getByRole("alert")).toHaveText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.");
-  await expect(page.getByRole("button", { name: "Create definition" })).toBeDisabled();
-  await page.getByLabel("Metric name").fill("browser_amount");
-  await page.getByLabel("Description").fill("Browser-created numeric metric");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("heading", { name: "Review and create this metric" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create metric" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
   await expect(page.getByLabel("Enabled")).toBeChecked();
-  await expect(page.getByRole("button", { name: "Create definition" })).toBeEnabled();
-  expect(previewRequests).toBe(0);
-  await page.getByRole("button", { name: "Create definition" }).click();
+  await expect(page.getByRole("button", { name: "Create metric" })).toBeEnabled();
+  await expect.poll(() => previewRequests).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Create metric" }).click();
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
   let metricRow = metricsPane.getByRole("link").filter({ hasText: "browser_amount" });
@@ -210,6 +228,33 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(metricRow).toContainText("Browser-created numeric metric");
   await expect(metricRow.getByRole("img", { name: "Online" })).toBeVisible();
   await expect(metricRow).toContainText("v1");
+
+  // Continue the same source → definition → result story into a one-input
+  // equation. Automatic alignment has no join question for one source.
+  await metricsPane.getByRole("link", { name: "New equation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Add input" }).first().click();
+  const inputEditor = page.getByRole("dialog", { name: "Add input" });
+  const metricVersion = inputEditor.getByLabel("Metric version");
+  await metricVersion.click();
+  await metricVersion.pressSequentially("browser_amount");
+  await page.getByRole("option", { name: /^browser_amount v1\b/ }).click();
+  await inputEditor.getByRole("button", { name: "Add input" }).click();
+  await expect(page.getByText("Result labels follow the Base metric automatically.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Formula", { exact: true }).fill("browser_amount * 1");
+  await page.getByLabel("Formula", { exact: true }).press("Escape");
+  await expect(page.locator("#derived-formula-parsed")).toHaveText("browser_amount × 1");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("heading", { name: "Review and publish this equation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish equation" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByLabel("Name", { exact: true }).fill("browser_amount_identity");
+  await expect(page.getByRole("button", { name: "Publish equation" })).toBeEnabled();
+  await page.getByRole("button", { name: "Publish equation" }).click();
+  await expect(metricsPane.getByText("browser_amount_identity", { exact: true })).toBeVisible();
   await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
 
 
@@ -223,8 +268,9 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(testEventReceipt).toHaveAttribute("aria-busy", "false");
   await expect(testEventReceipt).toContainText("Test event accepted");
   await expect(testEventReceipt).toContainText("1 event accepted · 1 target row committed");
-  await expect(page.getByText("Accepted 1", { exact: true }).last()).toBeVisible();
-  await expect(page.getByText("1 target rows committed", { exact: true })).toBeVisible();
+  await expect(testEventReceipt.getByText("Accepted", { exact: true })).toBeVisible();
+  await expect(testEventReceipt).toContainText("1 committed");
+  await expect(testEventReceipt.getByRole("link", { name: "Open equation" })).toBeVisible();
   await page.getByRole("button", { name: "Close" }).first().click();
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
@@ -233,18 +279,20 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByRole("link", { name: "Ingestion keys" }).click();
   await expect(page.getByRole("heading", { name: "Ingestion keys" })).toBeVisible();
-  await page.getByLabel("Key name").fill("Browser producer");
-  await page.getByRole("button", { name: "Generate key" }).click();
-  const secretPanel = page.getByRole("alert").filter({ hasText: "Copy this key now" });
-  await expect(secretPanel).toContainText("Copy this key now");
-  expect((await secretPanel.getByText(/^byu_/).textContent())?.trim()).toMatch(/^byu_/);
+  await page.getByRole("button", { name: "Create key" }).click();
+  const createKeyDialog = page.getByRole("dialog", { name: "Create ingestion key" });
+  await createKeyDialog.getByLabel("Key name").fill("Browser producer");
+  await createKeyDialog.getByRole("button", { name: "Create key" }).click();
+  const keyReveal = page.getByRole("dialog", { name: "Save your ingestion key" });
+  expect(await keyReveal.getByRole("textbox", { name: "Ingestion key" }).inputValue()).toMatch(/^byu_/);
+  await keyReveal.getByRole("button", { name: "I've saved the key" }).click();
 
   const keyRow = page
     .getByRole("table", { name: "Ingestion API keys" })
     .getByRole("row")
     .filter({ hasText: "Browser producer" });
-  page.once("dialog", (dialog) => dialog.accept());
   await keyRow.getByRole("button", { name: "Revoke ingestion key Browser producer" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Revoke key" }).click();
   await expect(keyRow).toContainText("Revoked");
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
@@ -275,14 +323,13 @@ test("an administrator authors a metric and visibly observes collection", async 
       await route.continue();
     });
   }
-  await page.getByRole("button", { name: "Change index values" }).click();
-
   try {
+    await page.getByRole("button", { name: /1 Choose/ }).click();
     if (phase5) {
+      await page.getByRole("button", { name: "View raw event" }).click();
       await expect(page.getByLabel("Automatically loaded grounding payload")).toContainText('"amount": 49.5', { timeout: 30_000 });
       await expect.poll(() => catalogRequests).toBeGreaterThanOrEqual(2);
       await expect(page.getByText("Loading the matching retained payload…", { exact: true })).toBeHidden();
-      await expect(page.getByRole("button", { name: "Use this index" })).toBeEnabled();
     } else {
       await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
     }
@@ -291,21 +338,31 @@ test("an administrator authors a metric and visibly observes collection", async 
     if (catalogRefreshHandled) await catalogRefreshHandled;
     if (phase5) await page.unroute(catalogRoute);
   }
-  await page.getByRole("button", { name: "Use this index" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Expression", exact: true }).click();
+  await page.getByRole("combobox", { name: "Value expression", exact: true }).fill("payload.amount + 0");
+  await page.getByRole("combobox", { name: "Value expression", exact: true }).press("Escape");
+  await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
   await page.getByRole("combobox", { name: "Value path", exact: true }).fill("payload.amount + 0");
   await page.getByRole("combobox", { name: "Value path", exact: true }).press("Escape");
   await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("New metric version required.", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "Run preview" }).click();
   await expect(page.getByRole("status").filter({ hasText: "49.5 (numeric)" })).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Save definition" }).click();
+  await page.getByRole("button", { name: "Save metric" }).click();
+  await page.getByRole("dialog", { name: "Save this identity change as a new metric version?" })
+    .getByRole("button", { name: "Save new version" })
+    .click();
   metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await expect(metricRow).toBeVisible();
   await expect(page.locator('section[aria-label="Metrics"]').getByText("v2", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Disable browser_amount" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Disable…" }).click();
+  await page.getByRole("dialog", { name: /Disable metric/ })
+    .getByRole("button", { name: "Disable metric" })
+    .click();
   await expect(page.getByRole("button", { name: "Enable browser_amount" })).toBeVisible();
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
@@ -316,8 +373,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
   const fallbackEvent = page.getByLabel("Fallback JSON event");
   if (await fallbackEvent.count()) await fallbackEvent.fill(PHASE4_EVENT_JSON);
-  await page.getByRole("button", { name: "Use this index" }).click();
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
 
   const arrayModeTrigger = page.locator('button[aria-controls="row-source-controls"]');
   await expect(arrayModeTrigger).toBeVisible();
@@ -351,12 +407,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(eventLabelPath).toHaveValue("appName");
   await expect(itemLabelPath).toHaveValue("region");
   await expect(page.getByLabel("Zen expression is valid").first()).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
 
   await page.getByLabel("Metric name").fill("browser_array_amount");
   await page.getByLabel("Description").fill("Browser-created array numeric metric");
+  await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Definition wire contract" }).click();
-  await page.getByRole("button", { name: "Run preview" }).click();
   const extractionPreview = page.getByRole("table", { name: "Extraction preview rows" });
   await expect(extractionPreview).toBeVisible();
   const extractionRows = extractionPreview.getByRole("row");
@@ -375,8 +430,8 @@ test("an administrator authors a metric and visibly observes collection", async 
     { exact: true },
   )).toBeVisible();
   await page.getByRole("button", { name: "Advanced: scheduling across descriptors" }).click();
-  await expect(page.getByRole("button", { name: "Create definition" })).toBeEnabled();
-  await page.getByRole("button", { name: "Create definition" }).click();
+  await expect(page.getByRole("button", { name: "Create metric" })).toBeEnabled();
+  await page.getByRole("button", { name: "Create metric" }).click();
 
   let arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByRole("link").filter({ hasText: "browser_array_amount" });
   await expect(arrayMetricRow).toBeVisible();
@@ -394,8 +449,8 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(arrayEventReceipt).toHaveAttribute("aria-busy", "false");
   await expect(arrayEventReceipt).toContainText("Test event accepted");
   await expect(arrayEventReceipt).toContainText("1 event accepted · 2 target rows committed");
-  await expect(page.getByText("Accepted 1", { exact: true }).last()).toBeVisible();
-  await expect(page.getByText("2 target rows committed", { exact: true })).toBeVisible();
+  await expect(arrayEventReceipt.getByText("Accepted", { exact: true })).toBeVisible();
+  await expect(arrayEventReceipt).toContainText("2 committed");
   await page.getByRole("button", { name: "Close" }).first().click();
 
   await expect.poll(
@@ -415,7 +470,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await arrayMetricRow.click();
   await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("main").getByRole("link", { name: "Query", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Query" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Query", exact: true })).toBeVisible();
   const query = page.getByRole("main");
   await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "browser_array_amount");
   await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
@@ -440,10 +495,17 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_array_amount", { exact: true });
   await arrayMetricRow.click();
-  await page.getByRole("button", { name: "Disable browser_array_amount" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Disable…" }).click();
+  await page.getByRole("dialog", { name: /Disable metric/ })
+    .getByRole("button", { name: "Disable metric" })
+    .click();
   await expect(page.getByRole("button", { name: "Enable browser_array_amount" })).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Soft-delete browser_array_amount" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  await page.getByRole("dialog", { name: /Delete metric/ })
+    .getByRole("button", { name: "Delete metric" })
+    .click();
   await expect(arrayMetricRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "browser_array_amount soft-deleted" })).toBeVisible();
 
@@ -452,15 +514,21 @@ test("an administrator authors a metric and visibly observes collection", async 
     .getByRole("table", { name: "Descriptors" })
     .getByRole("row")
     .filter({ hasText: "Browser acceptance edited" });
-  page.once("dialog", (dialog) => dialog.accept());
-  await descriptorRow.getByRole("button", { name: "Disable descriptor Browser acceptance edited" }).click();
+  await descriptorRow.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Disable descriptor…" }).click();
+  await page.getByRole("dialog", { name: /Disable descriptor/ })
+    .getByRole("button", { name: "Disable descriptor" })
+    .click();
   await expect(descriptorRow.getByRole("img", { name: "Disabled descriptor" })).toBeVisible();
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   metricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_amount", { exact: true });
   await metricRow.click();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Soft-delete browser_amount" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  await page.getByRole("dialog", { name: /Delete metric/ })
+    .getByRole("button", { name: "Delete metric" })
+    .click();
   await expect(metricRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "browser_amount soft-deleted" })).toBeVisible();
 
@@ -471,7 +539,8 @@ test("an administrator authors a metric and visibly observes collection", async 
     .getByRole("table", { name: "Descriptors" })
     .getByRole("row")
     .filter({ hasText: "Browser acceptance edited" });
-  await descriptorRow.getByRole("button", { name: "Delete descriptor Browser acceptance edited" }).click();
+  await descriptorRow.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete descriptor…" }).click();
   await expect(page.getByRole("heading", { name: "Delete descriptor “Browser acceptance edited”?" })).toBeVisible();
   await page.getByRole("button", { name: "Delete descriptor", exact: true }).click();
   await expect(descriptorRow).toHaveCount(0);
@@ -501,8 +570,11 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("heading", { name: "Namespaces" })).toBeVisible();
   const namespaceRow = page.getByRole("table", { name: "Namespaces" }).getByRole("row").filter({ hasText: "Browser acceptance namespace" });
   await expect(namespaceRow).toBeVisible();
-  await namespaceRow.getByRole("button", { name: "Delete Browser acceptance namespace" }).click();
-  await page.getByRole("button", { name: "Delete namespace", exact: true }).click();
+  await namespaceRow.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete namespace…" }).click();
+  await page.getByRole("dialog", { name: "Delete Browser acceptance namespace?" })
+    .getByRole("button", { name: "Delete namespace", exact: true })
+    .click();
   await expect(namespaceRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Deleted namespace Browser acceptance namespace." })).toBeVisible();
 });

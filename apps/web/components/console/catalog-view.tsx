@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { KeyCombinationPicker } from "./key-combination-picker";
 import { PayloadView } from "./payload-view";
+import { useFirstRun } from "./first-run-provider";
 import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -55,14 +56,29 @@ export function CatalogView({
   descriptors,
   canReadDescriptorCatalog,
   canReadUnmatchedCatalog,
+  canSendTestEvent = false,
+  initialScope,
+  initialDescriptorId,
+  initialKeyHash,
 }: {
   descriptors: Descriptor[];
   canReadDescriptorCatalog: boolean;
   canReadUnmatchedCatalog: boolean;
+  canSendTestEvent?: boolean;
+  initialScope?: CatalogScope;
+  initialDescriptorId?: string;
+  initialKeyHash?: string;
 }) {
-  const initialScope: CatalogScope = canReadDescriptorCatalog ? "descriptor" : "unmatched";
-  const [scope, setScope] = useState<CatalogScope>(initialScope);
-  const [descriptorId, setDescriptorId] = useState(descriptors[0]?.id ?? "");
+  const journey = useFirstRun();
+  const permittedInitialScope: CatalogScope = initialScope === "descriptor" && canReadDescriptorCatalog
+    ? "descriptor"
+    : initialScope === "unmatched" && canReadUnmatchedCatalog
+      ? "unmatched"
+      : canReadDescriptorCatalog ? "descriptor" : "unmatched";
+  const [scope, setScope] = useState<CatalogScope>(permittedInitialScope);
+  const [descriptorId, setDescriptorId] = useState(
+    descriptors.some(({ id }) => id === initialDescriptorId) ? initialDescriptorId! : descriptors[0]?.id ?? "",
+  );
 
   const descriptor = descriptors.find(({ id }) => id === descriptorId) ?? null;
   const canReadScope = scope === "descriptor" ? canReadDescriptorCatalog : canReadUnmatchedCatalog;
@@ -75,7 +91,7 @@ export function CatalogView({
     scopeBase: string | null;
     selectedKeyHash: string | null;
     filters: Record<string, string[]>;
-  }>(() => ({ scopeBase, selectedKeyHash: null, filters: {} }));
+  }>(() => ({ scopeBase, selectedKeyHash: initialKeyHash ?? null, filters: {} }));
   // Selection and value filters only name things in one catalog. As scope
   // changes we reset to a clean state — set during render rather than via an
   // effect, see https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
@@ -98,7 +114,7 @@ export function CatalogView({
   const chosenEntry = selectedKeyHash
     ? page?.entries.find((entry) => entry.keyHash === selectedKeyHash)
     : null;
-  const selected = chosenEntry ?? page?.entries[0] ?? null;
+  const selected = selectedKeyHash ? chosenEntry ?? null : page?.entries[0] ?? null;
   const activeKeyHash = selected?.keyHash ?? null;
 
   const payloadQuery = useQuery({
@@ -125,19 +141,38 @@ export function CatalogView({
         title="Event catalog"
         caption={scopeCaption}
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label="Refresh event catalog"
-            disabled={catalogQuery.isFetching || !scopeBase || !canReadScope}
-            onClick={() => {
-              void catalogQuery.refetch();
-              if (activeKeyHash) void payloadQuery.refetch();
-            }}
-          >
-            Refresh
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Refresh event catalog"
+              disabled={catalogQuery.isFetching || !scopeBase || !canReadScope}
+              onClick={() => {
+                void catalogQuery.refetch();
+                if (activeKeyHash) void payloadQuery.refetch();
+              }}
+            >
+              Refresh
+            </Button>
+            {canSendTestEvent ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => journey.openSender({
+                  eventJson: payloadJson || journey.seed?.eventJson || "{}",
+                  descriptorId: scope === "descriptor" ? descriptor?.id ?? null : null,
+                  descriptorName: scope === "descriptor" ? descriptor?.name ?? null : null,
+                  keyHash: selected?.keyHash ?? null,
+                  requiredSnapshotVersion: null,
+                  metric: null,
+                  equation: null,
+                })}
+              >
+                Send test event
+              </Button>
+            ) : null}
+          </>
         }
       />
       <Toolbar>
@@ -266,10 +301,18 @@ export function CatalogView({
             </Pane>
             <Pane
               title="Retained payload"
-              aside={selected ? <code className="font-mono">{selected.keyHash}</code> : null}
+              aside={selected ? <code className="block max-w-40 truncate font-mono" title={selected.keyHash}>{selected.keyHash}</code> : null}
               pad
             >
-              {!selected ? (
+              {selectedKeyHash && page && !chosenEntry ? (
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>Requested retained sample is unavailable</EmptyTitle>
+                    <EmptyDescription>It may have expired, been removed, or never belonged to this visible catalog.</EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent><Button type="button" variant="outline" size="sm" onClick={() => setCatalogState({ ...catalogState, selectedKeyHash: null })}>Show latest sample</Button></EmptyContent>
+                </Empty>
+              ) : !selected ? (
                 <Empty>
                   <EmptyHeader>
                     <EmptyTitle>Select a key combination</EmptyTitle>

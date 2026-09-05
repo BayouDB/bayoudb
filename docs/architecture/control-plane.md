@@ -92,11 +92,11 @@ Three rules follow from that, and each is testable:
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.
 
-Authoring is a **wizard over a real event**, not a form over an empty schema. The step order follows the operator's discovery process: choose the index and its concrete values, inspect what can be extracted from the resulting payload, then name and commit the metric.
+Authoring is a **guided canvas over a real event**, not a form over an empty schema and not a wall of simultaneously visible context. The step order follows the operator's discovery process while one active decision surface holds attention. A compact recipe carries prior choices forward; exact feedback appears beside the choice that caused it.
 
-1. **Event** — choose the descriptor. Selecting it immediately opens an index-value dialog populated only from that descriptor's key selectors and observed catalog facets; it never starts with a sample list. Choosing one value for each key establishes the association's [index binding](events.md#index-bindings), automatically loads the retained payload for that exact key combination, and returns a compact descriptor/value summary before the operator continues. Match selectors are already fixed by the descriptor and are shown as context, not editable binding controls. An all-match descriptor has no value questions and loads its single retained instance directly. Advanced scheduling may widen a key to several or every observed value, but the normal path is one concrete indexed instance.
-2. **Extraction** — a persistent right-hand pane shows the loaded grounding payload while value, filter, breakdown labels, and timestamp are authored as **paths over it with type-ahead completion** that shows the payload's value as characters arrive. Paths are typed, not clicked: the completion list is keyboard-driven, so a known path costs three keystrokes and an unknown one costs a glance. A point-and-click JSON tree picker is explicitly rejected — slow for the expert, and it teaches the novice nothing about the path syntax that ends up in the saved definition. The value and filter fields accept any Zen expression, not only plain paths: content that does not resolve as a dotted path is evaluated live against the grounding payload through the server-side evaluator, so `duration_ms - 2` shows its computed value rather than a misleading missing-path state. A secondary **For each item in an array…** control progressively enables one declared event-root array; then the value uses `item` plus `event`, and each label explicitly reads from Event or Each item. No nested arrays, wildcard/index syntax, zipping, or Cartesian products are supported.
-3. **Review and identity** — only after the operator has understood the payload and extraction do they name the metric, add its optional description, choose or confirm its value type, decide whether to enable it, review the bound values and full extraction preview (zero or more value/label rows, filter outcome, shared timestamp resolution, resulting bucket), and commit. Array fan-out is bounded to 1,024 items per definition/event and 100,000 rows per request.
+1. **Choose** — choose the descriptor and one concrete indexed event, then choose the scalar value to measure from its observed fields. Basic mode uses a searchable, independently scrolling field navigator: selecting a row reveals one action area for measuring or toggling that field as a label, rather than repeating actions on every payload row. Measured values and labels remain marked in the navigator, and adding an existing label removes it instead of creating a duplicate. Helper copy explains that labels group and compare metric series; it does not introduce the narrower analytical term “cohort.” Expression mode exposes the authoritative Zen editor immediately. Advanced mode opens the complete extraction controls directly. The Basic / Expression / Advanced switch remains visible and preserves one shared draft. Choosing one value for each key establishes the association's [index binding](events.md#index-bindings) and automatically loads the retained payload. An all-match descriptor has no value questions and loads its single retained instance directly.
+2. **Shape** — name the metric, choose common breakdown fields, and confirm the bucket. Unambiguous value type and timestamp behavior are stated as defaults rather than presented as required questions. The authoritative path editor, arbitrary Zen expressions, filters, array fan-out, label ordering/scopes, timestamp overrides, and multi-value bindings remain under focused advanced disclosures.
+3. **Review** — show the exact selected-event extraction, compact source/value/breakdown recipe, scheduling scope, enabled state, and any breaking-version consequence. This is the only common-path stage with the full result evidence. Array fan-out is bounded to 1,024 items per definition/event and 100,000 rows per request.
 
 - **Real-time validation.** Zen's parser failures carry character offsets, so the UI surfaces them inline as the message plus a caret under the offending span rather than failing at save time. Array readouts are advisory; authoritative preview mirrors Rust ordering and per-item partial-failure semantics before save.
 - **Extraction preview.** Run the in-progress definition against a sample event and show exactly what would be extracted — zero or more rows, scoped labels, whether the event filter passed, and one shared timestamp plus bucket. The user commits with confidence instead of guessing and checking against live data.
@@ -105,20 +105,27 @@ This is the main argument for pairing Next.js with Zen: one engine, two runtimes
 
 Sample events for the preview come from [Event Sampling](events.md#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
 
-Descriptor creation is a five-step guided flow over one real unclassified event, phrased in operator language rather than engine terms:
+Descriptor creation is a three-stage guided flow over one real unclassified event, phrased in operator language rather than engine terms:
 
-1. **Event** — choose one real event BayouDB has not classified. It is only the setup example; the fields chosen next become the descriptor.
-2. **Identify** — decide how each observed scalar field affects matching: ignore it, require it to be present with any scalar value, or require an exact value.
-3. **Timestamp** — use arrival time, or a timestamp carried by the event.
-4. **Retention** — optionally retain future raw payloads for metric authoring.
-5. **Review** — confirm what the descriptor will do, commit, and land on the saved descriptor.
+1. **Example** — choose one real event BayouDB has not classified. It is only the setup example; the fields chosen next become the descriptor.
+2. **Define** — the default Recognition surface decides how each observed scalar field affects matching: ignore it, require it to be present with any scalar value, or require an exact value. The always-visible Time and Samples modes expose timestamp policy and optional retained payloads without making those safe defaults compete with recognition.
+3. **Review** — show whether the rule matches this selected event, summarize timestamp and retention consequences, commit, and land on the saved descriptor.
 
 `Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Normal authoring never asks the operator to order selectors — stored order stays deterministic (an observed path is placed at its payload-order position among other observed paths). Custom selector ordering, typed paths, and tagged scalars remain reachable only behind the advanced affordance, because selector order changes index identity.
 
-**Derived-metric authoring is a separate four-step flow, and it never becomes a SQL editor.** Because
+**Derived-metric authoring is a separate conditional four-stage flow, and it never becomes a SQL editor.** Because
 a derived metric is assembled from existing catalog objects rather than a payload, there is no
-grounding event and no extraction pane. The steps are *Inputs* (pick metrics and scalar aggregates,
-alias each, choose which one drives the result), *Align*, *Calculate*, and *Review and publish*.
+grounding event and no extraction pane. The stages are *Inputs* (pick metrics and scalar aggregates,
+alias each, choose which one drives the result), *Formula*, *Align* when the inputs create a join decision,
+and *Review and publish*. One input in automatic mode skips Align and states that its labels shape the
+result; Customize inserts Align only when the operator asks for it. Preview range, query cost, evidence,
+identity, unit, and publishing appear only on Review.
+
+Inputs are summarized as compact cards. Adding or editing one opens a centered transactional modal:
+Cancel or closing the modal discards its local edits, while Save applies the complete input atomically.
+The Add input affordance follows the configured cards but remains visually smaller than a configured input.
+Input filters are compact condition cards: available labels are added with one click, observed values are
+clickable suggestions, and a typed value has an explicit Add value action rather than an implicit Enter-only commit.
 
 Two rules carry the design:
 
@@ -138,4 +145,3 @@ value-bearing field states plainly that it will mint a new version.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
-

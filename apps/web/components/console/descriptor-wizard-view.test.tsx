@@ -21,7 +21,7 @@ mock.module("next/navigation", () => ({
 // `mock.module` must be registered before the component graph is imported, so
 // these two are loaded dynamically on purpose; a static import would be hoisted
 // above the mock and pull in the real `next/navigation`.
-const { DescriptorWizardView } = await import("@/components/console/descriptor-wizard-view");
+const { DescriptorWizardView, descriptorExampleMatch } = await import("@/components/console/descriptor-wizard-view");
 const { renderWithClient } = await import("@/components/console/test-utils");
 
 beforeEach(() => {
@@ -125,6 +125,7 @@ function serveCatalog(
 async function useFallbackExample(user: UserEvent, json: string) {
   await user.click(screen.getByText("Paste example JSON"));
   await user.type(screen.getByLabelText("Fallback event JSON"), json);
+  await user.click(screen.getByRole("button", { name: "Continue" }));
 }
 
 async function chooseIdentityRule(user: UserEvent, path: string, option: RegExp) {
@@ -132,18 +133,43 @@ async function chooseIdentityRule(user: UserEvent, path: string, option: RegExp)
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
-/** Jump to the Timestamp step through the wizard rail. */
 async function openTimestampStep(user: UserEvent) {
-  await user.click(screen.getByRole("button", { name: /timestamp/i }));
+  await user.click(screen.getByRole("button", { name: "Time" }));
 }
+
+async function openSamplesStep(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "Samples" }));
+}
+
+async function openReview(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+}
+
+test("selected-event matching preserves exact scalar types", () => {
+  expect(descriptorExampleMatch('{"attempt":3}', [
+    { path: "attempt", expected: { type: "number", value: "3" } },
+  ])).toEqual({ kind: "match" });
+  expect(descriptorExampleMatch('{"attempt":"3"}', [
+    { path: "attempt", expected: { type: "number", value: "3" } },
+  ])).toMatchObject({ kind: "miss", path: "attempt" });
+});
+
+test("selected-event matching reports missing paths and invalid drafts truthfully", () => {
+  expect(descriptorExampleMatch('{"eventName":"checkout"}', [
+    { path: "tenant" },
+    { path: "tenant" },
+  ])).toMatchObject({ kind: "miss", path: "tenant" });
+  expect(descriptorExampleMatch('{"eventName":"checkout"}', [])).toEqual({
+    kind: "invalid",
+    message: "Add at least one recognition field.",
+  });
+});
 
 test("a new descriptor starts on arrival time", async () => {
   const user = userEvent.setup();
   renderCreator();
 
-  // Event and Identify gate the rail, so satisfy both before navigating.
   await useFallbackExample(user, '{{"eventName":"checkout"}');
-  await user.click(screen.getByRole("button", { name: /identify/i }));
   await user.type(screen.getByLabelText("Descriptor name"), "Checkout");
   await chooseIdentityRule(user, "eventName", /Accept any value/);
   await openTimestampStep(user);
@@ -164,7 +190,7 @@ test("edit mode rehydrates the saved field default", async () => {
   expect(screen.getByRole("button", { name: "Event field" }).getAttribute("aria-pressed")).toBe("true");
 });
 
-test("switching to a field default blocks the rail until a path is given", async () => {
+test("switching to a field default blocks saving until a path is given", async () => {
   const user = userEvent.setup();
   renderEditor({
     timestampSource: "wall_clock",
@@ -180,7 +206,7 @@ test("switching to a field default blocks the rail until a path is given", async
   expect(screen.getByLabelText("Timestamp encoding")).toBeTruthy();
   expect(screen.getByLabelText("On parse failure")).toBeTruthy();
   await waitFor(() => {
-    expect(screen.getByRole("button", { name: /review/i }).hasAttribute("disabled")).toBeTrue();
+    expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeTrue();
   });
 });
 
@@ -214,7 +240,7 @@ test("PATCH sends the nested timestamp source", async () => {
   );
   try {
     renderEditor();
-    await user.click(screen.getByRole("button", { name: /review/i }));
+    await openReview(user);
     await user.click(screen.getByRole("button", { name: /save descriptor/i }));
 
     await waitFor(() => expect(saved.length).toBeGreaterThan(0));
@@ -291,7 +317,7 @@ test("several examples disclose filters, count them, clear them, and hide the ha
   }
 });
 
-test("an oversized example blocks continuing and opens the fallback", async () => {
+test("an oversized example blocks creation and opens the fallback", async () => {
   const restore = serveCatalog(
     { entries: [entry("111", { eventName: '"checkout"' })], facets: [], limit: 200, truncated: false },
     {},
@@ -301,7 +327,7 @@ test("an oversized example blocks continuing and opens the fallback", async () =
     expect(await screen.findByText("This example is too large to use.")).toBeTruthy();
     expect(screen.getByLabelText("Fallback event JSON")).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Use this event" }).hasAttribute("disabled")).toBeTrue();
+      expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeTrue();
     });
   } finally {
     restore();
@@ -312,7 +338,6 @@ test("the identity rule offers exactly the three plain-language choices", async 
   const user = userEvent.setup();
   renderCreator();
   await useFallbackExample(user, '{{"eventName":"checkout","retries":3}');
-  await user.click(screen.getByRole("button", { name: /identify/i }));
 
   await user.click(await screen.findByLabelText("Identity rule for eventName"));
   const options = await screen.findAllByRole("option");
@@ -333,15 +358,14 @@ test("the summary states the descriptor as one conjunction in stored order", asy
   const user = userEvent.setup();
   renderCreator();
   await useFallbackExample(user, '{{"eventName":"checkout","tenant":"acme"}');
-  await user.click(screen.getByRole("button", { name: /identify/i }));
 
   // Clicked out of payload order; the stored order still follows the payload.
   await chooseIdentityRule(user, "tenant", /^Accept any value/);
   await chooseIdentityRule(user, "eventName", /^Require "checkout"/);
 
-  expect(await screen.findByText(
+  expect((await screen.findAllByText(
     'Matches when eventName is exactly "checkout" and tenant is present with any scalar value. Catalog examples are grouped by tenant.',
-  )).toBeTruthy();
+  )).length).toBeGreaterThan(0);
 });
 
 test("guided order follows the payload whichever order fields are clicked", async () => {
@@ -361,12 +385,11 @@ test("guided order follows the payload whichever order fields are clicked", asyn
   try {
     renderCreator();
     await useFallbackExample(user, '{{"a":1,"b":2,"c":3}');
-    await user.click(screen.getByRole("button", { name: /identify/i }));
     await user.type(screen.getByLabelText("Descriptor name"), "Ordered");
     await chooseIdentityRule(user, "c", /^Accept any value/);
     await chooseIdentityRule(user, "a", /^Accept any value/);
     await chooseIdentityRule(user, "b", /^Accept any value/);
-    await user.click(screen.getByRole("button", { name: /review/i }));
+    await openReview(user);
     await user.click(screen.getByRole("button", { name: "Create descriptor" }));
 
     await waitFor(() => expect(saved.length).toBe(1));
@@ -380,19 +403,18 @@ test("a saved exact value survives an example that no longer carries it", async 
   const user = userEvent.setup();
   renderCreator();
   await useFallbackExample(user, '{{"eventName":"checkout"}');
-  await user.click(screen.getByRole("button", { name: /identify/i }));
   await chooseIdentityRule(user, "eventName", /^Require "checkout"/);
 
   // Swap the example for one carrying a different value at the same path.
-  await user.click(screen.getByRole("button", { name: /event/i }));
+  await user.click(screen.getByRole("button", { name: /1 Example/ }));
   await user.clear(screen.getByLabelText("Fallback event JSON"));
   await user.type(screen.getByLabelText("Fallback event JSON"), '{{"eventName":"refund"}');
-  await user.click(screen.getByRole("button", { name: /identify/i }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
 
   const trigger = await screen.findByLabelText("Identity rule for eventName");
   expect(trigger.textContent).toContain('Require "checkout"');
   expect(screen.getByText("Configured exact value differs from this example.")).toBeTruthy();
-  expect(screen.getByText(/Matches when eventName is exactly "checkout"\./)).toBeTruthy();
+  expect(screen.getAllByText(/Matches when eventName is exactly "checkout"\./).length).toBeGreaterThan(0);
 });
 
 test("a duplicated path keeps its guided control withheld", async () => {
@@ -403,7 +425,6 @@ test("a duplicated path keeps its guided control withheld", async () => {
       { path: "eventName" },
     ],
   });
-  await user.click(screen.getByRole("button", { name: /identify/i }));
 
   expect(screen.queryByLabelText("Identity rule for eventName")).toBeNull();
   expect(screen.getByText(/uses the same path in more than one selector/)).toBeTruthy();
@@ -412,7 +433,7 @@ test("a duplicated path keeps its guided control withheld", async () => {
 test("retention reads as retaining the moment it is checked", async () => {
   const user = userEvent.setup();
   renderEditor();
-  await user.click(screen.getByRole("button", { name: /retention/i }));
+  await openSamplesStep(user);
 
   expect(screen.getByText("Not retaining")).toBeTruthy();
   expect(screen.queryByLabelText("Retention (hours)")).toBeNull();
@@ -429,11 +450,11 @@ test("retention reads as retaining the moment it is checked", async () => {
   const hours = screen.getByLabelText("Retention (hours)");
   await user.clear(hours);
   await user.type(hours, "0");
-  await waitFor(() => expect(screen.getByRole("button", { name: /review/i }).hasAttribute("disabled")).toBeTrue());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeTrue());
 
   await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
   expect(screen.queryByLabelText("Retention (hours)")).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: /review/i }).hasAttribute("disabled")).toBeFalse());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeFalse());
 
   await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
   expect((screen.getByLabelText("Retention (hours)") as HTMLInputElement).value).toBe("168");
@@ -469,12 +490,11 @@ for (const { name, samplingFails, expected } of CREATE_RESULTS) {
     try {
       renderCreator();
       await useFallbackExample(user, '{{"eventName":"checkout"}');
-      await user.click(screen.getByRole("button", { name: /identify/i }));
       await user.type(screen.getByLabelText("Descriptor name"), "Checkout");
       await chooseIdentityRule(user, "eventName", /^Accept any value/);
-      await user.click(screen.getByRole("button", { name: /retention/i }));
+      await openSamplesStep(user);
       await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
-      await user.click(screen.getByRole("button", { name: /review/i }));
+      await openReview(user);
       await user.click(screen.getByRole("button", { name: "Create descriptor" }));
 
       await waitFor(() => expect(navigation.replace).toEqual([`/descriptors/created-1?created=${expected}`]));

@@ -109,6 +109,7 @@ export function PathField({
   validationState = null,
   onRemove,
   removeLabel,
+  onFocus,
 }: {
   id?: string;
   label: string;
@@ -133,6 +134,8 @@ export function PathField({
   onRemove?: (() => void) | undefined;
   /** Accessible/action text for an optional removal control. */
   removeLabel?: string;
+  /** Marks this field as the target for a neighboring payload-field browser. */
+  onFocus?: () => void;
 }) {
   const generated = useId();
   const inputId = id ?? generated;
@@ -242,6 +245,7 @@ export function PathField({
           aria-describedby={describedBy}
           showTrigger={false}
           endAdornment={<ExpressionValidationIndicator state={validationState ?? pathValidationState} subject={mode === "path" ? "Path" : "Zen expression"} />}
+          onFocus={onFocus}
           onKeyDown={(event) => {
             if (event.key !== "Tab" || !open || !suggestible || !matches.length) return;
             event.preventDefault();

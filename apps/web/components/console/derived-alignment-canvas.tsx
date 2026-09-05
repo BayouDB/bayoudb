@@ -23,6 +23,7 @@ import {
   type DimensionAlignment,
   type SourceCatalog,
 } from "@/lib/ui/derived-authoring-model";
+import { createClientId } from "@/lib/ui/client-id";
 import { cn } from "@/lib/utils";
 
 /**
@@ -475,7 +476,7 @@ export function DerivedAlignmentStep({
                       return;
                     }
                     if (draft.outputDimensions.length >= MAX_DERIVED_DIMENSIONS) return;
-                    onChange(addDimension(state, label, label, () => crypto.randomUUID()));
+                    onChange(addDimension(state, label, label, createClientId));
                   }}
                 >
                   {label}
@@ -490,7 +491,7 @@ export function DerivedAlignmentStep({
                   size="xs"
                   variant="outline"
                   onClick={() => {
-                    onChange(addDimension(state, pendingDriverLabel, pendingDriverLabel, () => crypto.randomUUID()));
+                    onChange(addDimension(state, pendingDriverLabel, pendingDriverLabel, createClientId));
                     setPendingDriverLabel(null);
                   }}
                 >

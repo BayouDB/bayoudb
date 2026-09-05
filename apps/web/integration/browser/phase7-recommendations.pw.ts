@@ -96,12 +96,14 @@ test("fresh consented unmatched traffic produces only grounded editable suggesti
   await fixture.waitForEngineSnapshot(await fixture.currentSnapshotVersion());
 
   const keys = await openConsoleView(page, "Ingestion keys", "Ingestion keys");
-  await keys.getByLabel("Key name").fill("Phase 7 producer");
-  await keys.getByRole("button", { name: "Generate key" }).click();
-  const keyAlert = keys.getByRole("alert");
-  await expect(keyAlert).toContainText("Copy this key now");
-  const apiKey = (await keyAlert.locator("code").textContent())!.trim();
+  await keys.getByRole("button", { name: "Create key" }).click();
+  const createKeyDialog = page.getByRole("dialog", { name: "Create ingestion key" });
+  await createKeyDialog.getByLabel("Key name").fill("Phase 7 producer");
+  await createKeyDialog.getByRole("button", { name: "Create key" }).click();
+  const keyReveal = page.getByRole("dialog", { name: "Save your ingestion key" });
+  const apiKey = await keyReveal.getByLabel("Ingestion key").inputValue();
   expect(apiKey).toMatch(/^byu_/);
+  await keyReveal.getByRole("button", { name: "I've saved the key" }).click();
 
   const scopeId = await fixture.unmatchedScopeId();
   const firstUnmatchedPayload = '{"eventName":"login","source":"web","credential":"payload-secret","duration":42,"orderId":9007199254740993}';

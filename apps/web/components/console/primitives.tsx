@@ -20,10 +20,13 @@ import { cn } from "@/lib/utils";
 
 export type Tone = "ok" | "warn" | "info" | "danger" | "off";
 
-/** The routed shell of a view: header row, toolbar row, one scrolling body. */
-export function View({ children }: { children: ReactNode }) {
+/** The routed shell of a view: header, optional toolbar, one scrolling body. */
+export function View({ children, hasToolbar = true }: { children: ReactNode; hasToolbar?: boolean }) {
   return (
-    <main className="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">{children}</main>
+    <main className={hasToolbar
+      ? "grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]"
+      : "grid min-h-0 grid-rows-[auto_minmax(0,1fr)]"}
+    >{children}</main>
   );
 }
 
@@ -83,31 +86,21 @@ export function Surface({
 export function Split({
   children,
   weight = "even",
-  collapseBelow,
 }: {
   children: ReactNode;
   weight?: "even" | "wide-left" | "wide-right";
+  /** @deprecated All console splits collapse below 901px. */
   collapseBelow?: "console";
 }) {
   return (
     <div
       className={cn(
-        "grid min-h-0 [&>*+*]:border-l",
-        collapseBelow === "console" && "max-[900px]:grid-cols-1 max-[900px]:[&>*+*]:border-l-0 max-[900px]:[&>*+*]:border-t",
-        collapseBelow !== "console" && (
-          weight === "wide-left"
-            ? "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
-            : weight === "wide-right"
-              ? "grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
-              : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
-        ),
-        collapseBelow === "console" && (
-          weight === "wide-left"
-            ? "min-[901px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
-            : weight === "wide-right"
-              ? "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
-              : "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
-        ),
+        "grid min-h-0 grid-cols-1 [&>*+*]:border-t min-[901px]:[&>*+*]:border-t-0 min-[901px]:[&>*+*]:border-l",
+        weight === "wide-left"
+          ? "min-[901px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+          : weight === "wide-right"
+            ? "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
+            : "min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
       )}
     >
       {children}

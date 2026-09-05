@@ -26,6 +26,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { suggestionCounts, type SuggestionView } from "@/lib/ui/suggestion-model";
+import { useConfirmationDialog } from "./confirmation-dialog";
 
 const suggestionsQueryKey = ["control", "suggestions"] as const;
 
@@ -169,6 +170,7 @@ export function SuggestionsView({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [filter, setFilter] = useState<SuggestionFilter>("suggested");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -198,8 +200,13 @@ export function SuggestionsView({
   const shown = filter === "all" ? suggestions : suggestions.filter(({ status }) => status === filter);
   const selected = shown.find(({ id }) => id === selectedId) ?? shown[0] ?? null;
 
-  function dismiss(suggestion: SuggestionView) {
-    if (!canWrite || !window.confirm(`Dismiss “${suggestion.proposal.name}”? Equivalent recommendations will remain suppressed on future runs.`)) return;
+  async function dismiss(suggestion: SuggestionView) {
+    if (!canWrite || !await confirm({
+      title: `Dismiss suggestion “${suggestion.proposal.name}”?`,
+      description: "Equivalent recommendations will remain suppressed on future runs.",
+      confirmLabel: "Dismiss suggestion",
+      variant: "destructive",
+    })) return;
     setMessage(null);
     dismissMutation.mutate(suggestion);
   }
@@ -345,7 +352,7 @@ export function SuggestionsView({
                   canWrite={canWrite}
                   canOpen={canWrite && (selected.kind === "descriptor" ? canWriteDescriptors : canWriteDefinitions)}
                   onOpen={open}
-                  onDismiss={dismiss}
+                  onDismiss={(suggestion) => void dismiss(suggestion)}
                 />
               ) : (
                 <Empty>
@@ -358,6 +365,7 @@ export function SuggestionsView({
           </Split>
         )}
       </Surface>
+      {confirmationDialog}
     </View>
   );
 }

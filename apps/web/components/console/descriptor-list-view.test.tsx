@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 
 import type { Descriptor } from "@/components/console/api";
@@ -75,7 +75,8 @@ test("cancelling the delete dialog leaves every row in place", async () => {
   );
   const { restore } = renderList({ fetchMock });
   try {
-    await user.click(screen.getByRole("button", { name: "Delete descriptor Checkout" }));
+    await user.click(within(screen.getByRole("row", { name: /Checkout/ })).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete descriptor…" }));
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByText("Delete descriptor “Checkout”?")).toBeNull());
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("revision=4"))).toBe(false);
@@ -98,7 +99,8 @@ test("a confirmed delete drops the row and reports the preserved history", async
   });
   const { restore } = renderList({ fetchMock });
   try {
-    await user.click(screen.getByRole("button", { name: "Delete descriptor Checkout" }));
+    await user.click(within(screen.getByRole("row", { name: /Checkout/ })).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete descriptor…" }));
     await user.click(await screen.findByRole("button", { name: "Delete descriptor" }));
 
     await waitFor(() => {
@@ -130,7 +132,8 @@ test("a lifecycle conflict keeps the row and names the blocked metric", async ()
   });
   const { restore } = renderList({ fetchMock });
   try {
-    await user.click(screen.getByRole("button", { name: "Delete descriptor Checkout" }));
+    await user.click(within(screen.getByRole("row", { name: /Checkout/ })).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete descriptor…" }));
     await user.click(await screen.findByRole("button", { name: "Delete descriptor" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("checkout_latency");

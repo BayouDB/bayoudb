@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -38,7 +39,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryResponse } from "@/lib/query/types";
 import { grafanaExploreUrl, type GrafanaBridgeConfig, type GrafanaExploreSource } from "@/lib/integrations/grafana";
-import { queryBrowserUrl, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
+import { formatMeasurementValue, queryBrowserUrl, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
+import { formatChartTimestamp } from "@/lib/ui/time";
 
 import {
   api,
@@ -50,7 +52,9 @@ import {
   type MetricBrowserKindFilter,
   type Namespace,
 } from "./api";
+import { useConfirmationDialog } from "./confirmation-dialog";
 import { DataTable } from "./data-table";
+import { MoreActionsMenu } from "./more-actions-menu";
 import type { DerivedView } from "./derived-types";
 import { NamespaceCreateDialog } from "./namespace-manager";
 import { Pane, StatusDot, Surface, Toolbar, type Tone, View, ViewHeader } from "./primitives";
@@ -174,6 +178,7 @@ export function MetricBrowser({
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const twoPane = useSyncExternalStore(
     subscribeToViewport,
     () => window.matchMedia(TWO_PANE_QUERY).matches,
@@ -338,16 +343,23 @@ export function MetricBrowser({
         : api(`/api/control/derived/${row.definitionId}?revision=${row.derived!.revision}`, { method: "DELETE" }),
   });
 
-  const enabled = selected?.metric?.enabled ?? selected?.derived?.enabled ?? false;
-
   async function toggle(row: Row): Promise<void> {
+    const rowEnabled = row.metric?.enabled ?? row.derived?.enabled ?? false;
+    if (rowEnabled && !await confirm({
+      title: `Disable ${row.metric ? "metric" : "equation"} “${row.name}”?`,
+      description: row.metric
+        ? "Collection stops after the engine receives the next snapshot. Existing versions and ClickHouse history are preserved."
+        : "New queries stop resolving this equation. Its published versions are preserved.",
+      confirmLabel: `Disable ${row.metric ? "metric" : "equation"}`,
+      variant: "destructive",
+    })) return;
     setPendingId(row.definitionId);
     setNotice(null);
     setFailure(null);
     try {
       await toggleMutation.mutateAsync(row);
       await refreshCatalog();
-      setNotice(`${row.name} ${enabled ? "disabled" : "enabled"}.`);
+      setNotice(`${row.name} ${rowEnabled ? "disabled" : "enabled"}.`);
     } catch (cause) {
       setFailure(errorText(cause, "Could not update this metric."));
     } finally {
@@ -357,7 +369,12 @@ export function MetricBrowser({
 
   async function remove(row: Row): Promise<void> {
     const kindWord = row.metric ? "Collection stops, while versions and ClickHouse history are preserved." : "Queries stop resolving it, while its published versions are preserved.";
-    if (!window.confirm(`Soft-delete “${row.name}”? ${kindWord}`)) return;
+    if (!await confirm({
+      title: `Delete ${row.metric ? "metric" : "equation"} “${row.name}”?`,
+      description: `${kindWord} This item cannot be restored in the console.`,
+      confirmLabel: `Delete ${row.metric ? "metric" : "equation"}`,
+      variant: "destructive",
+    })) return;
     setPendingId(row.definitionId);
     setNotice(null);
     setFailure(null);
@@ -405,7 +422,7 @@ export function MetricBrowser({
   const listActions = canWrite ? (
     <>
       <Link ref={emptyActionRef} className={buttonVariants({ size: "xs" })} href={newMetricHref}>New metric</Link>
-      <Link className={buttonVariants({ size: "xs", variant: "equation" })} href={newDerivedHref}>New equation</Link>
+      <Link className={buttonVariants({ size: "xs" })} href={newDerivedHref}>New equation</Link>
     </>
   ) : undefined;
   const list = (
@@ -427,6 +444,7 @@ export function MetricBrowser({
   );
   const preview = { enabled: previewEnabled, loading: previewQuery.isFetching, error: errorText(previewQuery.error, "Could not load a preview."), rows: previewRows, chart: previewChart, chartConfig: previewChartConfig, mode: resultMode, onMode: setResultMode, onRefresh: () => setPreviewGeneration((generation) => generation + 1) };
   return (
+    <>
     <View>
       <ViewHeader title="Metric catalog" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} equations` : "Namespace-scoped catalog"} />
       <Toolbar>
@@ -553,6 +571,8 @@ export function MetricBrowser({
         </Surface>
       )}
     </View>
+    {confirmationDialog}
+    </>
   );
 }
 
@@ -648,12 +668,18 @@ type PreviewProps = {
   onRefresh: () => void;
 };
 
-const PREVIEW_COLUMNS = [
+const PREVIEW_COLUMNS: Array<ColumnDef<BrowserTableRow, unknown>> = [
   { id: "bucket", header: "Bucket", accessorKey: "bucket" },
   { id: "labels", header: "Labels", accessorKey: "labels" },
   { id: "measurement", header: "Measurement", accessorKey: "measurement" },
-  { id: "value", header: "Value", accessorKey: "value", meta: { numeric: true } },
-] as const;
+  {
+    id: "value",
+    header: "Value",
+    accessorKey: "value",
+    cell: ({ row }) => <span className="font-mono tabular-nums">{formatMeasurementValue(row.original.value)}</span>,
+    meta: { numeric: true },
+  },
+];
 
 function MetricPreview({ preview }: { preview: PreviewProps }) {
   if (!preview.enabled) {
@@ -721,7 +747,7 @@ function MetricPreview({ preview }: { preview: PreviewProps }) {
           >
             <LineChart accessibilityLayer data={preview.chart.points} margin={{ top: 12, right: 12, bottom: 8, left: 0 }}>
               <CartesianGrid vertical={false} />
-              <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} />
+              <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} tickFormatter={formatChartTimestamp} />
               <YAxis axisLine={false} tickLine={false} width={56} />
               <ChartTooltip content={<ChartTooltipContent />} />
               {preview.chart.series.map((key) => (
@@ -746,9 +772,10 @@ function MetricPreview({ preview }: { preview: PreviewProps }) {
         </>
       ) : (
         <DataTable
-          columns={[...PREVIEW_COLUMNS]}
+          columns={PREVIEW_COLUMNS}
           rows={preview.rows}
           getRowId={(row) => row.key}
+          pageSize={100}
           label="Metric preview values"
           empty={null}
         />
@@ -855,26 +882,26 @@ function MetricDetail({
             ) : null}
             {canWrite ? (
               <>
-                <Button
-                  variant="outline"
+                {!enabled ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    type="button"
+                    disabled={pending}
+                    aria-label={`Enable ${row.name}`}
+                    onClick={onToggle}
+                  >
+                    Enable
+                  </Button>
+                ) : null}
+                <MoreActionsMenu
                   size="xs"
-                  type="button"
                   disabled={pending}
-                  aria-label={`${enabled ? "Disable" : "Enable"} ${row.name}`}
-                  onClick={onToggle}
-                >
-                  {enabled ? "Disable" : "Enable"}
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="xs"
-                  type="button"
-                  disabled={pending}
-                  aria-label={`Soft-delete ${row.name}`}
-                  onClick={onRemove}
-                >
-                  Delete…
-                </Button>
+                  actions={[
+                    ...(enabled ? [{ label: "Disable…", destructive: true, onSelect: onToggle }] : []),
+                    { label: "Delete…", destructive: true, onSelect: onRemove },
+                  ]}
+                />
               </>
             ) : null}
           </span>

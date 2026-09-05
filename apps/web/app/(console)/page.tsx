@@ -136,7 +136,7 @@ export default async function Overview() {
               }
             >
               <CardHeader>
-                <CardTitle className={tileLabel}>Metrics enabled</CardTitle>
+                <CardTitle className={tileLabel}>Base metrics enabled</CardTitle>
               </CardHeader>
               <CardContent className="grid gap-1">
                 <p
@@ -146,13 +146,12 @@ export default async function Overview() {
                 >
                   {enabledMetricCount}
                 </p>
-                <p className={tileFoot}>
+                <div className={`${tileFoot} flex flex-wrap items-center gap-1.5`}>
                   {unscheduled.length ? (
                     <Badge variant="warn">{unscheduled.length} not receiving events</Badge>
-                  ) : (
-                    <>{catalog.metricCount} total</>
-                  )}
-                </p>
+                  ) : null}
+                  <span>{catalog.metricCount} base · {catalog.derivedMetricCount} {catalog.derivedMetricCount === 1 ? "equation" : "equations"}</span>
+                </div>
               </CardContent>
             </Card>
             <Card size="sm" className="gap-1.5">
@@ -214,4 +213,3 @@ export default async function Overview() {
     </View>
   );
 }
-

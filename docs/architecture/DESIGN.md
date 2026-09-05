@@ -2,7 +2,7 @@
 
 ## Product character
 
-BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Orange is scarce emphasis for metric creation, focus, and the active navigation marker; purple is reserved for Equation creation. Neither fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; teal marks selection and focus, moss marks successful or ready state, and warm amber is scarce emphasis for the one primary commit action on a surface. No accent fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
 
 ## Namespace scope
 
@@ -20,7 +20,7 @@ Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When sha
 
 ## Color roles
 
-Aubergine surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is scarce orange emphasis for metric creation; `equation-action` is the only purple action role, reserved for Equation creation. `secondary`, `accent`, and `control` are neutral-violet interaction surfaces. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
+Near-black charcoal surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is the one warm-amber commit-action role used for Create, Save, Publish, and Send; a route must not invent a feature-specific primary color. `secondary`, `accent`, and `control` are charcoal/teal interaction surfaces, and `ring` is the canonical teal focus role. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens; success uses moss and never substitutes for an action. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
 
 ## Interaction states
 
@@ -40,6 +40,14 @@ Native markup is implementation detail only inside a local UI wrapper or Base UI
 ## First-run layout and state cues
 
 `WizardWorkspace` is the shared authoring layout: narrow controls and one mounted evidence pane that is sticky and independently scrollable on desktop, then becomes the existing disclosure on narrow screens. `Split` callers that opt into `collapseBelow="console"` become one column at 900px and below, with top borders and reading order preserved.
+
+## Guided authoring
+
+Source → definition → result is a causal story, not a requirement to show three permanent panes. Descriptor, base-metric, and Equation authoring present one active decision surface at a time in a workflow-specific guided canvas. A compact recipe may preserve the choices that explain the current draft, but full source payloads, advanced controls, and authoritative result evidence do not compete for attention simultaneously.
+
+Draft ownership stays in the route component, independent of which stage is visible. Moving between stages must not discard input or require a route transition. Feedback caused by one choice appears beside that choice; the complete exact preview belongs in the final review stage. Safe defaults are summarized in plain language and expose a local Change action. Where a task has genuinely different authoring modes, the mode switch stays visible and reversible: choosing Basic, Expression, or Advanced must take the operator directly to that surface without erasing the shared draft. Advanced expressions, arrays, filters, selector ordering, timestamps, scheduling, and alignment remain available without becoming part of the common path.
+
+Each authoring surface has exactly one primary action for the current stage: Continue before review and Create, Save, or Publish on review. Back, lifecycle, retry, and advanced actions remain secondary. There is no browser-persisted or server-persisted draft action. Server-backed evidence identifies pending and stale states, aborts superseded work, and preserves the last valid result while a replacement is loading or has failed.
 
 Catalog type filters are inclusive pressed chips with counts calculated after text search and before type filtering. Timestamps present a readable local date/time and short zone; technical detail exposes canonical UTC ISO and epoch seconds. Semantic status uses the named status foreground/background/border tokens. Routine actions remain direct; destructive Disable/Delete actions live under a labelled `More actions` menu with the existing confirmation dialogs.
 

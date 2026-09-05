@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { useRouter } from "next/navigation";
@@ -19,6 +19,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MoreActionsMenu } from "./more-actions-menu";
 
 import {
   ApiRequestError,
@@ -53,10 +54,12 @@ export function NamespaceCreateDialog({
   open,
   onOpenChange,
   onCreated,
+  finalFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (namespace: Namespace) => void | Promise<void>;
+  finalFocus?: RefObject<HTMLElement | null>;
 }): React.ReactNode {
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
@@ -92,7 +95,7 @@ export function NamespaceCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent aria-label="Create namespace">
+      <DialogContent aria-label="Create namespace" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>Create namespace</DialogTitle>
           <DialogDescription>A namespace scopes metric and equation names.</DialogDescription>
@@ -135,6 +138,7 @@ export function NamespaceManager({
 }): React.ReactNode {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const dialogTriggerRef = useRef<HTMLElement | null>(null);
   const namespacesQuery = useQuery({
     queryKey: ["control", "namespaces"],
     queryFn: ({ signal }) => listNamespacesRequest(signal),
@@ -216,8 +220,20 @@ export function NamespaceManager({
         const disabled = !canWrite || namespace.isDefault || pending;
         return (
           <div className="flex justify-end gap-1">
-            <Button type="button" variant="outline" size="xs" disabled={disabled} title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined} aria-label={`Rename ${namespace.name}`} onClick={() => { setError(null); setNotice(null); setRename({ namespace, name: namespace.name }); }}>Rename</Button>
-            <Button type="button" variant="destructive" size="xs" disabled={disabled} title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined} aria-label={`Delete ${namespace.name}`} onClick={() => { setError(null); setNotice(null); setRemove(namespace); }}>Delete</Button>
+            <Button type="button" variant="outline" size="xs" disabled={disabled} title={namespace.isDefault ? DEFAULT_IMMUTABLE_REASON : undefined} aria-label={`Rename ${namespace.name}`} onClick={(event) => { dialogTriggerRef.current = event.currentTarget; setError(null); setNotice(null); setRename({ namespace, name: namespace.name }); }}>Rename</Button>
+            <MoreActionsMenu
+              disabled={disabled}
+              actions={[{
+                label: "Delete namespace…",
+                destructive: true,
+                onSelect: (trigger) => {
+                  if (trigger) dialogTriggerRef.current = trigger;
+                  setError(null);
+                  setNotice(null);
+                  setRemove(namespace);
+                },
+              }]}
+            />
           </div>
         );
       },
@@ -236,7 +252,7 @@ export function NamespaceManager({
 
   return (
     <View>
-      <ViewHeader title="Namespaces" caption="A namespace scopes metric and equation names. Renaming one never changes a saved link." actions={canWrite ? <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>New namespace</Button> : undefined} />
+      <ViewHeader title="Namespaces" caption="A namespace scopes metric and equation names. Renaming one never changes a saved link." actions={canWrite ? <Button type="button" size="sm" onClick={(event) => { dialogTriggerRef.current = event.currentTarget; setCreateOpen(true); }}>New namespace</Button> : undefined} />
       <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{namespaces.length}</span><span className="text-muted-foreground">{namespaces.length === 1 ? "namespace" : "namespaces"}</span></Toolbar>
       <Surface label="Namespaces">
         {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
@@ -244,9 +260,9 @@ export function NamespaceManager({
         {error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{error.message}{error.detail ? <> {error.detail}</> : null}</AlertDescription></Alert> : null}
         <DataTable columns={columns} rows={namespaces} getRowId={(namespace) => namespace.id} label="Namespaces" empty="No namespaces are available." />
       </Surface>
-      <NamespaceCreateDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={async (created) => { updateNamespaces((current) => [...current, created]); await refresh(); setNotice(`Created namespace ${created.name}.`); }} />
+      <NamespaceCreateDialog open={createOpen} onOpenChange={setCreateOpen} finalFocus={dialogTriggerRef} onCreated={async (created) => { updateNamespaces((current) => [...current, created]); await refresh(); setNotice(`Created namespace ${created.name}.`); }} />
       <Dialog open={rename !== null} onOpenChange={(open) => { if (!pending && !open) { setRename(null); setError(null); } }}>
-        <DialogContent aria-label={rename ? `Rename ${rename.namespace.name}` : "Rename namespace"}>
+        <DialogContent aria-label={rename ? `Rename ${rename.namespace.name}` : "Rename namespace"} finalFocus={dialogTriggerRef}>
           <DialogHeader><DialogTitle>{rename ? `Rename ${rename.namespace.name}` : "Rename namespace"}</DialogTitle><DialogDescription>Renaming a namespace does not change saved links.</DialogDescription></DialogHeader>
           <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (!rename || !rename.name.trim()) return; void run(async () => { const renamed = await renameNamespaceRequest(rename.namespace, rename.name.trim()); updateNamespaces((current) => current.map((namespace) => namespace.id === renamed.id ? renamed : namespace)); await refresh(); setRename(null); setNotice(`Renamed namespace to ${renamed.name}.`); }, () => recoverStale(rename.namespace.id, rename.name.trim())); }}>
             <Label htmlFor="namespace-rename-name">Namespace name</Label>
@@ -256,7 +272,7 @@ export function NamespaceManager({
         </DialogContent>
       </Dialog>
       <Dialog open={remove !== null} onOpenChange={(open) => { if (!pending && !open) { setRemove(null); setError(null); } }}>
-        <DialogContent aria-label={remove ? `Delete ${remove.name}?` : "Delete namespace"}>
+        <DialogContent aria-label={remove ? `Delete ${remove.name}?` : "Delete namespace"} finalFocus={dialogTriggerRef}>
           <DialogHeader><DialogTitle>{remove ? `Delete ${remove.name}?` : "Delete namespace"}</DialogTitle><DialogDescription>{remove ? `${remove.metricCount} metric(s) and ${remove.derivedMetricCount} equation(s); a namespace can only be deleted while empty.` : ""}</DialogDescription></DialogHeader>
           <DialogFooter><Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setRemove(null)}>Cancel</Button><Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => remove && void run(async () => { await deleteNamespaceRequest(remove); const name = remove.name; updateNamespaces((current) => current.filter((namespace) => namespace.id !== remove.id)); await refresh(); setRemove(null); setNotice(`Deleted namespace ${name}.`); }, () => recoverStale(remove.id, null))}>{pending ? "Deleting…" : "Delete namespace"}</Button></DialogFooter>
         </DialogContent>

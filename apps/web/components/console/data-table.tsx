@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   flexRender,
   getCoreRowModel,
+  getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
   type ColumnDef,
@@ -52,6 +53,7 @@ export function DataTable<T>({
   empty,
   label,
   initialSorting,
+  pageSize,
 }: {
   columns: ColumnDef<T, unknown>[];
   rows: readonly T[];
@@ -62,8 +64,11 @@ export function DataTable<T>({
   empty: React.ReactNode;
   label: string;
   initialSorting?: SortingState;
+  /** Render large result sets in bounded pages while preserving client sorting. */
+  pageSize?: number;
 }) {
   const [sorting, setSorting] = React.useState<SortingState>(initialSorting ?? []);
+  const [pagination, setPagination] = React.useState({ pageIndex: 0, pageSize: pageSize ?? Math.max(rows.length, 1) });
   const data = React.useMemo(() => rows as T[], [rows]);
 
   const table = useReactTable({
@@ -72,16 +77,23 @@ export function DataTable<T>({
     getRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
-    state: { sorting },
+    ...(pageSize ? { getPaginationRowModel: getPaginationRowModel() } : {}),
+    state: { sorting, pagination },
     onSortingChange: setSorting,
+    onPaginationChange: setPagination,
   });
 
   if (!rows.length) {
     return <div className="p-4">{empty}</div>;
   }
 
+  const pageRows = table.getRowModel().rows;
+  const start = pagination.pageIndex * pagination.pageSize + 1;
+  const end = Math.min(start + pageRows.length - 1, rows.length);
+
   return (
-    <Table aria-label={label} className="text-xs">
+    <div className="grid min-w-0">
+      <Table aria-label={label} className="text-xs">
       <TableHeader className="bg-background sticky top-0 z-10">
         <TableRow>
           {table.getHeaderGroups()[0]?.headers.map((header) => {
@@ -131,7 +143,7 @@ export function DataTable<T>({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {table.getRowModel().rows.map((row) => {
+        {pageRows.map((row) => {
           const selected = selectedId !== undefined && selectedId === row.id;
           return (
             <TableRow
@@ -175,6 +187,21 @@ export function DataTable<T>({
           );
         })}
       </TableBody>
-    </Table>
+      </Table>
+      {pageSize && table.getPageCount() > 1 ? (
+        <div className="flex items-center gap-2 border-t px-2 py-1.5 text-xs">
+          <span className="text-muted-foreground" role="status">
+            Rows {start}–{end} of {rows.length.toLocaleString()}
+          </span>
+          <span className="ml-auto" />
+          <Button type="button" variant="outline" size="xs" disabled={!table.getCanPreviousPage()} onClick={() => table.previousPage()}>
+            Previous
+          </Button>
+          <Button type="button" variant="outline" size="xs" disabled={!table.getCanNextPage()} onClick={() => table.nextPage()}>
+            Next
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }

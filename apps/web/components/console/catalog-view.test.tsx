@@ -36,12 +36,15 @@ const retainedPage: CatalogPage = {
   truncated: false,
 };
 
-function renderExplorer() {
+function renderExplorer(initial?: { scope?: "descriptor" | "unmatched"; descriptorId?: string; keyHash?: string }) {
   return renderWithClient(
     <CatalogView
       descriptors={[descriptor]}
       canReadDescriptorCatalog
       canReadUnmatchedCatalog={false}
+      initialScope={initial?.scope}
+      initialDescriptorId={initial?.descriptorId}
+      initialKeyHash={initial?.keyHash}
     />,
   );
 }
@@ -102,6 +105,52 @@ test("does not refresh the event catalog while the document is hidden", async ()
       configurable: true,
       value: originalVisibility,
     });
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a validated catalog deep link opens its exact retained sample", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested: string[] = [];
+  globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.endsWith("/catalog/111")) {
+      return Response.json({
+        keyHash: retainedEntry.keyHash,
+        keyValues: retainedEntry.keyValues,
+        sampledAt: retainedEntry.lastSeenAt,
+        expiresAt: retainedEntry.expiresAt,
+        payloadBase64: Buffer.from('{"eventName":"first-event"}').toString("base64"),
+      });
+    }
+    return Response.json(retainedPage);
+  }) as unknown as typeof fetch;
+
+  try {
+    renderExplorer({ scope: "descriptor", descriptorId: descriptor.id, keyHash: "111" });
+    expect(await screen.findByText('"first-event"')).toBeTruthy();
+    expect(requested.some((url) => url.endsWith("/catalog/111"))).toBeTrue();
+    expect(screen.queryByText("Requested retained sample is unavailable")).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an expired or inaccessible deep-link key stays unavailable without opening another payload", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested: string[] = [];
+  globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+    requested.push(String(input));
+    return Response.json(retainedPage);
+  }) as unknown as typeof fetch;
+
+  try {
+    renderExplorer({ scope: "descriptor", descriptorId: descriptor.id, keyHash: "expired" });
+    expect(await screen.findByText("Requested retained sample is unavailable")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show latest sample" })).toBeTruthy();
+    expect(requested.every((url) => !url.endsWith("/catalog/111") && !url.endsWith("/catalog/expired"))).toBeTrue();
+  } finally {
     globalThis.fetch = originalFetch;
   }
 });

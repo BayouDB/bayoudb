@@ -218,11 +218,12 @@ function serve(options: {
 
 const previewCalls = (calls: Call[]) => calls.filter(({ url }) => url.includes("/derived/preview"));
 
-async function step(user: UserEvent, label: RegExp) {
-  await user.click(within(screen.getByRole("navigation", { name: "Wizard steps" })).getByRole("button", { name: label }));
-}
-
 async function runPreview(user: UserEvent) {
+  for (let index = 0; index < 3 && !screen.queryByRole("button", { name: "Run preview" }); index += 1) {
+    const next = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    if (next.disabled) throw new Error("Equation cannot reach Review from the current stage.");
+    await user.click(next);
+  }
   await user.click(screen.getByRole("button", { name: "Run preview" }));
 }
 
@@ -232,73 +233,56 @@ test("a new equation opens on an empty inputs workspace with one way forward", a
 
   expect(screen.getByRole("heading", { name: "New equation" })).toBeTruthy();
   expect(screen.getByText("No inputs yet")).toBeTruthy();
-  // Exactly one action, and no preview: there is nothing yet to preview.
+  // Exactly one input action; later decisions do not compete with it.
   expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Run preview" })).toBeNull();
-  expect(await screen.findByRole("navigation", { name: "Wizard steps" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Add the first metric" })).toBeTruthy();
+  expect(screen.queryByLabelText("Formula")).toBeNull();
 });
 
-test("each step previews the question it is actually asking", async () => {
+test("the explicit authoring preview always asks the calculation question", async () => {
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
-  await step(user, /^Align$/);
   await runPreview(user);
   await waitFor(() => expect(previewCalls(calls)).toHaveLength(1));
-  expect(previewCalls(calls)[0]!.body!.stage).toBe("alignment");
-
-  await step(user, /^Calculate$/);
-  await runPreview(user);
-  await waitFor(() => expect(previewCalls(calls)).toHaveLength(2));
-  expect(previewCalls(calls)[1]!.body!.stage).toBe("calculation");
-
-  await step(user, /^Review & publish$/);
-  await runPreview(user);
-  await waitFor(() => expect(previewCalls(calls)).toHaveLength(3));
-  expect(previewCalls(calls)[2]!.body!.stage).toBe("calculation");
+  expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
 });
 
-test("alignment previews a nameless draft that has no usable formula yet", async () => {
+test("preview does not require a canonical name before publish", async () => {
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(
     <DerivedWizard definition={{
       ...published,
       name: "",
-      currentVersion: { ...published.currentVersion, formulaAst: { kind: "constant", value: 0 }, formulaSummary: "0" },
     }} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />,
   );
 
-  await step(user, /^Align$/);
   await runPreview(user);
 
-  const table = await screen.findByRole("table", { name: "Aligned inputs" });
-  expect(previewCalls(calls)[0]!.body!.stage).toBe("alignment");
-  expect(within(table).getByText("8")).toBeTruthy();
-  // Alignment compiles no formula, so there is no calculated column to show.
-  expect(within(table).queryByRole("columnheader", { name: "Value" })).toBeNull();
+  const table = await screen.findByRole("table", { name: "Equation preview" });
+  expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
+  expect(within(table).getByRole("columnheader", { name: "Value" })).toBeTruthy();
 });
 
 test("a formula that does not compile is never previewed or published behind the operator's back", async () => {
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
-  await step(user, /^Calculate$/);
 
   await user.type(screen.getByLabelText("Formula"), " +");
   // The alias popup renders as a modal layer that hides the rest of the page,
   // so it has to be dismissed before the preview control is reachable at all.
   await user.keyboard("{Escape}");
-  await runPreview(user);
+  expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBeTrue();
 
-  expect(await screen.findByText(/cannot run yet/)).toBeTruthy();
   // The last valid tree is still in the draft; showing numbers for it would be
   // numbers for an expression nobody can see.
   expect(previewCalls(calls)).toHaveLength(0);
 
-  const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
-  expect((nav.getByRole("button", { name: /^Review & publish$/ }) as HTMLButtonElement).disabled).toBeTrue();
+  expect(screen.queryByRole("button", { name: "Save equation" })).toBeNull();
   expect(calls.some(({ url }) => url === "/api/control/derived/derived-1")).toBeFalse();
 });
 
@@ -317,7 +301,6 @@ test("a rejected preview names the field that is wrong, not just that something 
   });
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
-  await step(user, /^Align$/);
   await runPreview(user);
 
   const alert = await screen.findByRole("alert");
@@ -331,7 +314,6 @@ test("an edit keeps the last real table on screen but stops calling it current",
   serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
-  await step(user, /^Review & publish$/);
   await runPreview(user);
 
   const table = await screen.findByRole("table", { name: "Equation preview" });
@@ -350,8 +332,8 @@ test("a noncanonical name blocks publishing but not preview before canonical sav
   const calls = serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
-  await step(user, /^Review & publish$/);
 
+  await runPreview(user);
   const name = screen.getByLabelText("Name");
   await user.clear(name);
   await user.type(name, "Checkout error share");
@@ -360,7 +342,7 @@ test("a noncanonical name blocks publishing but not preview before canonical sav
   expect(screen.getAllByText("Use 1–63 lowercase letters, digits, and single underscores; start with a letter and end with a letter or digit.").length).toBeGreaterThan(0);
   expect(screen.getByText("Publishing is blocked:")).toBeTruthy();
 
-  await runPreview(user);
+  await user.click(screen.getByRole("button", { name: "Run preview" }));
   expect(await screen.findByRole("table", { name: "Equation preview" })).toBeTruthy();
   expect(previewCalls(calls)[0]!.body!.stage).toBe("calculation");
 
@@ -376,19 +358,17 @@ test("review states coverage, the pinned versions, and the cost of a version-bea
   serve();
   const user = userEvent.setup();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
-  await step(user, /^Review & publish$/);
 
+  await runPreview(user);
   expect(screen.queryByText(/Publishing mints a new version/)).toBeNull();
   const pinned = within(screen.getByRole("table", { name: "Source versions" }));
   expect(pinned.getByText("errors (Base metric)")).toBeTruthy();
-  expect(pinned.getByText("acceptance_errors v1")).toBeTruthy();
+  expect(await pinned.findByText("acceptance_errors v1")).toBeTruthy();
   expect(pinned.getByText("decides buckets and label combinations")).toBeTruthy();
   expect(pinned.getByText("row omitted")).toBeTruthy();
-  expect(screen.getByText("100 × (errors ÷ (errors + successes))")).toBeTruthy();
+  expect(screen.getAllByText("100 × (errors ÷ (errors + successes))").length).toBeGreaterThan(0);
 
   const evidence = within(screen.getByRole("region", { name: "Preview evidence" }));
-  expect(evidence.getByText(/No preview has been run/)).toBeTruthy();
-  await runPreview(user);
   await waitFor(() => expect(evidence.getByText(/1 of 3 base-metric rows produced a value/)).toBeTruthy());
   expect(evidence.getByText(/errors 3\/3 · successes 2\/3/)).toBeTruthy();
 
@@ -401,6 +381,7 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
   const reviewed = {
     draft: {
       ...published.currentVersion,
+      namespaceId: published.namespaceId,
       name: published.name,
       description: null,
       enabled: true,
@@ -425,32 +406,27 @@ test("reviewing a source update re-opens on inputs and retires the stale preview
       dependencyIssues: [{ slot: 0, alias: "errors", sourceDefinitionId: "def-errors", sourceMetricVersionId: "ver-errors-1", issue: "superseded" }],
     }} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />,
   );
-  await step(user, /^Review & publish$/);
   await runPreview(user);
   await screen.findByRole("table", { name: "Equation preview" });
 
   await user.click(screen.getByRole("button", { name: "Review source update" }));
 
-  const announcement = await screen.findByRole("status");
+  const announcement = (await screen.findAllByText(/Re-pinned 1 input/))[0]!;
   expect(announcement.textContent).toContain("Re-pinned 1 input");
   expect(announcement.textContent).toContain("Review the affected inputs and reconnect alignment");
-  // Back on the first step with the re-pinned input flagged, and the preview
-  // that described the old pin gone rather than left standing.
+  // The re-pinned input is flagged while the old evidence stays available as
+  // an explicitly stale comparison.
   expect(screen.getByRole("radiogroup", { name: "Input that shapes result rows" })).toBeTruthy();
   expect(screen.getByText("Needs review")).toBeTruthy();
   expect(screen.queryByRole("table", { name: "Equation preview" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Run preview" })).toBeNull();
 });
 
-test("the wizard chrome is navigable and the step body is the only scrolling region", () => {
+test("guided equation authoring exposes one decision with contained scrolling", () => {
   serve();
   renderWithClient(<DerivedWizard definition={published} namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
-  const nav = within(screen.getByRole("navigation", { name: "Wizard steps" }));
-  expect(nav.getByRole("button", { name: /^Inputs$/ })).toBeTruthy();
-  expect(nav.getByRole("button", { name: /^Review & publish$/ })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Edit acceptance_error_share" })).toBeTruthy();
-  // Scroll containment has no accessible counterpart to assert on; the labelled
-  // surface is the one place it may live, so it is checked where it is set.
-  expect(screen.getByLabelText("Equation authoring wizard").className).toContain("overflow-auto");
+  expect(screen.getByRole("region", { name: "Write the calculation" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: /Review and save/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
 });

@@ -14,6 +14,7 @@ export type TestEventSeed = {
   keyHash: string | null;
   requiredSnapshotVersion: string | null;
   metric: { namespaceId: string; definitionId: string; metricId: string; name: string } | null;
+  equation: { namespaceId: string; definitionId: string; name: string } | null;
 };
 
 type FirstRunValue = {
@@ -38,6 +39,7 @@ const EMPTY_SEED: TestEventSeed = {
   keyHash: null,
   requiredSnapshotVersion: null,
   metric: null,
+  equation: null,
 };
 
 export function FirstRunProvider({ children }: { children: React.ReactNode }) {

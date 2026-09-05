@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
+import { Check, Clipboard, KeyRound, Terminal } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 
@@ -17,13 +18,31 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
+import { copyTextToClipboard } from "@/lib/ui/clipboard";
+import { formatLocalTimestamp } from "@/lib/ui/time";
+import { useConfirmationDialog } from "./confirmation-dialog";
 
 type CreatedKeyResponse = {
   value: { id: string; name: string; keyPrefix: string; apiKey: string };
@@ -32,6 +51,7 @@ type CreatedKeyResponse = {
 
 type RevokeKeyResponse = { value: { alreadyRevoked: boolean } };
 type IngestionKeysResponse = { ingestionKeys: IngestionKey[] };
+type CreatedKey = { name: string; apiKey: string };
 
 const ingestionKeysQueryKey = ["control", "ingestion-keys"] as const;
 
@@ -61,8 +81,13 @@ export function IngestionKeysView({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
+  const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
-  const [plaintext, setPlaintext] = useState<string | null>(null);
+  const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<"key" | "curl" | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const keysQuery = useQuery({
@@ -79,13 +104,15 @@ export function IngestionKeysView({
       body: JSON.stringify({ name: keyName }),
     }),
     onSuccess: async (result) => {
-      setPlaintext(result.value.apiKey);
+      setCreatedKey({ name: result.value.name, apiKey: result.value.apiKey });
+      setCopied(null);
+      setCopyFailed(false);
       setName("");
       await queryClient.invalidateQueries({ queryKey: ingestionKeysQueryKey });
       router.refresh();
     },
     onError: (error) => {
-      setMessage(error instanceof Error ? error.message : "Could not create key.");
+      setCreateError(error instanceof Error ? error.message : "Could not create key.");
     },
   });
 
@@ -113,29 +140,58 @@ export function IngestionKeysView({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setMessage(null);
-    setPlaintext(null);
+    setCreateError(null);
     if (!name.trim()) {
-      setMessage("Enter a key name.");
+      setCreateError("Enter a key name.");
       return;
     }
-    createMutation.mutate(name);
+    createMutation.mutate(name.trim());
   }
 
-  const revoke = useCallback((key: IngestionKey) => {
-    if (!window.confirm(`Revoke “${key.name}”? Producers using it will be rejected after the engine's next snapshot poll.`)) {
-      return;
-    }
+  function openCreateDialog() {
+    setName("");
+    setCreatedKey(null);
+    setCreateError(null);
+    setCopied(null);
+    setCopyFailed(false);
+    setCreateOpen(true);
+  }
+
+  function finishCreateFlow() {
+    setCreatedKey(null);
+    setCreateOpen(false);
+    setCopied(null);
+    setCopyFailed(false);
+  }
+
+  const revoke = useCallback(async (key: IngestionKey) => {
+    if (!await confirm({
+      title: `Revoke ingestion key “${key.name}”?`,
+      description: "Producers using it will be rejected after the engine's next snapshot poll. Audit metadata remains visible.",
+      confirmLabel: "Revoke key",
+      variant: "destructive",
+    })) return;
     setMessage(null);
     revokeKey(key);
-  }, [revokeKey]);
+  }, [confirm, revokeKey]);
 
   async function copy(text: string, success: string) {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextToClipboard(text)) {
       setMessage(success);
-    } catch {
+    } else {
       setMessage("Clipboard access failed. Select and copy the value manually.");
+    }
+  }
+
+  async function copyCreated(kind: "key" | "curl") {
+    if (!createdKey) return;
+    const text = kind === "key" ? createdKey.apiKey : ingestExample(ingestUrl, createdKey.apiKey);
+    if (await copyTextToClipboard(text)) {
+      setCopied(kind);
+      setCopyFailed(false);
+    } else {
+      setCopied(null);
+      setCopyFailed(true);
     }
   }
 
@@ -158,7 +214,7 @@ export function IngestionKeysView({
       accessorFn: (key) => key.createdAt,
       cell: ({ row }) => (
         <time dateTime={row.original.createdAt}>
-          {new Date(row.original.createdAt).toLocaleDateString()}
+          {formatLocalTimestamp({ kind: "iso", value: row.original.createdAt })}
         </time>
       ),
     },
@@ -167,7 +223,7 @@ export function IngestionKeysView({
       header: "Status",
       accessorFn: (key) => key.revokedAt ?? "",
       cell: ({ row }) => row.original.revokedAt ? (
-        <Badge variant="off">Revoked {new Date(row.original.revokedAt).toLocaleDateString()}</Badge>
+        <Badge variant="off">Revoked {formatLocalTimestamp({ kind: "iso", value: row.original.revokedAt })}</Badge>
       ) : (
         <Badge variant="ok">Active</Badge>
       ),
@@ -186,7 +242,7 @@ export function IngestionKeysView({
           size="sm"
           disabled={!canWrite || pending}
           aria-label={`Revoke ingestion key ${row.original.name}`}
-          onClick={() => revoke(row.original)}
+          onClick={() => void revoke(row.original)}
         >
           {revokeMutation.isPending && revokeMutation.variables?.id === row.original.id ? "Revoking…" : "Revoke…"}
         </Button>
@@ -202,14 +258,26 @@ export function IngestionKeysView({
         title="Ingestion keys"
         caption="Producer bearer credentials for the ingestion endpoint"
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void copy(ingestExample(ingestUrl, plaintext), "cURL example copied to clipboard.")}
-          >
-            Copy cURL
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void copy(ingestExample(ingestUrl, null), "cURL example copied to clipboard.")}
+            >
+              <Terminal aria-hidden="true" />
+              Copy cURL
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!canWrite || pending}
+              onClick={openCreateDialog}
+            >
+              <KeyRound aria-hidden="true" />
+              Create key
+            </Button>
+          </>
         }
       />
       <Toolbar>
@@ -232,73 +300,27 @@ export function IngestionKeysView({
           </Empty>
         ) : (
           <div className="grid gap-3">
-            {plaintext ? (
-              <Alert variant="warn" role="alert">
-                <AlertDescription className="flex flex-wrap items-center gap-2">
-                  <strong>Copy this key now</strong>
-                  <span>It is shown once and cannot be recovered after dismissal, navigation, or reload.</span>
-                  <code className="font-mono">{plaintext}</code>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="ml-auto"
-                    onClick={() => void copy(plaintext, "Key copied to clipboard.")}
-                  >
-                    Copy key
-                  </Button>
-                  <Button type="button" size="sm" onClick={() => setPlaintext(null)}>
-                    I saved it
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            ) : null}
-
             {message || queryMessage ? (
               <Alert variant={keysQuery.error ? "danger" : "default"}>
                 <AlertDescription>{message ?? queryMessage}</AlertDescription>
               </Alert>
             ) : null}
 
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-              <form className="grid content-start gap-3" onSubmit={create}>
-                <Field>
-                  <FieldLabel htmlFor="ingestion-key-name">Key name</FieldLabel>
-                  <Input
-                    id="ingestion-key-name"
-                    value={name}
-                    disabled={!canWrite || pending}
-                    placeholder="Production checkout"
-                    autoComplete="off"
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                  <FieldDescription>
-                    {canWrite
-                      ? "Use the producer or environment this credential belongs to."
-                      : "The ingestion_keys:write capability is absent."}
-                  </FieldDescription>
-                </Field>
-                <Button type="submit" size="sm" disabled={!canWrite || pending}>
-                  {createMutation.isPending ? "Generating…" : "Generate key"}
-                </Button>
-              </form>
-
-              <Collapsible className="rounded-lg border bg-card">
-                <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
-                  Send your first event
-                </CollapsibleTrigger>
-                <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
-                  <p>
-                    Generate an API key and save it when it appears—the plaintext is shown only once.
-                    POST JSON directly to the engine and authenticate with the key as a Bearer token.
-                  </p>
-                  <p>Send one JSON object or batch multiple objects in an array. Batching is recommended.</p>
-                  <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-                    <code>{ingestExample(ingestUrl, plaintext)}</code>
-                  </pre>
-                </CollapsibleContent>
-              </Collapsible>
-            </div>
+            <Collapsible className="rounded-lg border bg-card">
+              <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
+                Send your first event
+              </CollapsibleTrigger>
+              <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
+                <p>
+                  Create a key for each producer or environment. The plaintext is shown only once.
+                  POST JSON directly to the engine and authenticate with the key as a Bearer token.
+                </p>
+                <p>Send one JSON object or batch multiple objects in an array. Batching is recommended.</p>
+                <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                  <code>{ingestExample(ingestUrl, null)}</code>
+                </pre>
+              </CollapsibleContent>
+            </Collapsible>
 
             <DataTable
               columns={columns}
@@ -316,6 +338,137 @@ export function IngestionKeysView({
           </div>
         )}
       </Surface>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (!open && createdKey) return;
+          setCreateOpen(open);
+          if (!open) {
+            setName("");
+            setCreateError(null);
+          }
+        }}
+      >
+        <DialogContent showCloseButton={!createdKey} className="sm:max-w-lg">
+          {createdKey ? (
+            <>
+              <DialogHeader>
+                <div className="flex items-start gap-3">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full border bg-muted text-foreground">
+                    <KeyRound className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="grid min-w-0 gap-1.5">
+                    <DialogTitle>Save your ingestion key</DialogTitle>
+                    <DialogDescription>
+                      <strong className="font-medium text-foreground">{createdKey.name}</strong> is ready. Store this key securely—you will not be able to view it again.
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              <div className="grid gap-3">
+                <Field>
+                  <FieldLabel htmlFor="created-ingestion-key">Ingestion key</FieldLabel>
+                  <InputGroup className="h-10">
+                    <InputGroupInput
+                      id="created-ingestion-key"
+                      value={createdKey.apiKey}
+                      readOnly
+                      className="font-mono text-xs"
+                      onFocus={(event) => event.currentTarget.select()}
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        aria-label="Copy ingestion key"
+                        onClick={() => void copyCreated("key")}
+                      >
+                        {copied === "key" ? <Check aria-hidden="true" /> : <Clipboard aria-hidden="true" />}
+                        {copied === "key" ? "Copied" : "Copy"}
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                  <FieldDescription>
+                    This is the only time BayouDB displays the complete credential.
+                  </FieldDescription>
+                </Field>
+
+                <div className="flex gap-3 rounded-lg border bg-muted/30 p-3 text-xs leading-relaxed">
+                  <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <p>
+                    Keep it out of source control and logs. If it is exposed, revoke it from this page and create a replacement.
+                  </p>
+                </div>
+
+                {copyFailed ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    Clipboard access failed. Select the key above and copy it manually.
+                  </p>
+                ) : (
+                  <p role="status" aria-live="polite" className="sr-only">
+                    {copied === "key" ? "Ingestion key copied." : copied === "curl" ? "cURL example copied." : ""}
+                  </p>
+                )}
+              </div>
+
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => void copyCreated("curl")}>
+                  {copied === "curl" ? <Check aria-hidden="true" /> : <Terminal aria-hidden="true" />}
+                  {copied === "curl" ? "cURL copied" : "Copy cURL"}
+                </Button>
+                <Button type="button" onClick={finishCreateFlow}>
+                  I&apos;ve saved the key
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>Create ingestion key</DialogTitle>
+                <DialogDescription>
+                  Give the credential a recognizable producer or environment name. You can revoke it later, but its secret will be shown only once.
+                </DialogDescription>
+              </DialogHeader>
+
+              <form id="create-ingestion-key-form" className="grid gap-3" onSubmit={create}>
+                <Field>
+                  <FieldLabel htmlFor="ingestion-key-name">Key name</FieldLabel>
+                  <Input
+                    id="ingestion-key-name"
+                    value={name}
+                    disabled={!canWrite || createMutation.isPending}
+                    placeholder="Production checkout"
+                    autoComplete="off"
+                    autoFocus
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <FieldDescription>
+                    Use the producer or environment this credential belongs to.
+                  </FieldDescription>
+                </Field>
+                {createError ? (
+                  <Alert variant="danger">
+                    <AlertDescription>{createError}</AlertDescription>
+                  </Alert>
+                ) : null}
+              </form>
+
+              <DialogFooter>
+                <DialogClose render={<Button type="button" variant="outline" />}>
+                  Cancel
+                </DialogClose>
+                <Button
+                  type="submit"
+                  form="create-ingestion-key-form"
+                  disabled={!canWrite || createMutation.isPending}
+                >
+                  {createMutation.isPending ? "Creating…" : "Create key"}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      {confirmationDialog}
     </View>
   );
 }

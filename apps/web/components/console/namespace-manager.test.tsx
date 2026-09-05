@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 
 import type { Namespace } from "@/components/console/api";
@@ -116,7 +116,8 @@ test("rename and empty delete send revisions, refresh, and report success", asyn
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "PATCH")).toBe(true));
     const patch = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
     expect(String(patch?.[1] && (patch[1] as RequestInit).body)).toContain('"revision":4');
-    await user.click(screen.getByRole("button", { name: "Delete Team Green" }));
+    await user.click(within(screen.getByRole("row", { name: /Team Green/ })).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete namespace…" }));
     await user.click(screen.getByRole("button", { name: "Delete namespace" }));
     await waitFor(() => expect(screen.queryByText("Team Green")).toBeNull());
     const deletion = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "DELETE");
@@ -137,7 +138,8 @@ test("non-empty delete keeps the row and reports live counts", async () => {
   const restore = withFetch(fetchMock);
   try {
     renderWithClient(<NamespaceManager initialNamespaces={[defaultNamespace, occupied]} canRead canWrite />);
-    await user.click(screen.getByRole("button", { name: "Delete Team Blue" }));
+    await user.click(within(screen.getByRole("row", { name: /Team Blue/ })).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete namespace…" }));
     await user.click(screen.getByRole("button", { name: "Delete namespace" }));
     const alert = await screen.findByText(/2 metric\(s\) and 1 equation\(s\) still live here/);
     expect(alert.textContent).toContain("2 metric(s) and 1 equation(s) still live here.");

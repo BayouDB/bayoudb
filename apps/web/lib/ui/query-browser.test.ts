@@ -6,6 +6,7 @@ import {
   builderShape,
   defaultNamespaceId,
   deriveHistoryQueryShape,
+  formatMeasurementValue,
   initialBrowserQuery,
   measurementLabel,
   parseQueryBrowserUrl,
@@ -28,6 +29,11 @@ const DERIVED_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987d";
 const DERIVED_VERSION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987e";
 const DEFAULT_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09700";
 const TEAM_NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09701";
+
+test("measurement values hide binary floating-point noise without rounding useful precision away", () => {
+  expect(formatMeasurementValue(1359.3999999999999)).toBe("1,359.4");
+  expect(formatMeasurementValue(0.0001234567890123)).toBe("0.000123456789012");
+});
 const namespaces: BrowserNamespace[] = [
   { id: TEAM_NAMESPACE_ID, name: "Team A", isDefault: false },
   { id: DEFAULT_NAMESPACE_ID, name: "default", isDefault: true },

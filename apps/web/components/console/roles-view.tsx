@@ -20,6 +20,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { MoreActionsMenu } from "./more-actions-menu";
 import {
   ALL_CONTROL_PERMISSIONS,
   ApiRequestError,
@@ -336,7 +337,7 @@ export function RolesView({ initialRoles, initialNamespaces }: { initialRoles: R
       meta: { actions: true, width: "160px" },
       cell: ({ row }) => {
         const role = row.original;
-        return <div className="flex justify-end gap-1"><Button type="button" variant="outline" size="xs" disabled={role.system || pending} onClick={() => { setDialogRole(role); setDialogOpen(true); }}>Edit</Button><Button type="button" variant="destructive" size="xs" disabled={role.system || pending} onClick={() => { setError(null); setDeleteRole(role); }}>Delete</Button></div>;
+        return <div className="flex justify-end gap-1"><Button type="button" variant="outline" size="xs" disabled={role.system || pending} onClick={() => { setDialogRole(role); setDialogOpen(true); }}>Edit</Button><MoreActionsMenu disabled={role.system || pending} actions={[{ label: "Delete role…", destructive: true, onSelect: () => { setError(null); setDeleteRole(role); } }]} /></div>;
       },
     },
   ], [pending]);

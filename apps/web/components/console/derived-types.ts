@@ -67,7 +67,7 @@ export type PreviewIssue = { step: DerivedStepId; field: string; message: string
  */
 export type PreviewStatus =
   | { kind: "idle" }
-  | { kind: "blocked"; reasons: readonly PreviewIssue[] }
+  | { kind: "blocked"; reasons: readonly PreviewIssue[]; previous?: DerivedPreviewResponse | null }
   | { kind: "loading"; previous: DerivedPreviewResponse | null }
   | { kind: "success"; result: DerivedPreviewResponse; fingerprint: string }
   | { kind: "error"; message: string; fields?: Record<string, string[]>; previous: DerivedPreviewResponse | null };

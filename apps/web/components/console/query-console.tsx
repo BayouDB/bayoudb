@@ -40,6 +40,7 @@ import {
   builderError,
   builderShape,
   defaultsForSource,
+  formatMeasurementValue,
   initialBrowserQuery,
   parseQueryBrowserUrl,
   queryBrowserUrl,
@@ -54,7 +55,7 @@ import {
   type BrowserTableRow,
 } from "@/lib/ui/query-browser";
 import { useFirstRun } from "./first-run-provider";
-import { formatLocalTimestamp } from "@/lib/ui/time";
+import { formatChartTimestamp, formatLocalTimestamp } from "@/lib/ui/time";
 
 import { api } from "./api";
 import { DataTable } from "./data-table";
@@ -320,7 +321,7 @@ export function QueryConsole({ grafanaConfig = null }: { grafanaConfig?: Grafana
       id: "value",
       header: "Value",
       accessorFn: (row) => row.value,
-      cell: ({ row }) => row.original.value,
+      cell: ({ row }) => <span className="font-mono tabular-nums">{formatMeasurementValue(row.original.value)}</span>,
       meta: { numeric: true },
     },
   ], []);
@@ -566,7 +567,6 @@ export function QueryConsole({ grafanaConfig = null }: { grafanaConfig?: Grafana
                 {historyError ? (
                   <Alert variant="danger"><AlertDescription>{historyError} Select one compatible version instead.</AlertDescription></Alert>
                 ) : null}
-                <Button className="w-full" type="submit" disabled={loading || Boolean(historyError)}>{loading ? "Running query…" : "Run query"}</Button>
               </form>
             </Pane>
             <Pane title="Result" aside={result ? <code className="font-mono text-xs">[{result.from}, {result.to})</code> : undefined}>
@@ -584,7 +584,7 @@ export function QueryConsole({ grafanaConfig = null }: { grafanaConfig?: Grafana
                   >
                     <LineChart accessibilityLayer data={chartData.points} margin={{ top: 12, right: 12, bottom: 8, left: 0 }}>
                       <CartesianGrid vertical={false} />
-                      <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} />
+                      <XAxis dataKey="bucket" axisLine={false} tickLine={false} minTickGap={24} tickFormatter={formatChartTimestamp} />
                       <YAxis axisLine={false} tickLine={false} width={56} />
                       <ChartTooltip content={<ChartTooltipContent />} />
                       {chart.series.map(({ configKey, dataKey }) => (
@@ -610,6 +610,7 @@ export function QueryConsole({ grafanaConfig = null }: { grafanaConfig?: Grafana
                   columns={columns}
                   rows={rows}
                   getRowId={(row) => row.key}
+                  pageSize={100}
                   empty={<QueryEmpty title="No result rows" />}
                   label="Aggregate query values"
                 />

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -76,6 +76,7 @@ export function DerivedFormulaEditor({
 }) {
   const [open, setOpen] = useState(false);
   const [caret, setCaret] = useState<number>(value.length);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const errorId = "derived-formula-error";
   const parsedId = "derived-formula-parsed";
 
@@ -111,6 +112,20 @@ export function DerivedFormulaEditor({
     setOpen(false);
   }
 
+  function insert(text: string, replaceFragment = false) {
+    const start = replaceFragment ? fragment.start : Math.min(caret, value.length);
+    const end = replaceFragment ? fragment.end : start;
+    const next = `${value.slice(0, start)}${text}${value.slice(end)}`;
+    const position = start + text.length;
+    onChange(next);
+    setCaret(position);
+    setOpen(false);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(position, position);
+    });
+  }
+
   const nodeCount = compilation.ok ? compilation.nodeCount : 0;
   const parsed = readableCompilation(compilation, inputs);
   const covered = compilation.ok ? new Set(compilation.usedSlots) : new Set<number>();
@@ -136,6 +151,7 @@ export function DerivedFormulaEditor({
         autoHighlight
       >
         <ComboboxInput
+          ref={inputRef}
           id="derived-formula"
           aria-label="Formula"
           className="w-full font-mono"
@@ -188,6 +204,24 @@ export function DerivedFormulaEditor({
         </ComboboxContent>
       </Combobox>
 
+      <div className="flex flex-wrap items-center gap-1" aria-label="Formula insertion shortcuts">
+        {inputs.map((input) => (
+          <Button key={input.slot} type="button" variant="outline" size="xs" className="font-mono" onClick={() => insert(input.alias, Boolean(fragment.text))}>
+            {input.alias}
+          </Button>
+        ))}
+        {[
+          ["+", " + "],
+          ["−", " - "],
+          ["×", " * "],
+          ["÷", " / "],
+          ["(", "("],
+          [")", ")"],
+        ].map(([label, text]) => (
+          <Button key={label} type="button" variant="ghost" size="xs" aria-label={`Insert ${label}`} onClick={() => insert(text)}>{label}</Button>
+        ))}
+      </div>
+
       {compilation.ok ? (
         <span id={parsedId} className="text-muted-foreground font-mono text-xs">{parsed}</span>
       ) : (
@@ -198,11 +232,7 @@ export function DerivedFormulaEditor({
 
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <span className="text-muted-foreground font-mono tabular-nums">{nodeCount}/{maxNodes}</span>
-        {inputs.map((input) => (
-          <Badge key={input.slot} variant={covered.has(input.slot) ? "ok" : "warn"}>
-            {input.alias}{covered.has(input.slot) ? "" : " unused"}
-          </Badge>
-        ))}
+        {inputs.map((input) => <Badge key={input.slot} variant={covered.has(input.slot) ? "ok" : "warn"}>{input.alias}{covered.has(input.slot) ? "" : " unused"}</Badge>)}
       </div>
       <FieldDescription className="text-xs">
         Write it with your input names, numbers, <code>+ - * /</code>, and brackets. Every input has to appear.

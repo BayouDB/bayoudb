@@ -1,20 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
@@ -23,7 +15,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
 import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -54,6 +53,7 @@ import {
   type LabelValueDiscoveryRange,
   type SourceCatalog,
 } from "@/lib/ui/derived-authoring-model";
+import { createClientId } from "@/lib/ui/client-id";
 
 /**
  * Inputs: one transactional dialog and one compact list.
@@ -144,52 +144,80 @@ function DerivedInputFilterRow({
     });
   };
 
-  const addCustomValue = () => {
-    const next = customValue.trim();
+  const addValue = (value: string) => {
+    const next = value.trim();
     if (!next || filter.values.includes(next) || filter.values.length >= MAX_FILTER_VALUES) return;
     onChange({ ...filter, values: [...filter.values, next] });
     setCustomValue("");
   };
   const availableLabels = source.labels.filter((label) => label === filter.label || !filters.some((item) => item.label === label));
 
+  const availableSuggestions = suggestions.filter((value) => !filter.values.includes(value));
+
   return (
-    <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,0.7fr)_8rem_minmax(0,1fr)_auto] sm:items-start">
-      <Select items={availableLabels.map((label) => ({ value: label, label }))} value={filter.label} onValueChange={(label) => {
-        if (typeof label === "string" && label !== filter.label) onChange({ label, op: filter.op, values: [] });
-      }}>
-        <SelectTrigger aria-label={`Filter ${index + 1} label`} size="sm"><SelectValue /></SelectTrigger>
-        <SelectContent>{availableLabels.map((label) => <SelectItem key={label} value={label}>{label}</SelectItem>)}</SelectContent>
-      </Select>
-      <Select items={Object.entries(FILTER_OPERATOR_LABELS).map(([value, label]) => ({ value, label }))} value={filter.op} onValueChange={(op) => {
-        if (op === "in" || op === "not_in") onChange({ ...filter, op });
-      }}>
-        <SelectTrigger aria-label={`Filter ${index + 1} operator`} size="sm"><SelectValue /></SelectTrigger>
-        <SelectContent>{Object.entries(FILTER_OPERATOR_LABELS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-      </Select>
-      <div className="min-w-0">
-        <div className="flex flex-wrap gap-1 rounded-md border p-1">
+    <div className="grid min-w-0 gap-2 rounded-lg border bg-background/30 p-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="text-muted-foreground text-xs font-medium">Where</span>
+        <Select items={availableLabels.map((label) => ({ value: label, label }))} value={filter.label} onValueChange={(label) => {
+          if (typeof label === "string" && label !== filter.label) onChange({ label, op: filter.op, values: [] });
+        }}>
+          <SelectTrigger aria-label={`Filter ${index + 1} label`} size="sm" className="w-36"><SelectValue /></SelectTrigger>
+          <SelectContent>{availableLabels.map((label) => <SelectItem key={label} value={label}>{label}</SelectItem>)}</SelectContent>
+        </Select>
+        <Select items={Object.entries(FILTER_OPERATOR_LABELS).map(([value, label]) => ({ value, label }))} value={filter.op} onValueChange={(op) => {
+          if (op === "in" || op === "not_in") onChange({ ...filter, op });
+        }}>
+          <SelectTrigger aria-label={`Filter ${index + 1} operator`} size="sm" className="w-24"><SelectValue /></SelectTrigger>
+          <SelectContent>{Object.entries(FILTER_OPERATOR_LABELS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+        </Select>
+        <Button className="ml-auto" aria-label={`Remove ${filter.label} filter`} title="Remove condition" variant="ghost" size="icon-xs" type="button" onClick={onRemove}><Trash2 /></Button>
+      </div>
+
+      {filter.values.length ? (
+        <div className="flex flex-wrap gap-1" aria-label={`Selected values for ${filter.label}`}>
           {filter.values.map((value) => (
             <Badge key={value} variant="off" className="gap-1">
               {value}
               <button type="button" aria-label={`Remove ${value}`} onClick={() => onChange({ ...filter, values: filter.values.filter((item) => item !== value) })}>×</button>
             </Badge>
           ))}
-          <Input
-            list={`derived-filter-values-${index}`}
-            aria-label={`Filter ${index + 1} values`}
-            className="h-6 min-w-32 flex-1 border-0 text-xs"
-            placeholder="Select or type a value"
-            value={customValue}
-            onFocus={() => { if (!open) { loadSuggestions(); setOpen(true); } }}
-            onChange={(event) => setCustomValue(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustomValue(); } }}
-          />
-          <datalist id={`derived-filter-values-${index}`}>{suggestions.map((value) => <option key={value} value={value} />)}</datalist>
         </div>
-        {!filter.values.length ? <FieldError>Choose at least one value.</FieldError> : null}
-        {failure ? <span className="mt-1 flex items-center gap-1 text-xs text-destructive">Couldn’t load suggestions <Button type="button" variant="outline" size="xs" onClick={loadSuggestions}>Retry</Button></span> : null}
+      ) : null}
+
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          aria-label={`Filter ${index + 1} value`}
+          className="h-8 min-w-0 flex-1 text-xs"
+          placeholder="Type a value"
+          value={customValue}
+          onFocus={() => { if (!open) { loadSuggestions(); setOpen(true); } }}
+          onChange={(event) => setCustomValue(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addValue(customValue); } }}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!customValue.trim() || filter.values.includes(customValue.trim()) || filter.values.length >= MAX_FILTER_VALUES}
+          onClick={() => addValue(customValue)}
+        >
+          Add value
+        </Button>
       </div>
-      <Button aria-label={`Remove ${filter.label} filter`} title="Remove filter" variant="ghost" size="icon-xs" type="button" onClick={onRemove}><Trash2 /></Button>
+
+      {availableSuggestions.length ? (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label={`Suggested values for ${filter.label}`}>
+          <span className="text-muted-foreground text-xs">Observed:</span>
+          {availableSuggestions.map((value) => (
+            <Button key={value} type="button" variant="outline" size="xs" onClick={() => addValue(value)}>
+              <Plus className="size-3" /> {value}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+
+      {!filter.values.length ? <FieldError>Choose or add at least one value.</FieldError> : null}
+      {failure ? <span className="flex items-center gap-1 text-xs text-destructive">Couldn’t load observed values <Button type="button" variant="outline" size="xs" onClick={loadSuggestions}>Retry</Button></span> : null}
     </div>
   );
 }
@@ -284,17 +312,18 @@ export function DerivedInputDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{mode === "add" ? "Add input" : `Edit ${value?.alias ?? "input"}`}</DialogTitle>
-          <DialogDescription>
+      {open ? (
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{mode === "add" ? "Add input" : `Edit ${value?.alias ?? "input"}`}</DialogTitle>
+            <DialogDescription>
             Nothing changes until you save. {isDriver
               ? "This input shapes the result rows, so it always supplies a value."
               : "Choose what happens when this input has no value for a base-metric row."}
-          </DialogDescription>
-        </DialogHeader>
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="grid max-h-[60vh] gap-3 overflow-y-auto overflow-x-hidden">
+          <div className="grid min-h-0 gap-3 overflow-y-auto overflow-x-hidden pr-1">
           <Field className="gap-1">
             <FieldLabel htmlFor="derived-input-source" className="text-xs">Metric version</FieldLabel>
             {catalogStatus === "loading" ? (
@@ -450,10 +479,10 @@ export function DerivedInputDialog({
 
               <Collapsible defaultOpen>
                 <CollapsibleTrigger render={<Button variant="ghost" size="xs" type="button" />}>
-                  Filters <span className="text-muted-foreground">({draft.filters.length} filters)</span>
+                  Filters <span className="text-muted-foreground">({draft.filters.length})</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                  <div className="grid gap-2 pt-2">
+                  <div className="grid gap-2.5 pt-2">
                     {draft.filters.map((filter, index) => (
                       <DerivedInputFilterRow
                         key={filter.label}
@@ -470,20 +499,27 @@ export function DerivedInputDialog({
                       />
                     ))}
                     {draft.source.labels.length ? (
-                      <Select
-                        items={draft.source.labels.filter((label) => !draft.filters.some((filter) => filter.label === label)).map((label) => ({ value: label, label }))}
-                        value={null}
-                        onValueChange={(label) => {
-                          if (typeof label === "string") setDraft({ ...draft, filters: [...draft.filters, { label, op: "in", values: [] }] });
-                        }}
-                      >
-                        <SelectTrigger aria-label="Add filter" size="sm" className="w-fit" disabled={filterBudget >= MAX_LABEL_FILTERS || draft.filters.length === draft.source.labels.length}><SelectValue placeholder="Add filter" /></SelectTrigger>
-                        <SelectContent>
+                      <div className="grid gap-1.5">
+                        <span className="text-muted-foreground text-xs font-medium">Add condition</span>
+                        <div className="flex flex-wrap gap-1.5">
                           {draft.source.labels.filter((label) => !draft.filters.some((filter) => filter.label === label)).map((label) => (
-                            <SelectItem key={label} value={label}>{label}</SelectItem>
+                            <Button
+                              key={label}
+                              aria-label={`Add ${label} condition`}
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={filterBudget >= MAX_LABEL_FILTERS}
+                              onClick={() => setDraft({ ...draft, filters: [...draft.filters, { label, op: "in", values: [] }] })}
+                            >
+                              <Plus className="size-3" /> {label}
+                            </Button>
                           ))}
-                        </SelectContent>
-                      </Select>
+                          {draft.filters.length === draft.source.labels.length ? (
+                            <span className="text-muted-foreground text-xs">Every available label has a condition.</span>
+                          ) : null}
+                        </div>
+                      </div>
                     ) : <span className="text-muted-foreground text-xs">This metric declares no labels.</span>}
                     {filterBudget > MAX_LABEL_FILTERS ? (
                       <Alert variant="danger"><AlertDescription>At most {MAX_LABEL_FILTERS} filters across every input.</AlertDescription></Alert>
@@ -495,19 +531,20 @@ export function DerivedInputDialog({
           ) : (
             <FieldDescription>Choose a metric version to configure this input.</FieldDescription>
           )}
-        </div>
+          </div>
 
-        <DialogFooter>
-          <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button
-            type="button"
-            disabled={blocked}
-            onClick={() => { if (draft) onConfirm(draft); }}
-          >
-            {mode === "add" ? "Add input" : "Save input"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+          <DialogFooter>
+            <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button
+              type="button"
+              disabled={blocked}
+              onClick={() => { if (draft) onConfirm(draft); }}
+            >
+              {mode === "add" ? "Add input" : "Save input"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      ) : null}
     </Dialog>
   );
 }
@@ -563,7 +600,7 @@ export function DerivedInputsStep({
       const added = addConfiguredInput(state, value);
       const input = added.draft.inputs[added.draft.inputs.length - 1];
       const next = added.draft.inputs.length === 1
-        ? seedBaseMetricDimensions(added, value.source.labels, () => crypto.randomUUID())
+        ? seedBaseMetricDimensions(added, value.source.labels, createClientId)
         : applyExactNameAlignment(added, input!.slot, value.source.labels);
       focusSlot.current = input?.slot ?? null;
       setAnnouncement(`Added ${value.alias}. ${next.draft.inputs.length} of ${MAX_DERIVED_INPUTS} inputs.`);
@@ -614,65 +651,98 @@ export function DerivedInputsStep({
     <div className="grid content-start gap-3">
       <span aria-live="polite" className="sr-only">{announcement}</span>
 
-      {draft.inputs.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>No inputs yet</EmptyTitle>
-            <EmptyDescription>An equation reads one to eight pinned metric versions.</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button type="button" onClick={() => setEditing({ mode: "add" })}>Add input</Button>
-          </EmptyContent>
-        </Empty>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={atCapacity} onClick={() => setEditing({ mode: "add" })}>Add input</Button>
-            <span className="text-muted-foreground text-xs">{draft.inputs.length} of {MAX_DERIVED_INPUTS}</span>
-            {atCapacity ? <span className="text-muted-foreground text-xs">An equation holds at most {MAX_DERIVED_INPUTS} inputs.</span> : null}
-          </div>
+      <div className="grid gap-0.5">
+        <h3 className="text-sm font-semibold">Inputs</h3>
+        {draft.inputs.length === 0 ? (
+          <p className="text-muted-foreground text-xs">
+            <span className="text-foreground block font-medium">No inputs yet</span>
+            Add the first metric this equation reads.
+          </p>
+        ) : (
+          <p className="text-muted-foreground text-xs">Each card is one pinned metric version.</p>
+        )}
+      </div>
 
-          <div role="radiogroup" aria-label="Input that shapes result rows" className="grid gap-1.5">
-            {draft.inputs.map((input) => {
-              const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
-              const isDriver = input.slot === draft.driverSlot;
-              return (
-                <div
-                  key={input.slot}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-lg border p-2 text-xs md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]"
-                >
-                  <div className="min-w-0">
-                    <div className="font-mono font-medium">{input.alias}</div>
-                    <div className="text-muted-foreground truncate">{source ? `${source.definitionName} v${source.version}${source.isCurrent ? "" : " (historical)"}` : "pinned version is not in the catalog"}</div>
-                  </div>
-                  <div className="text-muted-foreground min-w-0 md:contents">
-                    <span className="truncate">{AGGREGATION_LABELS[input.aggregation]}{input.percentileLevel === null ? "" : ` ${input.percentileLevel}`}{source ? ` · ${source.granularitySeconds}s` : ""} · {input.filters.length ? `${input.filters.length} filters` : "no filters"}</span>
-                    {!isDriver ? <span className="truncate">missing → {input.missingPolicy}</span> : null}
-                  </div>
-                  <div className="flex items-center justify-end gap-1">
-                    <Button
-                      ref={(element) => {
-                        if (element) rowRefs.current.set(input.slot, element);
-                        else rowRefs.current.delete(input.slot);
-                      }}
-                      role="radio"
-                      aria-checked={isDriver}
-                      aria-label={`${input.alias} shapes result rows`}
-                      type="button"
-                      variant={isDriver ? "default" : "outline"}
-                      size="xs"
-                      onClick={() => makePrimary(input.slot, input.alias)}
-                    >Base metric</Button>
-                    {input.aggregationConfirmed ? null : <Badge variant="warn">Needs review</Badge>}
-                    <Button aria-label={`Edit input ${input.alias}`} title="Edit input" variant="ghost" size="icon-xs" type="button" onClick={() => setEditing({ mode: "edit", slot: input.slot })}><Pencil /></Button>
-                    <Button aria-label={`Remove input ${input.alias}`} title="Remove input" variant="ghost" size="icon-xs" type="button" onClick={() => requestRemove(input.slot, input.alias)}><Trash2 /></Button>
-                  </div>
+      <div
+        role={draft.inputs.length ? "radiogroup" : undefined}
+        aria-label={draft.inputs.length ? "Input that shapes result rows" : undefined}
+        className="grid grid-cols-1 items-stretch gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+      >
+        {draft.inputs.map((input) => {
+          const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
+          const isDriver = input.slot === draft.driverSlot;
+          return (
+            <article
+              key={input.slot}
+              aria-label={`${input.alias} input`}
+              className={`flex min-h-40 min-w-0 flex-col rounded-lg border p-3 text-xs ${isDriver ? "border-primary/60 bg-primary/[0.04]" : "bg-card/30"}`}
+            >
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-sm font-medium">{input.alias}</div>
+                  <div className="text-muted-foreground truncate">{source ? `${source.definitionName} v${source.version}${source.isCurrent ? "" : " (historical)"}` : "Pinned version unavailable"}</div>
                 </div>
-              );
-            })}
-          </div>
-        </>
-      )}
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button aria-label={`Edit input ${input.alias}`} title="Edit input" variant="ghost" size="icon-xs" type="button" onClick={() => setEditing({ mode: "edit", slot: input.slot })}><Pencil /></Button>
+                  <Button aria-label={`Remove input ${input.alias}`} title="Remove input" variant="ghost" size="icon-xs" type="button" onClick={() => requestRemove(input.slot, input.alias)}><Trash2 /></Button>
+                </div>
+              </div>
+
+              <dl className="mt-3 grid grid-cols-3 gap-2 border-y py-2">
+                <div className="min-w-0">
+                  <dt className="text-muted-foreground text-[10px] uppercase tracking-wide">Aggregate</dt>
+                  <dd className="truncate font-medium">{AGGREGATION_LABELS[input.aggregation]}{input.percentileLevel === null ? "" : ` ${input.percentileLevel}`}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-muted-foreground text-[10px] uppercase tracking-wide">Bucket</dt>
+                  <dd className="truncate font-medium">{source ? `${source.granularitySeconds}s` : "—"}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-muted-foreground text-[10px] uppercase tracking-wide">Filters</dt>
+                  <dd className="truncate font-medium">{input.filters.length || "None"}</dd>
+                </div>
+              </dl>
+
+              <div className="mt-auto flex items-end justify-between gap-2 pt-3">
+                <span className="text-muted-foreground min-w-0 leading-snug">
+                  {isDriver
+                    ? "Shapes the result rows."
+                    : `Missing values ${input.missingPolicy === "omit" ? "omit the result" : "use zero"}.`}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  {input.aggregationConfirmed ? null : <Badge variant="warn">Needs review</Badge>}
+                  <Button
+                    ref={(element) => {
+                      if (element) rowRefs.current.set(input.slot, element);
+                      else rowRefs.current.delete(input.slot);
+                    }}
+                    role="radio"
+                    aria-checked={isDriver}
+                    aria-label={`${input.alias} shapes result rows`}
+                    type="button"
+                    variant={isDriver ? "default" : "outline"}
+                    size="xs"
+                    onClick={() => makePrimary(input.slot, input.alias)}
+                  >{isDriver ? "Base" : "Make base"}</Button>
+                </div>
+              </div>
+            </article>
+          );
+        })}
+
+        <Button
+          aria-label="Add input"
+          type="button"
+          variant="outline"
+          disabled={atCapacity}
+          className="min-h-24 w-full self-start flex-col gap-1 border-dashed bg-transparent"
+          onClick={() => setEditing({ mode: "add" })}
+        >
+          <Plus className="size-4" />
+          <span>{atCapacity ? "Input limit reached" : "Add input"}</span>
+          <span className="text-muted-foreground text-xs font-normal">{draft.inputs.length} of {MAX_DERIVED_INPUTS}</span>
+        </Button>
+      </div>
 
       {removal ? (
         <Alert variant="warn" role="alert">

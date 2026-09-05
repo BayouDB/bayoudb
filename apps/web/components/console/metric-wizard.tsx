@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
@@ -16,14 +16,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   Field,
   FieldDescription,
@@ -50,9 +42,19 @@ import {
   selectionFromKeyBinding,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
-import { arraySourcePaths, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, payloadPaths, rowContextPaths, rowPathReadout, valueAtPath, type RowContextDiscovery } from "@/lib/ui/payload-paths";
+import { arraySourcePaths, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, payloadPaths, rankPaths, rowContextPaths, rowPathReadout, valueAtPath, type PayloadPath, type RowContextDiscovery } from "@/lib/ui/payload-paths";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
 import { definitionDraftFromSuggestion, type SuggestionView } from "@/lib/ui/suggestion-model";
+import { cn } from "@/lib/utils";
+import { useConfirmationDialog } from "./confirmation-dialog";
+import {
+  beginAuthoringEvidence,
+  failAuthoringEvidence,
+  isAuthoringEvidenceStale,
+  scheduleAuthoringValidation,
+  validAuthoringEvidence,
+  type AuthoringEvidence,
+} from "./authoring-evidence";
 
 import {
   api,
@@ -74,11 +76,10 @@ import {
 import { useFirstRun } from "./first-run-provider";
 import { PathField, type ExpressionReadout, type ExpressionValidationState } from "./path-field";
 import { PayloadView } from "./payload-view";
-import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
-import { Wizard, WizardStepBody, type WizardStep } from "./wizard";
+import { Pane, Split, View, ViewHeader } from "./primitives";
+import { GuidedAuthoringWorkspace } from "./wizard";
 
 type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
-type StepId = "event" | "extraction" | "review";
 
 type DefinitionMutationResponse = {
   value: { definitionId: string; breaking: boolean; version: number; metricId: string };
@@ -87,6 +88,13 @@ type DefinitionMutationResponse = {
 };
 const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
 const EVENT_ROW_SOURCE = { kind: "event" } as const;
+const SIMPLE_VALUE_PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+type ExtractionMode = "basic" | "expression" | "advanced";
+
+function extractionModeFor(draft: Pick<DefinitionDraftModel, "valueExpression" | "filterExpression" | "rowSource">): ExtractionMode {
+  if (draft.rowSource.kind === "array" || draft.filterExpression.trim()) return "advanced";
+  return draft.valueExpression.trim() && !SIMPLE_VALUE_PATH.test(draft.valueExpression.trim()) ? "expression" : "basic";
+}
 
 // Query observers begin loading only in the browser. Hold that transient state
 // until hydration completes so wizard navigation has identical first markup.
@@ -261,7 +269,7 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
     () => ({ expression, eventJson, section, rowSource }),
     [eventJson, expression, rowSource, section],
   );
-  const debouncedInput = useDebouncedValue(liveInput, 300);
+  const debouncedInput = useDebouncedValue(liveInput);
   const enabled = Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson)
     && !payloadError
     && !hasDiagnostics
@@ -293,12 +301,11 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
   return query.data ? readoutOf(query.data) : null;
 }
 
-function useDebouncedValue<T>(value: T, delay: number): T {
+function useDebouncedValue<T>(value: T): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [delay, value]);
+    return scheduleAuthoringValidation(() => setDebounced(value));
+  }, [value]);
   return debounced;
 }
 
@@ -342,9 +349,17 @@ function expectedText(selector: Descriptor["selectors"][number]): string {
   return String(selector.expected.value);
 }
 
-function CollapsibleSection({ label, children }: { label: string; children: React.ReactNode }) {
+function CollapsibleSection({ label, children, forceOpen = false, className }: { label: string; children: React.ReactNode; forceOpen?: boolean; className?: string }) {
+  if (forceOpen) {
+    return (
+      <section className={cn("rounded-lg border bg-card text-xs", className)}>
+        <div className="border-b px-3 py-2 font-medium text-foreground">{label}</div>
+        <div className="px-3 py-2.5 text-muted-foreground">{children}</div>
+      </section>
+    );
+  }
   return (
-    <Collapsible className="rounded-lg border bg-card text-xs">
+    <Collapsible className={cn("rounded-lg border bg-card text-xs", className)}>
       <CollapsibleTrigger className="group flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-muted-foreground hover:text-foreground">
         <ChevronRight className="size-3.5 transition-transform group-data-[panel-open]:rotate-90" aria-hidden="true" />
         {label}
@@ -360,7 +375,114 @@ function KeyValueList({ children }: { children: React.ReactNode }) {
   return <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:whitespace-nowrap [&_dd]:font-mono [&_dt]:whitespace-nowrap [&_dt]:font-mono [&_dt]:text-muted-foreground">{children}</dl>;
 }
 
-function IndexValueDialog({
+function PayloadFieldBrowser({
+  paths,
+  selectedValue,
+  selectedLabels,
+  onUseValue,
+  onToggleLabel,
+}: {
+  paths: readonly PayloadPath[];
+  selectedValue: string;
+  selectedLabels: readonly string[];
+  onUseValue: (path: string) => void;
+  onToggleLabel: (path: string) => void;
+}) {
+  const scalar = paths.filter(({ leaf }) => leaf);
+  const [query, setQuery] = useState("");
+  const [focusedPath, setFocusedPath] = useState(selectedValue);
+  const visible = rankPaths(scalar, query, 120);
+  const focused = scalar.find(({ path }) => path === focusedPath)
+    ?? scalar.find(({ path }) => path === selectedValue)
+    ?? visible[0]
+    ?? null;
+  if (!scalar.length) return null;
+  return (
+    <section className="grid gap-2" aria-label="Observed payload fields">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <FieldTitle className="text-xs">Fields in this event</FieldTitle>
+        <span className="text-muted-foreground text-[11px]">Find a field, inspect it, then decide what it does.</span>
+      </div>
+      <InputGroup>
+        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+        <InputGroupInput
+          aria-label="Find an event field"
+          placeholder="Find a field or path…"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <InputGroupAddon align="inline-end"><InputGroupText>{visible.length} of {scalar.length}</InputGroupText></InputGroupAddon>
+      </InputGroup>
+      <div className="grid overflow-hidden rounded-lg border bg-card sm:grid-cols-[minmax(0,1fr)_minmax(15rem,0.7fr)]">
+        <div className="max-h-80 overflow-auto border-b sm:border-r sm:border-b-0" role="listbox" aria-label="Event fields">
+          {visible.length ? visible.map((field) => {
+            const active = field.path === focused?.path;
+            const measured = field.path === selectedValue;
+            const labeled = selectedLabels.includes(field.path);
+            return (
+              <button
+                key={field.path}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={cn(
+                  "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b px-2.5 py-2 text-left last:border-b-0 hover:bg-control-hover focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/55",
+                  active && "bg-control-hover",
+                )}
+                onClick={() => setFocusedPath(field.path)}
+              >
+                <span className="min-w-0" style={{ paddingLeft: `${Math.max(0, field.depth - 1) * 12}px` }}>
+                  <code className="block truncate text-xs">{field.path}</code>
+                  <span className="text-muted-foreground block truncate text-[11px]">{field.preview}</span>
+                </span>
+                <span className="flex items-center gap-1">
+                  {measured ? <Badge variant="info">Value</Badge> : null}
+                  {labeled ? <Badge variant="ok">Label</Badge> : null}
+                  {!measured && !labeled ? <span className="text-muted-foreground font-mono text-[10px]">{field.kind}</span> : null}
+                </span>
+              </button>
+            );
+          }) : <p className="text-muted-foreground p-4 text-xs">No fields match “{query}”.</p>}
+        </div>
+        <div className="grid content-start gap-3 p-3" aria-live="polite">
+          {focused ? (
+            <>
+              <div className="grid gap-1">
+                <span className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase">Selected field</span>
+                <code className="break-all text-sm">{focused.path}</code>
+                <span className="text-muted-foreground text-xs">{focused.preview} · {focused.kind}</span>
+              </div>
+              <Button
+                type="button"
+                variant={focused.path === selectedValue ? "secondary" : "default"}
+                size="sm"
+                aria-label={focused.path === selectedValue ? `${focused.path} is the measured value` : `Measure ${focused.path}`}
+                aria-pressed={focused.path === selectedValue}
+                onClick={() => onUseValue(focused.path)}
+              >
+                {focused.path === selectedValue ? <Check aria-hidden="true" /> : null}
+                {focused.path === selectedValue ? "Measured value" : "Measure this field"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={selectedLabels.includes(focused.path) ? `Remove ${focused.path} label` : `Add ${focused.path} as label`}
+                aria-pressed={selectedLabels.includes(focused.path)}
+                onClick={() => onToggleLabel(focused.path)}
+              >
+                {selectedLabels.includes(focused.path) ? "Remove label" : "Add label"}
+              </Button>
+              <p className="text-muted-foreground text-[11px]">Labels let you group and compare series by values such as region or platform.</p>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function IndexValuePanel({
   descriptor,
   facets,
   entries,
@@ -371,7 +493,6 @@ function IndexValueDialog({
   error,
   onSelection,
   onFallback,
-  onClose,
 }: {
   descriptor: Descriptor;
   facets: readonly CatalogFacet[];
@@ -383,24 +504,17 @@ function IndexValueDialog({
   error: string | null;
   onSelection: (selection: Record<string, string[]>) => void;
   onFallback: (json: string) => void;
-  onClose: () => void;
 }) {
   const matches = descriptor.selectors.filter((selector) => !isKeySelector(selector));
   const concrete = keyPaths.length === 0 || keyPaths.every((path) => selection[path]?.length);
   const ready = Boolean(eventJson) && (entries.length === 0 || concrete);
 
   return (
-    <Dialog open onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl" showCloseButton={false}>
-        <DialogHeader>
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <DialogTitle>{descriptor.name}</DialogTitle>
-              <DialogDescription>Choose the indexed values this metric applies to. The matching retained payload loads automatically.</DialogDescription>
-            </div>
-            <Button variant="outline" size="sm" type="button" aria-label="Close index selection" onClick={onClose}>Close</Button>
-          </div>
-        </DialogHeader>
+    <div className="grid gap-3" aria-label={`${descriptor.name} index selection`}>
+      <div className="grid gap-0.5">
+        <FieldTitle className="text-xs">{descriptor.name} index</FieldTitle>
+        <FieldDescription className="text-xs">Choose the indexed values this metric applies to. The matching retained payload loads automatically.</FieldDescription>
+      </div>
 
         {matches.length ? (
           <KeyValueList>
@@ -497,14 +611,19 @@ function IndexValueDialog({
             <Textarea id="fallback-event" className="min-h-56 font-mono text-xs" rows={10} value={eventJson} onChange={(event) => onFallback(event.target.value)} spellCheck={false} />
             <FieldDescription className="text-xs">Available only because this descriptor has no retained index values.</FieldDescription>
           </Field>
-        ) : eventJson ? <PayloadView json={eventJson} label="Automatically loaded grounding payload" /> : null}
+        ) : eventJson ? (
+          <CollapsibleSection label="View raw event">
+            <div className="grid gap-2">
+              <p><strong>Unredacted payload.</strong> It may contain sensitive fields.</p>
+              <PayloadView json={eventJson} label="Automatically loaded grounding payload" />
+            </div>
+          </CollapsibleSection>
+        ) : null}
 
-        <DialogFooter className="items-center sm:justify-between">
-          <span className="text-muted-foreground mr-auto text-xs">{ready ? "Grounding payload ready." : "Choose a value for every key."}</span>
-          <Button size="sm" type="button" disabled={!ready || loading} onClick={onClose}>Use this index</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <span className="text-muted-foreground text-xs" role="status">
+        {ready ? "Grounding payload ready." : loading ? "Loading the selected event…" : "Choose a value for every key."}
+      </span>
+    </div>
   );
 }
 
@@ -544,6 +663,7 @@ export function MetricWizard({
   const router = useRouter();
   const journey = useFirstRun();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const defaultDraft = useMemo(
     () => (definition ? fromDefinition(definition) : blankDraft(initialNamespaceId)),
     [definition, initialNamespaceId],
@@ -561,14 +681,12 @@ export function MetricWizard({
   const timestampPathError = (formErrors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
   const rowSourcePathError = (formErrors.rowSource as { path?: { message?: string } } | undefined)?.path?.message;
 
-  const [current, setCurrent] = useState<StepId>("event");
   const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
   const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(null);
   const [source, setSource] = useState<"stored" | "pasted">("stored");
   const [fallbackJson, setFallbackJson] = useState("");
-  const [instanceOpen, setInstanceOpen] = useState(false);
-  const [preview, setPreview] = useState<PreviewResult | null>(null);
-  const [previewInput, setPreviewInput] = useState("");
+  const [previewEvidence, setPreviewEvidence] = useState<AuthoringEvidence<PreviewResult>>({ kind: "idle" });
+  const [previewRefresh, setPreviewRefresh] = useState(0);
   const [message, setMessage] = useState<string | null>(initialSuggestionId ? "Opening suggestion as an editable draft…" : null);
   const [suggestionId, setSuggestionId] = useState<string | null>(initialSuggestionId ?? null);
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
@@ -577,6 +695,9 @@ export function MetricWizard({
   const [initializedCatalog, setInitializedCatalog] = useState<{ scope: string; updatedAt: number } | null>(null);
   const [appliedSuggestion, setAppliedSuggestion] = useState(false);
   const [filterOpen, setFilterOpen] = useState(Boolean(defaultDraft.filterExpression));
+  const [guidedStep, setGuidedStep] = useState(definition ? 1 : 0);
+  const [extractionMode, setExtractionMode] = useState<ExtractionMode>(() => extractionModeFor(defaultDraft));
+  const [activePathTarget, setActivePathTarget] = useState<{ label: string; apply: (path: string) => void } | null>(null);
   const hasHydrated = useSyncExternalStore(subscribeToHydration, clientHydrationSnapshot, serverHydrationSnapshot);
   const sampleKeyPaths = useMemo(
     () => descriptors.find(({ id }) => id === sampleDescriptorId)?.selectors.filter(isKeySelector).map(({ path }) => path) ?? [],
@@ -595,7 +716,7 @@ export function MetricWizard({
     queryKey: ["control", "catalog", scopeBase, 200],
     queryFn: ({ signal }) => api<CatalogPage>(`${scopeBase}?limit=200`, { signal }),
     enabled: Boolean(scopeBase && canReadSamples),
-    refetchInterval: instanceOpen ? 1_000 : false,
+    refetchInterval: selectedDescriptor ? 1_000 : false,
     refetchIntervalInBackground: false,
   });
   const catalog = catalogQuery.data ?? EMPTY_CATALOG;
@@ -649,7 +770,7 @@ export function MetricWizard({
   const arrayPathDiscovery = useMemo(() => arraySourcePaths(eventJson), [eventJson]);
   const rowDiscovery = useMemo(
     () => rowContextPaths(eventJson, draft.rowSource.kind === "array" ? draft.rowSource.path : ""),
-    [arrayMode, draft.rowSource, eventJson],
+    [draft.rowSource, eventJson],
   );
   const expressionPaths = arrayMode
     ? [...rowDiscovery.itemPaths, ...rowDiscovery.eventPaths]
@@ -698,11 +819,11 @@ export function MetricWizard({
       }
       form.reset(suggested.draft);
       setFilterOpen(Boolean(suggested.draft.filterExpression));
+      setExtractionMode(extractionModeFor(suggested.draft));
       setValueType(suggested.draft.valueType);
       setValueTypeChosen(true);
       setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
       setSuggestionId(suggested.suggestionId);
-      setInstanceOpen(true);
       setInitializedCatalog(null);
       setMessage("Suggestion opened as an editable draft. Nothing has been applied.");
     });
@@ -720,7 +841,7 @@ export function MetricWizard({
     () => ({ valueExpression: draft.valueExpression, filterExpression: draft.filterExpression }),
     [draft.filterExpression, draft.valueExpression],
   );
-  const debouncedValidationInput = useDebouncedValue(validationInput, 300);
+  const debouncedValidationInput = useDebouncedValue(validationInput);
   const validationQuery = useQuery({
     queryKey: ["control", "definitions", "validate", debouncedValidationInput.valueExpression, debouncedValidationInput.filterExpression],
     queryFn: ({ signal }) => api<{ diagnostics: ZenDiagnostic[] }>("/api/control/definitions/validate", {
@@ -818,14 +939,15 @@ export function MetricWizard({
   const structuralErrors = useMemo(() => issueMap(draft), [draft]);
   const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
   const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
-  const shownPreview = previewInput === sourceKey ? preview : null;
-  const shownScalarRow = shownPreview?.rowSource.kind === "event" ? shownPreview.items[0] : undefined;
+  const validPreview = validAuthoringEvidence(previewEvidence);
+  const shownPreview = validPreview?.value ?? null;
+  const previewStale = isAuthoringEvidenceStale(previewEvidence, sourceKey);
+  const shownScalarRow = shownPreview?.rowSource?.kind === "event" ? shownPreview.items?.[0] : undefined;
   const rowSourceIdentity = JSON.stringify(draft.rowSource);
   if (valueTypeSource !== rowSourceIdentity) {
     setValueTypeSource(rowSourceIdentity);
     setValueTypeChosen(false);
-    setPreview(null);
-    setPreviewInput("");
+    setPreviewEvidence({ kind: "idle" });
   }
 
   function chooseValueType(nextValueType: DefinitionDraftModel["valueType"]) {
@@ -854,7 +976,6 @@ export function MetricWizard({
 
   function chooseSampleDescriptor(id: string) {
     setSampleDescriptorId(id);
-    setInstanceOpen(Boolean(id));
     setSelectedKeyHash(null);
     setFallbackJson("");
     setInitializedCatalog(null);
@@ -882,23 +1003,36 @@ export function MetricWizard({
     if (nextName !== null) setValue(`labels.${index}.name`, nextName, { shouldDirty: true, shouldValidate: true });
   }
 
+  function toggleObservedLabel(path: string) {
+    const existing = draft.labels.findIndex((label) => label.source === "event" && label.path === path);
+    if (existing >= 0) {
+      labels.remove(existing);
+      return;
+    }
+    const base = nextLabelOutputName("", "", path) ?? path.split(".").at(-1) ?? "label";
+    const taken = new Set(draft.labels.map(({ name }) => name));
+    let name = base;
+    let suffix = 2;
+    while (taken.has(name)) name = `${base}_${suffix++}`;
+    labels.append({ name, path, source: "event" });
+  }
+
+  function chooseExtractionMode(mode: ExtractionMode) {
+    setExtractionMode(mode);
+    setActivePathTarget(null);
+    setGuidedStep(mode === "advanced" ? 1 : 0);
+  }
+
   function setFallbackEvent(json: string) {
     setSource("pasted");
     setSelectedKeyHash(null);
     setFallbackJson(json);
   }
 
-  const previewMutation = useMutation({
-    mutationFn: ({ draft: model, event }: { draft: DefinitionDraftModel; event: string }) => api<PreviewResult>("/api/control/definitions/preview", {
-      method: "POST",
-      body: JSON.stringify({ draft: definitionPayload(model), eventJson: event }),
-    }),
-  });
-
-  async function runPreview(): Promise<boolean> {
+  function runPreview(): boolean {
     const parsed = definitionDraftSchema.safeParse(draft);
     if (!parsed.success || zenState !== "valid" || diagnostics.length) {
-      await trigger();
+      void trigger();
       setMessage("Resolve structural and Zen expression errors before previewing.");
       return false;
     }
@@ -907,17 +1041,41 @@ export function MetricWizard({
       return false;
     }
     setMessage(null);
-    const input = sourceKey;
-    try {
-      const result = await previewMutation.mutateAsync({ draft, event: eventJson });
-      setPreview(result);
-      setPreviewInput(input);
-      return !result.failure && result.filter.outcome !== "error";
-    } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Preview failed.");
-      return false;
-    }
+    setPreviewRefresh((value) => value + 1);
+    return true;
   }
+
+  const previewReady = definitionDraftSchema.safeParse(draft).success
+    && zenState === "valid"
+    && diagnostics.length === 0
+    && Boolean(eventJson)
+    && !parsedPayload.error;
+  useEffect(() => {
+    if (!previewReady) return;
+    const controller = new AbortController();
+    const fingerprint = sourceKey;
+    const cancel = scheduleAuthoringValidation(() => {
+      setPreviewEvidence((current) => beginAuthoringEvidence(current, fingerprint));
+      void api<PreviewResult>("/api/control/definitions/preview", {
+        method: "POST",
+        signal: controller.signal,
+        body: JSON.stringify({ draft: definitionPayload(draft), eventJson }),
+      }).then((result) => {
+        if (!controller.signal.aborted) setPreviewEvidence({ kind: "valid", fingerprint, value: result });
+      }).catch((cause) => {
+        if (controller.signal.aborted) return;
+        setPreviewEvidence((current) => failAuthoringEvidence(
+          current,
+          fingerprint,
+          cause instanceof Error ? cause.message : "Preview failed.",
+        ));
+      });
+    });
+    return () => {
+      cancel();
+      controller.abort();
+    };
+  }, [draft, eventJson, previewReady, previewRefresh, sourceKey]);
 
   const saveMutation = useMutation({
     mutationFn: (model: DefinitionDraftModel) => definition
@@ -939,7 +1097,11 @@ export function MetricWizard({
       return;
     }
     const breaking = definition ? isBreakingDefinitionEdit(definition, draft, descriptors) : false;
-    if (breaking && !window.confirm("This edit changes metric identity. Save it as a new metric version and preserve the old history?")) return;
+    if (breaking && !await confirm({
+      title: "Save this identity change as a new metric version?",
+      description: "The old metric version and its history will be preserved.",
+      confirmLabel: "Save new version",
+    })) return;
 
     setMessage(null);
     try {
@@ -953,6 +1115,7 @@ export function MetricWizard({
           keyHash: selectedKeyHash,
           requiredSnapshotVersion: null,
           metric: null,
+          equation: null,
         }),
         metric: {
           namespaceId: draft.namespaceId,
@@ -960,6 +1123,7 @@ export function MetricWizard({
           metricId: result.value.metricId,
           name: draft.name,
         },
+        equation: null,
       });
       await queryClient.invalidateQueries({ queryKey: ["control", "catalog", draft.namespaceId], exact: true });
       await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
@@ -985,7 +1149,8 @@ export function MetricWizard({
     }
   }
 
-  const pending = previewMutation.isPending || saveMutation.isPending;
+  const previewPending = previewEvidence.kind === "pending";
+  const pending = previewPending || saveMutation.isPending;
   const eventBlocked = !sampleDescriptorId
     ? "Choose the descriptor/index this metric applies to."
     : catalogLoading || payloadLoading
@@ -993,6 +1158,14 @@ export function MetricWizard({
       : !eventJson
         ? "Choose index values and load their retained payload."
         : parsedPayload.error;
+  const chooseBlocked = eventBlocked
+    ?? (!draft.valueExpression.trim()
+      ? "Choose the field this metric should measure."
+      : zenState === "checking"
+        ? "Checking the selected value…"
+        : zenState !== "valid" || valueDiagnostics.length
+          ? "Choose a value that can be extracted from this event."
+          : null);
   const extractionStructuralError = Object.entries(structuralErrors)
     .find(([name]) => name !== "name")?.[1] ?? null;
   const extractionBlocked = inheritedTimestamp.conflict
@@ -1008,13 +1181,6 @@ export function MetricWizard({
   const reviewBlocked = structuralErrors.name
     ?? structuralErrors.descriptors
     ?? (valueTypeBlocked ? "Choose a value type before saving." : null);
-  const steps: WizardStep[] = [
-    { id: "event", label: "Event", blocked: eventBlocked },
-    { id: "extraction", label: "Extraction", blocked: extractionBlocked },
-    { id: "review", label: "Review & save", blocked: reviewBlocked },
-  ];
-  const stepIndex = steps.findIndex(({ id }) => id === current);
-
   const hasSuccessfulValueReadout = valueReadout?.state === "value"
     ? valueReadout.kind === "number" || valueReadout.kind === "string"
     : valueReadout?.state === "values"
@@ -1033,16 +1199,10 @@ export function MetricWizard({
           path.path === draft.valueExpression
           && path.sampleCount > 0
           && (path.successfulKind === "number" || path.successfulKind === "string"));
-  function goNext() {
-    const next = steps[stepIndex + 1];
-    if (!next || steps[stepIndex]?.blocked) return;
-    setCurrent(next.id as StepId);
-  }
-
   const visibleMessage = message ?? validationQuery.error?.message ?? null;
 
   return (
-    <View>
+    <View hasToolbar={false}>
       <ViewHeader
         title={definition ? `Edit ${definition.name}` : "New metric"}
         caption={definition ? `current v${definition.version} · ${definition.metricId}` : "Author over a retained real event"}
@@ -1059,61 +1219,44 @@ export function MetricWizard({
           </Button>
         }
       />
-      <Toolbar>
-        <Label htmlFor="metric-namespace">Namespace</Label>
-        <Select
-          items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
-          value={draft.namespaceId || null}
-          onValueChange={(value) => {
-            // A move starts only when the operator changes this control. It is a
-            // catalog-only change, so nothing else in the draft is disturbed.
-            if (value) setValue("namespaceId", value, { shouldDirty: true, shouldValidate: true });
-          }}
-        >
-          <SelectTrigger id="metric-namespace" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {namespaces.map((item) => (
-              <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {definition && draft.namespaceId !== definition.namespaceId ? (
-          <Badge variant="warn">Moving to another namespace</Badge>
-        ) : null}
-        {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Badge variant="warn">New version required</Badge> : null}
-        {suggestionId ? <Badge variant="info">Suggestion draft</Badge> : null}
-        <span className="ml-auto" />
-        {visibleMessage ? <span role="status">{visibleMessage}</span> : <span className="text-muted-foreground">Preview and commit use the same server-side Zen evaluator.</span>}
-      </Toolbar>
-      {instanceOpen && selectedDescriptor ? (
-        <IndexValueDialog
-          descriptor={selectedDescriptor}
-          facets={bindableFacets}
-          entries={catalog.entries}
-          keyPaths={sampleKeyPaths}
-          selection={bindingSelection}
-          eventJson={eventJson}
-          loading={catalogLoading || payloadLoading}
-          error={catalogError ?? parsedPayload.error}
-          onSelection={selectIndexValues}
-          onFallback={setFallbackEvent}
-          onClose={() => setInstanceOpen(false)}
-        />
-      ) : null}
-      <Surface label="Metric authoring wizard">
-        <Wizard
-          steps={steps}
-          current={current}
-          onStep={(id) => setCurrent(id as StepId)}
-          status={steps[stepIndex]?.blocked ?? (current === "review" ? "A successful preview will save this definition." : "Ready to continue.")}
-          back={stepIndex > 0 ? <Button variant="outline" size="sm" type="button" onClick={() => setCurrent(steps[stepIndex - 1]!.id as StepId)}>Back</Button> : undefined}
-          next={stepIndex < steps.length - 1 ? <Button size="sm" type="button" disabled={Boolean(steps[stepIndex]?.blocked)} onClick={goNext}>Continue</Button> : undefined}
-          commit={current === "review" ? <Button size="sm" type="button" disabled={pending || Boolean(reviewBlocked)} onClick={() => void save()}>{saveMutation.isPending ? "Saving…" : definition ? "Save definition" : "Create definition"}</Button> : undefined}
-        >
-          {current === "event" ? (
-            <WizardStepBody lede="Choose the descriptor and indexed values before looking at extraction fields.">
+      <GuidedAuthoringWorkspace
+        currentStep={guidedStep}
+        onStepChange={(step) => {
+          setActivePathTarget(null);
+          setGuidedStep(step);
+        }}
+        recipe={(
+          <>
+            <span className="text-muted-foreground">Build with</span>
+            <ToggleGroup
+              aria-label="Extraction mode"
+              value={[extractionMode]}
+              onValueChange={([next]) => { if (next) chooseExtractionMode(next as ExtractionMode); }}
+              size="sm"
+              variant="outline"
+              spacing={0}
+            >
+              <ToggleGroupItem value="basic">Basic</ToggleGroupItem>
+              <ToggleGroupItem value="expression">Expression</ToggleGroupItem>
+              <ToggleGroupItem value="advanced">Advanced</ToggleGroupItem>
+            </ToggleGroup>
+            <span className="mx-1 h-4 border-l" aria-hidden="true" />
+            <span>{selectedDescriptor?.name ?? "Event not chosen"}</span>
+            <ChevronRight className="size-3" aria-hidden="true" />
+            <strong className="text-foreground font-mono">{draft.valueExpression || "Value not chosen"}</strong>
+            <ChevronRight className="size-3" aria-hidden="true" />
+            <span>{draft.name || "Unnamed metric"}</span>
+          </>
+        )}
+        steps={[
+        {
+          id: "metric-choose",
+          label: "Choose",
+          title: "What should this metric measure?",
+          description: "Choose one real event and one value. Add breakdowns only when they help answer a question.",
+          blocked: chooseBlocked,
+          content: (
+            <div className="grid max-w-3xl gap-4">
               <Field data-invalid={!sampleDescriptorId || undefined} className="gap-1">
                 <FieldLabel htmlFor="sample-descriptor" className="text-xs">Descriptor / index</FieldLabel>
                 <Select items={[{ value: null, label: "Choose a descriptor" }, ...descriptors.filter(({ enabled }) => enabled).map((descriptor) => ({ value: descriptor.id, label: descriptor.name }))]} value={sampleDescriptorId || null} onValueChange={(value) => chooseSampleDescriptor(value ?? "")}>
@@ -1123,43 +1266,143 @@ export function MetricWizard({
                     {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <SelectItem key={`value:${descriptor.id}`} value={descriptor.id}>{descriptor.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
-                <FieldDescription className="text-xs">Selecting a descriptor opens its key-value dialog and loads the matching retained payload.</FieldDescription>
+                <FieldDescription className="text-xs">Selecting a descriptor exposes its key values here and loads the matching retained payload.</FieldDescription>
                 {!sampleDescriptorId && eventBlocked ? <FieldError>{eventBlocked}</FieldError> : null}
               </Field>
               {selectedDescriptor ? (
                 <div className="grid gap-3">
-                  <Field className="gap-1">
-                    <FieldTitle className="text-xs">Selected index</FieldTitle>
-                    <KeyValueList>
-                      <dt>Descriptor</dt><dd>{selectedDescriptor.name}</dd>
-                      {selectedDescriptor.selectors.filter((selector) => !isKeySelector(selector)).map((selector, index) => (
-                        <Fragment key={`${selector.path}-${index}`}>
-                          <dt>{selector.path}</dt><dd>matches {expectedText(selector)}</dd>
-                        </Fragment>
-                      ))}
-                      {sampleKeyPaths.map((path) => (
-                        <Fragment key={path}>
-                          <dt>{path}</dt>
-                          <dd>{bindingSelection[path]?.length
-                            ? bindingSelection[path]!.map(keyValueText).join(" | ")
-                            : "not selected"}</dd>
-                        </Fragment>
-                      ))}
-                      <dt>Grounding payload</dt>
-                      <dd>{eventJson ? "Loaded automatically" : catalogLoading || payloadLoading ? "Loading…" : "Not loaded"}</dd>
-                    </KeyValueList>
-                  </Field>
-                  <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => setInstanceOpen(true)}>Change index values</Button>
-                  <CollapsibleSection label="Payload privacy">
-                    <p><strong>Unredacted payload.</strong> Viewing requires descriptor sample access. Payloads may contain sensitive fields.</p>
-                  </CollapsibleSection>
+                  <IndexValuePanel
+                    descriptor={selectedDescriptor}
+                    facets={bindableFacets}
+                    entries={catalog.entries}
+                    keyPaths={sampleKeyPaths}
+                    selection={bindingSelection}
+                    eventJson={eventJson}
+                    loading={catalogLoading || payloadLoading}
+                    error={catalogError ?? parsedPayload.error}
+                    onSelection={selectIndexValues}
+                    onFallback={setFallbackEvent}
+                  />
+                  {extractionMode === "basic" ? (
+                    <PayloadFieldBrowser
+                      paths={parsedPayload.paths}
+                      selectedValue={draft.valueExpression}
+                      selectedLabels={draft.labels.filter(({ source }) => source === "event").map(({ path }) => path)}
+                      onUseValue={(path) => setValue("valueExpression", path, { shouldDirty: true, shouldValidate: true })}
+                      onToggleLabel={toggleObservedLabel}
+                    />
+                  ) : (
+                    <div className="grid max-w-2xl gap-2 rounded-lg border bg-card p-3">
+                      <PathField
+                        id="guided-value-expression"
+                        label="Value expression"
+                        value={draft.valueExpression}
+                        onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
+                        paths={parsedPayload.paths}
+                        payload={eventJson}
+                        mode="expression"
+                        placeholder="payload.amount / 100"
+                        hint="Enter a field path or a Zen expression. Validation runs as you type."
+                        error={formErrors.valueExpression?.message ?? null}
+                        invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
+                        evaluation={valueReadout}
+                        diagnostics={valueDiagnostics}
+                        validationState={valueValidationState}
+                      />
+                      <p className="text-muted-foreground text-xs">
+                        Need array fan-out, filters, scoped labels, or timestamp overrides? Choose <strong className="text-foreground">Advanced</strong> above to open those controls directly.
+                      </p>
+                    </div>
+                  )}
+                  {draft.valueExpression ? (
+                    <Alert variant={chooseBlocked ? "warn" : "info"} role="status">
+                      <AlertDescription>
+                        <strong className="font-mono">{draft.valueExpression}</strong>
+                        {valueReadout?.state === "value" || valueReadout?.state === "values" ? ` produces ${valueReadout.text}` : " is the measured value."}
+                        {draft.labels.length ? ` Broken down by ${draft.labels.map(({ name }) => name).join(", ")}.` : " No breakdowns yet."}
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
                 </div>
               ) : null}
-            </WizardStepBody>
-          ) : null}
-
-          {current === "extraction" ? (
-            <WizardStepBody full lede="Type paths from the selected payload; completion and live values keep extraction grounded.">
+            </div>
+          ),
+        },
+        {
+          id: "metric-shape",
+          label: "Shape",
+          title: extractionMode === "advanced" ? "Define the advanced extraction" : "How should people use it?",
+          description: extractionMode === "advanced"
+            ? "Configure arrays, expressions, filters, label scope, and timestamp behavior. Switch back to Basic or Expression at any time."
+            : "Name the metric and confirm its few visible defaults. Advanced extraction stays available when the event needs it.",
+          blocked: extractionBlocked ?? structuralErrors.name,
+          content: (
+            <div className="grid gap-4">
+              <div className="grid max-w-2xl gap-4">
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="metric-namespace" className="text-xs">Namespace</FieldLabel>
+                  <Select
+                    items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+                    value={draft.namespaceId || null}
+                    onValueChange={(value) => { if (value) setValue("namespaceId", value, { shouldDirty: true, shouldValidate: true }); }}
+                  >
+                    <SelectTrigger id="metric-namespace" size="sm" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>{namespaces.map((item) => <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                  {definition && draft.namespaceId !== definition.namespaceId ? <FieldDescription className="text-status-warn-fg">Moving this metric to another namespace.</FieldDescription> : null}
+                </Field>
+                <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
+                  <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>
+                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} autoCapitalize="none" spellCheck={false} className="font-mono" />
+                  <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
+                </Field>
+                <Field className="gap-1.5">
+                  <FieldTitle className="text-xs">Compare by</FieldTitle>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {draft.labels.length ? draft.labels.map((label, index) => (
+                      <Button key={`${label.path}-${index}`} type="button" variant="secondary" size="xs" onClick={() => labels.remove(index)} aria-label={`Remove ${label.name} breakdown`}>
+                        {label.name} ×
+                      </Button>
+                    )) : <span className="text-muted-foreground text-xs">No breakdowns</span>}
+                    <Button type="button" variant="outline" size="xs" onClick={() => setGuidedStep(0)}>Choose from event</Button>
+                  </div>
+                  <FieldDescription className="text-xs">Use breakdowns only for categories you expect to compare.</FieldDescription>
+                </Field>
+                <Field data-invalid={Boolean(formErrors.granularitySeconds) || undefined} className="gap-1.5">
+                  <FieldTitle className="text-xs">Group events into</FieldTitle>
+                  <ToggleGroup
+                    aria-label="Common rounding interval"
+                    value={[draft.granularitySeconds]}
+                    onValueChange={([next]) => { if (next) setValue("granularitySeconds", next, { shouldDirty: true, shouldValidate: true }); }}
+                    size="sm"
+                    variant="outline"
+                    spacing={1}
+                  >
+                    <ToggleGroupItem value="5">5 seconds</ToggleGroupItem>
+                    <ToggleGroupItem value="30">30 seconds</ToggleGroupItem>
+                    <ToggleGroupItem value="60">1 minute</ToggleGroupItem>
+                  </ToggleGroup>
+                  <FieldDescription className="text-xs">30 seconds is the default. Custom intervals remain available below.</FieldDescription>
+                </Field>
+                <div className="grid gap-1 rounded-lg border bg-card px-3 py-2.5 text-xs">
+                  <span><span className="text-muted-foreground">Value type</span> · <strong>{valueTypeBlocked ? "Choose in advanced settings" : valueType}</strong>{!valueTypeChosen && observedType ? " from this event" : ""}</span>
+                  <span><span className="text-muted-foreground">Timestamp</span> · <strong>{draft.timestampSource === null ? inheritedTimestamp.summary : draft.timestampSource.kind === "wallClock" ? "Arrival time" : draft.timestampSource.path || "Event field not chosen"}</strong></span>
+                </div>
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="metric-description" className="text-xs">Description <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span></FieldLabel>
+                  <Textarea id="metric-description" rows={2} {...register("description")} />
+                </Field>
+              </div>
+              <CollapsibleSection label="Advanced extraction" forceOpen={extractionMode === "advanced"} className={extractionMode === "advanced" ? "order-first" : undefined}>
+              <Field data-invalid={valueTypeBlocked || undefined} className="mb-3 gap-1">
+                <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
+                <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueTypeBlocked ? null : valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
+                  <SelectTrigger id="metric-value-type" size="sm" className="w-full"><SelectValue placeholder="Choose type" /></SelectTrigger>
+                  <SelectContent><SelectItem value="numeric">Numeric</SelectItem><SelectItem value="string">String</SelectItem></SelectContent>
+                </Select>
+                <FieldDescription className="text-xs">Override the type inferred from the selected event only when the definition requires it.</FieldDescription>
+                {valueTypeBlocked ? <FieldError>Choose Numeric or String.</FieldError> : null}
+              </Field>
               <Split weight="wide-left">
                 <Pane title="Extraction fields" pad>
                   <div className="grid gap-3.5">
@@ -1224,6 +1467,10 @@ export function MetricWizard({
                     evaluation={valueReadout}
                     diagnostics={valueDiagnostics}
                     validationState={valueValidationState}
+                    onFocus={() => setActivePathTarget(() => ({
+                      label: arrayMode ? "Value from each item" : "Value path",
+                      apply: (path) => setValue("valueExpression", path, { shouldDirty: true, shouldValidate: true }),
+                    }))}
                   />
               {filterOpen || draft.filterExpression.trim() ? (
                 <PathField
@@ -1240,6 +1487,10 @@ export function MetricWizard({
                   evaluation={filterReadout}
                   diagnostics={filterDiagnostics}
                   validationState={filterValidationState}
+                  onFocus={() => setActivePathTarget(() => ({
+                    label: "Filter expression",
+                    apply: (path) => setValue("filterExpression", path, { shouldDirty: true, shouldValidate: true }),
+                  }))}
                   onRemove={() => {
                     setValue("filterExpression", "", { shouldDirty: true, shouldValidate: true });
                     setFilterOpen(false);
@@ -1288,6 +1539,10 @@ export function MetricWizard({
                           placeholder={labelSource === "item" ? "e.g. region" : "e.g. context.region"}
                           error={formErrors.labels?.[index]?.path?.message ?? null}
                           invalid={Boolean(formErrors.labels?.[index]?.path)}
+                          onFocus={() => setActivePathTarget(() => ({
+                            label: `Label ${index + 1} ${labelSource} path`,
+                            apply: (path) => setLabelPath(index, path),
+                          }))}
                         />
                         <div className="grid gap-2">
                           {arrayMode ? (
@@ -1323,7 +1578,6 @@ export function MetricWizard({
                     );
                   })}
                   <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => {
-                    const index = labels.fields.length;
                     labels.append({ name: "", path: "", source: arrayMode ? "item" : "event" });
                   }}>Add label</Button>
                 </div>
@@ -1376,6 +1630,10 @@ export function MetricWizard({
                       placeholder="timestamp"
                       error={timestampPathError ?? null}
                       invalid={Boolean(timestampPathError)}
+                      onFocus={() => setActivePathTarget(() => ({
+                        label: "Timestamp event path",
+                        apply: (path) => setValue("timestampSource", { ...ts, path }, { shouldDirty: true, shouldValidate: true }),
+                      }))}
                     />
                     <Field className="gap-1">
                       <FieldLabel htmlFor="timestamp-encoding" className="text-xs">Timestamp encoding</FieldLabel>
@@ -1400,37 +1658,25 @@ export function MetricWizard({
                   <PayloadView json={eventJson} label="Grounding event payload" />
                 </Pane>
               </Split>
-            </WizardStepBody>
-          ) : null}
-
-          {current === "review" ? (
-            <WizardStepBody full lede="Name the metric, confirm its type, and save. Extraction preview is optional.">
+              </CollapsibleSection>
+            </div>
+          ),
+        },
+        {
+          id: "metric-review",
+          label: "Review",
+          title: definition ? "Review and save this metric" : "Review and create this metric",
+          description: "Confirm what one selected event produces. Collection begins only with future matching events.",
+          blocked: reviewBlocked,
+          content: (
+            <div className="grid gap-4">
               {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-                <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
-                  <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>
-                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} autoCapitalize="none" spellCheck={false} className="font-mono" />
-                  <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
-                  <FieldDescription className="text-xs">Lowercase letters, digits, and single underscores; for example, checkout_request_duration.</FieldDescription>
-                </Field>
-                <Field data-invalid={valueTypeBlocked || undefined} className="gap-1">
-                  <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
-                  <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueTypeBlocked ? null : valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
-                    <SelectTrigger id="metric-value-type" size="sm"><SelectValue placeholder="Choose type" /></SelectTrigger>
-                    <SelectContent><SelectItem value="numeric">Numeric</SelectItem><SelectItem value="string">String</SelectItem></SelectContent>
-                  </Select>
-                  <FieldDescription className="text-xs">{!valueTypeChosen && observedType
-                    ? `Defaulted to the ${observedType} value extraction observed. Change it to override.`
-                    : valueTypeBlocked
-                      ? "Choose Numeric or String before saving this array extraction."
-                      : "Confirm the type you observed during extraction."}</FieldDescription>
-                  {valueTypeBlocked ? <FieldError>Choose Numeric or String.</FieldError> : null}
-                </Field>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] overflow-hidden rounded-lg border bg-card text-xs">
+                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Metric</span><strong className="font-mono">{draft.name}</strong></div>
+                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Measures</span><strong className="font-mono">{draft.valueExpression} · {valueType}</strong></div>
+                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Compares</span><strong>{draft.labels.length ? draft.labels.map(({ name }) => name).join(", ") : "One total"}</strong></div>
+                <div className="grid gap-1 p-3"><span className="text-muted-foreground">Every</span><strong>{draft.granularitySeconds}s</strong></div>
               </div>
-              <Field className="gap-1">
-                <FieldLabel htmlFor="metric-description" className="text-xs">Description <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span></FieldLabel>
-                <Textarea id="metric-description" rows={2} {...register("description")} />
-              </Field>
               <div className="flex items-center gap-2">
                 <Checkbox id="metric-enabled" aria-label="Enabled" checked={draft.enabled} onCheckedChange={(checked) => setValue("enabled", checked, { shouldDirty: true, shouldValidate: true })} />
                 <span className="text-xs">Enabled — uncheck to save it disabled</span>
@@ -1457,7 +1703,6 @@ export function MetricWizard({
                   })}
                   {formErrors.descriptors?.message ? <FieldError>{formErrors.descriptors.message}</FieldError> : null}
                 </div>
-              </CollapsibleSection>
               <Field className="gap-1">
                 <FieldTitle className="text-xs">Scheduled for</FieldTitle>
                 <KeyValueList>
@@ -1469,13 +1714,20 @@ export function MetricWizard({
                   )) : <><dt>Descriptors</dt><dd>none — this definition will not be evaluated</dd></>}
                 </KeyValueList>
               </Field>
-              <Split weight="wide-left">
+              </CollapsibleSection>
                 <Pane
                   title="Extraction preview"
-                  aside={<Button variant="outline" size="xs" type="button" disabled={pending} onClick={() => void runPreview()}>{previewMutation.isPending ? "Previewing…" : "Run preview"}</Button>}
+                  aside={(
+                    <span className="flex items-center gap-1.5">
+                      <Badge variant={previewPending ? "info" : previewEvidence.kind === "error" || previewStale ? "warn" : shownPreview ? "ok" : "off"}>
+                        {previewPending ? "Checking" : previewEvidence.kind === "error" ? "Failed" : previewStale ? "Out of date" : shownPreview ? "Current" : "Waiting"}
+                      </Badge>
+                      <Button variant="outline" size="xs" type="button" disabled={previewPending || !previewReady} onClick={() => { runPreview(); }}>{previewPending ? "Previewing…" : "Refresh"}</Button>
+                    </span>
+                  )}
                   pad
                 >
-                  {shownPreview ? (
+                  {shownPreview?.rowSource ? (
                     shownPreview.rowSource.kind === "event" ? (
                       <Alert role="status">
                         <AlertDescription className="grid gap-2">
@@ -1534,7 +1786,10 @@ export function MetricWizard({
                         </div>
                       </>
                     )
-                  ) : <Alert role="status"><AlertDescription>Extraction preview is optional. Run it to inspect the selected event before saving.</AlertDescription></Alert>}
+                  ) : <Alert role="status"><AlertDescription>{previewReady ? "Checking this selected event automatically…" : "Complete the event and extraction fields to preview this selected event."}</AlertDescription></Alert>}
+                  {previewEvidence.kind === "error" ? (
+                    <Alert variant="warn" role="alert"><AlertDescription>{previewEvidence.message} The last valid preview remains visible when one exists.</AlertDescription></Alert>
+                  ) : null}
                   <CollapsibleSection label="Definition wire contract">
                     <KeyValueList>
                       <dt>Name</dt><dd>{draft.name}</dd>
@@ -1553,21 +1808,25 @@ export function MetricWizard({
                             return `${label.source === "item" ? "use item" : "copy event"} ${source}`;
                           }).join("; ")}.`
                           : "No labels."}
-                        {shownPreview && hasSuccessfulValueReadout && shownPreview.filter.outcome === "passed" && !shownPreview.failure ? ` This sample emits ${shownPreview.summary.emitted} rows.` : ""}
+                        {shownPreview?.filter?.outcome === "passed" && hasSuccessfulValueReadout && !shownPreview.failure ? ` This sample emits ${shownPreview.summary?.emitted ?? 0} rows.` : ""}
                       </dd>
                       <dt>Descriptors</dt><dd>{draft.descriptors.map(({ descriptorId }) => descriptorId).join(", ") || "none"}</dd>
                       <dt>Bucket</dt><dd>{draft.granularitySeconds}s</dd>
                     </KeyValueList>
                   </CollapsibleSection>
                 </Pane>
-                <Pane title="Grounding payload">
-                  <PayloadView json={eventJson} label="Grounding event payload" />
-                </Pane>
-              </Split>
-            </WizardStepBody>
-          ) : null}
-        </Wizard>
-      </Surface>
+            </div>
+          ),
+        },
+        ]}
+        status={visibleMessage ?? eventBlocked ?? extractionBlocked ?? reviewBlocked ?? "Ready to save."}
+        actions={(
+          <Button size="sm" type="button" disabled={pending || Boolean(eventBlocked) || Boolean(extractionBlocked) || Boolean(reviewBlocked)} onClick={() => void save()}>
+            {saveMutation.isPending ? "Saving…" : definition ? "Save metric" : "Create metric"}
+          </Button>
+        )}
+      />
+      {confirmationDialog}
     </View>
   );
 }

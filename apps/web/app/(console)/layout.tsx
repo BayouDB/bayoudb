@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { Rail, type RailGroup } from "@/components/console/rail";
 import { SignOut } from "@/components/console/sign-out";
 import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization";
+import { DEPLOYMENT_ADMIN_USER_ID } from "@/lib/auth/better-auth";
 import { getSession } from "@/lib/auth/session";
 import { getMetricCatalogNavigationSummaryUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
 import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence";
@@ -105,7 +106,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   ];
 
   return (
-    <div className="grid h-dvh grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-[52px_minmax(0,1fr)]">
+    <div className="fixed inset-0 grid grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-[52px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2 text-sidebar-foreground">
         <div className="flex h-9 items-center gap-2 px-2">
           <Image
@@ -127,7 +128,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             <strong className="truncate text-xs">{session.name}</strong>
             <span className="truncate text-[10px] text-muted-foreground">{session.email}</span>
             <span className="truncate text-[10px] text-muted-foreground">{session.roles.map((role) => role.name).join(", ")}</span>
-            <Link className="mt-1 text-[10px] text-primary hover:underline" href="/password/change">Change password</Link>
+            {session.subject !== DEPLOYMENT_ADMIN_USER_ID ? (
+              <Link className="mt-1 text-[10px] text-primary hover:underline" href="/password/change">Change password</Link>
+            ) : null}
           </div>
           <div className="flex justify-end"><SignOut /></div>
         </div>

@@ -285,10 +285,34 @@ test("row-source trigger controls a stable region in scalar and array states", a
       />,
     );
 
-    await waitFor(() => expect(screen.getByText("Loaded automatically")).toBeTruthy());
-    const continueButton = screen.getByRole("button", { name: "Continue" });
-    await waitFor(() => expect(continueButton.hasAttribute("disabled")).toBeFalse());
-    await user.click(continueButton);
+    await user.click(screen.getByRole("button", { name: /1 Choose/ }));
+    await waitFor(() => expect(screen.getByText("Grounding payload ready.")).toBeTruthy());
+    expect(screen.getByRole("heading", { name: "What should this metric measure?" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "How should people use it?" })).toBeNull();
+
+    const fieldSearch = screen.getByRole("textbox", { name: "Find an event field" });
+    await user.type(fieldSearch, "eventName");
+    await user.click(screen.getByRole("option", { name: /eventName/ }));
+    const addLabel = screen.getByRole("button", { name: "Add eventName as label" });
+    await user.click(addLabel);
+    expect(screen.getByRole("button", { name: "Remove eventName label" })).toBeTruthy();
+    expect(screen.getAllByText("Label")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Remove eventName label" }));
+    expect(screen.getByRole("button", { name: "Add eventName as label" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Expression" }));
+    expect(screen.getByRole("combobox", { name: "Value expression" })).toHaveProperty("value", "duration_ms");
+    expect(screen.queryByRole("listbox", { name: "Event fields" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Basic" }));
+    expect(screen.getByRole("listbox", { name: "Event fields" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(screen.getByRole("heading", { name: "Define the advanced extraction" })).toBeTruthy();
+    const valuePath = screen.getByRole("combobox", { name: "Value path" });
+    await user.clear(valuePath);
+    await user.type(valuePath, "duration_ms");
+    expect(valuePath).toHaveProperty("value", "duration_ms");
 
     const trigger = screen.getByRole("button", { name: "For each item in an array…" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");

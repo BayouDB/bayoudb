@@ -19,6 +19,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MoreActionsMenu } from "./more-actions-menu";
 
 import {
   ApiRequestError,
@@ -196,7 +197,7 @@ export function UsersView({ initialUsers, initialRoles }: { initialUsers: Manage
     { accessorKey: "status", header: "Status", cell: ({ row }) => <Badge variant={statusTone(row.original.status)}>{statusLabel(row.original.status)}</Badge> },
     { accessorKey: "sessionCount", header: "Sessions", meta: { numeric: true } },
     { accessorKey: "revision", header: "Revision", meta: { numeric: true } },
-    { id: "actions", header: "Actions", meta: { actions: true, width: "320px" }, cell: ({ row }) => { const user = row.original; return <div className="flex flex-wrap justify-end gap-1"><Button type="button" variant="outline" size="xs" onClick={() => setRolesUser(user)}>Roles</Button><Button type="button" variant="outline" size="xs" onClick={() => setResetUser(user)}>Reset password</Button><Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "revoke" })}>Revoke sessions</Button><Button type="button" variant={user.status === "disabled" ? "outline" : "destructive"} size="xs" onClick={() => setConfirm({ user, kind: "status" })}>{user.status === "disabled" ? "Reactivate" : "Disable"}</Button></div>; } },
+    { id: "actions", header: "Actions", meta: { actions: true, width: "320px" }, cell: ({ row }) => { const user = row.original; return <div className="flex flex-wrap justify-end gap-1"><Button type="button" variant="outline" size="xs" onClick={() => setRolesUser(user)}>Roles</Button><Button type="button" variant="outline" size="xs" onClick={() => setResetUser(user)}>Reset password</Button><Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "revoke" })}>Revoke sessions</Button>{user.status === "disabled" ? <Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "status" })}>Reactivate</Button> : <MoreActionsMenu actions={[{ label: "Disable user…", destructive: true, onSelect: () => setConfirm({ user, kind: "status" }) }]} />}</div>; } },
   ], []);
 
   return (

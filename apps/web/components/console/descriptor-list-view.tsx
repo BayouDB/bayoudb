@@ -20,6 +20,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
 
 import { api, type Descriptor } from "./api";
+import { useConfirmationDialog } from "./confirmation-dialog";
+import { MoreActionsMenu } from "./more-actions-menu";
 import { DataTable } from "./data-table";
 import { DescriptorDeleteDialog } from "./descriptor-delete-dialog";
 import { StatusDot, Surface, Toolbar, View, ViewHeader } from "./primitives";
@@ -45,6 +47,7 @@ export function DescriptorListView({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<DescriptorStatus>("all");
   const [message, setMessage] = useState<{ tone: "ok" | "danger"; text: string } | null>(
@@ -180,49 +183,55 @@ export function DescriptorListView({
             >
               {canWrite ? "Edit" : "View"}
             </Link>
-            {canWrite ? (
+            {canWrite && !descriptor.enabled ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={`${descriptor.enabled ? "Disable" : "Enable"} descriptor ${descriptor.name}`}
+                aria-label={`Enable descriptor ${descriptor.name}`}
                 disabled={pending}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (
-                    descriptor.enabled
-                    && !window.confirm(
-                      descriptor.definitions.length > 0
-                        ? "Disable this descriptor? Enabled definitions must remain assigned to another active descriptor."
-                        : "Disable this descriptor? New matching events will no longer be collected.",
-                    )
-                  ) return;
                   mutateToggle(descriptor);
                 }}
               >
-                {pending ? "Saving…" : descriptor.enabled ? "Disable" : "Enable"}
+                {pending ? "Saving…" : "Enable"}
               </Button>
             ) : null}
             {canWrite ? (
-              <Button
-                type="button"
-                variant="outline"
+              <MoreActionsMenu
                 size="sm"
-                aria-label={`Delete descriptor ${descriptor.name}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setDeleting(descriptor);
-                }}
-              >
-                Delete…
-              </Button>
+                disabled={pending}
+                actions={[
+                  ...(descriptor.enabled ? [{
+                    label: "Disable descriptor…",
+                    destructive: true,
+                    onSelect: async () => {
+                      if (!await confirm({
+                        title: `Disable descriptor “${descriptor.name}”?`,
+                        description: descriptor.definitions.length > 0
+                          ? "Enabled metrics must remain assigned to another active descriptor."
+                          : "New matching events will no longer be collected.",
+                        confirmLabel: "Disable descriptor",
+                        variant: "destructive",
+                      })) return;
+                      mutateToggle(descriptor);
+                    },
+                  }] : []),
+                  {
+                    label: "Delete descriptor…",
+                    destructive: true,
+                    onSelect: () => setDeleting(descriptor),
+                  },
+                ]}
+              />
             ) : null}
           </span>
         );
       },
       meta: { actions: true },
     },
-  ], [canWrite, mutateToggle, togglePending, toggleVariables]);
+  ], [canWrite, confirm, mutateToggle, togglePending, toggleVariables]);
 
   const empty = (
     <Empty className="py-8">
@@ -321,6 +330,7 @@ export function DescriptorListView({
           router.refresh();
         }}
       />
+      {confirmationDialog}
     </View>
   );
 }

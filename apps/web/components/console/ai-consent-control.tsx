@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { AI_DISCLOSURE } from "@/lib/recommendations/types";
+import { useConfirmationDialog } from "./confirmation-dialog";
 
 type AiSetting = {
   scope: string;
@@ -43,6 +44,7 @@ export function AiConsentControl({
   canManage,
 }: AiConsentControlProps) {
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const queryKey = ["control", "ai-settings", scope] as const;
   const [messageState, setMessageState] = useState<{ scope: string; value: string } | null>(null);
 
@@ -76,7 +78,7 @@ export function AiConsentControl({
     },
   });
 
-  function update(enabled: boolean) {
+  async function update(enabled: boolean) {
     if (enabled && !samplingEnabled) {
       setMessageState({
         scope,
@@ -84,8 +86,17 @@ export function AiConsentControl({
       });
       return;
     }
-    if (enabled && !window.confirm(`${AI_DISCLOSURE}\n\nEnable AI recommendations for ${scopeLabel}?`)) return;
-    if (!enabled && !window.confirm("Disable AI recommendations? Future payload sends stop, but prior third-party processing cannot be retracted.")) return;
+    if (enabled && !await confirm({
+      title: `Enable AI recommendations for ${scopeLabel}?`,
+      description: AI_DISCLOSURE,
+      confirmLabel: "Enable AI recommendations",
+    })) return;
+    if (!enabled && !await confirm({
+      title: "Disable AI recommendations?",
+      description: "Future payload sends stop, but prior third-party processing cannot be retracted.",
+      confirmLabel: "Disable AI recommendations",
+      variant: "destructive",
+    })) return;
 
     setMessageState(null);
     updateMutation.mutate(enabled);
@@ -146,7 +157,7 @@ export function AiConsentControl({
         variant={setting?.enabled ? "destructive" : "default"}
         size="sm"
         disabled={updateMutation.isPending || !setting || (!setting.enabled && !samplingEnabled)}
-        onClick={() => update(!setting?.enabled)}
+        onClick={() => void update(!setting?.enabled)}
       >
         {updateMutation.isPending ? "Saving…" : setting?.enabled ? "Disable AI recommendations…" : "Review and opt in…"}
       </Button>
@@ -156,6 +167,7 @@ export function AiConsentControl({
           <AlertDescription>{message ?? errorMessage}</AlertDescription>
         </Alert>
       ) : null}
+      {confirmationDialog}
     </div>
   );
 }

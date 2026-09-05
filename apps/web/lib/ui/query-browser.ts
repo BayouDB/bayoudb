@@ -116,6 +116,14 @@ export type BrowserChartData = {
   points: Array<{ bucket: string } & Record<string, number>>;
 };
 
+/**
+ * Preserve meaningful measurement precision without exposing binary Float64
+ * artifacts such as 1359.3999999999999 in operator-facing tables.
+ */
+export function formatMeasurementValue(value: number): string {
+  return value.toLocaleString(undefined, { maximumSignificantDigits: 12 });
+}
+
 // The discovery catalog, restated for the browser. `lib/query/metadata.ts` is
 // server-only, so these mirror its wire shapes rather than importing them.
 export type VersionQueryMetadata = {

@@ -34,3 +34,13 @@ export function technicalUtcTimestamp(input: TimestampInput): string {
   if (!date) return "Invalid timestamp";
   return `${date.toISOString()} · ${Math.trunc(date.getTime() / 1_000)}`;
 }
+
+/** Compact local time for dense chart axes; full UTC remains in table mode. */
+export function formatChartTimestamp(value: string): string {
+  const date = timestampDate({ kind: "iso", value });
+  if (!date) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}

@@ -230,14 +230,16 @@ test("a template whose operands are the same input cannot be applied", async () 
   expect(screen.getByText("Error share needs a different input for each of Errors and Successes.")).toBeTruthy();
 });
 
-test("the formula is written, not assembled from term buttons", async () => {
+test("formula shortcuts insert aliases and operators without replacing free text", async () => {
   const user = userEvent.setup();
   render(<Calculate />);
-  await user.click(screen.getByRole("button", { name: "Use a template" }));
 
-  expect(screen.queryByRole("button", { name: /^Insert / })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Undo last term/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Clear formula/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^errors$/ }));
+  await user.click(screen.getByRole("button", { name: "Insert ÷" }));
+  await user.click(screen.getByRole("button", { name: /^successes$/ }));
+
+  expect(formulaField()).toHaveProperty("value", "errors / successes");
+  expect(screen.getAllByRole("button", { name: /^Insert / })).toHaveLength(6);
 });
 
 test("one pinned input is enough to write the calculation", async () => {
@@ -246,7 +248,7 @@ test("one pinned input is enough to write the calculation", async () => {
 
   expect(screen.queryByText("Pin an input before writing the calculation.")).toBeNull();
   expect(screen.getByText("Inputs you can name")).toBeTruthy();
-  expect(screen.getByText("requests")).toBeTruthy();
+  expect(screen.getAllByText("requests").length).toBeGreaterThan(0);
 
   await user.type(formulaField(), "requests * 100");
 

@@ -5,6 +5,8 @@ import { userEvent } from "@testing-library/user-event";
 import type { TestEventSeed } from "./first-run-provider";
 import { useFirstRun } from "./first-run-provider";
 import { renderWithClient } from "./test-utils";
+import { testEventTrace } from "./test-event-drawer";
+import type { TestEventResult } from "@/lib/ui/first-run";
 
 const originalFetch = globalThis.fetch;
 
@@ -19,6 +21,11 @@ const seed: TestEventSeed = {
     definitionId: "00000000-0000-4000-8000-00000000000c",
     metricId: "00000000-0000-4000-8000-00000000000d",
     name: "checkout_amount",
+  },
+  equation: {
+    namespaceId: "00000000-0000-4000-8000-00000000000b",
+    definitionId: "00000000-0000-4000-8000-00000000000e",
+    name: "checkout_rate",
   },
 };
 
@@ -35,6 +42,84 @@ function SenderHarness() {
 afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
+});
+
+function reportReceipt(
+  target: NonNullable<Extract<TestEventResult, { outcome: "report" }>['report']['diagnostics']['target']>,
+  targetSample?: NonNullable<Extract<TestEventResult, { outcome: "report" }>['report']['diagnostics']['target_sample']>,
+): TestEventResult {
+  return {
+    outcome: "report",
+    upstreamStatus: 200,
+    report: {
+      accepted: 1,
+      rejected: [],
+      rows: target.rows_planned,
+      groups: [],
+      diagnostics: {
+        snapshot_version: "17",
+        events_with_descriptor_match: 1,
+        descriptor_matches: 1,
+        candidate_evaluations: 1,
+        filter_passed: 1,
+        filter_skipped: 0,
+        filter_failed: 0,
+        source_missed: 0,
+        value_misses: 0,
+        array_item_candidates: target.array_item_candidates,
+        array_items_missed: target.array_items_missed,
+        array_items_failed: target.array_items_failed,
+        rows_emitted: target.rows_planned,
+        empty_arrays: 0,
+        extraction_failures: {},
+        planned_sample_count: targetSample?.outcome === "planned" ? 1 : 0,
+        planned_samples: [],
+        planned_samples_truncated: false,
+        target,
+        target_sample: targetSample,
+      },
+    },
+  };
+}
+
+const plannedTarget = {
+  outcome: "row_planned" as const,
+  rows_planned: 2,
+  rows_committed: 1,
+  rows_buffered: 1,
+  rows_failed: 0,
+  rows_unwritable: 0,
+  array_item_candidates: 2,
+  array_items_missed: 0,
+  array_items_failed: 0,
+};
+
+test("the four-boundary trace distinguishes preflight and rejection", () => {
+  const pending = testEventTrace({ outcome: "not_ready", reason: "engine_snapshot_pending" });
+  expect(pending.map(({ label }) => label)).toEqual(["Accepted", "Matched", "Extracted", "Stored / retained"]);
+  expect(pending[0]!.tone).toBe("warn");
+  expect(pending[0]!.text).toMatch(/engine snapshot/);
+
+  const rejected = testEventTrace({ outcome: "rejected", upstreamStatus: 422, code: "bad_event", message: "invalid event" });
+  expect(rejected[0]).toMatchObject({ tone: "danger", text: "Rejected: invalid event" });
+  expect(rejected.slice(1).every(({ tone }) => tone === "off")).toBeTrue();
+});
+
+test("the trace reports target outcomes and real storage counters without inventing rows", () => {
+  const outcomes = ["not_loaded", "not_candidate", "filter_skipped", "filter_failed", "extraction_missed", "extraction_failed", "row_planned"] as const;
+  for (const outcome of outcomes) {
+    const trace = testEventTrace(reportReceipt({ ...plannedTarget, outcome, rows_planned: outcome === "row_planned" ? 2 : 0 }));
+    expect(trace[2]!.text).toContain(outcome.replaceAll("_", " "));
+  }
+  const trace = testEventTrace(reportReceipt(plannedTarget));
+  expect(trace[3]!.text).toBe("1 committed · 1 buffered · not retained");
+});
+
+test("retention remains planned until catalog confirmation supplies the same key", () => {
+  const receipt = reportReceipt(plannedTarget, { outcome: "planned", key_hash: "retained-key" });
+  expect(testEventTrace(receipt)[3]!.text).toContain("retained sample planned");
+  expect(testEventTrace(receipt, "retained-key")[3]!.tone).toBe("ok");
+  expect(testEventTrace(receipt, "retained-key")[3]!.text).toMatch(/retained sample confirmed/);
 });
 
 test("the logged-in sender posts one keyless event and preserves its seed while the engine catches up", async () => {
@@ -149,6 +234,9 @@ test("keeps the open sender stable and foregrounds a successful receipt", async 
 
   await waitFor(() => expect(screen.getByText("Test event accepted")).toBeTruthy());
   expect(screen.getByText("Test event accepted").parentElement?.textContent).toBe("Test event accepted1 event accepted · 1 target row committed");
+  expect(screen.getByRole("link", { name: "Open descriptor" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open metric" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open equation" })).toBeTruthy();
   expect(screen.getByLabelText("Test event JSON")).toBe(textarea);
   expect(textarea.isConnected).toBeTrue();
 });

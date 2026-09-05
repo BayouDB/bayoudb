@@ -1,18 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel, FieldTitle } from "@/components/ui/field";
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { DerivedMetricDraft } from "@/lib/derived/draft";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { omissionText, type DerivedPreviewQueryState, type DerivedStepId } from "@/lib/ui/derived-authoring-model";
 
 import type { DerivedPreviewResponse, PreviewStatus } from "./derived-types";
@@ -40,11 +37,6 @@ const DERIVED_PREVIEW_PAGE_SIZE = 25;
 
 function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft: DerivedMetricDraft }) {
   const [page, setPage] = useState(1);
-  const [display, setDisplay] = useState<"chart" | "table">("table");
-  const calculable = result.stage === "calculation"
-    && new Set(result.rows.map((row) => row.bucket)).size >= 2
-    && result.rows.some((row) => row.value !== null);
-  const activeDisplay = calculable ? display : "table";
   const totalPages = Math.ceil(result.rows.length / DERIVED_PREVIEW_PAGE_SIZE);
   const activePage = Math.min(page, Math.max(totalPages, 1));
   const shownRows = result.rows.map((row, rowIndex) => ({ row, rowIndex })).slice((activePage - 1) * DERIVED_PREVIEW_PAGE_SIZE, activePage * DERIVED_PREVIEW_PAGE_SIZE);
@@ -62,44 +54,8 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
   // and the calculated columns only exist on one arm of it.
   const calculated = result.stage === "calculation" ? result.rows : null;
   const allOmitted = calculated?.every((row) => row.value === null) ?? false;
-  const chartRows = result.stage === "calculation" ? (() => {
-    const dimensions = draft.outputDimensions.map((dimension) => dimension.name);
-    const series = new Map<string, string>();
-    for (const row of result.rows) {
-      const key = dimensions.map((name) => `${name}=${row.labels[name] ?? ""}`).join("·");
-      series.set(key, dimensions.length ? dimensions.map((name) => `${name}=${row.labels[name] ?? ""}`).join(" · ") : "All rows");
-    }
-    const points = new Map<string, Record<string, string | number | null>>();
-    for (const row of result.rows) {
-      const key = dimensions.map((name) => `${name}=${row.labels[name] ?? ""}`).join("·");
-      const point = points.get(row.bucket) ?? { bucket: row.bucket };
-      point[key] = row.value;
-      points.set(row.bucket, point);
-    }
-    return { series: [...series], points: [...points.values()] };
-  })() : null;
   return (
     <>
-      {calculable ? (
-        <ToggleGroup aria-label="Preview display" value={[activeDisplay]} onValueChange={([next]) => { if (next === "chart" || next === "table") setDisplay(next); }} size="sm" variant="outline">
-          <ToggleGroupItem value="chart">Chart</ToggleGroupItem><ToggleGroupItem value="table">Table</ToggleGroupItem>
-        </ToggleGroup>
-      ) : null}
-      {calculable && activeDisplay === "chart" && chartRows ? (
-        <ChartContainer
-          className="h-64 w-full rounded-lg border bg-muted/20 p-2"
-          config={Object.fromEntries(chartRows.series.map(([key, label], index) => [key, { label, color: `var(--chart-${(index % 5) + 1})` }])) as ChartConfig}
-          role="img"
-          aria-label="Equation preview chart"
-          aria-describedby="derived-preview-chart-description"
-        >
-          <LineChart accessibilityLayer data={chartRows.points}><CartesianGrid vertical={false} /><XAxis dataKey="bucket" /><YAxis /><ChartTooltip content={<ChartTooltipContent />} />
-            {chartRows.series.map(([key]) => <Line key={key} dataKey={key} type="linear" stroke={`var(--color-${key})`} dot={false} isAnimationActive={false} connectNulls={false} />)}
-          </LineChart>
-        </ChartContainer>
-      ) : null}
-      {calculable && activeDisplay === "chart" ? <p id="derived-preview-chart-description" className="sr-only">Calculated values over time. Each result label set is a separate series; omitted points appear as gaps. The table contains exact values and omission reasons.</p> : null}
-      <div hidden={calculable && activeDisplay === "chart"}>
       {allOmitted ? (
         <Alert variant="warn">
           <AlertDescription>Every row was omitted. The reasons are in the last column.</AlertDescription>
@@ -164,7 +120,6 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
           </span>
         </div>
       ) : null}
-      </div>
     </>
   );
 }
@@ -210,7 +165,11 @@ export function DerivedPreviewPanel({
   onRun: () => void;
   onEditStep: (step: DerivedStepId, focusTarget?: string) => void;
 }) {
-  const previous = status.kind === "loading" || status.kind === "error" ? status.previous : null;
+  const previous = status.kind === "loading" || status.kind === "error"
+    ? status.previous
+    : status.kind === "blocked"
+      ? status.previous ?? null
+      : null;
   const shown = status.kind === "success" ? status.result : previous;
   const stale = status.kind === "success" ? status.fingerprint !== currentFingerprint : shown !== null;
   const loading = status.kind === "loading";

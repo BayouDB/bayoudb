@@ -157,6 +157,9 @@ export class FullStackFixture {
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
       BAYOU_AUTH_SECRET: authSecret,
       BAYOU_PUBLIC_URL: this.controlOrigin,
+      // Snapshot readiness waits on the engine's info-level replacement event.
+      // Do not inherit a developer's narrower RUST_LOG and turn that proof off.
+      RUST_LOG: "info,bayou::metrics=off",
       CLICKHOUSE_URL: this.clickhouseBase,
       CLICKHOUSE_DB: this.clickhouseDatabase,
       CLICKHOUSE_USER: this.clickhouseUser,

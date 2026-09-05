@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { sampleTtlHoursSchema } from "@/lib/ui/sampling-model";
+import { formatLocalTimestamp } from "@/lib/ui/time";
+import { useConfirmationDialog } from "./confirmation-dialog";
 
 export type RetentionDescriptor = {
   id: string;
@@ -112,6 +114,7 @@ function RetentionEditor({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [message, setMessage] = useState<string | null>(null);
   const form = useForm<RetentionEditorForm>({
     resolver: zodResolver(retentionEditorSchema),
@@ -196,16 +199,19 @@ function RetentionEditor({
     },
   });
 
-  function save(values: RetentionEditorForm) {
+  async function save(values: RetentionEditorForm) {
     if (!canWriteSampling) return;
     if (
       scope.enabled
       && !values.enabled
-      && !window.confirm(
-        scope.kind === "unmatched"
-          ? "Disable unmatched sampling? Existing samples remain until their original expiry."
-          : "Disable sampling? Future events will not be retained. Existing samples remain available until their original expiry.",
-      )
+      && !await confirm({
+        title: scope.kind === "unmatched" ? "Disable unmatched sampling?" : "Disable sampling?",
+        description: scope.kind === "unmatched"
+          ? "Existing samples remain until their original expiry."
+          : "Future events will not be retained. Existing samples remain available until their original expiry.",
+        confirmLabel: "Disable sampling",
+        variant: "destructive",
+      })
     ) return;
 
     setMessage(null);
@@ -298,6 +304,7 @@ function RetentionEditor({
         samplingEnabled={scope.enabled}
         canManage={canManageAi}
       />
+      {confirmationDialog}
     </div>
   );
 }
@@ -310,9 +317,15 @@ function ConnectedClients({
   const [clients, setClients] = useState(initialClients);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
 
   async function disconnect(client: ConnectedClient) {
-    if (!window.confirm(`Disconnect ${client.clientName ?? client.clientId}?`)) return;
+    if (!await confirm({
+      title: `Disconnect ${client.clientName ?? client.clientId}?`,
+      description: "Refresh tokens and stored access-token records will be revoked. Existing access tokens can remain valid for up to five minutes.",
+      confirmLabel: "Disconnect client",
+      variant: "destructive",
+    })) return;
     setDisconnecting(client.consentId);
     setMessage(null);
     try {
@@ -336,7 +349,7 @@ function ConnectedClients({
         aside={<span className="font-mono tabular-nums">{clients.length}</span>}
         pad
       >
-        <div className="grid gap-3">
+        <div className="grid min-w-0 gap-3">
           <p className="text-xs text-muted-foreground">
             Disconnecting revokes refresh and stored access-token records and removes consent.
             Already-issued JWT access tokens can remain valid for up to five minutes.
@@ -349,10 +362,10 @@ function ConnectedClients({
               </EmptyHeader>
             </Empty>
           ) : (
-            <ul className="grid gap-2">
+            <ul className="grid min-w-0 gap-2">
               {clients.map((client) => (
-                <li key={client.consentId} className="grid gap-2 rounded-lg border p-3">
-                  <div className="flex items-start gap-3">
+                <li key={client.consentId} className="grid min-w-0 gap-2 rounded-lg border p-3">
+                  <div className="flex min-w-0 items-start gap-3">
                     <div className="min-w-0 flex-1">
                       <strong className="block truncate text-xs">
                         {client.clientName ?? client.clientId}
@@ -366,18 +379,20 @@ function ConnectedClients({
                       size="sm"
                       variant="outline"
                       disabled={disconnecting === client.consentId}
-                      onClick={() => disconnect(client)}
+                      onClick={() => void disconnect(client)}
                     >
                       {disconnecting === client.consentId ? "Disconnecting…" : "Disconnect"}
                     </Button>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex min-w-0 flex-wrap gap-1">
                     {client.scopes.map((scope) => (
                       <Badge key={scope} variant="off">{scope}</Badge>
                     ))}
                   </div>
                   <span className="text-[11px] text-muted-foreground">
-                    Updated {client.updatedAt ?? client.createdAt ?? "unknown"}
+                    Updated {client.updatedAt || client.createdAt
+                      ? formatLocalTimestamp({ kind: "iso", value: client.updatedAt ?? client.createdAt! })
+                      : "unknown"}
                   </span>
                 </li>
               ))}
@@ -390,6 +405,7 @@ function ConnectedClients({
           ) : null}
         </div>
       </Pane>
+      {confirmationDialog}
     </Surface>
   );
 }
