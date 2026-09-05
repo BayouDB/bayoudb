@@ -86,7 +86,7 @@ Three rules follow from that, and each is testable:
 
 - **No view scrolls prose.** Explanation lives in one-line captions, inline field hints, and disclosure popovers. A paragraph the user must read before they can act is a design defect: if the constraint matters, encode it in the control.
 - **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/derived`, `/keys`, `/settings`, `/mcp`. Only the work surface scrolls, and it scrolls rows, not a document.
-- **A page of text boxes is the last resort.** Authoring is a guided sequence over a real event. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
+- **A page of text boxes is the last resort.** Metric authoring is a guided sequence over a real event; descriptor authoring starts with shared identity paths and optional examples. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
 
 #### Authoring Experience
 
@@ -103,15 +103,16 @@ Authoring is a **guided canvas over a real event**, not a form over an empty sch
 
 This is the main argument for pairing Next.js with Zen: one engine, two runtimes, identical semantics on both sides.
 
-Sample events for the preview come from [Event Sampling](events.md#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
+Metric preview events come from [Event Sampling](events.md#event-sampling) — real traffic already seen for the selected descriptor and key values, not a list the operator must browse and not hand-written JSON. Phase 4 temporarily accepted pasted JSON so authoring could ship before sampling; from Phase 8 the metric wizard's source of truth is the event catalog, and pasted JSON survives only as an explicitly labelled fallback when the chosen descriptor has no retained payload.
 
-Descriptor creation is a three-stage guided flow over one real unclassified event, phrased in operator language rather than engine terms:
+Descriptor authoring is **Define → Review** over shared identity fields, with optional test examples. A descriptor identifies an event family; it does not validate the entire payload schema.
 
-1. **Example** — choose one real event BayouDB has not classified. It is only the setup example; the fields chosen next become the descriptor.
-2. **Define** — the default Recognition surface decides how each observed scalar field affects matching: ignore it, require it to be present with any scalar value, or require an exact value. The Time surface exposes timestamp policy without making that safe default compete with recognition.
-3. **Review** — show whether the rule matches this selected event, summarize timestamp behavior, commit, and land on the saved descriptor.
+- **Define** — name the descriptor and add shared static paths under **Index events by**. Each key accepts any scalar value; other payload fields may vary. Paths can be entered directly or added from an attached example. Exact scalar conditions are a separate **Restrict events** action. Timestamp defaults remain arrival time unless the operator explicitly changes them, regardless of example source.
+- **Examples** — retained samples, pasted JSON objects (including a bounded array of objects), and explicitly accepted sent events all enter one in-memory collection. No source takes precedence, no example is automatically selected, and changing/removing examples never changes selectors, selector ordering, timestamp policy, or stage. A sent event is offered with **Add to examples** and **Dismiss**. Pasting only previews; sending stays in ingestion diagnostics. Valid definitions can be saved without examples or with non-matching examples.
+- **Discovery** — a separate, optional browser searches authorized retained samples across live descriptors and unmatched traffic by shared field paths and text, then groups by a chosen path or top-level field set. Browse filters never mutate the definition. Server-side filtering precedes result limits; groups and examples use bounded keyset pages and explicit refresh rather than an assumed frozen traffic snapshot. Counts describe retained sample entries, never event volume or complete traffic coverage.
+- **Review** — summarize all selected paths and exact conditions, timestamp policy, and match/miss reasons for the attached examples. Zero examples is explicitly untested, not a validation failure. Creation leads to the saved descriptor and offers metric creation; particular key values are chosen in metric authoring.
 
-`Ignore` is creation-time scaffolding only: ignored paths are not descriptor state and never appear when viewing or editing the saved descriptor. Normal authoring never asks the operator to order selectors — stored order stays deterministic (an observed path is placed at its payload-order position among other observed paths). Custom selector ordering, typed paths, and tagged scalars remain reachable only behind the advanced affordance, because selector order changes index identity.
+Normal authoring preserves the existing ordered selector list. New selectors append in authored order; changing examples cannot reorder them. Typed scalar editors and explicit ordering remain available for exact conditions and advanced edits. Sample payloads and draft examples stay in mounted client memory, never browser storage or URLs. Sample permissions remain independent of descriptor write permissions.
 
 **Derived-metric authoring is a separate conditional four-stage flow, and it never becomes a SQL editor.** Because
 a derived metric is assembled from existing catalog objects rather than a payload, there is no

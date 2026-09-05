@@ -63,15 +63,15 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: "New descriptor" }).click();
   await expect(page.getByRole("heading", { name: "New descriptor" })).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.getByRole("heading", { name: "Choose one example event" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "What makes this event recognizable?" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "What identifies this family of events?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Review and create this descriptor" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  await page.getByRole("button", { name: "Paste example JSON" }).click();
-  await page.getByLabel("Fallback event JSON").fill(PHASE4_EVENT_JSON);
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Paste JSON" }).click();
+  await page.getByLabel("Example JSON").fill(PHASE4_EVENT_JSON);
+  await page.getByRole("button", { name: "Add examples", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole("heading", { name: "What makes this event recognizable?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What identifies this family of events?" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -88,30 +88,20 @@ test("an administrator authors a metric and visibly observes collection", async 
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     return {
       elapsedMs: performance.now() - started,
-      reflected: document.body.textContent?.includes(value) ?? false,
+      reflected: input.value === value,
     };
   });
   expect(localResponse.reflected).toBe(true);
   expect(localResponse.elapsedMs).toBeLessThan(100);
   console.log(`authoring-local-response-ms=${localResponse.elapsedMs.toFixed(2)}`);
   await descriptorName.fill("Browser acceptance");
-  // Plain language, not Key/Match: the rule is chosen from what the example
-  // actually carries.
-  await expect(page.getByRole("button", { name: "Match", exact: true })).toHaveCount(0);
-  const identityRule = page.getByLabel("Identity rule for acceptance");
-  await chooseSelectOption(page, identityRule, /^Require true\b/);
-
-  // The mounted result speaks the descriptor's behaviour before technical selectors.
-  await expect(page.getByText(
-    "Matches when acceptance is exactly true.",
-    { exact: false },
-  ).first()).toBeVisible();
-  await page.getByRole("button", { name: "Recognition" }).click();
+  await page.getByRole("button", { name: "Add exact condition" }).click();
+  await page.getByLabel("Condition path 1").fill("acceptance");
+  await chooseSelectOption(page, page.getByLabel("Expected type 1"), "Boolean");
+  await chooseSelectOption(page, page.getByLabel("Expected value 1"), "true");
+  await expect(page.getByText("acceptance = true", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("button", { name: "Technical selector details" }).click();
-  const descriptorReview = page.getByRole("table", { name: "Ordered descriptor selectors" });
-  await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("match");
-  await expect(descriptorReview.getByRole("row").filter({ hasText: "acceptance" })).toContainText("true");
+  await expect(page.getByText("1 of 1 examples match", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Create descriptor" }).click();
   // Creation redirects on its own; there is no link left for the operator to
   // notice, and Back cannot resubmit the committed form.
@@ -125,7 +115,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByLabel("Descriptor name").fill("Browser acceptance edited");
   // The timestamp policy is authored once here, on the descriptor. The metric
   // below deliberately leaves it alone and inherits it.
-  await page.getByRole("button", { name: "Time" }).click();
+  await page.getByRole("button", { name: "Change time" }).click();
   await page
     .getByRole("group", { name: "Timestamp source" })
     .getByRole("button", { name: "Event field" })
@@ -135,17 +125,17 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Save descriptor" }).click();
   await expect(page.locator("footer").getByText("Descriptor saved.", { exact: true })).toBeVisible();
+  const savedDescriptorUrl = page.url();
   await page.getByRole("link", { name: "Back to descriptors" }).click();
 
   const descriptorsTable = page.getByRole("table", { name: "Descriptors" });
   let descriptorRow = descriptorsTable.getByRole("row").filter({ hasText: "Browser acceptance edited" });
   await expect(descriptorRow).toBeVisible();
   await expect(descriptorRow.getByRole("img", { name: "Active descriptor" })).toBeVisible();
-  await expect(descriptorRow).toContainText("168h");
+  await expect(descriptorRow).toContainText("1 match");
 
-  await page.goto(`${fixture.controlOrigin}/metrics`);
-  await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();
-  await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
+  await page.goto(savedDescriptorUrl);
+  await page.getByRole("link", { name: "Create metric", exact: true }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByRole("heading", { name: "What should this metric measure?" })).toBeVisible();
@@ -153,7 +143,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("heading", { name: "Review and create this metric" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  await chooseSelectOption(page, page.getByLabel("Descriptor / index"), "Browser acceptance edited");
+  await expect(page.getByLabel("Descriptor / index")).toContainText("Browser acceptance edited");
   await page.getByLabel("Fallback JSON event").fill(PHASE4_EVENT_JSON);
   await page.getByRole("option", { name: /payload\.amount/ }).click();
   await page.getByRole("button", { name: "Measure payload.amount" }).click();

@@ -22,6 +22,9 @@ type FirstRunValue = {
   receipt: TestEventResult | null;
   lastSuccessfulQuery: GrafanaExploreSource | null;
   isOpen: boolean;
+  availableExample: { id: string; json: string } | null;
+  offerExample(json: string): void;
+  dismissExample(): void;
   setSeed(seed: TestEventSeed): void;
   mergeRequiredSnapshotVersion(version: string): void;
   setReceipt(receipt: TestEventResult | null): void;
@@ -47,6 +50,9 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
   const [receipt, setReceipt] = useState<TestEventResult | null>(null);
   const [lastSuccessfulQuery, setLastSuccessfulQuery] = useState<GrafanaExploreSource | null>(null);
   const [isOpen, setOpen] = useState(false);
+  const [availableExample, setAvailableExample] = useState<{ id: string; json: string } | null>(null);
+  const offerExample = useCallback((json: string) => setAvailableExample({ id: crypto.randomUUID(), json }), []);
+  const dismissExample = useCallback(() => setAvailableExample(null), []);
   const setSeed = useCallback((next: TestEventSeed) => {
     setSeedState((current) => {
       const currentVersion = current?.requiredSnapshotVersion;
@@ -79,14 +85,17 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
     receipt,
     lastSuccessfulQuery,
     isOpen,
+    availableExample,
+    offerExample,
+    dismissExample,
     setSeed,
     mergeRequiredSnapshotVersion,
     setReceipt,
     setLastSuccessfulQuery,
-    clearSeed: () => { setSeedState(null); setReceipt(null); },
+    clearSeed: () => { setSeedState(null); setReceipt(null); setAvailableExample(null); },
     openSender,
     closeSender: () => setOpen(false),
-  }), [isOpen, lastSuccessfulQuery, mergeRequiredSnapshotVersion, openSender, receipt, seed, setSeed]);
+  }), [availableExample, dismissExample, isOpen, lastSuccessfulQuery, mergeRequiredSnapshotVersion, offerExample, openSender, receipt, seed, setSeed]);
   return <FirstRunContext.Provider value={value}>{children}<TestEventDrawer key={isOpen ? "open" : "closed"} /></FirstRunContext.Provider>;
 }
 

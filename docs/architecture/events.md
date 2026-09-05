@@ -163,7 +163,17 @@ Server-side reads have two shapes, both authorized, parameterized, and `private,
 - **Catalog** — the combinations for one scope, newest-seen first, with `key_values`, last-seen and expiry timestamps, and payload size, but **no payloads**. Default 50 entries, at most 200. Cheap enough to drive a live picker, and it doubles as the facet source: distinct key paths and their observed values are derived from the same result.
 - **Payload** — exactly one combination's newest retained payload, base64 so JSON escaping has bounded expansion, under the same **2 MiB fully serialized response** bound. A payload that cannot fit is reported explicitly rather than truncated.
 
-Cursor pagination over a mutable, dedup-on-merge table would be a lie, so the catalog endpoint does not offer one: it returns a bounded newest-first window and states its cap. ClickHouse credentials and payloads remain server-only except for the authorized response.
+The per-scope catalog HTTP endpoints return a bounded newest-first window and state its cap; they do not promise a frozen snapshot while rows change or expire. ClickHouse credentials and payloads remain server-only except for the authorized response.
+
+### Shared-field sample discovery
+
+Descriptor authoring uses a separate authenticated, read-only `POST /api/control/sampling/discover` search. The body carries bounded static paths, text search, grouping, and a keyset cursor. Authorized live descriptor scopes and the unmatched scope are resolved by the server from the caller's independent sample permissions. No caller supplies an unrestricted scope list. Existing per-scope payload routes reauthorize every payload read.
+
+The query resolves the latest retained payload per `(scope kind, scope UUID, key hash)` before applying expiry, JSON field, and value filters. Grouping uses a selected scalar path (with a distinct missing/non-scalar group) or the sorted top-level field names. Pages contain sample references and bounded metadata, not payloads. Group labels are bounded; values over 2 KiB use a SHA-256 continuation token so large field values remain addressable without becoming large request bodies. These transient discovery tokens do not change stored sample identity. Counts are retained entries, including entries from overlapping descriptors; they are not unique event counts or traffic coverage. Discovery reads the existing bounded catalog and cannot recover events that sampling never retained.
+
+Groups page in byte order of their grouping value; examples page by their immutable scope/key identity. New or expired entries can change later pages, so the UI exposes Refresh and does not claim snapshot pagination. Reads retain expiry filtering, typed parameters, response/time/memory limits, and explicit scan caps; exceeding a budget fails rather than silently returning a partial result. No storage schema, sample quotas, key encoding, or ingest behavior changes.
+
+This is a **derived** design for a bounded observability sample catalog: resolve replacement state before content filtering (official context: [ReplacingMergeTree](https://clickhouse.com/docs/en/guides/replacing-merge-tree)). Per `schema-pk-filter-on-orderby`, authorized kind/scope predicates lead the read; per `agent-query-safety`, scan limits accompany output limits. `query-index-skipping-indices` was reviewed: no speculative index is added for arbitrary payload paths. No joins or insert changes are required.
 
 ### Sampling Unmatched Events
 
@@ -173,7 +183,7 @@ Sample a hard-capped trickle of events that resolved to **zero** descriptors. Th
 
 Unmatched sampling has a stable deployment-level `sample_scope_id` in Postgres and a 24-hour TTL. Each engine replica captures at most **one unmatched sample per distinct shape per minute**, independently of descriptor limiters, and admits at most **512 distinct shapes**, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
 
-Shape keying is what makes the unmatched scope useful rather than merely present: instead of “the last 20 events nobody claimed”, the operator sees “the 6 kinds of event nobody has claimed”, each with a real payload and its field names and types already extracted into `key_values`. That is the exact input the descriptor wizard consumes — pick a shape, mark fields as key or match, and the descriptor exists.
+Shape keying is what makes the unmatched scope useful rather than merely present: instead of “the last 20 events nobody claimed”, the operator sees “the 6 kinds of event nobody has claimed”, each with a real payload and its field names and types already extracted into `key_values`. Shared-field discovery can use these retained shapes as optional examples alongside samples from existing descriptors; choosing a shape never creates or changes a selector.
 
 The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained in the catalog. The control plane surfaces the authorized shape catalog, but does **not** label catalog size as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](operations.md#observability).
 

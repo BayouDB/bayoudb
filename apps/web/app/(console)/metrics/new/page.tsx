@@ -18,6 +18,7 @@ export default async function NewMetricPage({
 }: {
   searchParams: Promise<{
     namespace?: string | string[];
+    descriptor?: string | string[];
     returnTo?: string | string[];
   }>;
 }) {
@@ -44,11 +45,15 @@ export default async function NewMetricPage({
   }
 
   const [descriptors, namespaces] = await Promise.all([metricDescriptors(session), metricNamespaces(session, "definitions:write")]);
+  const requestedDescriptor = firstParameter(query.descriptor);
+  const initialDescriptor = requestedDescriptor ? descriptors.find(item => item.id === requestedDescriptor && item.enabled) : undefined;
+  if (requestedDescriptor && !initialDescriptor) notFound();
   const namespace = resolveNamespace(namespaces, query.namespace);
   if (query.namespace !== undefined && !namespace) notFound();
   return (
     <MetricWizard
       descriptors={descriptors}
+      initialDescriptorId={initialDescriptor?.id}
       namespaces={namespaces}
       initialNamespaceId={namespace?.id ?? ""}
       returnTo={firstParameter(query.returnTo) ?? null}

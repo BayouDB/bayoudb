@@ -639,6 +639,7 @@ export function MetricWizard({
   descriptors,
   namespaces,
   initialNamespaceId,
+  initialDescriptorId,
   returnTo,
   definition,
   canReadSamples,
@@ -651,6 +652,7 @@ export function MetricWizard({
    * treated as a request to move a metric.
    */
   initialNamespaceId: string;
+  initialDescriptorId?: string;
   /** A validated relative browser URL to return to, or null for a direct visit. */
   returnTo: string | null;
   definition?: Definition | null;
@@ -661,8 +663,8 @@ export function MetricWizard({
   const queryClient = useQueryClient();
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const defaultDraft = useMemo(
-    () => (definition ? fromDefinition(definition) : blankDraft(initialNamespaceId)),
-    [definition, initialNamespaceId],
+    () => (definition ? fromDefinition(definition) : { ...blankDraft(initialNamespaceId), descriptors: initialDescriptorId ? [{ descriptorId: initialDescriptorId }] : [] }),
+    [definition, initialNamespaceId, initialDescriptorId],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
@@ -677,7 +679,7 @@ export function MetricWizard({
   const timestampPathError = (formErrors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
   const rowSourcePathError = (formErrors.rowSource as { path?: { message?: string } } | undefined)?.path?.message;
 
-  const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? "");
+  const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? initialDescriptorId ?? "");
   const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(null);
   const [source, setSource] = useState<"stored" | "pasted">("stored");
   const [fallbackJson, setFallbackJson] = useState("");

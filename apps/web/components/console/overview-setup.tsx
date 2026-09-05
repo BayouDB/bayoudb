@@ -33,7 +33,6 @@ export function OverviewSetup({
   });
   const diagnostics = journey.receipt?.outcome === "report" ? journey.receipt.report.diagnostics : null;
   const targetCommitted = (diagnostics?.target?.rows_committed ?? 0) > 0;
-  const sampleConfirmed = Boolean(journey.seed?.keyHash);
 
   let primary: React.ReactNode;
   let state: string;
@@ -55,18 +54,15 @@ export function OverviewSetup({
   } else if (journey.seed?.metric || enabledMetricCount > 0) {
     primary = <Button onClick={() => journey.openSender(latestEnabledMetric ? { metric: latestEnabledMetric } : {})}>Send event after activation</Button>;
     state = "Send a new event after activation; retained authoring samples are not backfilled.";
-  } else if (journey.seed?.descriptorId && sampleConfirmed) {
-    primary = <Link className={buttonVariants()} href={`/metrics/new?descriptor=${journey.seed.descriptorId}&key=${journey.seed.keyHash}`}>Create metric</Link>;
-    state = "A matching retained sample is ready for metric authoring.";
   } else if (journey.seed?.descriptorId || descriptorCount > 0) {
-    primary = <Button onClick={() => journey.openSender()}>Send matching event</Button>;
-    state = "Send and retain one matching event before creating a metric.";
+    primary = <Link className={buttonVariants()} href={journey.seed?.descriptorId ? `/metrics/new?descriptor=${journey.seed.descriptorId}` : "/metrics/new"}>Create metric</Link>;
+    state = "Choose the event values and measurements for your metric.";
   } else if (diagnostics && diagnostics.events_with_descriptor_match === 0) {
-    primary = <Link className={buttonVariants()} href="/descriptors/new?source=test-event&onboarding=1">Describe this event</Link>;
+    primary = <Link className={buttonVariants()} href="/descriptors/new">Define shared event fields</Link>;
     state = "BayouDB accepted the event but no descriptor claimed it.";
   } else {
-    primary = <Button onClick={() => journey.openSender()}>Send a sample event</Button>;
-    state = "Start with one editable event. The event remains in memory only.";
+    primary = <Link className={buttonVariants()} href="/descriptors/new">Create descriptor</Link>;
+    state = "Define the shared identity fields in your events. Examples are optional.";
   }
 
   return (

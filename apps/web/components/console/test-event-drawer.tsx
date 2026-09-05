@@ -161,6 +161,7 @@ export function TestEventDrawer() {
         }),
       });
       firstRun.setReceipt(receipt);
+      if (receipt.outcome === "report" && receipt.report.accepted > 0) firstRun.offerExample(eventJson);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not send the test event.");
     } finally {

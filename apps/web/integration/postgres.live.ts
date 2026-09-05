@@ -704,6 +704,16 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(catalogPage.facets).toEqual([
         { path: "payload.region", values: [{ value: "\"us\"", entries: 1 }] },
       ]);
+      const discoveryUrl = `${fixture.controlOrigin}/api/control/sampling/discover`;
+      const discoveryBody = JSON.stringify({ mode: "groups", paths: ["payload.region"], search: "", groupBy: "payload.region" });
+      const discovered = await fetch(discoveryUrl, { method: "POST", headers: { cookie, origin: fixture.controlOrigin, "content-type": "application/json" }, body: discoveryBody });
+      expect(discovered.status).toBe(200);
+      expect(discovered.headers.get("cache-control")).toBe("private, no-store");
+      expect(await discovered.json()).toMatchObject({ groups: [{ value: '\"us\"', entries: 1 }], examples: [] });
+      const crossOriginDiscovery = await fetch(discoveryUrl, { method: "POST", headers: { cookie, origin: "https://untrusted.example" }, body: discoveryBody });
+      expect(crossOriginDiscovery.status).toBe(403);
+      const oversizedDiscovery = await fetch(discoveryUrl, { method: "POST", headers: { cookie, origin: fixture.controlOrigin }, body: "x".repeat(32769) });
+      expect(oversizedDiscovery.status).toBe(400);
       const descriptorEntry = catalogPage.entries[0]!;
       expect(descriptorEntry.keyHash).toBe(stored.key_hash);
       expect(descriptorEntry.keyValues).toEqual(stored.key_values);
@@ -2184,4 +2194,22 @@ describe.serial("live Postgres metadata boundary", () => {
       if (result.status === "rejected") expect(String(result.reason)).not.toContain("40P01");
     }
   });
+});
+
+
+test("shared-field discovery excludes deleted descriptors at the database boundary", async () => {
+  const { discoverSamplesUsing } = await import("../lib/catalog/discovery");
+  const current = await createDescriptorUsing(database, { name: "discovery live", selectors: [{ path: "appName" }], timestampSource: { kind: "wallClock" } });
+  const deleted = await createDescriptorUsing(database, { name: "discovery deleted", selectors: [{ path: "appName" }], timestampSource: { kind: "wallClock" } });
+  await softDeleteDescriptorUsing(database, deleted.value.descriptorId, deleted.value.revision);
+  let scopeIds: string[] = [];
+  await discoverSamplesUsing(database, {
+    kind: "user", subject: "sample-reader", name: "Sample reader", email: "test@example.com", passwordChangeRequired: false,
+    roles: [{ id: "sample-reader", name: "Sample reader", systemKey: null, permissions: ["descriptor_samples:read"], namespaceAccess: { kind: "all" } }],
+  }, { mode: "groups", paths: [], search: "", groupBy: "" }, async access => {
+    scopeIds = access.descriptorIds; expect(access.unmatchedId).toBeNull();
+    return { groups: [], examples: [], nextCursor: null };
+  });
+  expect(scopeIds).toContain(current.value.descriptorId);
+  expect(scopeIds).not.toContain(deleted.value.descriptorId);
 });

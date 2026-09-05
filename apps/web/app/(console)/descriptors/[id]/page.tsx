@@ -37,7 +37,7 @@ export default async function DescriptorPage({
       initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}
       canRead={canRead}
       canWrite={session ? hasPermission(session, "descriptors:write") : false}
-      canReadSamples={session ? hasPermission(session, "descriptor_samples:read") : false}
+      canReadSamples={session ? hasPermission(session, "descriptor_samples:read") || hasPermission(session, "unmatched_samples:read") : false}
     />
   );
 }
