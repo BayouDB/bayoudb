@@ -159,14 +159,6 @@ export function DescriptorListView({
       meta: { numeric: true },
     },
     {
-      id: "retention",
-      accessorFn: (descriptor) => descriptor.samplingEnabled ? descriptor.samplingTtlHours : -1,
-      header: "Retention",
-      cell: ({ row }) => row.original.samplingEnabled
-        ? <Badge variant="ok">{row.original.samplingTtlHours}h</Badge>
-        : <Badge variant="off">off</Badge>,
-    },
-    {
       id: "actions",
       header: "Actions",
       enableSorting: false,

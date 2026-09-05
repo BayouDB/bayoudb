@@ -4,7 +4,6 @@ import {
   isMetricName,
   METRIC_NAME_FORMAT_MESSAGE,
 } from "../validation/metric-name";
-import { refineSampleTtlHours } from "./sampling-model";
 import type {
   DefinitionDescriptor,
   DescriptorSelector,
@@ -241,13 +240,7 @@ export function refineDescriptorDraft(
 
 export const descriptorDraftSchema = descriptorDraftShape.superRefine(refineDescriptorDraft);
 
-/** What `DescriptorWizardView` actually drives: the draft plus its retention controls, one form. */
-export const descriptorFormSchema = descriptorDraftShape
-  .extend({ samplingEnabled: z.boolean(), ttlHours: z.string() })
-  .superRefine((value, ctx) => {
-    refineDescriptorDraft(value, ctx);
-    refineSampleTtlHours(value.ttlHours, ctx, ["ttlHours"]);
-  });
+export const descriptorFormSchema = descriptorDraftSchema;
 
 export const definitionDraftSchema = z
   .object({

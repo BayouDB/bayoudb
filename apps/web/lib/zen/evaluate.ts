@@ -2,7 +2,7 @@ import "server-only";
 
 import { previewOf } from "../ui/payload-paths";
 import type { RowSource } from "../db/metadata-types";
-import { exactNumberText, isExactJsonNumber } from "../recommendations/exact-json";
+import { exactNumberText, isExactJsonNumber } from "../json/exact-json";
 import {
   evaluateZenExpression,
   parseVendorFailureMessage,

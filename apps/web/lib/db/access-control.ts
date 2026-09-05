@@ -529,7 +529,6 @@ function canonicalPermissions(value: unknown): ControlPermission[] {
   if (seen.has("definitions:write")) seen.add("definitions:read");
   if (seen.has("descriptors:write")) seen.add("descriptors:read");
   if (seen.has("ingestion_keys:write")) seen.add("ingestion_keys:read");
-  if (seen.has("suggestions:write")) seen.add("suggestions:read");
   return ALL_CONTROL_PERMISSIONS.filter((permission) => seen.has(permission));
 }
 

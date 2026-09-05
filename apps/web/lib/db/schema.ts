@@ -51,12 +51,6 @@ export const metricTimestampFailurePolicy = pgEnum(
   ["wall_clock_fallback", "reject_output"],
 );
 
-export const aiScopeKind = pgEnum("ai_scope_kind", ["unmatched", "descriptor"]);
-export const suggestionKind = pgEnum("suggestion_kind", ["descriptor", "definition"]);
-export const suggestionStatus = pgEnum("suggestion_status", ["suggested", "accepted", "dismissed"]);
-export const recommendationJobStatus = pgEnum("recommendation_job_status", ["queued", "running", "succeeded", "failed"]);
-export const recommendationTrigger = pgEnum("recommendation_trigger", ["descriptor_created", "consent_enabled", "periodic", "shape_drift"]);
-
 export const derivedMetricAggregation = pgEnum("derived_metric_aggregation", [
   "count",
   "min",
@@ -83,10 +77,6 @@ export const controlPermission = pgEnum("control_permission", [
   "validation:write",
   "descriptor_samples:read",
   "unmatched_samples:read",
-  "sampling:write",
-  "ai_settings:write",
-  "suggestions:read",
-  "suggestions:write",
   "queries:read",
 ]);
 
@@ -525,8 +515,6 @@ export const descriptors = pgTable(
     name: text("name").notNull(),
     selectors: jsonb("selectors").$type<DescriptorSelector[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
-    samplingEnabled: boolean("sampling_enabled").notNull().default(false),
-    samplingTtlHours: integer("sampling_ttl_hours").notNull().default(168),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -550,7 +538,6 @@ export const descriptors = pgTable(
   },
   (table) => [
     check("descriptors_revision_positive_check", sql`${table.revision} > 0`),
-    check("descriptors_sampling_ttl_hours_check", sql`${table.samplingTtlHours} BETWEEN 1 AND 720`),
     check("descriptors_name_nonempty_check", sql`length(btrim(${table.name})) > 0`),
     check(
       "descriptors_selectors_nonempty_array_check",
@@ -582,42 +569,10 @@ export const unmatchedSamplingConfig = pgTable(
   "unmatched_sampling_config",
   {
     singleton: boolean("singleton").primaryKey().default(true),
-    enabled: boolean("enabled").notNull().default(false),
-    ttlHours: integer("ttl_hours").notNull().default(24),
-    revision: integer("revision").notNull().default(1),
     sampleScopeId: uuid("sample_scope_id").notNull().defaultRandom().unique(),
   },
   (table) => [
     check("unmatched_sampling_config_singleton_check", sql`${table.singleton}`),
-    check("unmatched_sampling_config_ttl_hours_check", sql`${table.ttlHours} BETWEEN 1 AND 720`),
-    check("unmatched_sampling_config_revision_positive_check", sql`${table.revision} > 0`),
-  ],
-);
-
-/** Explicit, default-off permission to disclose retained payloads to AI providers. */
-export const aiRecommendationSettings = pgTable(
-  "ai_recommendation_settings",
-  {
-    scopeKey: text("scope_key").primaryKey(),
-    scopeKind: aiScopeKind("scope_kind").notNull(),
-    descriptorId: uuid("descriptor_id"),
-    enabled: boolean("enabled").notNull().default(false),
-    disclosureVersion: text("disclosure_version"),
-    consentedAt: timestamp("consented_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    foreignKey({
-      name: "ai_recommendation_settings_descriptor_fk",
-      columns: [table.descriptorId],
-      foreignColumns: [descriptors.id],
-    }).onDelete("restrict"),
-    check("ai_recommendation_settings_scope_check", sql`(
-      ${table.scopeKind} = 'unmatched' AND ${table.scopeKey} = 'unmatched' AND ${table.descriptorId} IS NULL
-    ) OR (
-      ${table.scopeKind} = 'descriptor' AND ${table.scopeKey} = ${table.descriptorId}::text AND ${table.descriptorId} IS NOT NULL
-    )`),
-    check("ai_recommendation_settings_consent_check", sql`NOT ${table.enabled} OR (${table.disclosureVersion} IS NOT NULL AND ${table.consentedAt} IS NOT NULL)`),
   ],
 );
 
@@ -843,101 +798,6 @@ export const metricDefinitionVersions = pgTable(
       .on(table.definitionId)
       .where(sql`${table.isCurrent}`),
   ],
-);
-
-/** Immutable, human-reviewed recommendations. Proposal payloads are never engine config. */
-export const suggestions = pgTable(
-  "suggestions",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    kind: suggestionKind("kind").notNull(),
-    scopeKey: text("scope_key").notNull(),
-    descriptorId: uuid("descriptor_id"),
-    proposal: jsonb("proposal").$type<Record<string, unknown>>().notNull(),
-    evidenceSampleIds: jsonb("evidence_sample_ids").$type<string[]>().notNull(),
-    evidenceShapeHash: text("evidence_shape_hash").notNull(),
-    fingerprint: text("fingerprint").notNull(),
-    provider: text("provider").notNull(),
-    model: text("model").notNull(),
-    promptVersion: text("prompt_version").notNull(),
-    providerRequestId: text("provider_request_id"),
-    status: suggestionStatus("status").notNull().default("suggested"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
-    dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
-  },
-  (table) => [
-    foreignKey({ name: "suggestions_descriptor_fk", columns: [table.descriptorId], foreignColumns: [descriptors.id] }).onDelete("restrict"),
-    unique("suggestions_scope_fingerprint_key").on(table.kind, table.scopeKey, table.fingerprint),
-    check("suggestions_fingerprint_check", sql`${table.fingerprint} ~ '^[0-9a-f]{64}$'`),
-    check("suggestions_shape_hash_check", sql`${table.evidenceShapeHash} ~ '^[0-9a-f]{64}$'`),
-    check("suggestions_evidence_array_check", sql`jsonb_typeof(${table.evidenceSampleIds}) = 'array' AND jsonb_array_length(${table.evidenceSampleIds}) >= 1`),
-    check("suggestions_scope_check", sql`(${table.kind} = 'descriptor' AND ${table.scopeKey} = 'unmatched' AND ${table.descriptorId} IS NULL) OR (${table.kind} = 'definition' AND ${table.scopeKey} = ${table.descriptorId}::text AND ${table.descriptorId} IS NOT NULL)`),
-    check("suggestions_status_timestamps_check", sql`(${table.status} = 'suggested' AND ${table.acceptedAt} IS NULL AND ${table.dismissedAt} IS NULL) OR (${table.status} = 'accepted' AND ${table.acceptedAt} IS NOT NULL AND ${table.dismissedAt} IS NULL) OR (${table.status} = 'dismissed' AND ${table.dismissedAt} IS NOT NULL AND ${table.acceptedAt} IS NULL)`),
-  ],
-);
-
-/** Durable queue. Claims use SKIP LOCKED and leases are recoverable after crashes. */
-export const recommendationJobs = pgTable(
-  "recommendation_jobs",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    scopeKey: text("scope_key").notNull(),
-    descriptorId: uuid("descriptor_id"),
-    trigger: recommendationTrigger("trigger").notNull(),
-    triggerKey: text("trigger_key").notNull().unique(),
-    shapeHash: text("shape_hash"),
-    status: recommendationJobStatus("status").notNull().default("queued"),
-    attempts: integer("attempts").notNull().default(0),
-    maxAttempts: integer("max_attempts").notNull().default(4),
-    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
-    leaseOwner: text("lease_owner"),
-    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
-    lastErrorKind: text("last_error_kind"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table) => [
-    foreignKey({ name: "recommendation_jobs_descriptor_fk", columns: [table.descriptorId], foreignColumns: [descriptors.id] }).onDelete("restrict"),
-    check("recommendation_jobs_attempts_check", sql`${table.attempts} >= 0 AND ${table.maxAttempts} BETWEEN 1 AND 10 AND ${table.attempts} <= ${table.maxAttempts}`),
-    check("recommendation_jobs_scope_check", sql`(${table.scopeKey} = 'unmatched' AND ${table.descriptorId} IS NULL) OR (${table.scopeKey} = ${table.descriptorId}::text AND ${table.descriptorId} IS NOT NULL)`),
-    check("recommendation_jobs_shape_hash_check", sql`${table.shapeHash} IS NULL OR ${table.shapeHash} ~ '^[0-9a-f]{64}$'`),
-    index("recommendation_jobs_claim_idx").on(table.status, table.availableAt, table.leaseExpiresAt),
-  ],
-);
-
-export const recommendationShapeState = pgTable(
-  "recommendation_shape_state",
-  {
-    scopeKey: text("scope_key").primaryKey(),
-    shapeHash: text("shape_hash").notNull(),
-    committedAt: timestamp("committed_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [check("recommendation_shape_state_hash_check", sql`${table.shapeHash} ~ '^[0-9a-f]{64}$'`)],
-);
-
-export const recommendationUsageDaily = pgTable(
-  "recommendation_usage_daily",
-  {
-    dayUtc: text("day_utc").primaryKey(),
-    calls: integer("calls").notNull().default(0),
-    inputBytes: bigint("input_bytes", { mode: "number" }).notNull().default(0),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    check("recommendation_usage_daily_day_check", sql`${table.dayUtc} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
-    check("recommendation_usage_daily_nonnegative_check", sql`${table.calls} >= 0 AND ${table.inputBytes} >= 0`),
-  ],
-);
-
-export const recommendationSchedule = pgTable(
-  "recommendation_schedule",
-  {
-    singleton: boolean("singleton").primaryKey().default(true),
-    lastPeriodicAt: timestamp("last_periodic_at", { withTimezone: true }),
-  },
-  (table) => [check("recommendation_schedule_singleton_check", sql`${table.singleton}`)],
 );
 
 /** Scheduling association; both identities are stable across metric versions. */

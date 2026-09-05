@@ -21,9 +21,10 @@ set dotenv-override := true
 # docker compose resolves `.env` relative to the compose file's directory
 # (docker/), so a repo-root .env is only picked up if we pass it explicitly.
 env_file_arg := if path_exists(justfile_directory() / ".env") == "true" { "--env-file .env" } else { "" }
-compose      := "docker compose " + env_file_arg + " -f docker/compose.yaml"
+docker       := if os() == "linux" { "sudo docker" } else { "docker" }
+compose      := docker + " compose " + env_file_arg + " -f docker/compose.yaml"
 demo_compose := compose + " -f docker/compose.demo.yaml"
-otel_compose := "docker compose " + env_file_arg + " -f docker/compose.observability.yaml"
+otel_compose := docker + " compose " + env_file_arg + " -f docker/compose.observability.yaml"
 
 web_dir := "apps/web"
 
@@ -68,9 +69,9 @@ check-tools:
     missing=0
     if ! command -v docker >/dev/null 2>&1; then
         echo "  MISSING  docker        https://docs.docker.com/get-docker/"; missing=1
-    elif ! docker compose version >/dev/null 2>&1; then
+    elif ! {{docker}} compose version >/dev/null 2>&1; then
         echo "  MISSING  docker compose (v2 plugin)  https://docs.docker.com/compose/install/"; missing=1
-    elif ! docker info >/dev/null 2>&1; then
+    elif ! {{docker}} info >/dev/null 2>&1; then
         echo "  ERROR    docker is installed but the daemon is not reachable — start Docker Desktop / dockerd"; missing=1
     fi
     if ! command -v cargo >/dev/null 2>&1; then
@@ -493,7 +494,7 @@ benchmark-ingest-ack:
 #
 # `--conditions react-server` is required because this script reaches the real
 # `lib/clickhouse/client.ts`, which is `server-only`. Same mechanism as the
-# `worker:recommendations` package script.
+# server-side query scripts.
 benchmark-query-capacity:
     cd {{web_dir}} && bun --conditions react-server scripts/query-capacity.ts
 

@@ -17,7 +17,6 @@ export default async function NewMetricPage({
   searchParams,
 }: {
   searchParams: Promise<{
-    suggestion?: string | string[];
     namespace?: string | string[];
     returnTo?: string | string[];
   }>;
@@ -25,9 +24,7 @@ export default async function NewMetricPage({
   const session = await getSession();
   if (!session) redirect("/login");
   const query = await searchParams;
-  const suggestionId = firstParameter(query.suggestion);
   const required: ControlPermission[] = ["definitions:write", "descriptors:read", "descriptor_samples:read"];
-  if (suggestionId) required.push("suggestions:read", "suggestions:write");
   const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
@@ -56,7 +53,6 @@ export default async function NewMetricPage({
       initialNamespaceId={namespace?.id ?? ""}
       returnTo={firstParameter(query.returnTo) ?? null}
       canReadSamples
-      suggestionId={suggestionId}
     />
   );
 }

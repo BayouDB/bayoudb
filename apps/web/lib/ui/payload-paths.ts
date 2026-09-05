@@ -1,4 +1,4 @@
-import { isExactJsonNumber, parseExactJson } from "../recommendations/exact-json";
+import { isExactJsonNumber, parseExactJson } from "../json/exact-json";
 
 /**
  * Flattening a retained payload into typeable paths.

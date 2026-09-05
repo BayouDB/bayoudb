@@ -273,7 +273,6 @@ export type McpDescriptorSummary = {
   enabled: boolean;
   revision: number;
   selectorCount: number;
-  sampling: { enabled: boolean; ttlHours: number };
 };
 
 export async function listMcpDescriptorsUsing(
@@ -289,8 +288,6 @@ export async function listMcpDescriptorsUsing(
       enabled: descriptors.enabled,
       revision: descriptors.revision,
       selectorCount: sql<number>`jsonb_array_length(${descriptors.selectors})`,
-      samplingEnabled: descriptors.samplingEnabled,
-      samplingTtlHours: descriptors.samplingTtlHours,
     })
     .from(descriptors)
     .where(and(
@@ -307,7 +304,6 @@ export async function listMcpDescriptorsUsing(
     enabled: row.enabled,
     revision: row.revision,
     selectorCount: Number(row.selectorCount),
-    sampling: { enabled: row.samplingEnabled, ttlHours: row.samplingTtlHours },
   }));
   const last = pageRows.at(-1);
   return {

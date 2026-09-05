@@ -3,7 +3,7 @@ import "server-only";
 import { evaluateExpressionSync } from "@gorules/zen-engine";
 
 import { validationError } from "../errors/application-error";
-import { isExactJsonNumber } from "../recommendations/exact-json";
+import { isExactJsonNumber } from "../json/exact-json";
 
 export type ZenSection = "value" | "filter";
 export type ZenDiagnostic = {

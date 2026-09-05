@@ -8,6 +8,7 @@ pub const ENV_CONTROL_PLANE_URL: &str = "BAYOU_CONTROL_PLANE_URL";
 pub const ENV_SYNC_TOKEN: &str = "BAYOU_ENGINE_SYNC_TOKEN";
 pub const ENV_VALIDATION_INGEST_TOKEN: &str = "BAYOU_VALIDATION_INGEST_TOKEN";
 pub const ENV_TRUSTED_TLS_PROXY: &str = "BAYOU_TRUSTED_TLS_PROXY";
+pub const ENV_SAMPLING_ENABLED: &str = "BAYOU_SAMPLING_ENABLED";
 const ENV_DEMO_MODE: &str = "BAYOU_DEMO_MODE";
 pub const POLL_MIN: Duration = Duration::from_secs(5);
 pub const POLL_MAX: Duration = Duration::from_secs(10);
@@ -55,6 +56,10 @@ pub enum IngressConfigError {
     TrustedTlsProxyRequired,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{ENV_SAMPLING_ENABLED} must be either true or false")]
+pub struct SamplingConfigError;
+
 impl SyncConfig {
     pub fn from_env() -> Result<Self, SyncConfigError> {
         let raw_url =
@@ -82,6 +87,26 @@ pub fn validation_ingest_token_from_env() -> Result<String, ValidationIngestConf
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or(ValidationIngestConfigError::MissingToken)
+}
+
+/// Whether this engine process may plan raw-event samples.
+///
+/// Sampling is part of the default authoring experience. Deployments with a
+/// stricter data-retention boundary can turn it off explicitly at startup;
+/// malformed values fail startup instead of silently choosing a policy.
+pub fn sampling_enabled_from_env() -> Result<bool, SamplingConfigError> {
+    parse_sampling_enabled(std::env::var(ENV_SAMPLING_ENABLED))
+}
+
+fn parse_sampling_enabled(
+    value: Result<String, std::env::VarError>,
+) -> Result<bool, SamplingConfigError> {
+    match value {
+        Ok(value) if value.eq_ignore_ascii_case("true") => Ok(true),
+        Ok(value) if value.eq_ignore_ascii_case("false") => Ok(false),
+        Ok(_) | Err(std::env::VarError::NotUnicode(_)) => Err(SamplingConfigError),
+        Err(std::env::VarError::NotPresent) => Ok(true),
+    }
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -179,5 +204,19 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("do-not-log-me"));
         assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn sampling_defaults_on_and_accepts_only_boolean_values() {
+        assert_eq!(
+            parse_sampling_enabled(Err(std::env::VarError::NotPresent)),
+            Ok(true)
+        );
+        assert_eq!(parse_sampling_enabled(Ok("TRUE".into())), Ok(true));
+        assert_eq!(parse_sampling_enabled(Ok("false".into())), Ok(false));
+        assert_eq!(
+            parse_sampling_enabled(Ok("0".into())),
+            Err(SamplingConfigError)
+        );
     }
 }

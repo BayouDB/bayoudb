@@ -15,7 +15,6 @@ import {
 import { getDb } from "../../db/client";
 import { getDefinitionUsing, listDefinitionsUsing } from "../../db/control-queries";
 import { getDerivedMetricUsing } from "../../db/derived";
-import { descriptors, unmatchedSamplingConfig } from "../../db/schema";
 import { notFound, validationError } from "../../errors/application-error";
 import { parseQueryRequest, type QueryRequest } from "../../query/contract";
 import { executeQuery } from "../../query/service";
@@ -29,7 +28,6 @@ import {
   runMcpTool,
   type McpToolContext,
 } from "./common";
-import { and, eq, isNull } from "drizzle-orm";
 
 const outputSchema = z.object({}).passthrough();
 const pageInput = {
@@ -295,38 +293,4 @@ export function registerReadTools(server: Server): void {
     },),
   );
 
-  server.registerTool(
-    "get_sampling_settings",
-    {
-      title: "Get sampling settings",
-      description: "Read descriptor or unmatched retained-event sampling settings and revision.",
-      inputSchema: z.object({ scope: eventScope }),
-      outputSchema,
-      annotations: annotations(),
-    },
-    async ({ scope }, context) => runMcpTool(context as McpToolContext, scope.kind === "descriptor" ? "descriptor_samples:read" : "unmatched_samples:read", scope.kind === "descriptor" ? "descriptor_samples:read" : "unmatched_samples:read", "Sampling settings returned.", async (_principal) => {
-      const database = getDb();
-      if (scope.kind === "descriptor") {
-        const [row] = await database.select({
-          descriptorId: descriptors.id,
-          revision: descriptors.revision,
-          enabled: descriptors.samplingEnabled,
-          ttlHours: descriptors.samplingTtlHours,
-        }).from(descriptors).where(and(
-          eq(descriptors.id, scope.descriptorId),
-          isNull(descriptors.deletedAt),
-        ));
-        if (!row) throw notFound("descriptor");
-        return { scope: { kind: "descriptor", ...row } };
-      }
-      const [row] = await database.select({
-        revision: unmatchedSamplingConfig.revision,
-        enabled: unmatchedSamplingConfig.enabled,
-        ttlHours: unmatchedSamplingConfig.ttlHours,
-        sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
-      }).from(unmatchedSamplingConfig).where(eq(unmatchedSamplingConfig.singleton, true));
-      if (!row) throw new Error("unmatched_sampling_config singleton is missing");
-      return { scope: { kind: "unmatched", ...row } };
-    },),
-  );
 }

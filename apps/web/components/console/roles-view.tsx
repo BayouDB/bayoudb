@@ -43,14 +43,12 @@ const IMPLIED_READ: Partial<Record<ControlPermission, ControlPermission>> = {
   "definitions:write": "definitions:read",
   "descriptors:write": "descriptors:read",
   "ingestion_keys:write": "ingestion_keys:read",
-  "suggestions:write": "suggestions:read",
 };
 
 const MANAGE_FOR_READ: Partial<Record<ControlPermission, ControlPermission>> = {
   "definitions:read": "definitions:write",
   "descriptors:read": "descriptors:write",
   "ingestion_keys:read": "ingestion_keys:write",
-  "suggestions:read": "suggestions:write",
 };
 const DEPLOYMENT_PERMISSIONS = ALL_CONTROL_PERMISSIONS.filter((permission) => !NAMESPACE_PERMISSIONS[permission]);
 const NAMESPACE_PERMISSION_LIST = ALL_CONTROL_PERMISSIONS.filter((permission) => NAMESPACE_PERMISSIONS[permission]);

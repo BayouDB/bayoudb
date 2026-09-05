@@ -14,18 +14,6 @@ type SearchParams = Promise<{ key?: string | string[]; created?: string | string
  */
 const CREATED_NOTICE: Record<string, { tone: "ok" | "warn"; text: string }> = {
   "ok": { tone: "ok", text: "Descriptor created and active." },
-  "retention-warning": {
-    tone: "warn",
-    text: "Descriptor created, but retention settings were not saved. Review Retention and save again.",
-  },
-  "suggestion-warning": {
-    tone: "warn",
-    text: "Descriptor created, but the suggestion status was unchanged.",
-  },
-  "retention-and-suggestion-warning": {
-    tone: "warn",
-    text: "Descriptor created, but retention settings were not saved. Review Retention and save again. Descriptor created, but the suggestion status was unchanged.",
-  },
 };
 
 export default async function DescriptorPage({
@@ -50,10 +38,6 @@ export default async function DescriptorPage({
       canRead={canRead}
       canWrite={session ? hasPermission(session, "descriptors:write") : false}
       canReadSamples={session ? hasPermission(session, "descriptor_samples:read") : false}
-      canWriteSampling={session ? hasPermission(session, "sampling:write") : false}
-      canReadSuggestions={session ? hasPermission(session, "suggestions:read") : false}
-      canWriteSuggestions={session ? hasPermission(session, "suggestions:write") : false}
-      canWriteAi={session ? hasPermission(session, "ai_settings:write") : false}
     />
   );
 }

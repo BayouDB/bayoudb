@@ -44,7 +44,6 @@ import {
 } from "@/lib/ui/authoring-model";
 import { arraySourcePaths, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, payloadPaths, rankPaths, rowContextPaths, rowPathReadout, valueAtPath, type PayloadPath, type RowContextDiscovery } from "@/lib/ui/payload-paths";
 import { previewSourceKey } from "@/lib/ui/sampling-model";
-import { definitionDraftFromSuggestion, type SuggestionView } from "@/lib/ui/suggestion-model";
 import { cn } from "@/lib/utils";
 import { useConfirmationDialog } from "./confirmation-dialog";
 import {
@@ -84,7 +83,6 @@ type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: {
 type DefinitionMutationResponse = {
   value: { definitionId: string; breaking: boolean; version: number; metricId: string };
   snapshotVersion: string;
-  suggestionTransition?: "accepted" | "unchanged";
 };
 const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
 const EVENT_ROW_SOURCE = { kind: "event" } as const;
@@ -644,7 +642,6 @@ export function MetricWizard({
   returnTo,
   definition,
   canReadSamples,
-  suggestionId: initialSuggestionId,
 }: {
   descriptors: Descriptor[];
   namespaces: Namespace[];
@@ -658,7 +655,6 @@ export function MetricWizard({
   returnTo: string | null;
   definition?: Definition | null;
   canReadSamples: boolean;
-  suggestionId?: string | null;
 }) {
   const router = useRouter();
   const journey = useFirstRun();
@@ -687,17 +683,15 @@ export function MetricWizard({
   const [fallbackJson, setFallbackJson] = useState("");
   const [previewEvidence, setPreviewEvidence] = useState<AuthoringEvidence<PreviewResult>>({ kind: "idle" });
   const [previewRefresh, setPreviewRefresh] = useState(0);
-  const [message, setMessage] = useState<string | null>(initialSuggestionId ? "Opening suggestion as an editable draft…" : null);
-  const [suggestionId, setSuggestionId] = useState<string | null>(initialSuggestionId ?? null);
+  const [message, setMessage] = useState<string | null>(null);
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
   const [valueTypeSource, setValueTypeSource] = useState(JSON.stringify(defaultDraft.rowSource));
   const [valueType, setValueType] = useState<DefinitionDraftModel["valueType"]>(defaultDraft.valueType);
   const [initializedCatalog, setInitializedCatalog] = useState<{ scope: string; updatedAt: number } | null>(null);
-  const [appliedSuggestion, setAppliedSuggestion] = useState(false);
   const [filterOpen, setFilterOpen] = useState(Boolean(defaultDraft.filterExpression));
   const [guidedStep, setGuidedStep] = useState(definition ? 1 : 0);
   const [extractionMode, setExtractionMode] = useState<ExtractionMode>(() => extractionModeFor(defaultDraft));
-  const [activePathTarget, setActivePathTarget] = useState<{ label: string; apply: (path: string) => void } | null>(null);
+  const [, setActivePathTarget] = useState<{ label: string; apply: (path: string) => void } | null>(null);
   const hasHydrated = useSyncExternalStore(subscribeToHydration, clientHydrationSnapshot, serverHydrationSnapshot);
   const sampleKeyPaths = useMemo(
     () => descriptors.find(({ id }) => id === sampleDescriptorId)?.selectors.filter(isKeySelector).map(({ path }) => path) ?? [],
@@ -799,44 +793,6 @@ export function MetricWizard({
       : [],
     [catalog.facets, draft.descriptors, sampleDescriptorId, sampleKeyPaths],
   );
-  const suggestionQuery = useQuery({
-    queryKey: ["control", "suggestions"],
-    queryFn: ({ signal }) => api<{ suggestions: SuggestionView[] }>("/api/control/suggestions", { signal }),
-    enabled: Boolean(initialSuggestionId && !definition),
-  });
-
-  useEffect(() => {
-    if (!initialSuggestionId || definition || !suggestionQuery.data || appliedSuggestion) return;
-    const suggestion = suggestionQuery.data.suggestions.find(({ id }) => id === initialSuggestionId);
-    const suggested = suggestion ? definitionDraftFromSuggestion(suggestion, draft.namespaceId) : null;
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      setAppliedSuggestion(true);
-      if (!suggested) {
-        setMessage("That metric suggestion is no longer available as an editable draft.");
-        return;
-      }
-      form.reset(suggested.draft);
-      setFilterOpen(Boolean(suggested.draft.filterExpression));
-      setExtractionMode(extractionModeFor(suggested.draft));
-      setValueType(suggested.draft.valueType);
-      setValueTypeChosen(true);
-      setSampleDescriptorId(suggested.draft.descriptors[0]?.descriptorId ?? "");
-      setSuggestionId(suggested.suggestionId);
-      setInitializedCatalog(null);
-      setMessage("Suggestion opened as an editable draft. Nothing has been applied.");
-    });
-    return () => {
-      active = false;
-    };
-  }, [appliedSuggestion, definition, draft.namespaceId, form, initialSuggestionId, suggestionQuery.data]);
-  // Surface a suggestion fetch failure in the same status banner the one-shot
-  // success path uses. Render-time, guarded by equality so it cannot loop.
-  if (suggestionQuery.error && message !== suggestionQuery.error.message) {
-    setMessage(suggestionQuery.error.message);
-  }
-
   const validationInput = useMemo(
     () => ({ valueExpression: draft.valueExpression, filterExpression: draft.filterExpression }),
     [draft.filterExpression, draft.valueExpression],
@@ -1085,7 +1041,7 @@ export function MetricWizard({
         })
       : api<DefinitionMutationResponse>("/api/control/definitions", {
           method: "POST",
-          body: JSON.stringify({ ...definitionPayload(model), ...(suggestionId ? { suggestionId } : {}) }),
+          body: JSON.stringify(definitionPayload(model)),
         }),
   });
 
@@ -1127,16 +1083,9 @@ export function MetricWizard({
       });
       await queryClient.invalidateQueries({ queryKey: ["control", "catalog", draft.namespaceId], exact: true });
       await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
-      if (suggestionId) {
-        await queryClient.invalidateQueries({ queryKey: ["control", "suggestions"], exact: true });
-      }
       setMessage(result.value.breaking
         ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.`
-        : suggestionId && result.suggestionTransition === "accepted"
-          ? `Definition saved as v${result.value.version}; suggestion accepted.`
-          : suggestionId
-            ? `Definition saved as v${result.value.version}, but the suggestion status was unchanged.`
-            : `Definition saved as v${result.value.version}.`);
+        : `Definition saved as v${result.value.version}.`);
       router.replace(metricBrowserUrl({
         namespaceId: draft.namespaceId,
         kind: "all",

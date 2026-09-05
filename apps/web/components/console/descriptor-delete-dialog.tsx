@@ -78,7 +78,6 @@ export function DescriptorDeleteDialog({
     onSuccess: async (descriptorId) => {
       void queryClient.invalidateQueries({ queryKey: ["control", "descriptors"] });
       void queryClient.invalidateQueries({ queryKey: ["control", "definitions"] });
-      void queryClient.invalidateQueries({ queryKey: ["control", "suggestions"] });
       await onDeleted(descriptorId);
     },
     onError: (cause) => {
@@ -119,7 +118,7 @@ export function DescriptorDeleteDialog({
           <DialogTitle>Delete descriptor &ldquo;{descriptor.name}&rdquo;?</DialogTitle>
           <DialogDescription>
             This hides it from the console and removes it from the engine snapshot. Metric
-            associations, metric history, AI records, and retained samples are preserved; retained
+            associations, metric history, and retained samples are preserved; retained
             samples expire under their existing TTL. It cannot be restored in the console.
           </DialogDescription>
           {descriptor.definitions.length > 0 ? (

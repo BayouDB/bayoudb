@@ -101,14 +101,6 @@ test("an administrator authors a metric and visibly observes collection", async 
   const identityRule = page.getByLabel("Identity rule for acceptance");
   await chooseSelectOption(page, identityRule, /^Require true\b/);
 
-  if (phase5) {
-    await page.getByRole("button", { name: "Samples" }).click();
-    await page.getByRole("checkbox", { name: "Retain future matching events" }).click();
-    await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
-    await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
-    await page.getByLabel("Retention (hours)").fill("48");
-  }
-
   // The mounted result speaks the descriptor's behaviour before technical selectors.
   await expect(page.getByText(
     "Matches when acceptance is exactly true.",
@@ -140,30 +132,16 @@ test("an administrator authors a metric and visibly observes collection", async 
     .click();
   await page.getByLabel("Timestamp event path").fill("payload.timestamp");
   await chooseSelectOption(page, page.getByLabel("Timestamp encoding"), "Epoch milliseconds");
-  if (phase5) {
-    await page.getByRole("button", { name: "Samples" }).click();
-    await expect(page.getByRole("checkbox", { name: "Retain future matching events" })).toBeChecked();
-    await expect(page.getByText("Retaining", { exact: true })).toBeVisible();
-    await expect(page.getByLabel("Retention (hours)")).toHaveValue("48");
-  }
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Save descriptor" }).click();
-  await expect(page.locator("footer").getByText("Descriptor and retention settings saved.", { exact: true })).toBeVisible();
+  await expect(page.locator("footer").getByText("Descriptor saved.", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Back to descriptors" }).click();
 
   const descriptorsTable = page.getByRole("table", { name: "Descriptors" });
   let descriptorRow = descriptorsTable.getByRole("row").filter({ hasText: "Browser acceptance edited" });
   await expect(descriptorRow).toBeVisible();
   await expect(descriptorRow.getByRole("img", { name: "Active descriptor" })).toBeVisible();
-  await expect(descriptorRow).toContainText(phase5 ? "48h" : "off");
-
-  if (phase5) {
-    await page.getByRole("link", { name: "Retention & AI" }).click();
-    await expect(page.getByRole("heading", { name: "Retention & AI" })).toBeVisible();
-    await page.getByRole("button", { name: "Unmatched-event rate" }).click();
-    await expect(page.getByText("The true rate counts every accepted unmatched event", { exact: false })).toBeVisible();
-    await expect(page.getByText("Retained samples are quota-capped and are never presented as a traffic rate", { exact: false })).toBeVisible();
-  }
+  await expect(descriptorRow).toContainText("168h");
 
   await page.goto(`${fixture.controlOrigin}/metrics`);
   await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();

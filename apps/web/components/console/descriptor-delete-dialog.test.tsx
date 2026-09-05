@@ -18,8 +18,6 @@ const descriptor: Descriptor = {
   name: "Checkout",
   selectors: [{ path: "eventName", expected: { type: "string", value: "checkout" } }],
   enabled: true,
-  samplingEnabled: false,
-  samplingTtlHours: 168,
   revision: 4,
   timestampSource: "wall_clock",
   timestampPath: null,

@@ -24,7 +24,6 @@ import {
   setDescriptorEnabledUsing,
 } from "../../db/descriptors";
 import { createNamespaceUsing, renameNamespaceUsing } from "../../db/namespaces";
-import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../../db/sampling";
 import { getDb, type DatabaseTransaction } from "../../db/client";
 import { normalizeDerivedDraft, type DerivedMetricDraft } from "../../derived/draft";
 import {
@@ -517,49 +516,4 @@ export function registerWriteTools(server: Server): void {
     }),),
   );
 
-  server.registerTool(
-    "set_descriptor_sampling",
-    {
-      title: "Set descriptor sampling",
-      description: "Change one discovered descriptor's sampling using the current revision from get_sampling_settings. ttlHours is an integer from 1 through 720; disabling stops future retention.",
-      inputSchema: z.object({
-        descriptorId: z.uuid(),
-        revision,
-        enabled: z.boolean(),
-        ttlHours: z.number().int().min(1).max(720),
-      }),
-      outputSchema,
-      annotations: mutationAnnotations(false, true),
-    },
-    async ({ descriptorId, revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(context as McpToolContext, "sampling:write", "sampling:write", "Descriptor sampling settings updated.", async (_principal) => ({
-      result: await setDescriptorSamplingUsing(
-        getDb(),
-        descriptorId,
-        { enabled, ttlHours },
-        expectedRevision,
-      ),
-    }),),
-  );
-
-  server.registerTool(
-    "set_unmatched_sampling",
-    {
-      title: "Set unmatched-event sampling",
-      description: "Change deployment unmatched-event sampling using the current revision from get_sampling_settings with scope.kind unmatched. ttlHours is an integer from 1 through 720; disabling stops future retention.",
-      inputSchema: z.object({
-        revision,
-        enabled: z.boolean(),
-        ttlHours: z.number().int().min(1).max(720),
-      }),
-      outputSchema,
-      annotations: mutationAnnotations(false, true),
-    },
-    async ({ revision: expectedRevision, enabled, ttlHours }, context) => runMcpTool(context as McpToolContext, "sampling:write", "sampling:write", "Unmatched-event sampling settings updated.", async (_principal) => ({
-      result: await setUnmatchedSamplingUsing(
-        getDb(),
-        { enabled, ttlHours },
-        expectedRevision,
-      ),
-    }),),
-  );
 }

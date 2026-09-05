@@ -261,8 +261,6 @@ test("row-source trigger controls a stable region in scalar and array states", a
           name: "By event name",
           selectors: [{ path: "eventName" }],
           enabled: true,
-          samplingEnabled: true,
-          samplingTtlHours: 168,
           revision: 1,
           timestampSource: "wall_clock",
           timestampPath: null,

@@ -345,8 +345,6 @@ async function ensureDescriptor(cookie) {
       id: created.value.descriptorId,
       revision: created.value.revision,
       enabled: true,
-      samplingEnabled: false,
-      samplingTtlHours: 168,
     };
   } else if (descriptor.name !== DESCRIPTOR_NAME || isLegacyDemoLoginSelector(descriptor.selectors)) {
     const updated = await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}`, {
@@ -367,13 +365,6 @@ async function ensureDescriptor(cookie) {
     });
     descriptor.revision = enabled.value.revision;
     descriptor.enabled = true;
-  }
-  if (!descriptor.samplingEnabled || descriptor.samplingTtlHours !== 168) {
-    await control(cookie, "PATCH", `/api/control/descriptors/${descriptor.id}/sampling`, {
-      enabled: true,
-      ttlHours: 168,
-      revision: descriptor.revision,
-    });
   }
   return descriptor.id;
 }

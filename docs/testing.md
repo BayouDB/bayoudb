@@ -94,7 +94,7 @@ invalidate another suite's authorization mocks.
 
 Database-backed tests live under `apps/web/integration/*.live.ts`, outside Bun's
 unit-test discovery, and run explicitly with `bun run test:integration`. That
-script runs `postgres.live.ts`, `recommendations.live.ts`, and `mcp.live.ts`
+script runs `postgres.live.ts` and `mcp.live.ts`
 sequentially. They mutate process-wide connection environment and share the
 Compose stack, so wildcard multi-file execution is intentionally forbidden.
 They create uniquely named Postgres and ClickHouse databases, apply the shipped
@@ -121,7 +121,7 @@ MCP acceptance requests and consents to exact scope `validation:write`, invokes 
 
 The checked-in Chromium journey uses the same `FullStackFixture`. It starts Next.js on the Node runtime and the Rust engine on OS-assigned ephemeral ports with collision-resistant per-run Postgres and ClickHouse databases. The fixture pins `RUST_LOG=info,bayou::metrics=off` because snapshot readiness is proved from the engine's info-level replacement event; a developer's ambient log filter cannot silently disable that proof.
 
-Through rendered, role/label-driven controls it logs in and completes the authoring family: create and edit a descriptor through Example → Define → Review, create an enabled metric through Choose → Shape → Review, publish a one-input equation through Inputs → Formula → Review, send the keyless validation event, inspect the Accepted → Matched → Extracted → Stored/retained trace, and follow the retained/collected result. The descriptor journey switches among Recognition, Time, and Samples without simultaneous panels. The metric journey proves searchable observed-field selection, reversible label toggling, direct Basic / Expression / Advanced mode changes, preserved advanced extraction controls, automatic selected-event evidence on Review, and transition blocking without relying on hidden commit controls. The Phase 5 variant enables 48-hour sampling; both modes retain the shared `49.5` event and existing lifecycle continuations.
+Through rendered, role/label-driven controls it logs in and completes the authoring family: create and edit a descriptor through Example → Define → Review, create an enabled metric through Choose → Shape → Review, publish a one-input equation through Inputs → Formula → Review, send the keyless validation event, inspect the Accepted → Matched → Extracted → Stored/retained trace, and follow the retained/collected result. The descriptor journey switches between Recognition and Time without simultaneous panels. The metric journey proves searchable observed-field selection, reversible label toggling, direct Basic / Expression / Advanced mode changes, preserved advanced extraction controls, automatic selected-event evidence on Review, and transition blocking without relying on hidden commit controls. Sampling is active from engine startup in both modes; the Phase 5 variant consumes the retained event while Phase 4 proves the fallback path.
 
 The Phase 4 journey also contains the local interaction budget sample. It dispatches a descriptor-name edit in Chromium and requires the persistent recipe to reflect it by the next animation frame. The 2026-09-01 local headless sample was **75.30 ms**, under the 100 ms target. Separately, `authoring-evidence.test.ts` drives an injected scheduler without wall-clock sleeps and proves the shared validation callback does not run at 199 ms, runs at exactly 200 ms, and that cancellation removes superseded work.
 
@@ -133,13 +133,10 @@ The phase-isolated `BAYOU_ACCEPTANCE_PHASE=6` Chromium journey operates the rend
 
 `just test-grafana-live` is the Docker-gated runtime layer. It starts the isolated full-stack fixture, rebuilds the plugin for the fixture origin, force-recreates pinned Grafana 12.4.6, provisions `secureJsonData`, verifies the key is absent from datasource JSON, and sends scalar and percentile requests through Grafana's real datasource proxy. Headless Chromium then performs Grafana's **Save & test** action and verifies scalar plus p50/p99 frame legends in real time-series panels. Finally, the harness removes the query-key digest, restarts the control plane, and proves the same proxy request is rejected. Evidence is written to `target/benchmark-results/grafana-runtime-local.json`.
 
-The Phase 7 browser mode starts from newly migrated stores and uses only a checked-in fake recommendation provider; CI never calls OpenRouter. Through the rendered UI it proves AI use is default-off and blocked until unmatched sampling is enabled, then retains two actual unmatched events across deterministic engine cold starts. An expired lease and one fake provider failure prove crash reclamation and retry before the grounded suggestions appear. The fake returns two usable descriptor proposals plus a hallucinated path; only the grounded proposals surface. Opening leaves descriptor storage unchanged until the normal editor save succeeds, which atomically records acceptance. Dismissal survives periodic and shape-drift reruns without recreating the fingerprint. A payload field named `credential` is disclosed and sent only after explicit consent, while a deployment-secret sentinel is asserted absent from the provider context. Shape drift comes from a third real unmatched event after another cold start and is deduplicated by its canonical trigger key.
-
 The route/live case uses the same processes to prove the wider sampling
-contract: disabled scopes retain nothing; a sampling mutation reaches the
-engine through snapshot polling before ingest; descriptor and unmatched quotas
-retain one row from immediate repeats; descriptor expiry is exactly the
-configured 48 hours; unauthenticated and capability-mismatched sample access
+contract: default-on descriptor and unmatched quotas retain one row from
+immediate repeats; descriptor expiry is exactly the fixed seven-day retention;
+unauthenticated and capability-mismatched sample access
 fails; authorized reads return private, uncached exact payloads; the preview consumes that payload; and the
 metric remains `sumMerge(num_sum) == 49.5`. Playwright retains traces and
 screenshots only when the journey fails.
@@ -317,9 +314,8 @@ bun run test:browser       # requires just up; rendered journey (Phase 5 mode by
 bun run test:phase4        # route/live suite + phase-isolated pasted-JSON browser closure
 bun run test:phase5        # route/live sampling + real-sample browser acceptance
 bun run test:phase6        # six live query shapes including a derived source; chart lines stay series/measurement-local
-bun run test:phase7        # cold-start fake-provider recommendation, privacy, lifecycle, retry, drift
 bun run test:derived-authoring  # route/live + the guided derived-metric publish journey
-bun run test:acceptance    # route/live once + Phase 4, 5, 6, 7, and derived-authoring browsers
+bun run test:acceptance    # route/live once + Phase 4, 5, 6, and derived-authoring browsers
 
 cd ../grafana-datasource
 bun install --frozen-lockfile
@@ -522,8 +518,7 @@ BAYOU_RUN_CLICKHOUSE_BENCH=1 \
 This long operator run is deliberately absent from normal CI. Any failure, p95/worst at or above 10 seconds, or peak memory above 256 MiB exits non-zero and changes the evidence decision to `base-table-missed-budget-evaluate-rollup`; only that result triggers a hot-rollup candidate experiment.
 
 Both commands reach the real `server-only` ClickHouse client, so they run under
-`bun --conditions react-server`, the same mechanism as the
-`worker:recommendations` package script.
+`bun --conditions react-server`.
 
 ### Derived-metrics statement-shape proof
 
@@ -678,7 +673,7 @@ per-row expiry; it intentionally does not wait for background merges.
   acceptance. Because ports and credentials match local defaults, test code
   needs no CI-specific branch. The integration job installs the Playwright-
   managed Chromium build, runs `bun run test:acceptance` so the pasted-JSON Phase 4, stored-sample Phase 5,
-  query/chart Phase 6, and fake-provider Phase 7 modes execute independently. The web job also runs the
+  and query/chart Phase 6 modes execute independently. The web job also runs the
   Grafana datasource typecheck, unit tests, and package build. CI uploads retained
   traces/screenshots only when acceptance fails.
 

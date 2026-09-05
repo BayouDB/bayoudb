@@ -10,12 +10,10 @@ import {
   type TimestampSource,
 } from "./metadata-types";
 import {
-  aiRecommendationSettings,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitions,
   metricDefinitionVersions,
-  recommendationJobs,
 } from "./schema";
 import { lockSchedulingInvariant } from "./scheduling-invariant";
 import {
@@ -175,18 +173,6 @@ export async function createDescriptorUsing(
       })
       .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
     if (!row) throw new Error("failed to create descriptor");
-    await tx.insert(aiRecommendationSettings).values({
-      scopeKey: row.descriptorId,
-      scopeKind: "descriptor",
-      descriptorId: row.descriptorId,
-      enabled: false,
-    });
-    await tx.insert(recommendationJobs).values({
-      scopeKey: row.descriptorId,
-      descriptorId: row.descriptorId,
-      trigger: "descriptor_created",
-      triggerKey: `descriptor-created:${row.descriptorId}`,
-    });
     await afterCreate?.(tx, validated, row);
     return row;
   });
@@ -449,8 +435,8 @@ export async function setDescriptorEnabledUsing(
 
 /**
  * Hide a descriptor from the console and the engine snapshot without touching
- * any dependent row. Associations, AI settings, recommendation jobs,
- * suggestions, retained samples, and historical metric rows are preserved;
+ * any dependent row. Associations, retained samples, and historical metric
+ * rows are preserved;
  * only an enabled metric losing its last active descriptor blocks the delete.
  */
 export async function softDeleteDescriptorUsing(

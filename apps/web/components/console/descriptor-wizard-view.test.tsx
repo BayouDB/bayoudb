@@ -36,8 +36,6 @@ const descriptor: Descriptor = {
   name: "Checkout",
   selectors: [{ path: "eventName", expected: { type: "string", value: "checkout" } }],
   enabled: true,
-  samplingEnabled: false,
-  samplingTtlHours: 168,
   revision: 4,
   timestampSource: "field",
   timestampPath: "payload.timestamp",
@@ -54,10 +52,6 @@ function renderEditor(overrides: Partial<Descriptor> = {}) {
       canRead
       canWrite
       canReadSamples={false}
-      canWriteSampling
-      canReadSuggestions={false}
-      canWriteSuggestions={false}
-      canWriteAi={false}
     />,
   );
 }
@@ -69,10 +63,6 @@ function renderCreator(canReadSamples = false) {
       canRead
       canWrite
       canReadSamples={canReadSamples}
-      canWriteSampling
-      canReadSuggestions={false}
-      canWriteSuggestions={false}
-      canWriteAi={false}
     />,
   );
 }
@@ -135,10 +125,6 @@ async function chooseIdentityRule(user: UserEvent, path: string, option: RegExp)
 
 async function openTimestampStep(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Time" }));
-}
-
-async function openSamplesStep(user: UserEvent) {
-  await user.click(screen.getByRole("button", { name: "Samples" }));
 }
 
 async function openReview(user: UserEvent) {
@@ -418,7 +404,6 @@ test("a saved exact value survives an example that no longer carries it", async 
 });
 
 test("a duplicated path keeps its guided control withheld", async () => {
-  const user = userEvent.setup();
   renderEditor({
     selectors: [
       { path: "eventName", expected: { type: "string", value: "checkout" } },
@@ -430,47 +415,7 @@ test("a duplicated path keeps its guided control withheld", async () => {
   expect(screen.getByText(/uses the same path in more than one selector/)).toBeTruthy();
 });
 
-test("retention reads as retaining the moment it is checked", async () => {
-  const user = userEvent.setup();
-  renderEditor();
-  await openSamplesStep(user);
-
-  expect(screen.getByText("Not retaining")).toBeTruthy();
-  expect(screen.queryByLabelText("Retention (hours)")).toBeNull();
-
-  await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
-  const checkbox = screen.getByRole("checkbox", { name: "Retain future matching events" });
-  expect(checkbox.getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByText("Retaining")).toBeTruthy();
-  expect(screen.getByText(
-    "Retains the full, unredacted event payload. It may contain credentials or personal data.",
-  )).toBeTruthy();
-
-  // An invalid TTL must not survive as an invisible commit blocker.
-  const hours = screen.getByLabelText("Retention (hours)");
-  await user.clear(hours);
-  await user.type(hours, "0");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeTrue());
-
-  await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
-  expect(screen.queryByLabelText("Retention (hours)")).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeFalse());
-
-  await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
-  expect((screen.getByLabelText("Retention (hours)") as HTMLInputElement).value).toBe("168");
-});
-
-const CREATE_RESULTS: Array<{
-  name: string;
-  samplingFails: boolean;
-  expected: string;
-}> = [
-  { name: "a clean create", samplingFails: false, expected: "ok" },
-  { name: "a failed retention patch", samplingFails: true, expected: "retention-warning" },
-];
-
-for (const { name, samplingFails, expected } of CREATE_RESULTS) {
-  test(`${name} redirects once to the saved descriptor`, async () => {
+test("a clean create redirects once to the saved descriptor", async () => {
     const user = userEvent.setup();
     const restore = serveCatalog(
       { entries: [], facets: [], limit: 200, truncated: false },
@@ -478,11 +423,6 @@ for (const { name, samplingFails, expected } of CREATE_RESULTS) {
       (url, init) => {
         if (init?.method === "POST" && url.endsWith("/api/control/descriptors")) {
           return Response.json({ value: { descriptorId: "created-1", revision: 1 }, snapshotVersion: "3" });
-        }
-        if (init?.method === "PATCH" && url.endsWith("/sampling")) {
-          return samplingFails
-            ? Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 })
-            : Response.json({ value: { descriptorId: "created-1", revision: 2 }, snapshotVersion: "4" });
         }
         return undefined;
       },
@@ -492,19 +432,16 @@ for (const { name, samplingFails, expected } of CREATE_RESULTS) {
       await useFallbackExample(user, '{{"eventName":"checkout"}');
       await user.type(screen.getByLabelText("Descriptor name"), "Checkout");
       await chooseIdentityRule(user, "eventName", /^Accept any value/);
-      await openSamplesStep(user);
-      await user.click(screen.getByRole("checkbox", { name: "Retain future matching events" }));
       await openReview(user);
       await user.click(screen.getByRole("button", { name: "Create descriptor" }));
 
-      await waitFor(() => expect(navigation.replace).toEqual([`/descriptors/created-1?created=${expected}`]));
+      await waitFor(() => expect(navigation.replace).toEqual(["/descriptors/created-1?created=ok"]));
       expect(navigation.push).toEqual([]);
       expect(screen.queryByText("Open created descriptor")).toBeNull();
     } finally {
       restore();
     }
-  });
-}
+});
 
 test("a creation notice renders once and drops itself from the URL", async () => {
   renderWithClient(
@@ -515,10 +452,6 @@ test("a creation notice renders once and drops itself from the URL", async () =>
       canRead
       canWrite
       canReadSamples={false}
-      canWriteSampling
-      canReadSuggestions={false}
-      canWriteSuggestions={false}
-      canWriteAi={false}
     />,
   );
 

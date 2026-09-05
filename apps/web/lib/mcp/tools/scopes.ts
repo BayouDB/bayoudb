@@ -8,7 +8,6 @@ export const MCP_TOOL_SCOPES = {
   list_descriptors: "descriptors:read",
   discover_events: null,
   get_event: null,
-  get_sampling_settings: null,
   preview_base_metric: "definitions:write",
   publish_validation_event: "validation:write",
   create_base_metric: "definitions:write",
@@ -24,8 +23,6 @@ export const MCP_TOOL_SCOPES = {
   create_descriptor: "descriptors:write",
   update_descriptor: "descriptors:write",
   set_descriptor_enabled: "descriptors:write",
-  set_descriptor_sampling: "sampling:write",
-  set_unmatched_sampling: "sampling:write",
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOL_SCOPES;
@@ -44,7 +41,6 @@ export function requiredMcpToolScope(
   if (
     toolName === "discover_events"
     || toolName === "get_event"
-    || toolName === "get_sampling_settings"
   ) {
     return kind === "descriptor"
       ? "descriptor_samples:read"

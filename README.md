@@ -17,7 +17,7 @@ edited or removed without touching a producer.
 
 ## Status
 
-**Early, but end-to-end.** The engine, control plane, query API, Grafana datasource, event sampling, and AI recommendations are all shipped; the only open work is re-baselining the Playwright acceptance journeys to the console DOM (see [`plans/active/`](./plans/active/)). The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries.
+**Early, but end-to-end.** The engine, control plane, query API, Grafana datasource, event sampling, and hosted MCP are all shipped; the only open work is re-baselining the Playwright acceptance journeys to the console DOM (see [`plans/active/`](./plans/active/)). The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries.
 
 ## Architecture
 
@@ -45,7 +45,7 @@ Install these yourself — the bootstrap checks for them but will not install th
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| Docker + Compose v2 | any recent | Daemon must be running |
+| Docker + Compose v2 | any recent | Daemon must be running; `just` uses `sudo docker` on Linux |
 | Rust | pinned in [`rust-toolchain.toml`](./rust-toolchain.toml) (1.97.1) | Install via [rustup](https://rustup.rs); it reads the pin automatically |
 | Bun | pinned in [`.bun-version`](./.bun-version) (1.3.14) | [bun.sh](https://bun.sh); add `~/.bun/bin` to your `PATH` |
 | Node | pinned in [`.nvmrc`](./.nvmrc) (22) | `nvm use` / `fnm use` / `asdf install` read the pin. Next.js 16 requires ≥ 20.9 |
@@ -186,7 +186,7 @@ bun install --frozen-lockfile
 bun run check           # typecheck, unit tests, reproducible Grafana plugin build
 ```
 
-Grafana installation and `byq_` datasource credential setup are documented in [`apps/grafana-datasource/README.md`](./apps/grafana-datasource/README.md). The separately deployed AI recommendation worker, privacy constraints, queue-health SQL, alerts, and recovery procedure are documented in [`docs/recommendations.md`](./docs/recommendations.md).
+Grafana installation and `byq_` datasource credential setup are documented in [`apps/grafana-datasource/README.md`](./apps/grafana-datasource/README.md). Hosted MCP setup is documented in [`docs/architecture/mcp.md`](./docs/architecture/mcp.md).
 
 Optional OpenTelemetry export, the ClickStack evaluation, the smaller ClickHouse
 backend, and authenticated self-ingest dogfooding are documented in

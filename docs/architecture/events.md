@@ -98,9 +98,9 @@ Semantics:
 
 That the binding and the [event catalog](events.md#event-sampling) share one hash construction is the point rather than a convenience: the catalog's key values are exactly the menu a binding is chosen from, so the values an operator clicks are values the system has provably observed, and the hash they produce is the hash the engine will compute on the next matching event.
 
-Selectors and associations are authored through the Postgres control plane. Descriptor deletion is a **safe soft delete**: the descriptor is marked deleted and disabled, while metric associations, recommendation evidence, retained samples, and historical metric rows are preserved. Deleted descriptors do not appear in console lists or engine snapshots. Deletion is rejected only when an enabled metric would lose its last active descriptor; the conflict names those metrics so the operator can disable or reassign them first. There is no hard delete or cascade.
+Selectors and associations are authored through the Postgres control plane. Descriptor deletion is a **safe soft delete**: the descriptor is marked deleted and disabled, while metric associations, retained samples, and historical metric rows are preserved. Deleted descriptors do not appear in console lists or engine snapshots. Deletion is rejected only when an enabled metric would lose its last active descriptor; the conflict names those metrics so the operator can disable or reassign them first. There is no hard delete or cascade.
 
-A descriptor also carries its **sampling settings** — whether raw payloads are retained for authoring, and for how long (see [Event Sampling](events.md#event-sampling)). Those fields arrive in Phase 5 and are not part of the Phase 3 schema.
+A descriptor carries the fixed **sampling retention metadata** used by the engine snapshot. Operators do not configure it per descriptor: sampling is enabled by default and the deployment-wide startup policy may disable future sampling (see [Event Sampling](events.md#event-sampling)).
 
 A descriptor also owns the **default timestamp policy** for the metrics it schedules (see [Granularity & Timestamps](metrics.md#granularity--timestamps)). This is a default, not hidden execution context: the control plane resolves it into the single policy a definition evaluates with *before* serializing the snapshot, and a metric that sets its own complete policy overrides it entirely. An inheriting metric reached through several descriptors requires their defaults to be identical, so the same definition still behaves identically no matter which matching descriptor schedules it, and candidate deduplication by definition ID stays correct.
 
@@ -123,7 +123,7 @@ Rough footprint at 1,000 descriptors averaging 20 live combinations each, ~1 KB/
 
 **Engine-side mechanism.** Each replica has a small shared in-memory limiter keyed by `(descriptor UUID, key hash)`; if the interval has elapsed, it atomically reserves the scope before writing the raw payload alongside the normal metric write. This is O(1) per admitted sample, sized by live combination count, process-local, and safe across concurrent requests. Losing it on restart permits one early sample for each combination on that replica; the fleet-level bound and capacity estimate include that burst so the stateless property remains honest. A failed sample write conditionally releases its own reservation so a later request may retry without allowing concurrent oversampling. Removed descriptors are pruned lazily.
 
-Sampling reuses the descriptor-resolution result that schedules definitions; the engine must not resolve descriptors a second time. It does read each sampling-enabled matched descriptor's key paths out of the event to build the key tuple — a bounded number of direct path lookups (key selectors × sampling-enabled matched descriptors), paid only for descriptors an operator explicitly opted into retention for, and never by the general extraction path. An event matching several sampling-enabled descriptors is independently eligible for each. An accepted event matching none is eligible only for unmatched sampling. Rejected elements are never sampled.
+Sampling reuses the descriptor-resolution result that schedules definitions; the engine must not resolve descriptors a second time. It reads each matched descriptor's key paths out of the event to build the key tuple — a bounded number of direct path lookups (key selectors × matched descriptors), paid only while deployment sampling is enabled and never by the general extraction path. An event matching several descriptors is independently eligible for each. An accepted event matching none is eligible for unmatched sampling. Rejected elements are never sampled.
 
 **The key hash and its encoding are frozen, for the same reason `label_hash` is.** The catalog's identity column is `key_hash UInt128`: SipHash-2-4 (128-bit *reference* construction, all-zero 16-byte key, digest read little-endian) over a length-prefixed encoding of `(path, type tag, canonical value text)` triples in the descriptor's declared selector order — the same construction as `LabelSet::label_hash`, for the same injectivity reason, and length-prefixed so no delimiter exists to forge. Values render as JSON scalars (`"checkout"`, `42.5`, `true`, `null`), so a string `"1"` and a number `1` are distinct entries rather than one plausible-looking merged one. Changing this encoding does not corrupt metrics — it forks the catalog, which self-heals within one TTL. That makes it less dangerous than `label_hash`, not safe to change casually.
 
@@ -153,7 +153,7 @@ TTL expires_at DELETE
 
 `ReplacingMergeTree(sampled_at)` is what makes the catalog a catalog: a newer sample for the same `(kind, scope, key_hash)` replaces the older one at merge time, so row count is live-combination cardinality rather than cardinality × time. Two consequences follow, and both are load-bearing:
 
-- **Partitioning is by scope kind, not by month.** Replacement is per-partition, so partitioning by `sampled_at` would retain one row per combination *per month* and quietly break the invariant. No monthly-drop retention story is lost, because row-level `TTL expires_at` is the retention mechanism (see [Retention & Opt-In](events.md#retention--opt-in)).
+- **Partitioning is by scope kind, not by month.** Replacement is per-partition, so partitioning by `sampled_at` would retain one row per combination *per month* and quietly break the invariant. No monthly-drop retention story is lost, because row-level `TTL expires_at` is the retention mechanism (see [Retention & Startup Policy](events.md#retention--startup-policy)).
 - **Reads never assume a merge has happened.** Every catalog query resolves duplicates explicitly with `argMax(…, sampled_at)` grouped by `key_hash` — never a bare `SELECT`, and never `FINAL`. A duplicate row is a temporary and correct state.
 
 `key_values` holds the JSON-encoded scalar for each key path (descriptor scope) or the JSON-encoded type name for each top-level field (unmatched scope). It is what lets the control plane offer “these are the key fields, these are their observed values, pick the combination you want” without reading a single payload.
@@ -169,28 +169,28 @@ Cursor pagination over a mutable, dedup-on-merge table would be a lie, so the ca
 
 Descriptor-keyed sampling has a bootstrapping gap: it can only show you events for descriptors that **already exist**. But defining a *new* descriptor is exactly the case where you have no descriptor to key on yet.
 
-Optionally sample a hard-capped trickle of events that resolved to **zero** descriptors. That set is precisely "traffic BayouDB is currently blind to," which makes it useful for two things at once: authoring new descriptors, and as an operational signal that something is arriving unclaimed.
+Sample a hard-capped trickle of events that resolved to **zero** descriptors. That set is precisely "traffic BayouDB is currently blind to," which makes it useful for two things at once: authoring new descriptors, and as an operational signal that something is arriving unclaimed.
 
-Unmatched sampling has its own deployment-level configuration in Postgres: `enabled`, `ttl_hours`, a stable `sample_scope_id`, and an optimistic-concurrency `revision`. It is **off by default**, separate from descriptor sampling, and defaults to a 24-hour TTL when enabled. Every write must present the current revision; a successful write increments it, so browser and MCP operators cannot silently overwrite each other. The configuration rides in the engine snapshot and every change bumps `snapshot_version`. Each engine replica captures at most **one unmatched sample per distinct shape per minute**, independently of descriptor limiters, and admits at most **512 distinct shapes**, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
+Unmatched sampling has a stable deployment-level `sample_scope_id` in Postgres and a 24-hour TTL. Each engine replica captures at most **one unmatched sample per distinct shape per minute**, independently of descriptor limiters, and admits at most **512 distinct shapes**, so the documented fleet bound multiplies by active replicas just like descriptor sampling.
 
 Shape keying is what makes the unmatched scope useful rather than merely present: instead of “the last 20 events nobody claimed”, the operator sees “the 6 kinds of event nobody has claimed”, each with a real payload and its field names and types already extracted into `key_values`. That is the exact input the descriptor wizard consumes — pick a shape, mark fields as key or match, and the descriptor exists.
 
-The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained in the catalog. The control plane surfaces unmatched configuration and the authorized shape catalog, but does **not** label catalog size as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](operations.md#observability).
+The engine emits an unmatched-event counter for every accepted event resolving to zero descriptors, not only for the capped subset retained in the catalog. The control plane surfaces the authorized shape catalog, but does **not** label catalog size as unmatched-event rate. A fleet-wide rate requires a telemetry backend and query contract; the UI rate is deferred until that backend is selected under [Observability](operations.md#observability).
 
-### Retention & Opt-In
+### Retention & Startup Policy
 
-Sampling is the only thing in BayouDB that writes raw payloads down — the aggregation path persists extracted values and nothing else. Because the system is deliberately unopinionated about incoming data, we cannot know what those payloads contain: emails, tokens, user identifiers, whatever a producer included. Retention is therefore an explicit decision on the relevant sample scope, never an implicit side effect of receiving traffic.
+Sampling is the only thing in BayouDB that writes raw payloads down — the aggregation path persists extracted values and nothing else. Because the system is deliberately unopinionated about incoming data, we cannot know what those payloads contain: emails, tokens, user identifiers, whatever a producer included. The bounded authoring catalog is therefore an explicit deployment policy, not an operator consent workflow.
 
-**Sampling is opt-in per descriptor, off by default, with a user-configurable TTL defaulting to 7 days.** Descriptor and unmatched TTLs are whole hours in the inclusive range **1–720** (30 days).
+**Sampling is enabled by default for every descriptor and for unmatched events.** Each engine process reads `BAYOU_SAMPLING_ENABLED` at startup; missing means enabled and `false` (case-insensitive) disables all future sample planning on that process. The setting does not affect metric extraction and does not purge retained rows. Descriptor samples retain for 7 days and unmatched samples for 24 hours.
 
-Both settings live on the descriptor in Postgres and ride along with the engine snapshot.
+Retention metadata and the stable unmatched scope identity ride in the engine snapshot. The console does not ask an operator to enable collection and does not present a runtime sampling switch.
 
-**Unmatched sampling is independently opt-in at deployment scope, off by default, with its own TTL and stable storage identity.** Sample operations use explicit capabilities rather than inheriting broad authoring access: `descriptor_samples:read`, `unmatched_samples:read`, and `sampling:write`. The deployment administrator receives all three. A descriptor sample route also verifies that the descriptor exists; unmatched access never follows implicitly from descriptor access.
+Sample reads use explicit capabilities rather than inheriting broad authoring access: `descriptor_samples:read` and `unmatched_samples:read`. The deployment administrator receives both. A descriptor sample route also verifies that the descriptor exists; unmatched access never follows implicitly from descriptor access.
 
 Sampling fields are part of required snapshot schema v3. The control plane and engine cut over atomically: row source, scoped labels, descriptors, definitions, ingestion keys, and sampling configuration are read and installed together. Missing or malformed required fields reject the refresh and preserve the last-known-good snapshot; no older snapshot schema is accepted.
 
 
-ClickHouse can drive row expiry from a **column expression** rather than a fixed interval. The engine computes `expires_at` from the authorized scope's configured retention when it writes each row:
+ClickHouse can drive row expiry from a **column expression** rather than a fixed interval. The engine computes `expires_at` from the scope's fixed retention when it writes each row:
 
 ```sql
 TTL expires_at
@@ -198,12 +198,11 @@ TTL expires_at
 
 Also decided:
 
-- **Access control** — descriptor and unmatched reads require their explicit sample capabilities and a valid scope; sampling mutations require `sampling:write`.
+- **Access control** — descriptor and unmatched reads require their explicit sample capabilities and a valid scope.
 - **No field-level redaction.** Tempting, but self-defeating: the entire value of a sample is seeing fields the user has *not* yet written a rule for.
 
 Three behaviors of row-driven TTL follow from expiry being baked into each row:
 
-- **Changing a scope's TTL affects only rows written afterward.** Existing catalog entries keep their original `expires_at` until the next sample for the same combination replaces them, at which point the new row's TTL applies. A combination that has stopped arriving therefore ages out on the TTL it was written under.
-- **Disabling sampling stops future writes; it does not purge retained rows.** The UI states this before confirmation and continues to show authorized retained samples until they expire. Phase 5 adds no purge operation; immediate erasure is a distinct future capability.
+- **Retention changes affect only rows written afterward.** If a future migration changes a scope's fixed TTL, existing catalog entries keep their original `expires_at` until the next sample for the same combination replaces them. A combination that has stopped arriving therefore ages out on the TTL it was written under.
+- **Disabling sampling at engine startup stops future writes; it does not purge retained rows.** Authorized retained samples remain readable until they expire. Immediate erasure is a distinct future capability.
 - **TTL expiry happens during merges, so `expires_at` marks eligibility, not an exact deletion deadline.** Phase 5's operational objective is removal within 24 hours after `expires_at`, measured by a bounded health query and alerted. Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout`; do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times. CI asserts the TTL expression and stored expiry, not wall-clock deletion. A compliance-grade deadline still requires an explicit purge path and independently verified SLA.
-

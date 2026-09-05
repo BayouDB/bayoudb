@@ -141,6 +141,13 @@
       "when": 1786335718947,
       "tag": "0019_control_plane_rbac",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1788581781318,
+      "tag": "0020_default_sampling_remove_console_ai",
+      "breakpoints": true
     }
   ]
 }

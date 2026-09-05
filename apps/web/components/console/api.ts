@@ -53,8 +53,6 @@ export type Descriptor = {
   name: string;
   selectors: DescriptorSelector[];
   enabled: boolean;
-  samplingEnabled: boolean;
-  samplingTtlHours: number;
   revision: number;
   /** The default every inheriting metric on this descriptor evaluates with. Never null. */
   timestampSource: "wall_clock" | "field";
@@ -413,10 +411,6 @@ export const ROLE_PERMISSION_LABELS: Record<ControlPermission, string> = {
   "validation:write": "Publish validation events",
   "descriptor_samples:read": "View descriptor samples",
   "unmatched_samples:read": "View unmatched samples",
-  "sampling:write": "Manage sampling",
-  "ai_settings:write": "Manage AI settings",
-  "suggestions:read": "View suggestions",
-  "suggestions:write": "Manage suggestions",
   "queries:read": "Query metrics",
 };
 
@@ -432,10 +426,6 @@ export const NAMESPACE_PERMISSIONS: Record<ControlPermission, true | undefined> 
   "validation:write": undefined,
   "descriptor_samples:read": undefined,
   "unmatched_samples:read": undefined,
-  "sampling:write": undefined,
-  "ai_settings:write": undefined,
-  "suggestions:read": undefined,
-  "suggestions:write": undefined,
 };
 
 export function listRolesRequest(signal?: AbortSignal): Promise<{ roles: Role[] }> {

@@ -10,11 +10,19 @@ import {
   writeProvisioning,
 } from "./demo.mjs";
 
+const demoSource = await readFile(new URL("./demo.mjs", import.meta.url), "utf8");
+
 function assignment(text, key) {
   return text.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1];
 }
 
 describe("demo Better Auth environment", () => {
+  test("does not call removed runtime sampling controls", () => {
+    expect(demoSource).not.toContain("/sampling");
+    expect(demoSource).not.toContain("samplingEnabled");
+    expect(demoSource).not.toContain("samplingTtlHours");
+  });
+
   test("migrates the legacy demo login and derives the public URL", () => {
     const result = ensureDemoAuthEnvironment([
       "BAYOU_CONTROL_PLANE_URL=http://127.0.0.1:4100",

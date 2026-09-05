@@ -16,7 +16,7 @@ export const MAX_CLICKHOUSE_RESPONSE_BYTES = 8 * 1024 * 1024;
 /**
  * Per-query execution ceiling. Every caller gets `BASE_CLICKHOUSE_BUDGET`
  * unless it explicitly asks for more, so raising the derived ceiling cannot
- * silently raise it for the catalog, activity, or recommendation reads.
+ * silently raise it for catalog or activity reads.
  */
 export type ClickHouseExecutionBudget = {
   maxMemoryBytes: number;

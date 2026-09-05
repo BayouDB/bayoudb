@@ -35,9 +35,8 @@ OAuth scopes are exact tool/action grants, not Bayou role grants:
 | `definitions:write` | `definitions:write` | Create and revision-check base/derived definitions and namespaces |
 | `descriptors:read` | `descriptors:read` | Read descriptor metadata |
 | `descriptors:write` | `descriptors:write` | Create and revision-check descriptors |
-| `descriptor_samples:read` | `descriptor_samples:read` | Discover/fetch retained events for one descriptor and read its sampling state |
-| `unmatched_samples:read` | `unmatched_samples:read` | Discover/fetch unmatched retained events and read unmatched sampling state |
-| `sampling:write` | `sampling:write` | Revision-check descriptor or unmatched sampling changes |
+| `descriptor_samples:read` | `descriptor_samples:read` | Discover/fetch retained events for one descriptor |
+| `unmatched_samples:read` | `unmatched_samples:read` | Discover/fetch unmatched retained events |
 | `validation:write` | `validation:write` | Publish one bounded validation event |
 
 Tools enforce their exact OAuth scope individually, then require the corresponding current Bayou permission. `/api/mcp` requires a human token with string `sub` and positive integer `bayou_session_generation`; it loads that user by subject and compares the token generation with the current Bayou `sessionGeneration` on every request. Unknown, disabled, or stale-generation subjects receive 401; reset-required subjects receive 403 `password_change_required`. A valid OAuth scope without the current Bayou permission fails authorization, and role changes take effect on the next request. A namespace-bearing tool also checks its authoritative namespace owner inside the operation; `definitions:write` remains the OAuth scope for namespace tools, while `namespaces:manage` is the separate Bayou permission.
@@ -68,9 +67,9 @@ The browser authorization journey is: connect an MCP client to the resource URL,
 
 ## Catalog Operator tool surface
 
-The initial MCP surface can read/query and author base and derived metrics, manage namespaces and descriptors, inspect retained descriptor or unmatched samples, change sampling, and publish one validation event. It exposes no delete or soft-delete operations, ingestion-key operations, AI settings or suggestions, schema/migration operations, resources, or prompts.
+The initial MCP surface can read/query and author base and derived metrics, manage namespaces and descriptors, inspect retained descriptor or unmatched samples, and publish one validation event. It exposes no delete or soft-delete operations, ingestion-key operations, sampling startup policy, schema/migration operations, resources, or prompts.
 
-Revision-bearing writes preserve the existing optimistic-concurrency contract. Create operations mutate but do not destroy existing state. Updates, enable/disable operations, derived source review, and sampling changes are conservatively described as destructive to MCP clients. Read and preview operations are read-only.
+Revision-bearing writes preserve the existing optimistic-concurrency contract. Create operations mutate but do not destroy existing state. Updates, enable/disable operations, and derived source review are conservatively described as destructive to MCP clients. Read and preview operations are read-only.
 
 Tools call shared domain/application services directly, never internal HTTP routes. Transport input is validated with Zod and the existing canonical parsers. Application errors map to stable public MCP error results without logging payloads or tokens. Successful and tool-execution-error results retain bounded `structuredContent`; their first `TextContent` item is exactly `<summary>\n<compact JSON serialization of structuredContent>`. Both the [MCP 2025-06-18 tools specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) used by demo compatibility and the [MCP 2026-07-28 tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content) used by deployments say structured results should also serialize JSON into text for backward compatibility. OAuth and transport failures remain protocol responses; the expected pre-auth `401` challenges and stateless `GET` `405` responses are outside this result contract. The read-only `get_catalog_operator_guide` tool is the canonical client-facing authoring guide: its workflow, examples, result/error conventions, and opaque query shapes must let an authenticated client operate without source-code access. Each registered tool description supplements that guide with operation-specific constraints.
 
@@ -93,7 +92,6 @@ The exact first-release registry is:
 | `list_descriptors` | `descriptors:read` | Current descriptor summaries with opaque cursor |
 | `discover_events` | Sample-read scope selected by `scope.kind` | Bounded retained-event catalog page |
 | `get_event` | Sample-read scope selected by `scope.kind` | One retained raw event marked untrusted |
-| `get_sampling_settings` | Sample-read scope selected by `scope.kind` | Current descriptor or unmatched sampling state |
 | `preview_base_metric` | `definitions:write` | Unpersisted typed extraction preview |
 | `publish_validation_event` | `validation:write` | Keyless single-event validation with `TestEventResult` |
 | `create_base_metric` | `definitions:write` | Canonical base definition draft |
@@ -109,8 +107,6 @@ The exact first-release registry is:
 | `create_descriptor` | `descriptors:write` | Canonical descriptor draft |
 | `update_descriptor` | `descriptors:write` | Descriptor ID, expected revision, and canonical draft |
 | `set_descriptor_enabled` | `descriptors:write` | Descriptor ID, expected revision, and enabled state |
-| `set_descriptor_sampling` | `sampling:write` | Descriptor ID, expected revision, and retention settings |
-| `set_unmatched_sampling` | `sampling:write` | Expected revision and retention settings |
 
 ## Untrusted event data and output limits
 
@@ -134,6 +130,6 @@ Better Auth verifies bearer signature, issuer, audience, expiry, and resource bi
 
 No token or an invalid token receives `401` plus `WWW-Authenticate` pointing to RFC 9728 protected-resource metadata. A valid token missing a tool scope receives `403` plus a challenge naming the missing scope. Unsupported protocol initialization returns `UnsupportedProtocolVersionError` (`-32022`) listing only `2026-07-28`; discovery advertises only that version.
 
-## Independence from recommendations
+## AI integration boundary
 
-The OpenRouter recommendation worker and `apps/web/lib/recommendations/*` remain separate. They are neither an MCP runtime nor part of OAuth authorization, and the Vercel AI SDK does not serve MCP requests.
+Hosted MCP is BayouDB's AI integration boundary. BayouDB does not ship a model-provider client, recommendation worker, console AI consent, or stored AI suggestions. MCP clients operate through the same authorization and deterministic application services as the console; retained event payloads remain explicitly marked untrusted.

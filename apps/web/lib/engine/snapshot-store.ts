@@ -22,6 +22,9 @@ import {
   type SnapshotVersion,
 } from "./snapshot";
 
+const DESCRIPTOR_SAMPLE_TTL_HOURS = 168;
+const UNMATCHED_SAMPLE_TTL_HOURS = 24;
+
 export interface SnapshotStore {
   read(expectedVersion?: SnapshotVersion): Promise<SnapshotReadResult>;
 }
@@ -65,8 +68,6 @@ async function readInTransaction(
     .select({
       descriptorId: descriptors.id,
       selectors: descriptors.selectors,
-      samplingEnabled: descriptors.samplingEnabled,
-      samplingTtlHours: descriptors.samplingTtlHours,
       timestampSource: descriptors.timestampSource,
       timestampPath: descriptors.timestampPath,
       timestampEncoding: descriptors.timestampEncoding,
@@ -78,7 +79,7 @@ async function readInTransaction(
   const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows.map((row) => ({
     descriptorId: row.descriptorId,
     selectors: row.selectors,
-    sampling: { enabled: row.samplingEnabled, ttlHours: row.samplingTtlHours },
+    sampling: { enabled: true, ttlHours: DESCRIPTOR_SAMPLE_TTL_HOURS },
   }));
   // The descriptor's default never reaches the wire. It exists only to resolve
   // an inheriting definition into the single required timestamp policy emitted
@@ -205,8 +206,6 @@ async function readInTransaction(
 
   const [unmatchedSampling] = await tx
     .select({
-      enabled: unmatchedSamplingConfig.enabled,
-      ttlHours: unmatchedSamplingConfig.ttlHours,
       sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
     })
     .from(unmatchedSamplingConfig)
@@ -227,8 +226,11 @@ async function readInTransaction(
       descriptors: descriptorSnapshots,
       definitions,
       ingestionApiKeys: keyRows,
-      unmatchedSampling,
+      unmatchedSampling: {
+        enabled: true,
+        ttlHours: UNMATCHED_SAMPLE_TTL_HOURS,
+        sampleScopeId: unmatchedSampling.sampleScopeId,
+      },
     },
   };
 }
-

@@ -1,6 +1,6 @@
 import { isLosslessNumber, parse } from "lossless-json";
 
-/** Numeric token retained exactly as it appeared in the sampled JSON. */
+/** Numeric token retained exactly as it appeared in sampled JSON. */
 export type ExactJsonNumber = { readonly isLosslessNumber: true; readonly value: string };
 
 export function parseExactJson(text: string): unknown {
@@ -33,8 +33,6 @@ export function canonicalExactNumberText(value: unknown): string | null {
     scale -= 1;
   }
   if (scale <= 0) return `${sign}${digits}${"0".repeat(-scale)}`;
-  if (scale >= digits.length) {
-    return `${sign}0.${"0".repeat(scale - digits.length)}${digits}`;
-  }
+  if (scale >= digits.length) return `${sign}0.${"0".repeat(scale - digits.length)}${digits}`;
   return `${sign}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
 }

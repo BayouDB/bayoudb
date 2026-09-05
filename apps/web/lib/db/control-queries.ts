@@ -28,8 +28,6 @@ export async function listDescriptorsUsing(
       name: descriptors.name,
       selectors: descriptors.selectors,
       enabled: descriptors.enabled,
-      samplingEnabled: descriptors.samplingEnabled,
-      samplingTtlHours: descriptors.samplingTtlHours,
       revision: descriptors.revision,
       createdAt: descriptors.createdAt,
       updatedAt: descriptors.updatedAt,

@@ -8,7 +8,6 @@ import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization"
 import { DEPLOYMENT_ADMIN_USER_ID } from "@/lib/auth/better-auth";
 import { getSession } from "@/lib/auth/session";
 import { getMetricCatalogNavigationSummaryUsing, listDescriptorsUsing } from "@/lib/db/control-queries";
-import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence";
 
 /**
  * The console shell.
@@ -16,15 +15,14 @@ import { countPendingSuggestionsUsing } from "@/lib/recommendations/persistence"
  * Everything authenticated renders inside this layout, so the rail is mounted
  * once and navigation between views never repaints it. The tallies are read
  * here rather than per-view because they are what tells an operator where to
- * look next — an unscheduled definition or a pending suggestion is visible from
- * any view, without opening it.
+ * look next — an unscheduled definition is visible from any view without
+ * opening it.
  */
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
   const session = await getSession();
   if (!session) redirect("/login");
   if (session.passwordChangeRequired) redirect("/password/change");
 
-  const canReadSuggestions = hasPermission(session, "suggestions:read");
   const canReadDescriptors = hasPermission(session, "descriptors:read");
   const canReadDefinitions = hasPermission(session, "definitions:read");
   const canReadCatalog =
@@ -32,16 +30,11 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     hasPermission(session, "unmatched_samples:read");
   const canReadQueries = hasPermission(session, "queries:read");
   const canManageNamespaces = hasPermission(session, "namespaces:manage");
-  const canReadSettings =
-    canReadDescriptors ||
-    hasPermission(session, "unmatched_samples:read") ||
-    hasPermission(session, "sampling:write") ||
-    hasPermission(session, "ai_settings:write");
   const definitionNamespaceScope = canReadDefinitions
     ? authorizedNamespaceIds(session, "definitions:read")
     : new Set<string>();
   const isAdministrator = session.roles.some((role) => role.systemKey === "administrator");
-  const [descriptors, catalog, pendingSuggestions] = await Promise.all([
+  const [descriptors, catalog] = await Promise.all([
     canReadDescriptors ? listDescriptorsUsing() : Promise.resolve([]),
     canReadDefinitions
       ? getMetricCatalogNavigationSummaryUsing(undefined, definitionNamespaceScope)
@@ -53,7 +46,6 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           unscheduledMetrics: [],
           latestEnabledMetric: null,
         }),
-    canReadSuggestions ? countPendingSuggestionsUsing() : Promise.resolve(0),
   ]);
 
   const groups: RailGroup[] = [
@@ -78,21 +70,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           disabled: !canReadDefinitions,
         },
         { href: "/namespaces", label: "Namespaces", icon: "folderTree", disabled: !canReadDefinitions && !canManageNamespaces },
-        {
-          href: "/suggestions",
-          label: "Suggestions",
-          icon: "sparkles",
-          tally: canReadSuggestions ? pendingSuggestions : undefined,
-          alert: canReadSuggestions && pendingSuggestions > 0,
-          disabled: !canReadSuggestions,
-        },
       ],
     },
     {
       label: "Operate",
       items: [
         { href: "/keys", label: "Ingestion keys", icon: "key", disabled: !hasPermission(session, "ingestion_keys:read") },
-        { href: "/settings", label: "Retention & AI", icon: "settings", disabled: !canReadSettings },
+        { href: "/settings", label: "Settings", icon: "settings" },
         { href: "/mcp", label: "MCP", icon: "plug" },
       ],
     },

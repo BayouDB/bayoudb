@@ -45,7 +45,6 @@ const EXPECTED_TOOLS = [
   "get_catalog_operator_guide",
   "get_event",
   "get_metric",
-  "get_sampling_settings",
   "list_descriptors",
   "list_metric_versions",
   "list_metrics",
@@ -59,8 +58,6 @@ const EXPECTED_TOOLS = [
   "set_base_metric_enabled",
   "set_derived_metric_enabled",
   "set_descriptor_enabled",
-  "set_descriptor_sampling",
-  "set_unmatched_sampling",
   "update_base_metric",
   "update_derived_metric",
   "update_descriptor",
@@ -85,7 +82,7 @@ describe("BayouDB MCP server", () => {
     };
 
     const result = await client.listTools();
-    expect(result.tools).toHaveLength(27);
+    expect(result.tools).toHaveLength(24);
     expect(result.tools.map(({ name }) => name).sort()).toEqual(EXPECTED_TOOLS);
     expect(result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
     expect(result.tools.every((tool) => tool.outputSchema !== undefined)).toBeTrue();
@@ -100,7 +97,6 @@ describe("BayouDB MCP server", () => {
     expect(toolsByName.get("preview_derived_metric")?.annotations?.readOnlyHint).toBeTrue();
     expect(toolsByName.get("create_base_metric")?.annotations?.destructiveHint).toBeFalse();
     expect(toolsByName.get("update_base_metric")?.annotations?.destructiveHint).toBeTrue();
-    expect(toolsByName.get("set_unmatched_sampling")?.annotations?.destructiveHint).toBeTrue();
     expect(toolsByName.get("publish_validation_event")).toMatchObject({
       title: "Publish validation event",
       description: "Publish one JSON object as a real ingest through the authenticated validation path and return collection diagnostics. Matching metric rows and enabled retained samples are written. When validating a new or updated metric, supply snapshotVersion, definitionId, and metricId from that mutation so BayouDB waits for engine propagation. This never creates or accepts an ingestion key and never retries the event automatically.",
@@ -221,7 +217,7 @@ describe("BayouDB MCP server", () => {
       if (scope === null) continue;
       expect(requiredMcpToolScope(toolName, {})).toBe(scope);
     }
-    for (const toolName of ["discover_events", "get_event", "get_sampling_settings"]) {
+    for (const toolName of ["discover_events", "get_event"]) {
       expect(requiredMcpToolScope(toolName, {
         scope: { kind: "descriptor" },
       })).toBe("descriptor_samples:read");

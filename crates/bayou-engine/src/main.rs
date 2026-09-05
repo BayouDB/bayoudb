@@ -6,7 +6,8 @@ use anyhow::Context as _;
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
 use bayou_engine::{
     DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, SnapshotClient,
-    SyncConfig, router, validate_ingress_bind, validation_ingest_token_from_env,
+    SyncConfig, router, sampling_enabled_from_env, validate_ingress_bind,
+    validation_ingest_token_from_env,
 };
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -40,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
     let snapshot_client = SnapshotClient::new(sync_config);
     let validation_ingest_token =
         validation_ingest_token_from_env().context("read validation ingestion configuration")?;
+    let sampling_enabled = sampling_enabled_from_env().context("read sampling configuration")?;
 
     let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
     let clickhouse_url = config.url.clone();
@@ -60,7 +62,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind {addr}"))?;
 
-    let state = EngineState::new(writer).with_validation_ingest_token(validation_ingest_token);
+    let state = EngineState::new(writer)
+        .with_validation_ingest_token(validation_ingest_token)
+        .with_sampling_enabled(sampling_enabled);
     let snapshot_state = state.snapshot_state();
     tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 
@@ -72,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
         write_concurrency = write_concurrency,
+        sampling_enabled,
         "bayou-engine listening"
     );
 

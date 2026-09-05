@@ -29,7 +29,7 @@ describe("authorization policy", () => {
       namespaceAccess: { kind: "all" },
     }]);
 
-    expect(hasPermission(administrator, "ai_settings:write")).toBe(true);
+    expect(hasPermission(administrator, "descriptor_samples:read")).toBe(true);
     expect(hasPermission(administrator, "definitions:write", "namespace-b")).toBe(true);
     expect(authorizedNamespaceIds(administrator, "queries:read")).toBe("all");
   });
@@ -39,13 +39,13 @@ describe("authorization policy", () => {
       id: "operator",
       name: "Operator",
       systemKey: null,
-      permissions: ["descriptors:read", "sampling:write"],
+      permissions: ["descriptors:read", "descriptor_samples:read"],
       namespaceAccess: { kind: "selected", namespaceIds: ["namespace-a"] },
     }]);
 
     expect(hasPermission(user, "descriptors:read")).toBe(true);
     expect(hasPermission(user, "descriptors:read", "namespace-b")).toBe(true);
-    expect(() => requirePermission(user, "sampling:write")).not.toThrow();
+    expect(() => requirePermission(user, "descriptor_samples:read")).not.toThrow();
   });
 
   test("selected and all namespace grants are evaluated on the same role", () => {

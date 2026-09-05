@@ -55,8 +55,6 @@ describe("PostgresSnapshotStore", () => {
         },
         { path: "appName" },
       ],
-      samplingEnabled: true,
-      samplingTtlHours: 168,
       // The descriptor's default is read to resolve inheriting definitions; this
       // one's metric carries an explicit override, so the default is irrelevant
       // to the serialized result and stays arrival time.
@@ -89,9 +87,7 @@ describe("PostgresSnapshotStore", () => {
       descriptorId: descriptor.descriptorId,
       keyBinding: null,
     };
-    const unmatchedSampling = {
-      enabled: false,
-      ttlHours: 24,
+    const unmatchedSamplingRow = {
       sampleScopeId: "44444444-4444-4444-4444-444444444444",
     };
     const apiKey = {
@@ -106,7 +102,7 @@ describe("PostgresSnapshotStore", () => {
         if (selects === 2) return query([descriptor]);
         if (selects === 3) return query([definitionRow]);
         if (selects === 4) return query([association]);
-        if (selects === 5) return query([unmatchedSampling]);
+        if (selects === 5) return query([unmatchedSamplingRow]);
         return query([apiKey]);
       },
     } as unknown as DatabaseTransaction;
@@ -151,7 +147,11 @@ describe("PostgresSnapshotStore", () => {
           },
         ],
         ingestionApiKeys: [apiKey],
-        unmatchedSampling,
+        unmatchedSampling: {
+          enabled: true,
+          ttlHours: 24,
+          sampleScopeId: unmatchedSamplingRow.sampleScopeId,
+        },
       },
     });
     expect(selects).toBe(6);

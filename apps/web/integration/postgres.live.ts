@@ -29,7 +29,6 @@ import { listDefinitionsUsing, listDescriptorsUsing, listIngestionApiKeysUsing }
 import {
   createNamespaceUsing,
   getDefaultNamespaceUsing,
-  listNamespacesUsing,
   renameNamespaceUsing,
   softDeleteNamespaceUsing,
 } from "../lib/db/namespaces";
@@ -51,22 +50,16 @@ import {
   ENV_PASSWORD_SENTINEL,
 } from "../lib/auth/better-auth";
 import { applyLoginAttemptUsing, LOGIN_FAILURES_BEFORE_LOCKOUT } from "../lib/auth/login-throttle";
-import { setDescriptorSamplingUsing, setUnmatchedSamplingUsing } from "../lib/db/sampling";
 import { readSnapshotUsing } from "../lib/engine/snapshot-store";
 import { ApplicationError } from "../lib/errors/application-error";
 import { assertValidZenExpressions } from "../lib/zen/adapter";
 import {
   loginThrottle,
-  aiRecommendationSettings,
-  derivedMetricDefinitions,
   descriptors,
   metricDefinitionDescriptors,
   metricDefinitionVersions,
   metricDefinitions,
-  namespaces,
-  recommendationJobs,
   snapshotState,
-  unmatchedSamplingConfig,
 } from "../lib/db/schema";
 import { responseToFrames } from "../../grafana-datasource/src/mapping";
 import { FullStackFixture } from "./full-stack-fixture";
@@ -492,68 +485,6 @@ describe.serial("live Postgres metadata boundary", () => {
     });
   });
 
-  test("sampling mutations bump exactly once and rejected changes preserve metadata", async () => {
-    const descriptor = await createDescriptorUsing(database, {
-      name: "sampling metadata guarantees",
-      selectors: [{ path: "kind", expected: { type: "string", value: "sampling-metadata" } }],
-      timestampSource: { kind: "wallClock" },
-    });
-    const beforeInvalid = (await database.select().from(snapshotState))[0]!.snapshotVersion;
-    for (const ttlHours of [0, 721, 1.5]) {
-      expect(() => setDescriptorSamplingUsing(
-        database,
-        descriptor.value.descriptorId,
-        { enabled: true, ttlHours },
-        descriptor.value.revision,
-      )).toThrow("Request validation failed");
-    }
-    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(beforeInvalid);
-
-    const enabled = await setDescriptorSamplingUsing(
-      database,
-      descriptor.value.descriptorId,
-      { enabled: true, ttlHours: 48 },
-      descriptor.value.revision,
-    );
-    expect(BigInt(enabled.snapshotVersion)).toBe(beforeInvalid + BigInt(1));
-    await expect(setDescriptorSamplingUsing(
-      database,
-      descriptor.value.descriptorId,
-      { enabled: false, ttlHours: 24 },
-      descriptor.value.revision,
-    )).rejects.toThrow("changed by another request");
-    const [afterConflict] = await database.select().from(descriptors)
-      .where(eq(descriptors.id, descriptor.value.descriptorId));
-    expect(afterConflict).toMatchObject({ samplingEnabled: true, samplingTtlHours: 48 });
-    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(enabled.snapshotVersion));
-
-    let directConstraintError: unknown;
-    try {
-      await database.update(descriptors).set({ samplingTtlHours: 0 })
-        .where(eq(descriptors.id, descriptor.value.descriptorId));
-    } catch (error) {
-      directConstraintError = error;
-    }
-    expect(directConstraintError).toBeDefined();
-    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(enabled.snapshotVersion));
-
-    const unmatchedBefore = (await database.select().from(snapshotState))[0]!.snapshotVersion;
-    const unmatched = await setUnmatchedSamplingUsing(
-      database,
-      { enabled: true, ttlHours: 36 },
-      1,
-    );
-    expect(BigInt(unmatched.snapshotVersion)).toBe(unmatchedBefore + BigInt(1));
-    expect(() => setUnmatchedSamplingUsing(
-      database,
-      { enabled: true, ttlHours: 1.5 },
-    unmatched.value.revision,
-    )).toThrow("Request validation failed");
-    const [unmatchedRow] = await database.select().from(unmatchedSamplingConfig);
-    expect(unmatchedRow).toMatchObject({ enabled: true, ttlHours: 36 });
-    expect((await database.select().from(snapshotState))[0]!.snapshotVersion).toBe(BigInt(unmatched.snapshotVersion));
-  });
-
   test("cookie-authenticated validation ingestion persists a targeted row before any producer key exists", async () => {
     const fixture = await FullStackFixture.start();
     try {
@@ -721,35 +652,9 @@ describe.serial("live Postgres metadata boundary", () => {
       }>(cookie, "/api/control/ingestion-keys", { name: "route-authored producer" });
       await fixture.waitForEngineSnapshot(key.snapshotVersion);
 
-      const disabledEvent = '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
-      await fixture.ingest(key.value.apiKey, disabledEvent);
-      // The descriptor still resolves (`acceptance` matches and
-      // `payload.region` is scalar), while the definition binding does not.
-      // Without the bound-index lookup both definitions would evaluate and
-      // emit rows because `retain` is true.
-      const outsideBinding = await fixture.ingest(
-        key.value.apiKey,
-        '{"acceptance":true,"retain":true,"payload":{"amount":999,"region":"eu","platform":"pc","timestamp":1800000000000}}',
-      );
-      expect((await outsideBinding.json() as { rows: number }).rows).toBe(0);
-      expect(Number((await fixture.clickhouse(
-        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
-        fixture.clickhouseDatabase,
-      )).trim())).toBe(0);
-
-      const enabled = await fixture.request<{
-        snapshotVersion: string;
-        value: { revision: number };
-      }>(cookie, "PATCH", `/api/control/descriptors/${descriptor.value.descriptorId}/sampling`, {
-        enabled: true,
-        ttlHours: 48,
-        revision: descriptor.value.revision,
-      });
-      await fixture.waitForEngineSnapshot(enabled.snapshotVersion);
-
       const retainedEvent = '{"acceptance":true,"retain":true,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}';
       await fixture.ingest(key.value.apiKey, retainedEvent);
-      await fixture.ingest(key.value.apiKey, disabledEvent);
+      await fixture.ingest(key.value.apiKey, '{"acceptance":true,"retain":false,"payload":{"amount":49.5,"region":"us","platform":"pc","timestamp":1800000000000}}');
       await waitForValue(async () => Number((await fixture.clickhouse(
         `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
@@ -775,7 +680,7 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(stored.key_hash).toMatch(/^\d{1,39}$/);
       expect(stored.key_values).toEqual({ "payload.region": "\"us\"" });
       expect(stored.payload).toBe(retainedEvent);
-      expect(Number(stored.ttl_hours)).toBe(48);
+      expect(Number(stored.ttl_hours)).toBe(168);
       expect(Number((await fixture.clickhouse(
         `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'descriptor' AND sample_scope_id = '${descriptor.value.descriptorId}' FORMAT TabSeparatedRaw`,
         fixture.clickhouseDatabase,
@@ -844,25 +749,10 @@ describe.serial("live Postgres metadata boundary", () => {
         ],
       });
 
-      const unmatchedBeforeResponse = await fetch(
-        `${fixture.controlOrigin}/api/control/sampling/unmatched`,
-        { headers: { cookie } },
-      );
-      expect(unmatchedBeforeResponse.status).toBe(200);
-      const unmatchedBefore = await unmatchedBeforeResponse.json() as { revision: number };
-      const unmatched = await fixture.request<{
-        snapshotVersion: string;
-        value: { sampleScopeId: string };
-      }>(cookie, "PATCH", "/api/control/sampling/unmatched", {
-        enabled: true,
-        ttlHours: 24,
-        revision: unmatchedBefore.revision,
-      });
-      await fixture.waitForEngineSnapshot(unmatched.snapshotVersion);
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"first"}');
       await fixture.ingest(key.value.apiKey, '{"unclaimed":"quota-skipped"}');
       await waitForValue(async () => Number((await fixture.clickhouse(
-        `SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'unmatched' AND sample_scope_id = '${unmatched.value.sampleScopeId}' FORMAT TabSeparatedRaw`,
+        "SELECT uniqExact(key_hash) FROM event_key_samples WHERE sample_scope_kind = 'unmatched' FORMAT TabSeparatedRaw",
         fixture.clickhouseDatabase,
       )).trim()), 1);
       const unmatchedCatalogBase = `${fixture.controlOrigin}/api/control/sampling/unmatched/catalog`;
@@ -874,15 +764,6 @@ describe.serial("live Postgres metadata boundary", () => {
       });
       expect(invalidUnmatched.status).toBe(401);
       expect(invalidUnmatched.headers.get("cache-control")).toBe("private, no-store");
-      const invalidSamplingMutation = await fetch(
-        `${fixture.controlOrigin}/api/control/descriptors/${descriptor.value.descriptorId}/sampling`,
-        {
-          method: "PATCH",
-          headers: { "content-type": "application/json", cookie: invalidCookie, origin: fixture.controlOrigin },
-          body: JSON.stringify({ enabled: false, ttlHours: 48, revision: enabled.value.revision }),
-        },
-      );
-      expect(invalidSamplingMutation.status).toBe(401);
       const unmatchedResponse = await fetch(unmatchedCatalogBase, { headers: { cookie } });
       expect(unmatchedResponse.status).toBe(200);
       expect(unmatchedResponse.headers.get("cache-control")).toBe("private, no-store");
@@ -1646,10 +1527,6 @@ describe.serial("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: { kind: "wallClock" },
     }, () => {});
-    // `createDescriptorUsing` already writes the AI settings row and the
-    // creation job. Their foreign keys are ON DELETE RESTRICT, so a hard
-    // delete could not run at all and a soft delete must leave them untouched.
-
     const blockedVersion = (await database.select().from(snapshotState))[0]!.snapshotVersion;
     const blocked = await softDeleteDescriptorUsing(database, descriptorId, 1).catch((error) => error);
     expect(blocked).toBeInstanceOf(ApplicationError);
@@ -1689,11 +1566,6 @@ describe.serial("live Postgres metadata boundary", () => {
       eq(metricDefinitionDescriptors.definitionId, definition.value.definitionId),
       eq(metricDefinitionDescriptors.descriptorId, descriptorId),
     ))).toHaveLength(1);
-    expect(await database.select().from(aiRecommendationSettings)
-      .where(eq(aiRecommendationSettings.descriptorId, descriptorId))).toHaveLength(1);
-    expect(await database.select().from(recommendationJobs)
-      .where(eq(recommendationJobs.descriptorId, descriptorId))).toHaveLength(1);
-
     expect((await listDescriptorsUsing(database)).some((item) => item.id === descriptorId)).toBeFalse();
     const snapshot = await readSnapshotUsing(database);
     if (snapshot.kind !== "snapshot") throw new Error("expected a full snapshot");

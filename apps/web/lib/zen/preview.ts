@@ -3,7 +3,7 @@ import "server-only";
 import type { DefinitionDraft } from "../db/definition-commands";
 import { evaluateZenExpression, parseVendorFailureMessage, validateZenExpressions, type ZenDiagnostic } from "./adapter";
 import type { TimestampSource } from "../db/metadata-types";
-import { canonicalExactNumberText, exactNumberText, isExactJsonNumber, parseExactJson, type ExactJsonNumber } from "../recommendations/exact-json";
+import { canonicalExactNumberText, exactNumberText, isExactJsonNumber, parseExactJson, type ExactJsonNumber } from "../json/exact-json";
 
 /**
  * A draft whose timestamp inheritance has already been resolved to the one

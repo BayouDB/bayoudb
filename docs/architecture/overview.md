@@ -46,7 +46,7 @@ Explicitly out of scope for now. Each is a deliberate deferral, not an oversight
 - **Exactly-once delivery.** At-least-once is accepted; see [Delivery Semantics](engine.md#delivery-semantics).
 - **Bounded late arrival.** Events may land for arbitrarily old buckets, unbounded.
 - **Cardinality enforcement.** A known hazard we knowingly ship without — see [Knowingly shipping without](operations.md#knowingly-shipping-without).
-- **Automatic or implicit AI disclosure.** Phase 7 recommendations require a separate, explicit AI opt-in; sampling consent alone never authorizes third-party processing.
+- **Built-in model-provider integration.** BayouDB does not send retained events to an AI provider or generate console recommendations. Users may connect their own AI clients through the hosted MCP boundary.
 - **Multi-tenancy.** Single tenant for v1, with `tenant_id` reserved in the ClickHouse sort key so it stays retrofittable — see [Tenancy](overview.md#tenancy).
 
 ## Architecture
@@ -81,5 +81,4 @@ Why this one thing and nothing else: virtually every part of multi-tenancy is ch
 
 A constant column compresses to nearly nothing and a constant sort-key prefix does no discriminating work at query time, so the reservation costs approximately zero. It buys back the only door that is genuinely expensive to reopen.
 
-If multi-tenancy ever arrives, these are the places it reaches: descriptor identity (two tenants sending `eventName: "login"` must resolve to different descriptors), ingestion auth (an API key would identify a tenant, and the engine would stamp it per row), sample isolation (cross-tenant sample access would be a breach, not an annoyance, given what payloads may contain), and AI suggestions (tenant A's samples must never inform tenant B's).
-
+If multi-tenancy ever arrives, these are the places it reaches: descriptor identity (two tenants sending `eventName: "login"` must resolve to different descriptors), ingestion auth (an API key would identify a tenant, and the engine would stamp it per row), and sample isolation (cross-tenant sample access would be a breach, not an annoyance, given what payloads may contain).

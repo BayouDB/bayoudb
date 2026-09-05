@@ -67,8 +67,9 @@ pub use batch::{
     Batch, BatchError, EVENT_MUST_BE_OBJECT, Event, MAX_EVENTS_PER_REQUEST, RejectedEvent,
 };
 pub use config::{
-    IngressConfigError, SyncConfig, SyncConfigError, ValidationIngestConfigError,
-    validate_ingress_bind, validation_ingest_token_from_env,
+    IngressConfigError, SamplingConfigError, SyncConfig, SyncConfigError,
+    ValidationIngestConfigError, sampling_enabled_from_env, validate_ingress_bind,
+    validation_ingest_token_from_env,
 };
 pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};

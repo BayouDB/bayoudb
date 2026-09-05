@@ -84,7 +84,6 @@ export class FullStackFixture {
   private web?: ProcessRecord;
   private engine?: ProcessRecord;
   private processEnvironment?: NodeJS.ProcessEnv;
-  private fakeWorkerOutput = "";
 
   private constructor(token: string, controlPort: number, enginePort: number) {
     this.databaseName = `bayou_test_p4_${token}`;
@@ -378,23 +377,6 @@ export class FullStackFixture {
     return row.sample_scope_id;
   }
 
-  async expireRecommendationLease(): Promise<void> {
-    if (!this.sql) throw new Error("Postgres fixture is unavailable");
-    await this.sql`UPDATE recommendation_jobs SET status = 'running', lease_owner = 'crashed-worker', lease_expires_at = now() - interval '1 second' WHERE status = 'queued'`;
-  }
-
-  async makeRecommendationRetriesAvailable(): Promise<void> {
-    if (!this.sql) throw new Error("Postgres fixture is unavailable");
-    await this.sql`UPDATE recommendation_jobs SET available_at = now() - interval '1 second' WHERE status = 'queued'`;
-  }
-
-  fakeRecommendationWorkerOutput(): string { return this.fakeWorkerOutput; }
-
-  async recommendationDiagnostics(): Promise<unknown[]> {
-    if (!this.sql) throw new Error("Postgres fixture is unavailable");
-    return [...await this.sql`SELECT 'setting' AS kind, scope_key AS key, enabled::text AS value FROM ai_recommendation_settings UNION ALL SELECT 'job', trigger_key, concat(status::text, ':', attempts::text, ':', coalesce(last_error_kind, '')) FROM recommendation_jobs ORDER BY kind, key`];
-  }
-
   async descriptorRecord(name: string): Promise<{ id: string; selectors: unknown }> {
     if (!this.sql) throw new Error("Postgres fixture is unavailable");
     const [row] = await this.sql<{ id: string; selectors: unknown }[]>`SELECT id::text, selectors FROM descriptors WHERE name = ${name}`;
@@ -449,12 +431,6 @@ export class FullStackFixture {
     return { definitionId: definition.definition_id, metricId: definition.metric_id, rows };
   }
 
-  async recommendationEvidence(name: string): Promise<string[]> {
-    if (!this.sql) throw new Error("Postgres fixture is unavailable");
-    const [row] = await this.sql<{ evidence_sample_ids: string[] }[]>`SELECT evidence_sample_ids FROM suggestions WHERE proposal->>'name' = ${name}`;
-    return row?.evidence_sample_ids ?? [];
-  }
-
   async catalogSampleIds(kind: "descriptor" | "unmatched", scopeId: string, nonExpired = false): Promise<string[]> {
     const text = await this.clickhouse(`SELECT sample_id
       FROM (
@@ -479,42 +455,6 @@ export class FullStackFixture {
       WHERE md.name = ${name}
       ORDER BY mdd.descriptor_id`;
     return rows.map(({ descriptor_id }) => descriptor_id);
-  }
-
-  async recommendationCounts(): Promise<{ suggestions: number; dismissed: number; accepted: number; shapeDriftJobs: number }> {
-    if (!this.sql) throw new Error("Postgres fixture is unavailable");
-    const [row] = await this.sql<{ suggestions: string; dismissed: string; accepted: string; shape_drift_jobs: string }[]>`
-      SELECT
-        (SELECT count(*) FROM suggestions)::text AS suggestions,
-        (SELECT count(*) FROM suggestions WHERE status = 'dismissed')::text AS dismissed,
-        (SELECT count(*) FROM suggestions WHERE status = 'accepted')::text AS accepted,
-        (SELECT count(*) FROM recommendation_jobs WHERE trigger = 'shape_drift')::text AS shape_drift_jobs`;
-    return { suggestions: Number(row!.suggestions), dismissed: Number(row!.dismissed), accepted: Number(row!.accepted), shapeDriftJobs: Number(row!.shape_drift_jobs) };
-  }
-
-  async runFakeRecommendationWorker(proposals: unknown[], options: { fail?: boolean; schedule?: boolean; maxJobs?: number; now?: string } = {}): Promise<{ worked: number; calls: number }> {
-    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
-    const secret = "deployment-secret-must-not-reach-provider";
-    const record = startProcess("node", ["--conditions", "react-server", "--import", "tsx", "./integration/fake-recommendation-worker.ts"], webRoot, {
-      ...this.processEnvironment,
-      OPENROUTER_API_KEY: secret,
-      BAYOU_FAKE_FORBIDDEN_SECRET: secret,
-      BAYOU_FAKE_PROPOSALS_BASE64: Buffer.from(JSON.stringify(proposals)).toString("base64"),
-      BAYOU_FAKE_PROVIDER_FAIL: String(options.fail ?? false),
-      BAYOU_FAKE_SCHEDULE: String(options.schedule ?? false),
-      BAYOU_FAKE_MAX_JOBS: String(options.maxJobs ?? 1),
-      ...(options.now ? { BAYOU_FAKE_NOW: options.now } : {}),
-    });
-    const exitCode = await Promise.race([
-      new Promise<number>((resolve) => record.process.once("exit", (code) => resolve(code ?? 1))),
-      new Promise<number>((resolve) => setTimeout(() => { record.process.kill("SIGKILL"); resolve(124); }, 60_000)),
-    ]);
-    const output = record.logs.join("");
-    this.fakeWorkerOutput = output;
-    if (exitCode !== 0) throw new Error(`Fake recommendation worker failed (${exitCode}):\n${output}`);
-    const line = output.trimEnd().split("\n").findLast((item) => item.startsWith("{"));
-    if (!line) throw new Error(`Fake recommendation worker returned no result:\n${output}`);
-    return JSON.parse(line) as { worked: number; calls: number };
   }
 
   async clickhouse(query: string, targetDatabase?: string): Promise<string> {

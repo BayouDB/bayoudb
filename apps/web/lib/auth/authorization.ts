@@ -13,10 +13,6 @@ export const ALL_CONTROL_PERMISSIONS = [
   "validation:write",
   "descriptor_samples:read",
   "unmatched_samples:read",
-  "sampling:write",
-  "ai_settings:write",
-  "suggestions:read",
-  "suggestions:write",
   "queries:read",
 ] as const;
 

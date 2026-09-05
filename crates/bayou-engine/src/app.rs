@@ -86,6 +86,7 @@ pub struct EngineState {
     writer: MetricWriter,
     sample_queue: SampleQueue,
     sample_limiter: SamplingLimiter,
+    sampling_enabled: bool,
     snapshot: SnapshotState,
     pub(crate) validation_ingest_token: Option<ValidationIngestToken>,
     /// Permits bounding body-buffering concurrency (`× MAX_BODY_BYTES`).
@@ -105,6 +106,7 @@ impl EngineState {
             writer,
             sample_queue,
             sample_limiter,
+            sampling_enabled: true,
             snapshot: SnapshotState::empty(),
             validation_ingest_token: None,
             body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
@@ -124,6 +126,13 @@ impl EngineState {
         self
     }
 
+    /// Apply the process-wide startup sampling policy.
+    #[must_use]
+    pub fn with_sampling_enabled(mut self, enabled: bool) -> Self {
+        self.sampling_enabled = enabled;
+        self
+    }
+
     #[cfg(test)]
     fn with_sample_queue(
         writer: MetricWriter,
@@ -134,6 +143,7 @@ impl EngineState {
             writer,
             sample_queue,
             sample_limiter,
+            sampling_enabled: true,
             snapshot: SnapshotState::empty(),
             validation_ingest_token: None,
             body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
@@ -292,6 +302,7 @@ async fn ingest(
         let samples = plan_samples(
             &snapshot,
             &state.sample_limiter,
+            state.sampling_enabled,
             batch.events(),
             &extracted,
             request_millis,
@@ -854,10 +865,11 @@ fn now_unix_seconds() -> i64 {
 /// The event's Zen `Variable` is read straight off [`crate::batch::Event`],
 /// which has owned it since `Batch::parse`. Nothing is parsed a second time: the
 /// key paths are a bounded number of direct lookups into that same value, paid
-/// only for scopes an operator explicitly opted into retention for.
+/// only while the engine startup sampling policy is enabled.
 fn plan_samples(
     snapshot: &RuntimeSnapshot,
     limiter: &SamplingLimiter,
+    sampling_enabled: bool,
     events: &[crate::batch::Event],
     extracted: &Extracted,
     now_millis: i64,
@@ -868,6 +880,9 @@ fn plan_samples(
     for (event, resolution) in events.iter().zip(&extracted.resolutions) {
         if resolution.descriptor_ids.is_empty() {
             telemetry::record_unmatched_events(1);
+        }
+        if !sampling_enabled {
+            continue;
         }
         let scopes: Vec<_> = if resolution.descriptor_ids.is_empty() {
             snapshot
@@ -1442,6 +1457,7 @@ mod tests {
         let planned = plan_samples(
             &snapshot,
             &SamplingLimiter::default(),
+            true,
             batch.events(),
             &extracted,
             1_000,
@@ -1461,6 +1477,18 @@ mod tests {
                 row.key_values.get("kind").map(String::as_str) == Some("\"shared\"")
             }),
             "descriptor samples carry their declared key values"
+        );
+        assert!(
+            plan_samples(
+                &snapshot,
+                &SamplingLimiter::default(),
+                false,
+                batch.events(),
+                &extracted,
+                1_000,
+            )
+            .is_empty(),
+            "the engine startup policy disables all sample planning",
         );
 
         let definition = bayou_core::CompiledDefinition::compile(
@@ -1507,6 +1535,7 @@ mod tests {
             plan_samples(
                 &unmatched_snapshot,
                 &SamplingLimiter::default(),
+                true,
                 oversized.events(),
                 &before_sampling,
                 2_000,
@@ -1528,6 +1557,7 @@ mod tests {
                 plan_samples(
                     &disabled_snapshot,
                     &SamplingLimiter::default(),
+                    true,
                     oversized.events(),
                     &disabled_extracted,
                     2_000,
@@ -1546,7 +1576,7 @@ mod tests {
                 .reserve_at(QuotaRoot::Descriptor(stale), 0, 0)
                 .is_ok()
         );
-        let _ = plan_samples(&snapshot, &limiter, batch.events(), &extracted, 2_000);
+        let _ = plan_samples(&snapshot, &limiter, true, batch.events(), &extracted, 2_000);
         assert!(
             limiter
                 .reserve_at(QuotaRoot::Descriptor(stale), 0, 2_001)
@@ -1580,6 +1610,7 @@ mod tests {
         let planned = plan_samples(
             &snapshot,
             &SamplingLimiter::default(),
+            true,
             batch.events(),
             &extracted,
             1_000,

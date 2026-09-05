@@ -21,7 +21,7 @@ import {
   listDescriptorsUsing,
   listIngestionApiKeysUsing,
 } from "@/lib/db/control-queries";
-import { snapshotState, unmatchedSamplingConfig } from "@/lib/db/schema";
+import { snapshotState } from "@/lib/db/schema";
 import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 import { grafanaDashboardUrl } from "@/lib/integrations/grafana";
 
@@ -45,15 +45,13 @@ export default async function Overview() {
   const canReadDescriptors = hasPermission(session, "descriptors:read");
   const canReadDefinitions = hasPermission(session, "definitions:read");
   const canReadKeys = hasPermission(session, "ingestion_keys:read");
-  const canReadUnmatched = hasPermission(session, "unmatched_samples:read")
-    || hasPermission(session, "sampling:write");
   const canWriteDescriptors = hasPermission(session, "descriptors:write");
   const canWriteDefinitions = hasPermission(session, "definitions:write");
   const definitionNamespaceScope = canReadDefinitions
     ? authorizedNamespaceIds(session, "definitions:read")
     : new Set<string>();
   const database = getDb();
-  const [descriptors, catalog, keys, [snapshot], [unmatched]] = await Promise.all([
+  const [descriptors, catalog, keys, [snapshot]] = await Promise.all([
     canReadDescriptors
       ? listDescriptorsUsing(database, definitionNamespaceScope)
       : Promise.resolve([]),
@@ -70,15 +68,8 @@ export default async function Overview() {
     canReadKeys ? listIngestionApiKeysUsing(database) : Promise.resolve([]),
     // Keep the deployment snapshot visible to every authenticated operator.
     database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
-    canReadUnmatched
-      ? database
-        .select({ enabled: unmatchedSamplingConfig.enabled, ttlHours: unmatchedSamplingConfig.ttlHours })
-        .from(unmatchedSamplingConfig)
-        .limit(1)
-      : Promise.resolve([]),
   ]);
   const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
-  const retaining = descriptors.filter(({ samplingEnabled }) => samplingEnabled).length;
   const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
   const unscheduled = catalog.unscheduledMetrics;
   const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
@@ -125,7 +116,7 @@ export default async function Overview() {
               <CardContent className="grid gap-1">
                 <p className={tileValue}>{activeDescriptors}</p>
                 <p className={tileFoot}>
-                  {descriptors.length} total · {retaining} retaining samples
+                  {descriptors.length} total · sampling on by default
                 </p>
               </CardContent>
             </Card>
@@ -168,16 +159,8 @@ export default async function Overview() {
                 <CardTitle className={tileLabel}>Unclaimed traffic</CardTitle>
               </CardHeader>
               <CardContent className="grid gap-1">
-                <p className={tileValue}>{unmatched?.enabled ? "on" : "off"}</p>
-                <p className={tileFoot}>
-                  {unmatched?.enabled ? (
-                    <>retained {unmatched.ttlHours}h</>
-                  ) : (
-                    <Link className="text-primary hover:underline" href="/settings">
-                      enable to see unclaimed shapes
-                    </Link>
-                  )}
-                </p>
+                <p className={tileValue}>sampled</p>
+                <p className={tileFoot}>24h catalog · startup controlled</p>
               </CardContent>
             </Card>
           </div>

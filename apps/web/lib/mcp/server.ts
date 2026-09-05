@@ -18,7 +18,7 @@ Workflow:
 6. Supply the current revision on every update. On a conflict, read the current object, reconcile deliberately, and retry; never blind-retry stale input.
 7. Narrow query ranges, series limits, filters, or page sizes when a tool reports an output budget error.
 
-This server has no delete tools, prompts, resources, ingestion-key controls, AI recommendation controls, or schema/migration controls. Tool authorization is scope-specific; missing scope challenges are protocol errors, while domain validation and concurrency failures are structured tool results.`;
+This server has no delete tools, prompts, resources, ingestion-key controls, built-in model-provider controls, sampling-policy controls, or schema/migration controls. Tool authorization is scope-specific; missing scope challenges are protocol errors, while domain validation and concurrency failures are structured tool results.`;
 
 export function createBayouMcpServer(): McpServer {
   const server = new McpServer(

@@ -44,8 +44,6 @@ describe("bounded MCP catalog reads", () => {
       enabled: true,
       revision: 4,
       selectorCount: 3,
-      samplingEnabled: true,
-      samplingTtlHours: 48,
     }]), { limit: 10 });
 
     expect(page).toEqual({
@@ -55,7 +53,6 @@ describe("bounded MCP catalog reads", () => {
         enabled: true,
         revision: 4,
         selectorCount: 3,
-        sampling: { enabled: true, ttlHours: 48 },
       }],
       nextCursor: null,
     });

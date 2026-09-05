@@ -81,8 +81,6 @@ export async function metricDescriptors(principal: UserPrincipal): Promise<Descr
     name: row.name,
     selectors: row.selectors,
     enabled: row.enabled,
-    samplingEnabled: row.samplingEnabled,
-    samplingTtlHours: row.samplingTtlHours,
     revision: row.revision,
     timestampSource: row.timestampSource,
     timestampPath: row.timestampPath,
