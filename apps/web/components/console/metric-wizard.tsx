@@ -1,12 +1,13 @@
 "use client";
 
+import { createClientId } from "@/lib/ui/client-id";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
-
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,82 +25,102 @@ import {
   FieldTitle,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isKeySelector } from "@/lib/db/metadata-types";
-import { timestampPoliciesEqual, timestampSourceFromColumns } from "@/lib/db/timestamps";
+import {
+  timestampPoliciesEqual,
+  timestampSourceFromColumns,
+} from "@/lib/db/timestamps";
 import {
   definitionDraftSchema,
   definitionPayload,
   isBreakingDefinitionEdit,
-  keyBindingFromSelection,
   keyBindingLines,
   nextLabelOutputName,
-  selectionFromKeyBinding,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
-import { arraySourcePaths, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT, payloadPaths, rankPaths, rowContextPaths, rowPathReadout, valueAtPath, type PayloadPath, type RowContextDiscovery } from "@/lib/ui/payload-paths";
-import { previewSourceKey } from "@/lib/ui/sampling-model";
+import {
+  arraySourcePaths,
+  MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT,
+  payloadPaths,
+  rankPaths,
+  rowContextPaths,
+  rowPathReadout,
+  valueAtPath,
+  type PayloadPath,
+  type RowContextDiscovery,
+} from "@/lib/ui/payload-paths";
+import {
+  MAX_DESCRIPTOR_EXAMPLES,
+  MAX_DESCRIPTOR_EXAMPLES_BYTES,
+  parseDescriptorExamples,
+  type DescriptorExample,
+} from "@/lib/ui/descriptor-examples";
+import {
+  metricExampleInScope,
+  metricExpressionFields,
+} from "@/lib/ui/metric-examples";
 import { cn } from "@/lib/utils";
 import { useConfirmationDialog } from "./confirmation-dialog";
-import {
-  beginAuthoringEvidence,
-  failAuthoringEvidence,
-  isAuthoringEvidenceStale,
-  scheduleAuthoringValidation,
-  validAuthoringEvidence,
-  type AuthoringEvidence,
-} from "./authoring-evidence";
-
+import { scheduleAuthoringValidation } from "./authoring-evidence";
 import {
   api,
-  catalogBase,
-  decodePayload,
-  keyValueText,
   metricBrowserUrl,
-  type CatalogEntry,
-  type CatalogFacet,
-  type CatalogPage,
-  type CatalogPayload,
   type Definition,
   type Descriptor,
   type Namespace,
-  type PreviewResult,
   type ZenDiagnostic,
   type ZenEvaluateResult,
 } from "./api";
 import { useFirstRun } from "./first-run-provider";
-import { PathField, type ExpressionReadout, type ExpressionValidationState } from "./path-field";
-import { PayloadView } from "./payload-view";
-import { Pane, Split, View, ViewHeader } from "./primitives";
+import { PathField, type ExpressionReadout } from "./path-field";
+import { View, ViewHeader } from "./primitives";
 import { GuidedAuthoringWorkspace } from "./wizard";
+import { DescriptorSampleDialog } from "./descriptor-sample-dialog";
+import { MetricEventScope } from "./metric-event-scope";
+import { MetricTestExamples, useMetricExamples } from "./metric-test-examples";
 
-type CatalogPayloadResponse = Omit<CatalogPayload, "oversized"> | { oversized: { keyHash: string; encodedBytes: number } };
+const ZenExpressionEditor = dynamic(
+  () =>
+    import("./zen-expression-editor").then(
+      (module) => module.ZenExpressionEditor,
+    ),
+  {
+    loading: () => (
+      <p className="text-muted-foreground text-xs" role="status">
+        Loading expression editor…
+      </p>
+    ),
+  },
+);
 
 type DefinitionMutationResponse = {
-  value: { definitionId: string; breaking: boolean; version: number; metricId: string };
+  value: {
+    definitionId: string;
+    breaking: boolean;
+    version: number;
+    metricId: string;
+  };
   snapshotVersion: string;
 };
-const EMPTY_CATALOG: CatalogPage = { entries: [], facets: [], limit: 200, truncated: false };
 const EVENT_ROW_SOURCE = { kind: "event" } as const;
-const SIMPLE_VALUE_PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
-type ExtractionMode = "basic" | "expression" | "advanced";
-
-function extractionModeFor(draft: Pick<DefinitionDraftModel, "valueExpression" | "filterExpression" | "rowSource">): ExtractionMode {
-  if (draft.rowSource.kind === "array" || draft.filterExpression.trim()) return "advanced";
-  return draft.valueExpression.trim() && !SIMPLE_VALUE_PATH.test(draft.valueExpression.trim()) ? "expression" : "basic";
-}
-
-// Query observers begin loading only in the browser. Hold that transient state
-// until hydration completes so wizard navigation has identical first markup.
-const subscribeToHydration = () => () => {};
-const clientHydrationSnapshot = () => true;
-const serverHydrationSnapshot = () => false;
-
+const SIMPLE_VALUE_PATH =
+  /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const blankDraft = (namespaceId: string): DefinitionDraftModel => ({
   namespaceId,
   name: "",
@@ -119,12 +140,16 @@ const blankDraft = (namespaceId: string): DefinitionDraftModel => ({
 
 /** A saved definition reopened as an editable draft, bindings and all. */
 export function fromDefinition(definition: Definition): DefinitionDraftModel {
-  const encoding = definition.timestampEncoding === "epoch_seconds"
-    ? "epochSeconds"
-    : definition.timestampEncoding === "epoch_millis"
-      ? "epochMillis"
-      : "iso8601";
-  const onFailure = definition.timestampFailurePolicy === "reject_output" ? "rejectOutput" : "wallClockFallback";
+  const encoding =
+    definition.timestampEncoding === "epoch_seconds"
+      ? "epochSeconds"
+      : definition.timestampEncoding === "epoch_millis"
+        ? "epochMillis"
+        : "iso8601";
+  const onFailure =
+    definition.timestampFailurePolicy === "reject_output"
+      ? "rejectOutput"
+      : "wallClockFallback";
   return {
     namespaceId: definition.namespaceId,
     name: definition.name,
@@ -132,7 +157,9 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
     enabled: definition.enabled,
     descriptors: definition.descriptors.map(({ id, keyBinding }) => ({
       descriptorId: id,
-      ...(keyBinding?.length ? { keyBinding: structuredClone(keyBinding) } : {}),
+      ...(keyBinding?.length
+        ? { keyBinding: structuredClone(keyBinding) }
+        : {}),
     })),
     valueExpression: definition.valueExpression,
     filterExpression: definition.filterExpression ?? "",
@@ -142,17 +169,18 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
     labels: structuredClone(definition.labels),
     // Reopening preserves inheritance rather than freezing today's descriptor
     // value into the draft, which would turn a no-op edit into an override.
-    timestampSource: definition.timestampSource === "field"
-      ? { kind: "field", path: definition.timestampPath ?? "", encoding, onFailure }
-      : definition.timestampSource === "wall_clock"
-        ? { kind: "wallClock" }
-        : null,
+    timestampSource:
+      definition.timestampSource === "field"
+        ? {
+            kind: "field",
+            path: definition.timestampPath ?? "",
+            encoding,
+            onFailure,
+          }
+        : definition.timestampSource === "wall_clock"
+          ? { kind: "wallClock" }
+          : null,
   };
-}
-
-/** The extraction-preview identity; index bindings do not affect extraction. */
-export function previewDraftOf(draft: DefinitionDraftModel) {
-  return { ...definitionPayload(draft), descriptors: draft.descriptors.map(({ descriptorId }) => descriptorId) };
 }
 
 /** The metric scalar type observed in the selected sample, if extractable. */
@@ -162,23 +190,34 @@ export function observedValueType(
   readout: ExpressionReadout | null,
   rowDiscovery?: RowContextDiscovery | null,
 ): DefinitionDraftModel["valueType"] | null {
-  const local = rowDiscovery && expression.startsWith("item.")
-    ? rowDiscovery.itemPaths.find((path) => path.path === expression) ?? null
-    : !rowDiscovery && eventJson && expression.trim()
-      ? valueAtPath(eventJson, expression)
-      : null;
-  const localKind = local && "found" in local
-    ? local.found && (local.kind === "number" || local.kind === "string") ? local.kind : null
-    : local && local.sampleCount > 0 && (local.successfulKind === "number" || local.successfulKind === "string")
-      ? local.successfulKind
-      : null;
-  const readoutKind = readout?.state === "value"
-    ? readout.kind === "number" || readout.kind === "string" ? readout.kind : null
-    : readout?.state === "values"
-      && (readout.kind === "number" || readout.kind === "string")
-      && readout.evaluated - readout.missing - readout.failed > 0
-      ? readout.kind
-      : null;
+  const local =
+    rowDiscovery && expression.startsWith("item.")
+      ? (rowDiscovery.itemPaths.find((path) => path.path === expression) ??
+        null)
+      : !rowDiscovery && eventJson && expression.trim()
+        ? valueAtPath(eventJson, expression)
+        : null;
+  const localKind =
+    local && "found" in local
+      ? local.found && (local.kind === "number" || local.kind === "string")
+        ? local.kind
+        : null
+      : local &&
+          local.sampleCount > 0 &&
+          (local.successfulKind === "number" ||
+            local.successfulKind === "string")
+        ? local.successfulKind
+        : null;
+  const readoutKind =
+    readout?.state === "value"
+      ? readout.kind === "number" || readout.kind === "string"
+        ? readout.kind
+        : null
+      : readout?.state === "values" &&
+          (readout.kind === "number" || readout.kind === "string") &&
+          readout.evaluated - readout.missing - readout.failed > 0
+        ? readout.kind
+        : null;
   const kind = localKind ?? readoutKind;
   if (kind === "number") return "numeric";
   return kind === "string" ? "string" : null;
@@ -189,16 +228,28 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
     case "value":
       return { state: "value", kind: result.kind, text: result.text };
     case "values": {
-      const successful = Math.max(0, result.evaluated - result.missing - result.failed);
-      const kind = result.kind === "number" || result.kind === "string" || result.kind === "mixed" ? result.kind : null;
-      const count = kind === "number"
-        ? `${successful} numeric value${successful === 1 ? "" : "s"}`
-        : kind === "string"
-          ? `${successful} string value${successful === 1 ? "" : "s"}`
-          : kind === "mixed"
-            ? `${successful} mixed value${successful === 1 ? "" : "s"}`
-            : "No successful values";
-      const examples = successful > 0 && result.examples.length ? ` · ${result.examples.join(", ")}` : "";
+      const successful = Math.max(
+        0,
+        result.evaluated - result.missing - result.failed,
+      );
+      const kind =
+        result.kind === "number" ||
+        result.kind === "string" ||
+        result.kind === "mixed"
+          ? result.kind
+          : null;
+      const count =
+        kind === "number"
+          ? `${successful} numeric value${successful === 1 ? "" : "s"}`
+          : kind === "string"
+            ? `${successful} string value${successful === 1 ? "" : "s"}`
+            : kind === "mixed"
+              ? `${successful} mixed value${successful === 1 ? "" : "s"}`
+              : "No successful values";
+      const examples =
+        successful > 0 && result.examples.length
+          ? ` · ${result.examples.join(", ")}`
+          : "";
       const failures = [
         result.missing ? `${result.missing} missing` : null,
         result.failed ? `${result.failed} failed` : null,
@@ -216,13 +267,26 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
     case "missing":
       return { state: "missing" };
     case "invalid":
-      return { state: "invalid", start: result.diagnostic.start, end: result.diagnostic.end, message: result.diagnostic.message };
+      return {
+        state: "invalid",
+        start: result.diagnostic.start,
+        end: result.diagnostic.end,
+        message: result.diagnostic.message,
+      };
     default:
       return { state: "error", message: result.message };
   }
 }
 /** Debounced server-side evaluation for a non-path Zen expression. */
-function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, section, rowSource, rowDiscovery }: {
+function useZenReadout({
+  expression,
+  eventJson,
+  payloadError,
+  hasDiagnostics,
+  section,
+  rowSource,
+  rowDiscovery,
+}: {
   expression: string;
   eventJson: string;
   payloadError: string | null;
@@ -232,19 +296,23 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
   rowDiscovery?: RowContextDiscovery | null;
 }): ExpressionReadout | null {
   const localItemPath = useMemo(
-    () => section === "value"
-      && rowSource.kind === "array"
-      && rowDiscovery?.sourceState === "array"
-      && (rowDiscovery.candidates ?? 0) <= MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT
-      && expression.startsWith("item.")
-      ? rowDiscovery.itemPaths.find((path) => path.path === expression) ?? null
-      : null,
+    () =>
+      section === "value" &&
+      rowSource.kind === "array" &&
+      rowDiscovery?.sourceState === "array" &&
+      (rowDiscovery.candidates ?? 0) <= MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT &&
+      expression.startsWith("item.")
+        ? (rowDiscovery.itemPaths.find((path) => path.path === expression) ??
+          null)
+        : null,
     [expression, rowDiscovery, rowSource, section],
   );
   const localItemReadout = useMemo<ExpressionReadout | null>(() => {
     if (!localItemPath || !rowDiscovery) return null;
     const missing = localItemPath.missingCount;
-    const failed = localItemPath.failedCount + Math.max(0, rowDiscovery.candidates - rowDiscovery.itemObjects);
+    const failed =
+      localItemPath.failedCount +
+      Math.max(0, rowDiscovery.candidates - rowDiscovery.itemObjects);
     const failures = [
       missing ? `${missing} missing` : null,
       failed ? `${failed} failed` : null,
@@ -260,7 +328,12 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
     };
   }, [localItemPath, rowDiscovery]);
   const locallyResolved = useMemo(
-    () => Boolean(localItemReadout) || (rowSource.kind === "event" && (eventJson && expression.trim() ? valueAtPath(eventJson, expression).found : false)),
+    () =>
+      Boolean(localItemReadout) ||
+      (rowSource.kind === "event" &&
+        (eventJson && expression.trim()
+          ? valueAtPath(eventJson, expression).found
+          : false)),
     [eventJson, expression, localItemReadout, rowSource],
   );
   const liveInput = useMemo(
@@ -268,35 +341,47 @@ function useZenReadout({ expression, eventJson, payloadError, hasDiagnostics, se
     [eventJson, expression, rowSource, section],
   );
   const debouncedInput = useDebouncedValue(liveInput);
-  const enabled = Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson)
-    && !payloadError
-    && !hasDiagnostics
-    && !locallyResolved;
-  const query = useQuery({
-    queryKey: [
-      "control",
-      "definitions",
-      "evaluate",
-      debouncedInput.section,
-      debouncedInput.expression,
-      debouncedInput.eventJson,
-      debouncedInput.rowSource,
-    ],
-    queryFn: ({ signal }) => api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
+  const enabled =
+    Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson) &&
+    !payloadError &&
+    !hasDiagnostics &&
+    !locallyResolved;
+  const inputKey = JSON.stringify(debouncedInput);
+  const [result, setResult] = useState<{
+    key: string;
+    readout: ExpressionReadout;
+  } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
       method: "POST",
-      signal,
-      body: JSON.stringify(debouncedInput),
-    }),
-    enabled,
-  });
-  const current = debouncedInput.expression === expression
-    && debouncedInput.eventJson === eventJson
-    && JSON.stringify(debouncedInput.rowSource) === JSON.stringify(rowSource);
+      signal: controller.signal,
+      body: inputKey,
+    })
+      .then((value) => {
+        if (!controller.signal.aborted)
+          setResult({ key: inputKey, readout: readoutOf(value) });
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted)
+          setResult({
+            key: inputKey,
+            readout: {
+              state: "error",
+              message:
+                cause instanceof Error
+                  ? cause.message
+                  : "Evaluation unavailable.",
+            },
+          });
+      });
+    return () => controller.abort();
+  }, [enabled, inputKey]);
+  const current = debouncedInput === liveInput;
   if (!current) return null;
   if (localItemReadout) return localItemReadout;
-  if (!enabled) return null;
-  if (query.error) return { state: "error", message: query.error.message };
-  return query.data ? readoutOf(query.data) : null;
+  return enabled && result?.key === inputKey ? result.readout : null;
 }
 
 function useDebouncedValue<T>(value: T): T {
@@ -307,51 +392,23 @@ function useDebouncedValue<T>(value: T): T {
   return debounced;
 }
 
-/** Block/save state for the current expression and readout. */
-export function expressionValidationState({
-  valueExpression,
-  expression,
-  diagnostics,
-  readout,
-  current,
-  checking,
-  failed,
+function CollapsibleSection({
+  label,
+  children,
+  forceOpen = false,
+  className,
 }: {
-  valueExpression: string;
-  expression: string;
-  diagnostics: readonly ZenDiagnostic[];
-  readout: ExpressionReadout | null;
-  current: boolean;
-  checking: boolean;
-  failed: boolean;
-}): ExpressionValidationState | null {
-  if (!valueExpression.trim() || !expression.trim()) return null;
-  if (!current || checking) return "checking";
-  if (failed) return null;
-  if (diagnostics.length || readout?.state === "missing" || (readout?.state === "values" && !readout.kind)) return "invalid";
-  return "valid";
-}
-
-export function catalogEntryForSelection(
-  entries: readonly CatalogEntry[],
-  keyPaths: readonly string[],
-  selection: Readonly<Record<string, readonly string[]>>,
-): CatalogEntry | null {
-  if (keyPaths.some((path) => !(selection[path]?.length))) return null;
-  return entries.find((entry) => keyPaths.every((path) => selection[path]!.includes(entry.keyValues[path] ?? ""))) ?? null;
-}
-function expectedText(selector: Descriptor["selectors"][number]): string {
-  if (!selector.expected) return "any scalar";
-  if (selector.expected.type === "string") return JSON.stringify(selector.expected.value);
-  if (selector.expected.type === "null") return "null";
-  return String(selector.expected.value);
-}
-
-function CollapsibleSection({ label, children, forceOpen = false, className }: { label: string; children: React.ReactNode; forceOpen?: boolean; className?: string }) {
+  label: string;
+  children: React.ReactNode;
+  forceOpen?: boolean;
+  className?: string;
+}) {
   if (forceOpen) {
     return (
       <section className={cn("rounded-lg border bg-card text-xs", className)}>
-        <div className="border-b px-3 py-2 font-medium text-foreground">{label}</div>
+        <div className="border-b px-3 py-2 font-medium text-foreground">
+          {label}
+        </div>
         <div className="px-3 py-2.5 text-muted-foreground">{children}</div>
       </section>
     );
@@ -359,7 +416,10 @@ function CollapsibleSection({ label, children, forceOpen = false, className }: {
   return (
     <Collapsible className={cn("rounded-lg border bg-card text-xs", className)}>
       <CollapsibleTrigger className="group flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-muted-foreground hover:text-foreground">
-        <ChevronRight className="size-3.5 transition-transform group-data-[panel-open]:rotate-90" aria-hidden="true" />
+        <ChevronRight
+          className="size-3.5 transition-transform group-data-[panel-open]:rotate-90"
+          aria-hidden="true"
+        />
         {label}
       </CollapsibleTrigger>
       <CollapsibleContent className="border-t px-3 py-2.5 text-muted-foreground">
@@ -367,10 +427,6 @@ function CollapsibleSection({ label, children, forceOpen = false, className }: {
       </CollapsibleContent>
     </Collapsible>
   );
-}
-
-function KeyValueList({ children }: { children: React.ReactNode }) {
-  return <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:whitespace-nowrap [&_dd]:font-mono [&_dt]:whitespace-nowrap [&_dt]:font-mono [&_dt]:text-muted-foreground">{children}</dl>;
 }
 
 function PayloadFieldBrowser({
@@ -390,249 +446,147 @@ function PayloadFieldBrowser({
   const [query, setQuery] = useState("");
   const [focusedPath, setFocusedPath] = useState(selectedValue);
   const visible = rankPaths(scalar, query, 120);
-  const focused = scalar.find(({ path }) => path === focusedPath)
-    ?? scalar.find(({ path }) => path === selectedValue)
-    ?? visible[0]
-    ?? null;
+  const focused =
+    scalar.find(({ path }) => path === focusedPath) ??
+    scalar.find(({ path }) => path === selectedValue) ??
+    visible[0] ??
+    null;
   if (!scalar.length) return null;
   return (
     <section className="grid gap-2" aria-label="Observed payload fields">
       <div className="flex flex-wrap items-baseline gap-2">
         <FieldTitle className="text-xs">Fields in this event</FieldTitle>
-        <span className="text-muted-foreground text-[11px]">Find a field, inspect it, then decide what it does.</span>
+        <span className="text-muted-foreground text-[11px]">
+          Find a field, inspect it, then decide what it does.
+        </span>
       </div>
       <InputGroup>
-        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+        <InputGroupAddon>
+          <Search aria-hidden="true" />
+        </InputGroupAddon>
         <InputGroupInput
           aria-label="Find an event field"
           placeholder="Find a field or path…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <InputGroupAddon align="inline-end"><InputGroupText>{visible.length} of {scalar.length}</InputGroupText></InputGroupAddon>
+        <InputGroupAddon align="inline-end">
+          <InputGroupText>
+            {visible.length} of {scalar.length}
+          </InputGroupText>
+        </InputGroupAddon>
       </InputGroup>
       <div className="grid overflow-hidden rounded-lg border bg-card sm:grid-cols-[minmax(0,1fr)_minmax(15rem,0.7fr)]">
-        <div className="max-h-80 overflow-auto border-b sm:border-r sm:border-b-0" role="listbox" aria-label="Event fields">
-          {visible.length ? visible.map((field) => {
-            const active = field.path === focused?.path;
-            const measured = field.path === selectedValue;
-            const labeled = selectedLabels.includes(field.path);
-            return (
-              <button
-                key={field.path}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className={cn(
-                  "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b px-2.5 py-2 text-left last:border-b-0 hover:bg-control-hover focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/55",
-                  active && "bg-control-hover",
-                )}
-                onClick={() => setFocusedPath(field.path)}
-              >
-                <span className="min-w-0" style={{ paddingLeft: `${Math.max(0, field.depth - 1) * 12}px` }}>
-                  <code className="block truncate text-xs">{field.path}</code>
-                  <span className="text-muted-foreground block truncate text-[11px]">{field.preview}</span>
-                </span>
-                <span className="flex items-center gap-1">
-                  {measured ? <Badge variant="info">Value</Badge> : null}
-                  {labeled ? <Badge variant="ok">Label</Badge> : null}
-                  {!measured && !labeled ? <span className="text-muted-foreground font-mono text-[10px]">{field.kind}</span> : null}
-                </span>
-              </button>
-            );
-          }) : <p className="text-muted-foreground p-4 text-xs">No fields match “{query}”.</p>}
+        <div
+          className="max-h-80 overflow-auto border-b sm:border-r sm:border-b-0"
+          role="listbox"
+          aria-label="Event fields"
+        >
+          {visible.length ? (
+            visible.map((field) => {
+              const active = field.path === focused?.path;
+              const measured = field.path === selectedValue;
+              const labeled = selectedLabels.includes(field.path);
+              return (
+                <button
+                  key={field.path}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={cn(
+                    "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b px-2.5 py-2 text-left last:border-b-0 hover:bg-control-hover focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/55",
+                    active && "bg-control-hover",
+                  )}
+                  onClick={() => setFocusedPath(field.path)}
+                >
+                  <span
+                    className="min-w-0"
+                    style={{
+                      paddingLeft: `${Math.max(0, field.depth - 1) * 12}px`,
+                    }}
+                  >
+                    <code className="block truncate text-xs">{field.path}</code>
+                    <span className="text-muted-foreground block truncate text-[11px]">
+                      {field.preview}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    {measured ? <Badge variant="info">Value</Badge> : null}
+                    {labeled ? <Badge variant="ok">Label</Badge> : null}
+                    {!measured && !labeled ? (
+                      <span className="text-muted-foreground font-mono text-[10px]">
+                        {field.kind}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <p className="text-muted-foreground p-4 text-xs">
+              No fields match “{query}”.
+            </p>
+          )}
         </div>
         <div className="grid content-start gap-3 p-3" aria-live="polite">
           {focused ? (
             <>
               <div className="grid gap-1">
-                <span className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase">Selected field</span>
+                <span className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase">
+                  Selected field
+                </span>
                 <code className="break-all text-sm">{focused.path}</code>
-                <span className="text-muted-foreground text-xs">{focused.preview} · {focused.kind}</span>
+                <span className="text-muted-foreground text-xs">
+                  {focused.preview} · {focused.kind}
+                </span>
               </div>
               <Button
                 type="button"
-                variant={focused.path === selectedValue ? "secondary" : "default"}
+                variant={
+                  focused.path === selectedValue ? "secondary" : "default"
+                }
                 size="sm"
-                aria-label={focused.path === selectedValue ? `${focused.path} is the measured value` : `Measure ${focused.path}`}
+                aria-label={
+                  focused.path === selectedValue
+                    ? `${focused.path} is the measured value`
+                    : `Measure ${focused.path}`
+                }
                 aria-pressed={focused.path === selectedValue}
                 onClick={() => onUseValue(focused.path)}
               >
-                {focused.path === selectedValue ? <Check aria-hidden="true" /> : null}
-                {focused.path === selectedValue ? "Measured value" : "Measure this field"}
+                {focused.path === selectedValue ? (
+                  <Check aria-hidden="true" />
+                ) : null}
+                {focused.path === selectedValue
+                  ? "Measured value"
+                  : "Measure this field"}
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={selectedLabels.includes(focused.path) ? `Remove ${focused.path} label` : `Add ${focused.path} as label`}
+                aria-label={
+                  selectedLabels.includes(focused.path)
+                    ? `Remove ${focused.path} label`
+                    : `Add ${focused.path} as label`
+                }
                 aria-pressed={selectedLabels.includes(focused.path)}
                 onClick={() => onToggleLabel(focused.path)}
               >
-                {selectedLabels.includes(focused.path) ? "Remove label" : "Add label"}
+                {selectedLabels.includes(focused.path)
+                  ? "Remove label"
+                  : "Add label"}
               </Button>
-              <p className="text-muted-foreground text-[11px]">Labels let you group and compare series by values such as region or platform.</p>
+              <p className="text-muted-foreground text-[11px]">
+                Labels let you group and compare series by values such as region
+                or platform.
+              </p>
             </>
           ) : null}
         </div>
       </div>
     </section>
   );
-}
-
-function IndexValuePanel({
-  descriptor,
-  facets,
-  entries,
-  keyPaths,
-  selection,
-  eventJson,
-  loading,
-  error,
-  onSelection,
-  onFallback,
-}: {
-  descriptor: Descriptor;
-  facets: readonly CatalogFacet[];
-  entries: readonly CatalogEntry[];
-  keyPaths: readonly string[];
-  selection: Record<string, string[]>;
-  eventJson: string;
-  loading: boolean;
-  error: string | null;
-  onSelection: (selection: Record<string, string[]>) => void;
-  onFallback: (json: string) => void;
-}) {
-  const matches = descriptor.selectors.filter((selector) => !isKeySelector(selector));
-  const concrete = keyPaths.length === 0 || keyPaths.every((path) => selection[path]?.length);
-  const ready = Boolean(eventJson) && (entries.length === 0 || concrete);
-
-  return (
-    <div className="grid gap-3" aria-label={`${descriptor.name} index selection`}>
-      <div className="grid gap-0.5">
-        <FieldTitle className="text-xs">{descriptor.name} index</FieldTitle>
-        <FieldDescription className="text-xs">Choose the indexed values this metric applies to. The matching retained payload loads automatically.</FieldDescription>
-      </div>
-
-        {matches.length ? (
-          <KeyValueList>
-            {matches.map((selector, index) => (
-              <Fragment key={`${selector.path}-${index}`}>
-                <dt>{selector.path}</dt>
-                <dd>matches {expectedText(selector)}</dd>
-              </Fragment>
-            ))}
-          </KeyValueList>
-        ) : null}
-
-        {keyPaths.length ? (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-            {keyPaths.map((path) => {
-              const facet = facets.find((item) => item.path === path);
-              const chosen = selection[path] ?? [];
-              const current = chosen.length > 1 ? "__multiple__" : chosen[0] ?? "";
-              const observed = new Set(facet?.values.map(({ value }) => value) ?? []);
-              const values = [
-                ...(facet?.values ?? []),
-                ...chosen.filter((value) => !observed.has(value)).map((value) => ({ value, entries: 0 })),
-              ];
-              const selectionItems: ReadonlyArray<{ value: string | null; label: string }> = [
-                { value: null, label: "Choose a value" },
-                ...(chosen.length > 1 ? [{ value: "__multiple__", label: `${chosen.length} values selected` }] : []),
-                ...values.map(({ value, entries: count }) => ({ value, label: `${keyValueText(value)} (${count})` })),
-              ];
-              return (
-                <Field key={path} className="gap-1">
-                  <FieldLabel htmlFor={`index-value-${path}`} className="text-xs">{path}</FieldLabel>
-                  <Select<string> items={selectionItems} value={current || null} onValueChange={(value) => onSelection({ ...selection, [path]: value ? [value] : [] })}>
-                    <SelectTrigger id={`index-value-${path}`} size="sm" className="w-full font-mono" aria-label={`Index value for ${path}`}><SelectValue placeholder="Choose a value" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={null} className="font-mono">Choose a value</SelectItem>
-                      {chosen.length > 1 ? <SelectItem value="__multiple__" disabled className="font-mono">{chosen.length} values selected</SelectItem> : null}
-                      {values.map(({ value, entries: count }) => <SelectItem key={`value:${value}`} value={value} className="font-mono">{keyValueText(value)} ({count})</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription className="text-xs">The saved index binding for this descriptor key.</FieldDescription>
-                </Field>
-              );
-            })}
-          </div>
-        ) : (
-          <Alert><AlertDescription>This descriptor has no variable keys. Its exact matches identify one index.</AlertDescription></Alert>
-        )}
-
-        {keyPaths.length ? (
-          <CollapsibleSection label="Advanced: apply to multiple values">
-            <div className="grid gap-3">
-              {keyPaths.map((path) => {
-                const facet = facets.find((item) => item.path === path);
-                const chosen = selection[path] ?? [];
-                return (
-                  <Field key={path} className="gap-1">
-                    <FieldTitle className="text-xs">{path}</FieldTitle>
-                    <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-x-3 gap-y-2">
-                      {(facet?.values ?? []).map(({ value, entries: count }, index) => {
-                        const checkboxId = `index-multiple-${path}-${index}`;
-                        return (
-                          <div key={value} className="flex items-center gap-2">
-                            <Checkbox
-                              id={checkboxId}
-                              checked={chosen.includes(value)}
-                              onCheckedChange={(checked) => onSelection({
-                                ...selection,
-                                [path]: checked
-                                  ? [...chosen, value]
-                                  : chosen.filter((item) => item !== value),
-                              })}
-                            />
-                            <Label htmlFor={checkboxId} className="text-xs">
-                              <span className="font-mono">{keyValueText(value)}</span>{" "}
-                              <span className="text-muted-foreground">({count})</span>
-                            </Label>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <FieldDescription className="text-xs">{chosen.length ? `${chosen.length} selected` : "No values selected"}</FieldDescription>
-                  </Field>
-                );
-              })}
-            </div>
-          </CollapsibleSection>
-        ) : null}
-
-        {error ? <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert> : null}
-        {loading ? <Alert><AlertDescription>Loading the matching retained payload…</AlertDescription></Alert> : null}
-        {!entries.length && !loading ? (
-          <Field className="gap-1">
-            <FieldLabel htmlFor="fallback-event" className="text-xs">Fallback JSON event</FieldLabel>
-            <Textarea id="fallback-event" className="min-h-56 font-mono text-xs" rows={10} value={eventJson} onChange={(event) => onFallback(event.target.value)} spellCheck={false} />
-            <FieldDescription className="text-xs">Available only because this descriptor has no retained index values.</FieldDescription>
-          </Field>
-        ) : eventJson ? (
-          <CollapsibleSection label="View raw event">
-            <div className="grid gap-2">
-              <p><strong>Unredacted payload.</strong> It may contain sensitive fields.</p>
-              <PayloadView json={eventJson} label="Automatically loaded grounding payload" />
-            </div>
-          </CollapsibleSection>
-        ) : null}
-
-      <span className="text-muted-foreground text-xs" role="status">
-        {ready ? "Grounding payload ready." : loading ? "Loading the selected event…" : "Choose a value for every key."}
-      </span>
-    </div>
-  );
-}
-
-function issueMap(draft: DefinitionDraftModel): Record<string, string> {
-  const result = definitionDraftSchema.safeParse(draft);
-  if (result.success) return {};
-  return result.error.issues.reduce<Record<string, string>>((errors, issue) => {
-    const path = issue.path.map(String).join(".");
-    errors[path] ??= issue.message;
-    return errors;
-  }, {});
 }
 
 export function MetricWizard({
@@ -646,181 +600,122 @@ export function MetricWizard({
 }: {
   descriptors: Descriptor[];
   namespaces: Namespace[];
-  /**
-   * For a new metric, a validated `?namespace=` or the marked default. For an
-   * edit, always the definition's persisted namespace — a URL alone is never
-   * treated as a request to move a metric.
-   */
   initialNamespaceId: string;
   initialDescriptorId?: string;
-  /** A validated relative browser URL to return to, or null for a direct visit. */
   returnTo: string | null;
   definition?: Definition | null;
   canReadSamples: boolean;
 }) {
-  const router = useRouter();
-  const journey = useFirstRun();
-  const queryClient = useQueryClient();
+  const router = useRouter(),
+    journey = useFirstRun(),
+    queryClient = useQueryClient();
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const defaultDraft = useMemo(
-    () => (definition ? fromDefinition(definition) : { ...blankDraft(initialNamespaceId), descriptors: initialDescriptorId ? [{ descriptorId: initialDescriptorId }] : [] }),
+    () =>
+      definition
+        ? fromDefinition(definition)
+        : {
+            ...blankDraft(initialNamespaceId),
+            descriptors: initialDescriptorId
+              ? [{ descriptorId: initialDescriptorId }]
+              : [],
+          },
     [definition, initialNamespaceId, initialDescriptorId],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
-    mode: "onChange",
+    mode: "onTouched",
     defaultValues: defaultDraft,
   });
   const { control, register, setValue, trigger } = form;
   const draft = useWatch({ control }) as DefinitionDraftModel;
   const labels = useFieldArray({ control, name: "labels" });
-  const associations = useFieldArray({ control, name: "descriptors" });
-  const formErrors = form.formState.errors;
-  const timestampPathError = (formErrors.timestampSource as { path?: { message?: string } } | undefined)?.path?.message;
-  const rowSourcePathError = (formErrors.rowSource as { path?: { message?: string } } | undefined)?.path?.message;
-
-  const [sampleDescriptorId, setSampleDescriptorId] = useState(definition?.descriptors.find(({ enabled }) => enabled)?.id ?? definition?.descriptors[0]?.id ?? initialDescriptorId ?? "");
-  const [selectedKeyHash, setSelectedKeyHash] = useState<string | null>(null);
-  const [source, setSource] = useState<"stored" | "pasted">("stored");
-  const [fallbackJson, setFallbackJson] = useState("");
-  const [previewEvidence, setPreviewEvidence] = useState<AuthoringEvidence<PreviewResult>>({ kind: "idle" });
-  const [previewRefresh, setPreviewRefresh] = useState(0);
+  const [step, setStep] = useState(definition ? 1 : 0);
+  const [mode, setMode] = useState<"field" | "expression" | "count">(() =>
+    defaultDraft.valueExpression === "1"
+      ? "count"
+      : SIMPLE_VALUE_PATH.test(defaultDraft.valueExpression) ||
+          !defaultDraft.valueExpression
+        ? "field"
+        : "expression",
+  );
+  const [savedExpression, setSavedExpression] = useState(
+    defaultDraft.valueExpression,
+  );
+  const [savedField, setSavedField] = useState(
+    SIMPLE_VALUE_PATH.test(defaultDraft.valueExpression)
+      ? defaultDraft.valueExpression
+      : "",
+  );
+  const [examples, setExamples] = useState<DescriptorExample[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [sampleDialog, setSampleDialog] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(
+    Boolean(defaultDraft.filterExpression),
+  );
+  const inferredMeasurement = useRef<string | null>(null);
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
-  const [valueTypeSource, setValueTypeSource] = useState(JSON.stringify(defaultDraft.rowSource));
-  const [valueType, setValueType] = useState<DefinitionDraftModel["valueType"]>(defaultDraft.valueType);
-  const [initializedCatalog, setInitializedCatalog] = useState<{ scope: string; updatedAt: number } | null>(null);
-  const [filterOpen, setFilterOpen] = useState(Boolean(defaultDraft.filterExpression));
-  const [guidedStep, setGuidedStep] = useState(definition ? 1 : 0);
-  const [extractionMode, setExtractionMode] = useState<ExtractionMode>(() => extractionModeFor(defaultDraft));
-  const [, setActivePathTarget] = useState<{ label: string; apply: (path: string) => void } | null>(null);
-  const hasHydrated = useSyncExternalStore(subscribeToHydration, clientHydrationSnapshot, serverHydrationSnapshot);
-  const sampleKeyPaths = useMemo(
-    () => descriptors.find(({ id }) => id === sampleDescriptorId)?.selectors.filter(isKeySelector).map(({ path }) => path) ?? [],
-    [descriptors, sampleDescriptorId],
-  );
-  const selectedDescriptor = useMemo(
-    () => descriptors.find(({ id }) => id === sampleDescriptorId) ?? null,
-    [descriptors, sampleDescriptorId],
-  );
-  const bindingSelection = useMemo(
-    () => selectionFromKeyBinding(draft.descriptors.find(({ descriptorId }) => descriptorId === sampleDescriptorId)?.keyBinding),
-    [draft.descriptors, sampleDescriptorId],
-  );
-  const scopeBase = sampleDescriptorId ? catalogBase({ kind: "descriptor", descriptorId: sampleDescriptorId }) : "";
-  const catalogQuery = useQuery({
-    queryKey: ["control", "catalog", scopeBase, 200],
-    queryFn: ({ signal }) => api<CatalogPage>(`${scopeBase}?limit=200`, { signal }),
-    enabled: Boolean(scopeBase && canReadSamples),
-    refetchInterval: selectedDescriptor ? 1_000 : false,
-    refetchIntervalInBackground: false,
-  });
-  const catalog = catalogQuery.data ?? EMPTY_CATALOG;
-
-  // Once a catalog finishes loading for a given scope, pick the entry matching the
-  // association's bound values (or the first one) and start reading from it. Runs
-  // at render under a state guard (render-time setState is the documented React
-  // pattern for "adjust state when a prop changes"); no effect, no ref mutation.
-  if (
-    sampleDescriptorId
-    && canReadSamples
-    && catalogQuery.data
-    && (
-      initializedCatalog?.scope !== scopeBase
-      || initializedCatalog.updatedAt !== catalogQuery.dataUpdatedAt
-    )
-  ) {
-    setInitializedCatalog({ scope: scopeBase, updatedAt: catalogQuery.dataUpdatedAt });
-    const bound = Object.entries(bindingSelection).filter(([, values]) => values.length);
-    if (sampleKeyPaths.length > 0 && bound.length === 0) {
-      setSelectedKeyHash(null);
-    } else {
-      const first = catalogQuery.data.entries.find((entry) =>
-        bound.every(([path, values]) => values.includes(entry.keyValues[path] ?? ""))) ?? catalogQuery.data.entries[0];
-      if (first) {
-        setSource("stored");
-        setSelectedKeyHash(first.keyHash);
-      } else {
-        setSource("pasted");
-        setSelectedKeyHash(null);
-      }
-    }
-  } else if (!sampleDescriptorId || !canReadSamples) {
-    if (source !== "pasted") setSource("pasted");
-    if (selectedKeyHash !== null) setSelectedKeyHash(null);
-  }
-
-  const payloadQuery = useQuery({
-    queryKey: ["control", "catalog-payload", scopeBase, selectedKeyHash],
-    queryFn: ({ signal }) => api<CatalogPayloadResponse>(`${scopeBase}/${selectedKeyHash}`, { signal }),
-    enabled: Boolean(scopeBase && selectedKeyHash && source === "stored"),
-  });
-  const oversized = payloadQuery.data && "oversized" in payloadQuery.data ? payloadQuery.data.oversized : null;
-  const storedEventJson = useMemo(
-    () => payloadQuery.data && !("oversized" in payloadQuery.data) ? decodePayload(payloadQuery.data) : "",
-    [payloadQuery.data],
-  );
-  const eventJson = source === "stored" ? storedEventJson : fallbackJson;
+  const eventJson =
+    examples.find((example) => example.id === activeId)?.json ?? "";
   const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
   const arrayMode = draft.rowSource.kind === "array";
-  const arrayPathDiscovery = useMemo(() => arraySourcePaths(eventJson), [eventJson]);
+  const arrayDiscovery = useMemo(
+    () => arraySourcePaths(eventJson),
+    [eventJson],
+  );
   const rowDiscovery = useMemo(
-    () => rowContextPaths(eventJson, draft.rowSource.kind === "array" ? draft.rowSource.path : ""),
-    [draft.rowSource, eventJson],
+    () =>
+      rowContextPaths(
+        eventJson,
+        draft.rowSource.kind === "array" ? draft.rowSource.path : "",
+      ),
+    [eventJson, draft.rowSource],
   );
-  const expressionPaths = arrayMode
-    ? [...rowDiscovery.itemPaths, ...rowDiscovery.eventPaths]
-    : parsedPayload.paths;
-  const rowSourceStatus = arrayMode
-    ? rowDiscovery.sourceState === "array"
-      ? rowDiscovery.candidates > MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT
-        ? `Array source contains more than ${MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT.toLocaleString("en-US")} items.`
-        : `Array · ${rowDiscovery.candidates} item${rowDiscovery.candidates === 1 ? "" : "s"}`
-      : rowDiscovery.sourceState === "missing"
-        ? "Array source is missing or null in this sample."
-        : rowDiscovery.sourceState === "non-array"
-          ? "Array source is not an array in this sample."
-          : null
-    : null;
-  const itemLabelPaths = rowDiscovery.itemPaths.map((path) => ({ ...path, path: path.relativePath }));
-  const eventLabelPaths = parsedPayload.paths;
-  const catalogError = catalogQuery.error?.message
-    ?? payloadQuery.error?.message
-    ?? (oversized ? `Catalog payload ${oversized.keyHash} is too large to display (${oversized.encodedBytes} encoded bytes).` : null);
-  const catalogLoading = hasHydrated && catalogQuery.isLoading;
-  const payloadLoading = hasHydrated && payloadQuery.isLoading;
-  const bindableFacets = useMemo(
-    () => draft.descriptors.some(({ descriptorId }) => descriptorId === sampleDescriptorId)
-      ? catalog.facets.filter(({ path }) => sampleKeyPaths.includes(path))
-      : [],
-    [catalog.facets, draft.descriptors, sampleDescriptorId, sampleKeyPaths],
+  const valueFields = useMemo(
+    () =>
+      metricExpressionFields(
+        examples,
+        activeId,
+        draft.rowSource.kind === "array" ? draft.rowSource.path : undefined,
+      ),
+    [examples, activeId, draft.rowSource],
   );
+  const eventFields = useMemo(
+    () => metricExpressionFields(examples, activeId),
+    [examples, activeId],
+  );
+  const activeValuePaths = valueFields.filter((field) => field.observed);
   const validationInput = useMemo(
-    () => ({ valueExpression: draft.valueExpression, filterExpression: draft.filterExpression }),
-    [draft.filterExpression, draft.valueExpression],
-  );
-  const debouncedValidationInput = useDebouncedValue(validationInput);
-  const validationQuery = useQuery({
-    queryKey: ["control", "definitions", "validate", debouncedValidationInput.valueExpression, debouncedValidationInput.filterExpression],
-    queryFn: ({ signal }) => api<{ diagnostics: ZenDiagnostic[] }>("/api/control/definitions/validate", {
-      method: "POST",
-      signal,
-      body: JSON.stringify(debouncedValidationInput),
+    () => ({
+      valueExpression: draft.valueExpression,
+      filterExpression: draft.filterExpression,
     }),
-    enabled: Boolean(debouncedValidationInput.valueExpression.trim()),
+    [draft.valueExpression, draft.filterExpression],
+  );
+  const debounced = useDebouncedValue(validationInput);
+  const validation = useQuery({
+    queryKey: ["control", "definitions", "validate", debounced],
+    queryFn: ({ signal }) =>
+      api<{ diagnostics: ZenDiagnostic[] }>(
+        "/api/control/definitions/validate",
+        { method: "POST", signal, body: JSON.stringify(debounced) },
+      ),
+    enabled: Boolean(debounced.valueExpression.trim()),
+    retry: false,
   });
-  const validationCurrent = debouncedValidationInput.valueExpression === draft.valueExpression
-    && debouncedValidationInput.filterExpression === draft.filterExpression;
-  const diagnostics = validationCurrent ? validationQuery.data?.diagnostics ?? [] : [];
-  const zenState = !draft.valueExpression.trim()
-    ? "invalid"
-    : !validationCurrent || validationQuery.isFetching
-      ? "checking"
-      : validationQuery.error || diagnostics.length
-        ? "invalid"
-        : "valid";
-  const valueDiagnostics = diagnostics.filter(({ section }) => section === "value");
-  const filterDiagnostics = diagnostics.filter(({ section }) => section === "filter");
+  const checking = debounced !== validationInput || validation.isFetching;
+  const diagnostics = !checking ? (validation.data?.diagnostics ?? []) : [];
+  const syntaxValid = Boolean(
+    draft.valueExpression.trim() &&
+    !checking &&
+    validation.data &&
+    !validation.error &&
+    !diagnostics.length,
+  );
+  const valueDiagnostics = diagnostics.filter((d) => d.section === "value"),
+    filterDiagnostics = diagnostics.filter((d) => d.section === "filter");
   const valueReadout = useZenReadout({
     expression: draft.valueExpression,
     eventJson,
@@ -838,243 +733,241 @@ export function MetricWizard({
     section: "filter",
     rowSource: EVENT_ROW_SOURCE,
   });
-  const valueValidationState = expressionValidationState({
-    valueExpression: draft.valueExpression,
-    expression: draft.valueExpression,
-    diagnostics: valueDiagnostics,
-    readout: valueReadout,
-    current: validationCurrent,
-    checking: validationQuery.isFetching,
-    failed: Boolean(validationQuery.error),
-  });
-  const filterValidationState = expressionValidationState({
-    valueExpression: draft.valueExpression,
-    expression: draft.filterExpression,
-    diagnostics: filterDiagnostics,
-    readout: filterReadout,
-    current: validationCurrent,
-    checking: validationQuery.isFetching,
-    failed: Boolean(validationQuery.error),
-  });
-  const observedType = observedValueType(eventJson, draft.valueExpression, valueReadout, arrayMode ? rowDiscovery : null);
-  // The observed type follows the expression until the operator freezes it.
-  // Both syncs run at render under equality guards so they cannot loop, rather
-  // than as effects that would trigger a second render after the first.
-  if (!valueTypeChosen && observedType && valueType !== observedType) {
-    setValueType(observedType);
-  }
-  if (draft.valueType !== valueType) {
-    setValue("valueType", valueType, { shouldDirty: valueTypeChosen, shouldValidate: true });
-  }
-  const valueTypeBlocked = arrayMode && !valueTypeChosen && !observedType;
-
-  // What "Descriptor default" actually resolves to for the current selection.
-  // Shown rather than silently applied, and a conflict blocks preview and save
-  // because one metric is evaluated once and there is no precedence to pick a
-  // winner — the operator sets an explicit override instead.
-  const inheritedTimestamp = useMemo(() => {
-    const selected = draft.descriptors
-      .map(({ descriptorId }) => descriptors.find(({ id }) => id === descriptorId))
-      .filter((descriptor): descriptor is Descriptor => descriptor !== undefined);
-    if (!selected.length) {
-      return { summary: "Select a descriptor to see the inherited timestamp.", conflict: null as string | null };
+  const observedType = observedValueType(
+    eventJson,
+    draft.valueExpression,
+    valueReadout,
+    arrayMode ? rowDiscovery : null,
+  );
+  const measurementIdentity = JSON.stringify([
+    draft.valueExpression,
+    draft.rowSource,
+  ]);
+  useEffect(() => {
+    if (
+      !valueTypeChosen &&
+      observedType &&
+      inferredMeasurement.current !== measurementIdentity
+    ) {
+      inferredMeasurement.current = measurementIdentity;
+      setValue("valueType", observedType);
     }
-    const policies = selected.map((descriptor) => timestampSourceFromColumns(descriptor, `descriptor ${descriptor.id}`));
-    const [first] = policies;
-    if (first && policies.some((policy) => !timestampPoliciesEqual(first, policy))) {
-      return {
-        summary: "",
-        conflict: "Select an override because the chosen descriptors have different timestamp defaults.",
-      };
-    }
-    const text = !first
+  }, [
+    valueTypeChosen,
+    observedType,
+    measurementIdentity,
+    setValue,
+  ]);
+  const selectedDescriptors = draft.descriptors
+    .map((a) => descriptors.find((d) => d.id === a.descriptorId))
+    .filter((d): d is Descriptor => Boolean(d));
+  const policies = selectedDescriptors.map((d) =>
+    timestampSourceFromColumns(d, `descriptor ${d.id}`),
+  );
+  const conflict =
+    draft.timestampSource === null &&
+    policies.some(
+      (policy) => !timestampPoliciesEqual(policies[0] ?? null, policy),
+    )
+      ? "Selected descriptors have different event-time defaults. Choose a timestamp override below."
+      : null;
+  const time = draft.timestampSource ?? policies[0];
+  const timeSummary = !time
+    ? "Select a descriptor or timestamp override"
+    : time.kind === "wallClock"
       ? "Arrival time"
-      : first.kind === "wallClock"
-        ? "Arrival time"
-        : `${first.path} (${first.encoding}, ${first.onFailure === "rejectOutput" ? "reject output" : "fall back to arrival time"})`;
-    return { summary: `Inherited from the selected descriptor: ${text}.`, conflict: null as string | null };
-  }, [descriptors, draft.descriptors]);
-  const structuralErrors = useMemo(() => issueMap(draft), [draft]);
-  const previewDraft = useMemo(() => previewDraftOf(draft), [draft]);
-  const sourceKey = previewSourceKey(previewDraft, source, eventJson, selectedKeyHash);
-  const validPreview = validAuthoringEvidence(previewEvidence);
-  const shownPreview = validPreview?.value ?? null;
-  const previewStale = isAuthoringEvidenceStale(previewEvidence, sourceKey);
-  const shownScalarRow = shownPreview?.rowSource?.kind === "event" ? shownPreview.items?.[0] : undefined;
-  const rowSourceIdentity = JSON.stringify(draft.rowSource);
-  if (valueTypeSource !== rowSourceIdentity) {
-    setValueTypeSource(rowSourceIdentity);
-    setValueTypeChosen(false);
-    setPreviewEvidence({ kind: "idle" });
-  }
+      : `${time.path} · ${time.encoding}`;
+  const issues = definitionDraftSchema.safeParse(draft);
+  const structuralErrors = issues.success
+    ? {}
+    : Object.fromEntries(
+        issues.error.issues.map((issue) => [
+          issue.path.join("."),
+          issue.message,
+        ]),
+      );
+  const bindingError = draft.descriptors.some((a) =>
+    a.keyBinding?.some((b) => !b.values.length),
+  )
+    ? "Choose values for every Specific values selection, or select Any value."
+    : null;
+  const eventsBlocked = !draft.descriptors.length
+    ? "Choose a descriptor."
+    : bindingError;
+  const extractionError =
+    Object.entries(structuralErrors).find(
+      ([path]) => path !== "name" && !path.startsWith("descriptors"),
+    )?.[1] ?? null;
+  const measurementBlocked =
+    conflict ??
+    extractionError ??
+    (checking
+      ? "Checking expressions…"
+      : validation.error
+        ? "Expression validation is unavailable. Retry before continuing."
+        : !syntaxValid
+          ? "Resolve expression errors."
+          : null);
+  const previewsReady = !eventsBlocked && !measurementBlocked;
+  const evidence = useMetricExamples(
+    draft,
+    examples,
+    descriptors,
+    previewsReady,
+    refresh,
+  );
+  const testNow = () => setRefresh((value) => value + 1);
+  const exampleResult =
+    activeId && evidence.current ? evidence.results[activeId] : undefined;
+  const reviewBlocked =
+    eventsBlocked ?? measurementBlocked ?? structuralErrors.name ?? null;
+  const canActivate =
+    selectedDescriptors.some((d) => d.enabled) && examples.length > 0;
+  const update = <K extends keyof DefinitionDraftModel>(
+    key: K,
+    value: DefinitionDraftModel[K],
+  ) =>
+    setValue(key, value as never, { shouldDirty: true, shouldValidate: true });
 
-  function chooseValueType(nextValueType: DefinitionDraftModel["valueType"]) {
-    setValueTypeChosen(true);
-    setValueType(nextValueType);
-  }
-
-  function chooseRowSource(path: string) {
-    setValue("rowSource", { kind: "array", path }, { shouldDirty: true, shouldValidate: true });
-  }
-
-  function setOneValuePerEvent() {
-    if (form.getValues("labels").some((label) => label.source === "item")) {
-      setMessage("Change item-scoped labels to Event or remove them before using one value per event.");
-      return;
+  function switchMode(next: "field" | "expression" | "count") {
+    if (next === mode) return;
+    if (mode === "expression") setSavedExpression(draft.valueExpression);
+    if (mode === "field") setSavedField(draft.valueExpression);
+    update(
+      "valueExpression",
+      next === "count"
+        ? "1"
+        : next === "expression"
+          ? savedExpression || draft.valueExpression
+          : savedField,
+    );
+    if (next === "count") {
+      update("valueType", "numeric");
+      setValueTypeChosen(false);
     }
-    setValue("rowSource", EVENT_ROW_SOURCE, { shouldDirty: true, shouldValidate: true });
+    setMode(next);
   }
-  function bindValues(selection: Record<string, string[]>) {
-    const keyBinding = keyBindingFromSelection(selection);
-    const index = draft.descriptors.findIndex(({ descriptorId }) => descriptorId === sampleDescriptorId);
-    if (index < 0) return;
-    associations.update(index, { descriptorId: sampleDescriptorId, ...(keyBinding ? { keyBinding } : {}) });
-    void trigger("descriptors");
-  }
-
-  function chooseSampleDescriptor(id: string) {
-    setSampleDescriptorId(id);
-    setSelectedKeyHash(null);
-    setFallbackJson("");
-    setInitializedCatalog(null);
-    if (id && !draft.descriptors.some(({ descriptorId }) => descriptorId === id)) {
-      associations.append({ descriptorId: id });
-    }
-  }
-
-  function selectIndexValues(selection: Record<string, string[]>) {
-    bindValues(selection);
-    const entry = catalogEntryForSelection(catalog.entries, sampleKeyPaths, selection);
-    if (entry) {
-      setSource("stored");
-      setSelectedKeyHash(entry.keyHash);
-    } else {
-      setSelectedKeyHash(null);
-
-      setFallbackJson("");
-    }
-  }
-  function setLabelPath(index: number, path: string) {
-    const label = form.getValues(`labels.${index}`);
-    const nextName = nextLabelOutputName(label.name, label.path, path);
-    setValue(`labels.${index}.path`, path, { shouldDirty: true, shouldValidate: true });
-    if (nextName !== null) setValue(`labels.${index}.name`, nextName, { shouldDirty: true, shouldValidate: true });
-  }
-
-  function toggleObservedLabel(path: string) {
-    const existing = draft.labels.findIndex((label) => label.source === "event" && label.path === path);
-    if (existing >= 0) {
-      labels.remove(existing);
-      return;
-    }
-    const base = nextLabelOutputName("", "", path) ?? path.split(".").at(-1) ?? "label";
-    const taken = new Set(draft.labels.map(({ name }) => name));
-    let name = base;
-    let suffix = 2;
-    while (taken.has(name)) name = `${base}_${suffix++}`;
-    labels.append({ name, path, source: "event" });
-  }
-
-  function chooseExtractionMode(mode: ExtractionMode) {
-    setExtractionMode(mode);
-    setActivePathTarget(null);
-    setGuidedStep(mode === "advanced" ? 1 : 0);
-  }
-
-  function setFallbackEvent(json: string) {
-    setSource("pasted");
-    setSelectedKeyHash(null);
-    setFallbackJson(json);
-  }
-
-  function runPreview(): boolean {
-    const parsed = definitionDraftSchema.safeParse(draft);
-    if (!parsed.success || zenState !== "valid" || diagnostics.length) {
-      void trigger();
-      setMessage("Resolve structural and Zen expression errors before previewing.");
+  function addExamples(json: string[], source: string) {
+    const fresh = [...new Set(json)].filter(
+      (text) => !examples.some((e) => e.json === text),
+    );
+    if (
+      examples.length + fresh.length > MAX_DESCRIPTOR_EXAMPLES ||
+      [...examples.map((e) => e.json), ...fresh].reduce(
+        (bytes, text) => bytes + new TextEncoder().encode(text).byteLength,
+        0,
+      ) > MAX_DESCRIPTOR_EXAMPLES_BYTES
+    ) {
+      setMessage("Keep at most 20 test examples and 4 MiB in total.");
       return false;
     }
-    if (!eventJson || parsedPayload.error) {
-      setMessage(parsedPayload.error ?? "Select a retained event instance before previewing.");
-      return false;
-    }
+    const added = fresh.map((json) => ({
+      id: createClientId(),
+      json,
+      source,
+    }));
+    setExamples((current) => [...current, ...added]);
+    if (!activeId && added[0]) setActiveId(added[0].id);
     setMessage(null);
-    setPreviewRefresh((value) => value + 1);
     return true;
   }
-
-  const previewReady = definitionDraftSchema.safeParse(draft).success
-    && zenState === "valid"
-    && diagnostics.length === 0
-    && Boolean(eventJson)
-    && !parsedPayload.error;
-  useEffect(() => {
-    if (!previewReady) return;
-    const controller = new AbortController();
-    const fingerprint = sourceKey;
-    const cancel = scheduleAuthoringValidation(() => {
-      setPreviewEvidence((current) => beginAuthoringEvidence(current, fingerprint));
-      void api<PreviewResult>("/api/control/definitions/preview", {
-        method: "POST",
-        signal: controller.signal,
-        body: JSON.stringify({ draft: definitionPayload(draft), eventJson }),
-      }).then((result) => {
-        if (!controller.signal.aborted) setPreviewEvidence({ kind: "valid", fingerprint, value: result });
-      }).catch((cause) => {
-        if (controller.signal.aborted) return;
-        setPreviewEvidence((current) => failAuthoringEvidence(
-          current,
-          fingerprint,
-          cause instanceof Error ? cause.message : "Preview failed.",
-        ));
-      });
-    });
-    return () => {
-      cancel();
-      controller.abort();
-    };
-  }, [draft, eventJson, previewReady, previewRefresh, sourceKey]);
-
-  const saveMutation = useMutation({
-    mutationFn: (model: DefinitionDraftModel) => definition
-      ? api<DefinitionMutationResponse>(`/api/control/definitions/${definition.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ ...definitionPayload(model), revision: definition.revision }),
-        })
-      : api<DefinitionMutationResponse>("/api/control/definitions", {
-          method: "POST",
-          body: JSON.stringify(definitionPayload(model)),
-        }),
-  });
-
-  async function save() {
-    const parsed = definitionDraftSchema.safeParse(draft);
-    if (!parsed.success || zenState !== "valid" || diagnostics.length) {
-      await trigger();
-      setMessage("Resolve structural and Zen expression errors before saving.");
+  function toggleLabel(path: string) {
+    const source = arrayMode && path.startsWith("item.") ? "item" : "event";
+    const relative = arrayMode ? path.replace(/^(item|event)\./, "") : path;
+    const index = draft.labels.findIndex(
+      (label) => label.source === source && label.path === relative,
+    );
+    if (index >= 0) {
+      labels.remove(index);
       return;
     }
-    const breaking = definition ? isBreakingDefinitionEdit(definition, draft, descriptors) : false;
-    if (breaking && !await confirm({
-      title: "Save this identity change as a new metric version?",
-      description: "The old metric version and its history will be preserved.",
-      confirmLabel: "Save new version",
-    })) return;
-
+    const base = relative.split(".").at(-1) || "label";
+    let name = base,
+      suffix = 2;
+    while (draft.labels.some((label) => label.name === name))
+      name = `${base}_${suffix++}`;
+    labels.append({ name, path: relative, source });
+  }
+  function changeRowSource(kind: "event" | "array") {
+    if (kind === draft.rowSource.kind) return;
+    if (
+      kind === "event" &&
+      draft.labels.some((label) => label.source === "item")
+    ) {
+      setMessage(
+        "Remove item breakdowns or change their source to Event before switching to one measurement per event.",
+      );
+      return;
+    }
+    update("rowSource", kind === "event" ? { kind } : { kind, path: "" });
     setMessage(null);
+  }
+  const saveMutation = useMutation({
+    mutationFn: (model: DefinitionDraftModel) =>
+      api<DefinitionMutationResponse>(
+        definition
+          ? `/api/control/definitions/${definition.id}`
+          : "/api/control/definitions",
+        {
+          method: definition ? "PATCH" : "POST",
+          body: JSON.stringify({
+            ...definitionPayload(model),
+            ...(definition ? { revision: definition.revision } : {}),
+          }),
+        },
+      ),
+  });
+  async function save(enabled: boolean) {
+    const model = { ...draft, enabled };
+    if (
+      !definitionDraftSchema.safeParse(model).success ||
+      !syntaxValid ||
+      eventsBlocked ||
+      conflict ||
+      (enabled && !canActivate)
+    ) {
+      await trigger();
+      setMessage(
+        "Resolve the highlighted fields, or save disabled when no examples are available.",
+      );
+      return;
+    }
+    if (
+      definition &&
+      isBreakingDefinitionEdit(definition, model, descriptors) &&
+      !(await confirm({
+        title: "Save this identity change as a new metric version?",
+        description:
+          "The old metric version and its history will be preserved.",
+        confirmLabel: "Save new version",
+      }))
+    )
+      return;
     try {
-      const result = await saveMutation.mutateAsync(draft);
+      const result = await saveMutation.mutateAsync(model);
       journey.mergeRequiredSnapshotVersion(result.snapshotVersion);
+      const seedExample = [
+        examples.find((example) => example.id === activeId),
+        ...examples,
+      ].find(
+        (example) =>
+          example &&
+          metricExampleInScope(example.json, draft.descriptors, descriptors),
+      );
+      const seedAssociation = seedExample
+        ? draft.descriptors.find((association) =>
+            metricExampleInScope(seedExample.json, [association], descriptors),
+          )
+        : draft.descriptors[0];
       journey.setSeed({
-        ...(journey.seed ?? {
-          eventJson: eventJson ?? "",
-          descriptorId: sampleDescriptorId || null,
-          descriptorName: descriptors.find(({ id }) => id === sampleDescriptorId)?.name ?? null,
-          keyHash: selectedKeyHash,
-          requiredSnapshotVersion: null,
-          metric: null,
-          equation: null,
-        }),
+        eventJson: seedExample?.json ?? "",
+        descriptorId: seedAssociation?.descriptorId ?? null,
+        descriptorName:
+          descriptors.find(
+            (descriptor) => descriptor.id === seedAssociation?.descriptorId,
+          )?.name ?? null,
+        keyHash: null,
+        requiredSnapshotVersion: result.snapshotVersion,
         metric: {
           namespaceId: draft.namespaceId,
           definitionId: result.value.definitionId,
@@ -1083,700 +976,864 @@ export function MetricWizard({
         },
         equation: null,
       });
-      await queryClient.invalidateQueries({ queryKey: ["control", "catalog", draft.namespaceId], exact: true });
-      await queryClient.invalidateQueries({ queryKey: ["control", "namespaces"], exact: true });
-      setMessage(result.value.breaking
-        ? `Saved as metric version v${result.value.version} (${result.value.metricId}). Historical identity was preserved.`
-        : `Definition saved as v${result.value.version}.`);
-      router.replace(metricBrowserUrl({
-        namespaceId: draft.namespaceId,
-        kind: "all",
-        selected: result.value.definitionId,
-        notice: "metric-created",
-      }));
+      await queryClient.invalidateQueries({
+        queryKey: ["control", "catalog", draft.namespaceId],
+        exact: true,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["control", "namespaces"],
+        exact: true,
+      });
+      router.replace(
+        metricBrowserUrl({
+          namespaceId: draft.namespaceId,
+          kind: "all",
+          selected: result.value.definitionId,
+          notice: "metric-created",
+        }),
+      );
       router.refresh();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Could not save definition.");
+      setMessage(
+        cause instanceof Error ? cause.message : "Could not save metric.",
+      );
     }
   }
-
-  const previewPending = previewEvidence.kind === "pending";
-  const pending = previewPending || saveMutation.isPending;
-  const eventBlocked = !sampleDescriptorId
-    ? "Choose the descriptor/index this metric applies to."
-    : catalogLoading || payloadLoading
-      ? "Wait for the selected index payload to load."
-      : !eventJson
-        ? "Choose index values and load their retained payload."
-        : parsedPayload.error;
-  const chooseBlocked = eventBlocked
-    ?? (!draft.valueExpression.trim()
-      ? "Choose the field this metric should measure."
-      : zenState === "checking"
-        ? "Checking the selected value…"
-        : zenState !== "valid" || valueDiagnostics.length
-          ? "Choose a value that can be extracted from this event."
-          : null);
-  const extractionStructuralError = Object.entries(structuralErrors)
-    .find(([name]) => name !== "name")?.[1] ?? null;
-  const extractionBlocked = inheritedTimestamp.conflict
-    ?? (valueTypeBlocked
-      ? "Choose Numeric or String for this array value."
-      : extractionStructuralError
-        ? "Resolve the highlighted extraction fields."
-        : zenState === "checking"
-          ? "Zen expressions are still being checked."
-          : zenState !== "valid" || diagnostics.length
-            ? "Resolve the Zen expression errors."
-            : null);
-  const reviewBlocked = structuralErrors.name
-    ?? structuralErrors.descriptors
-    ?? (valueTypeBlocked ? "Choose a value type before saving." : null);
-  const hasSuccessfulValueReadout = valueReadout?.state === "value"
-    ? valueReadout.kind === "number" || valueReadout.kind === "string"
-    : valueReadout?.state === "values"
-      ? (valueReadout.kind === "number" || valueReadout.kind === "string")
-        && valueReadout.evaluated - valueReadout.missing - valueReadout.failed > 0
-      : !arrayMode
-        ? Boolean(
-          eventJson
-          && draft.valueExpression.trim()
-          && (() => {
-            const value = valueAtPath(eventJson, draft.valueExpression);
-            return value.found && (value.kind === "number" || value.kind === "string");
-          })(),
-        )
-        : rowDiscovery.itemPaths.some((path) =>
-          path.path === draft.valueExpression
-          && path.sampleCount > 0
-          && (path.successfulKind === "number" || path.successfulKind === "string"));
-  const visibleMessage = message ?? validationQuery.error?.message ?? null;
+  function runtimeMessage(
+    readout: ExpressionReadout | null,
+    section: "value" | "filter" = "value",
+  ) {
+    if (
+      readout?.state === "value" &&
+      (section === "filter"
+        ? readout.kind !== "boolean"
+        : readout.kind !== "number" && readout.kind !== "string")
+    )
+      return `This expression returns ${readout.kind}. ${section === "filter" ? "An event filter must return true or false." : "A measurement must return a number or string."}`;
+    if (readout?.state === "values" && (readout.missing || readout.failed))
+      return `${readout.missing} items returned no value; ${readout.failed} items could not be evaluated as a number or string.`;
+    if (readout?.state === "error") return readout.message;
+    if (readout?.state === "missing")
+      return "The expression returned no value for the selected example.";
+    return null;
+  }
+  const examplePanel = (
+    <MetricTestExamples
+      examples={examples}
+      activeId={activeId}
+      onSelect={setActiveId}
+      onRemove={(id) => {
+        setExamples((current) => current.filter((e) => e.id !== id));
+        if (id === activeId)
+          setActiveId(examples.find((e) => e.id !== id)?.id ?? null);
+      }}
+      onAdd={() => setSampleDialog(true)}
+      {...evidence}
+      onTest={testNow}
+      ready={previewsReady}
+    />
+  );
+  const recipe = (
+    <>
+      <span className="max-w-sm truncate">
+        {draft.descriptors
+          .map(
+            (a) =>
+              `${descriptors.find((d) => d.id === a.descriptorId)?.name ?? "Unavailable descriptor"}${a.keyBinding?.length ? ` (${keyBindingLines(a.keyBinding).join("; ")})` : " · any values"}`,
+          )
+          .join(" or ") || "Choose events"}
+      </span>
+      <ChevronRight className="size-3" />
+      <code className="min-w-0 max-w-80 truncate">
+        {draft.valueExpression || "Define a measurement"}
+      </code>
+      {draft.labels.length ? (
+        <span className="max-w-64 truncate">
+          · by {draft.labels.map((l) => l.name || l.path).join(", ")}
+        </span>
+      ) : null}
+    </>
+  );
+  const layout = (content: React.ReactNode) => (
+    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(15rem,1fr)] lg:has-[[data-editor-expanded=true]]:grid-cols-1">
+      <div className="grid min-w-0 gap-4">{content}</div>
+      {examplePanel}
+    </div>
+  );
+  const scopeSummary = (
+    <div className="grid gap-2 text-xs">
+      {draft.descriptors.map((association) => (
+        <div key={association.descriptorId} className="grid gap-1">
+          <strong>
+            {descriptors.find((d) => d.id === association.descriptorId)?.name ??
+              "Unavailable descriptor"}
+          </strong>
+          <span className="text-muted-foreground break-words">
+            {association.keyBinding?.length
+              ? keyBindingLines(association.keyBinding).join(" · ")
+              : "Any values, including future values"}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 
   return (
     <View hasToolbar={false}>
       <ViewHeader
         title={definition ? `Edit ${definition.name}` : "New metric"}
-        caption={definition ? `current v${definition.version} · ${definition.metricId}` : "Author over a retained real event"}
+        caption={
+          definition
+            ? `v${definition.version}`
+            : "Define measurements across shared events"
+        }
         actions={
           <Button
             variant="outline"
             size="sm"
-            type="button"
-            onClick={() => {
-              router.push(returnTo ?? metricBrowserUrl({ namespaceId: draft.namespaceId, kind: "all" }));
-            }}
+            onClick={() =>
+              router.push(
+                returnTo ??
+                  metricBrowserUrl({
+                    namespaceId: draft.namespaceId,
+                    kind: "all",
+                  }),
+              )
+            }
           >
             Back to metrics
           </Button>
         }
       />
+      {message ? (
+        <Alert variant="warn">
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      ) : null}
       <GuidedAuthoringWorkspace
-        currentStep={guidedStep}
-        onStepChange={(step) => {
-          setActivePathTarget(null);
-          setGuidedStep(step);
-        }}
-        recipe={(
-          <>
-            <span className="text-muted-foreground">Build with</span>
-            <ToggleGroup
-              aria-label="Extraction mode"
-              value={[extractionMode]}
-              onValueChange={([next]) => { if (next) chooseExtractionMode(next as ExtractionMode); }}
-              size="sm"
-              variant="outline"
-              spacing={0}
-            >
-              <ToggleGroupItem value="basic">Basic</ToggleGroupItem>
-              <ToggleGroupItem value="expression">Expression</ToggleGroupItem>
-              <ToggleGroupItem value="advanced">Advanced</ToggleGroupItem>
-            </ToggleGroup>
-            <span className="mx-1 h-4 border-l" aria-hidden="true" />
-            <span>{selectedDescriptor?.name ?? "Event not chosen"}</span>
-            <ChevronRight className="size-3" aria-hidden="true" />
-            <strong className="text-foreground font-mono">{draft.valueExpression || "Value not chosen"}</strong>
-            <ChevronRight className="size-3" aria-hidden="true" />
-            <span>{draft.name || "Unnamed metric"}</span>
-          </>
-        )}
+        currentStep={step}
+        onStepChange={setStep}
+        recipe={recipe}
+        status={message}
         steps={[
-        {
-          id: "metric-choose",
-          label: "Choose",
-          title: "What should this metric measure?",
-          description: "Choose one real event and one value. Add breakdowns only when they help answer a question.",
-          blocked: chooseBlocked,
-          content: (
-            <div className="grid max-w-3xl gap-4">
-              <Field data-invalid={!sampleDescriptorId || undefined} className="gap-1">
-                <FieldLabel htmlFor="sample-descriptor" className="text-xs">Descriptor / index</FieldLabel>
-                <Select items={[{ value: null, label: "Choose a descriptor" }, ...descriptors.filter(({ enabled }) => enabled).map((descriptor) => ({ value: descriptor.id, label: descriptor.name }))]} value={sampleDescriptorId || null} onValueChange={(value) => chooseSampleDescriptor(value ?? "")}>
-                  <SelectTrigger id="sample-descriptor" size="sm" className="w-full"><SelectValue placeholder="Choose a descriptor" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={null}>Choose a descriptor</SelectItem>
-                    {descriptors.filter(({ enabled }) => enabled).map((descriptor) => <SelectItem key={`value:${descriptor.id}`} value={descriptor.id}>{descriptor.name}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-                <FieldDescription className="text-xs">Selecting a descriptor exposes its key values here and loads the matching retained payload.</FieldDescription>
-                {!sampleDescriptorId && eventBlocked ? <FieldError>{eventBlocked}</FieldError> : null}
-              </Field>
-              {selectedDescriptor ? (
-                <div className="grid gap-3">
-                  <IndexValuePanel
-                    descriptor={selectedDescriptor}
-                    facets={bindableFacets}
-                    entries={catalog.entries}
-                    keyPaths={sampleKeyPaths}
-                    selection={bindingSelection}
-                    eventJson={eventJson}
-                    loading={catalogLoading || payloadLoading}
-                    error={catalogError ?? parsedPayload.error}
-                    onSelection={selectIndexValues}
-                    onFallback={setFallbackEvent}
-                  />
-                  {extractionMode === "basic" ? (
-                    <PayloadFieldBrowser
-                      paths={parsedPayload.paths}
-                      selectedValue={draft.valueExpression}
-                      selectedLabels={draft.labels.filter(({ source }) => source === "event").map(({ path }) => path)}
-                      onUseValue={(path) => setValue("valueExpression", path, { shouldDirty: true, shouldValidate: true })}
-                      onToggleLabel={toggleObservedLabel}
-                    />
-                  ) : (
-                    <div className="grid max-w-2xl gap-2 rounded-lg border bg-card p-3">
-                      <PathField
-                        id="guided-value-expression"
-                        label="Value expression"
-                        value={draft.valueExpression}
-                        onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
-                        paths={parsedPayload.paths}
-                        payload={eventJson}
-                        mode="expression"
-                        placeholder="payload.amount / 100"
-                        hint="Enter a field path or a Zen expression. Validation runs as you type."
-                        error={formErrors.valueExpression?.message ?? null}
-                        invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
-                        evaluation={valueReadout}
-                        diagnostics={valueDiagnostics}
-                        validationState={valueValidationState}
-                      />
-                      <p className="text-muted-foreground text-xs">
-                        Need array fan-out, filters, scoped labels, or timestamp overrides? Choose <strong className="text-foreground">Advanced</strong> above to open those controls directly.
-                      </p>
-                    </div>
-                  )}
-                  {draft.valueExpression ? (
-                    <Alert variant={chooseBlocked ? "warn" : "info"} role="status">
-                      <AlertDescription>
-                        <strong className="font-mono">{draft.valueExpression}</strong>
-                        {valueReadout?.state === "value" || valueReadout?.state === "values" ? ` produces ${valueReadout.text}` : " is the measured value."}
-                        {draft.labels.length ? ` Broken down by ${draft.labels.map(({ name }) => name).join(", ")}.` : " No breakdowns yet."}
-                      </AlertDescription>
-                    </Alert>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ),
-        },
-        {
-          id: "metric-shape",
-          label: "Shape",
-          title: extractionMode === "advanced" ? "Define the advanced extraction" : "How should people use it?",
-          description: extractionMode === "advanced"
-            ? "Configure arrays, expressions, filters, label scope, and timestamp behavior. Switch back to Basic or Expression at any time."
-            : "Name the metric and confirm its few visible defaults. Advanced extraction stays available when the event needs it.",
-          blocked: extractionBlocked ?? structuralErrors.name,
-          content: (
-            <div className="grid gap-4">
-              <div className="grid max-w-2xl gap-4">
-                <Field className="gap-1">
-                  <FieldLabel htmlFor="metric-namespace" className="text-xs">Namespace</FieldLabel>
-                  <Select
-                    items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
-                    value={draft.namespaceId || null}
-                    onValueChange={(value) => { if (value) setValue("namespaceId", value, { shouldDirty: true, shouldValidate: true }); }}
-                  >
-                    <SelectTrigger id="metric-namespace" size="sm" className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>{namespaces.map((item) => <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
-                  </Select>
-                  {definition && draft.namespaceId !== definition.namespaceId ? <FieldDescription className="text-status-warn-fg">Moving this metric to another namespace.</FieldDescription> : null}
-                </Field>
-                <Field data-invalid={Boolean(formErrors.name || structuralErrors.name) || undefined} className="gap-1">
-                  <FieldLabel htmlFor="metric-name" className="text-xs">Metric name</FieldLabel>
-                  <Input id="metric-name" {...register("name")} aria-invalid={Boolean(formErrors.name || structuralErrors.name)} autoCapitalize="none" spellCheck={false} className="font-mono" />
-                  <FieldError>{formErrors.name?.message ?? structuralErrors.name}</FieldError>
-                </Field>
-                <Field className="gap-1.5">
-                  <FieldTitle className="text-xs">Compare by</FieldTitle>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {draft.labels.length ? draft.labels.map((label, index) => (
-                      <Button key={`${label.path}-${index}`} type="button" variant="secondary" size="xs" onClick={() => labels.remove(index)} aria-label={`Remove ${label.name} breakdown`}>
-                        {label.name} ×
-                      </Button>
-                    )) : <span className="text-muted-foreground text-xs">No breakdowns</span>}
-                    <Button type="button" variant="outline" size="xs" onClick={() => setGuidedStep(0)}>Choose from event</Button>
-                  </div>
-                  <FieldDescription className="text-xs">Use breakdowns only for categories you expect to compare.</FieldDescription>
-                </Field>
-                <Field data-invalid={Boolean(formErrors.granularitySeconds) || undefined} className="gap-1.5">
-                  <FieldTitle className="text-xs">Group events into</FieldTitle>
-                  <ToggleGroup
-                    aria-label="Common rounding interval"
-                    value={[draft.granularitySeconds]}
-                    onValueChange={([next]) => { if (next) setValue("granularitySeconds", next, { shouldDirty: true, shouldValidate: true }); }}
-                    size="sm"
-                    variant="outline"
-                    spacing={1}
-                  >
-                    <ToggleGroupItem value="5">5 seconds</ToggleGroupItem>
-                    <ToggleGroupItem value="30">30 seconds</ToggleGroupItem>
-                    <ToggleGroupItem value="60">1 minute</ToggleGroupItem>
-                  </ToggleGroup>
-                  <FieldDescription className="text-xs">30 seconds is the default. Custom intervals remain available below.</FieldDescription>
-                </Field>
-                <div className="grid gap-1 rounded-lg border bg-card px-3 py-2.5 text-xs">
-                  <span><span className="text-muted-foreground">Value type</span> · <strong>{valueTypeBlocked ? "Choose in advanced settings" : valueType}</strong>{!valueTypeChosen && observedType ? " from this event" : ""}</span>
-                  <span><span className="text-muted-foreground">Timestamp</span> · <strong>{draft.timestampSource === null ? inheritedTimestamp.summary : draft.timestampSource.kind === "wallClock" ? "Arrival time" : draft.timestampSource.path || "Event field not chosen"}</strong></span>
-                </div>
-                <Field className="gap-1">
-                  <FieldLabel htmlFor="metric-description" className="text-xs">Description <span className="text-muted-foreground font-mono text-[10px] tracking-wide uppercase">optional</span></FieldLabel>
-                  <Textarea id="metric-description" rows={2} {...register("description")} />
-                </Field>
-              </div>
-              <CollapsibleSection label="Advanced extraction" forceOpen={extractionMode === "advanced"} className={extractionMode === "advanced" ? "order-first" : undefined}>
-              <Field data-invalid={valueTypeBlocked || undefined} className="mb-3 gap-1">
-                <FieldLabel htmlFor="metric-value-type" className="text-xs">Value type</FieldLabel>
-                <Select items={[{ value: "numeric", label: "Numeric" }, { value: "string", label: "String" }]} value={valueTypeBlocked ? null : valueType} onValueChange={(value) => { if (value) chooseValueType(value as "numeric" | "string"); }}>
-                  <SelectTrigger id="metric-value-type" size="sm" className="w-full"><SelectValue placeholder="Choose type" /></SelectTrigger>
-                  <SelectContent><SelectItem value="numeric">Numeric</SelectItem><SelectItem value="string">String</SelectItem></SelectContent>
-                </Select>
-                <FieldDescription className="text-xs">Override the type inferred from the selected event only when the definition requires it.</FieldDescription>
-                {valueTypeBlocked ? <FieldError>Choose Numeric or String.</FieldError> : null}
-              </Field>
-              <Split weight="wide-left">
-                <Pane title="Extraction fields" pad>
-                  <div className="grid gap-3.5">
-                    <div className="grid justify-items-start gap-1">
+          {
+            id: "metric-events",
+            label: "Events",
+            title: "Which events feed this metric?",
+            description:
+              "Choose the event scope. Test examples are independent.",
+            blocked: eventsBlocked,
+            content: layout(
+              <>
+                <MetricEventScope
+                  descriptors={descriptors}
+                  associations={draft.descriptors}
+                  onChange={(value) => update("descriptors", value)}
+                  canReadSamples={canReadSamples}
+                />
+                {journey.availableExample ? (
+                  <Alert>
+                    <AlertDescription>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>
+                          A sent event is available as a test example.
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            if (
+                              addExamples(
+                                parseDescriptorExamples(
+                                  journey.availableExample!.json,
+                                ),
+                                "Sent event",
+                              )
+                            )
+                              journey.dismissExample();
+                          }}
+                        >
+                          Add sent example
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={journey.dismissExample}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+              </>,
+            ),
+          },
+          {
+            id: "metric-measurement",
+            label: "Measurement",
+            title: "What should each event produce?",
+            description:
+              "Define the value and its breakdowns. Test results update while you work.",
+            blocked: measurementBlocked,
+            content: layout(
+              <>
+                {validation.error ? (
+                  <Alert variant="warn">
+                    <AlertDescription>
+                      Syntax checking is unavailable.{" "}
                       <Button
+                        size="xs"
                         variant="outline"
-                        size="sm"
-                        type="button"
-                        aria-expanded={arrayMode}
-                        aria-controls="row-source-controls"
-                        disabled={!arrayMode && arrayPathDiscovery.paths.length === 0}
+                        onClick={() => void validation.refetch()}
+                      >
+                        Retry syntax check
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <ToggleGroup
+                  aria-label="Measurement input"
+                  value={[mode]}
+                  onValueChange={([next]) => {
+                    if (next) switchMode(next as typeof mode);
+                  }}
+                  variant="outline"
+                  spacing={0}
+                >
+                  <ToggleGroupItem value="field">Field value</ToggleGroupItem>
+                  <ToggleGroupItem value="expression">
+                    Expression
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="count">Count events</ToggleGroupItem>
+                </ToggleGroup>
+                <Field className="gap-2">
+                  <FieldTitle className="text-xs">Measurements from</FieldTitle>
+                  <ToggleGroup
+                    aria-label="Measurement row source"
+                    value={[draft.rowSource.kind]}
+                    onValueChange={([next]) => {
+                      if (next) changeRowSource(next as "event" | "array");
+                    }}
+                    variant="outline"
+                    spacing={0}
+                  >
+                    <ToggleGroupItem value="event">Each event</ToggleGroupItem>
+                    <ToggleGroupItem value="array">
+                      Each array item
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                  {draft.rowSource.kind === "array" ? (
+                    <PathField
+                      id="row-source-path"
+                      label="For each item in"
+                      value={draft.rowSource.path}
+                      onChange={(path) =>
+                        update("rowSource", { kind: "array", path })
+                      }
+                      paths={arrayDiscovery.paths}
+                      payload={eventJson}
+                      placeholder="items"
+                      hint="One measurement per object item; event labels repeat on every item."
+                    />
+                  ) : null}
+                </Field>
+                {mode === "expression" ? (
+                  <ZenExpressionEditor
+                    id="metric-value-expression"
+                    label="Value expression"
+                    value={draft.valueExpression}
+                    onChange={(value) => update("valueExpression", value)}
+                    fields={valueFields}
+                    diagnostics={valueDiagnostics}
+                    checking={checking}
+                    validationError={validation.error?.message}
+                    context={
+                      arrayMode
+                        ? "Current item: item · whole event: event"
+                        : "Each event · root-relative fields"
+                    }
+                    expected="number or string"
+                    runtimeError={runtimeMessage(valueReadout)}
+                    hasExample={Boolean(eventJson)}
+                    onTest={testNow}
+                  />
+                ) : mode === "count" ? (
+                  <p className="text-muted-foreground text-xs">
+                    Emits <code>1</code> for each{" "}
+                    {arrayMode ? "array item" : "matching event"}. Sum the
+                    values to count them.
+                  </p>
+                ) : (
+                  <>
+                    <PathField
+                      id="metric-value-path"
+                      label={arrayMode ? "Value from each item" : "Value field"}
+                      value={draft.valueExpression}
+                      onChange={(value) => update("valueExpression", value)}
+                      diagnostics={valueDiagnostics}
+                      invalid={valueDiagnostics.length > 0}
+                      evaluation={valueReadout}
+                      paths={valueFields}
+                      payload={arrayMode ? "" : eventJson}
+                      placeholder={arrayMode ? "item.amount" : "duration_ms"}
+                      hint={
+                        arrayMode
+                          ? "Use item.field for the current item or event.field for the whole event."
+                          : "Choose a field or enter a known path."
+                      }
+                    />
+                    <PayloadFieldBrowser
+                      paths={activeValuePaths}
+                      selectedValue={draft.valueExpression}
+                      selectedLabels={draft.labels.map((l) =>
+                        arrayMode ? `${l.source}.${l.path}` : l.path,
+                      )}
+                      onUseValue={(path) => update("valueExpression", path)}
+                      onToggleLabel={toggleLabel}
+                    />
+                  </>
+                )}
+                <Field className="gap-2">
+                  <FieldLabel htmlFor="metric-value-type" className="text-xs">
+                    Collected value type
+                  </FieldLabel>
+                  <Select
+                    items={[
+                      { value: "numeric", label: "Numeric" },
+                      { value: "string", label: "String" },
+                    ]}
+                    value={draft.valueType}
+                    onValueChange={(value) => {
+                      if (value) {
+                        setValueTypeChosen(true);
+                        update("valueType", value as "numeric" | "string");
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="metric-value-type" size="sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="numeric">Numeric</SelectItem>
+                      <SelectItem value="string">String</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>
+                    {valueTypeChosen
+                      ? "Explicit type; incompatible results cannot produce a measurement."
+                      : observedType
+                        ? "Inferred for this measurement; choose a type to keep it fixed."
+                        : "Numeric by default. Choose String for text results."}
+                  </FieldDescription>
+                </Field>
+                <CollapsibleSection
+                  label={`Break down by · ${draft.labels.length ? draft.labels.map((l) => l.name || l.path).join(", ") : "no labels"}`}
+                  forceOpen={draft.labels.length > 0}
+                >
+                  <div className="grid gap-3">
+                    {labels.fields.map((field, index) => {
+                      const label = draft.labels[index] ?? field;
+                      return (
+                        <div
+                          className="grid gap-2 border-b pb-3"
+                          key={field.id}
+                        >
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <Field>
+                              <FieldLabel
+                                htmlFor={`label-name-${index}`}
+                                className="text-xs"
+                              >
+                                Label {index + 1} name
+                              </FieldLabel>
+                              <Input
+                                id={`label-name-${index}`}
+                                {...register(`labels.${index}.name`)}
+                              />
+                            </Field>
+                            <PathField
+                              id={`label-path-${index}`}
+                              label={`Label ${index + 1} path`}
+                              value={label.path}
+                              onChange={(path) => {
+                                const name = nextLabelOutputName(
+                                  label.name,
+                                  label.path,
+                                  path,
+                                );
+                                setValue(`labels.${index}.path`, path);
+                                if (name !== null)
+                                  setValue(`labels.${index}.name`, name);
+                              }}
+                              paths={
+                                label.source === "item"
+                                  ? rowDiscovery.itemPaths.map((p) => ({
+                                      ...p,
+                                      path: p.relativePath,
+                                    }))
+                                  : eventFields
+                              }
+                              payload={label.source === "item" ? "" : eventJson}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {arrayMode ? (
+                              <ToggleGroup
+                                aria-label={`Label ${index + 1} source`}
+                                value={[label.source]}
+                                onValueChange={([source]) => {
+                                  if (source)
+                                    setValue(
+                                      `labels.${index}.source`,
+                                      source as "event" | "item",
+                                    );
+                                }}
+                                size="sm"
+                                variant="outline"
+                                spacing={0}
+                              >
+                                <ToggleGroupItem value="event">
+                                  Event
+                                </ToggleGroupItem>
+                                <ToggleGroupItem value="item">
+                                  Each item
+                                </ToggleGroupItem>
+                              </ToggleGroup>
+                            ) : null}
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={index === 0}
+                              onClick={() => labels.move(index, index - 1)}
+                            >
+                              Move up
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={index === labels.fields.length - 1}
+                              onClick={() => labels.move(index, index + 1)}
+                            >
+                              Move down
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => labels.remove(index)}
+                            >
+                              Remove label {index + 1}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <Button
+                      className="w-fit"
+                      variant="outline"
+                      size="xs"
+                      onClick={() =>
+                        labels.append({ name: "", path: "", source: "event" })
+                      }
+                    >
+                      Add breakdown
+                    </Button>
+                    <p className="text-xs">
+                      Use categories such as region or platform. Every
+                      combination creates a separate series.
+                    </p>
+                  </div>
+                </CollapsibleSection>
+                {filterOpen || draft.filterExpression ? (
+                  <div className="grid gap-2 border-t pt-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-medium">Filter events</h3>
+                      <Button
+                        variant="ghost"
+                        size="xs"
                         onClick={() => {
-                          if (arrayMode) setOneValuePerEvent();
-                          else chooseRowSource(arrayPathDiscovery.paths[0]!.path);
+                          update("filterExpression", "");
+                          setFilterOpen(false);
                         }}
                       >
-                        {arrayMode ? "Use one value per event" : "For each item in an array…"}
+                        Remove filter
                       </Button>
-                      <p className="text-muted-foreground text-xs">Have an array? Extract one metric value from each item.</p>
                     </div>
-                    <div
-                      id="row-source-controls"
-                      hidden={!arrayMode}
-                      className="grid gap-2"
-                      role="group"
-                      aria-label="Array row source"
-                    >
-                      {arrayMode ? (
-                        <>
-                          <PathField
-                            id="row-source-path"
-                            label="For each item in"
-                            value={draft.rowSource.kind === "array" ? draft.rowSource.path : ""}
-                            onChange={chooseRowSource}
-                            paths={arrayPathDiscovery.paths}
-                            payload={eventJson}
-                            placeholder="data"
-                            error={rowSourcePathError ?? null}
-                            invalid={Boolean(rowSourcePathError)}
-                            hint="Choose an array of measurement objects from the event."
-                            onRemove={setOneValuePerEvent}
-                            removeLabel="Use one value per event"
-                          />
-                          <span role="status" aria-live="polite" aria-atomic="true" className="text-muted-foreground text-xs">
-                            {rowSourceStatus}
-                          </span>
-                        </>
-                      ) : null}
-                    </div>
-                  <PathField
-                    id="value-path"
-                    label={arrayMode ? "Value from each item" : "Value path"}
-                    value={draft.valueExpression}
-                    onChange={(value) => setValue("valueExpression", value, { shouldDirty: true, shouldValidate: true })}
-                    paths={expressionPaths}
-                    payload={eventJson}
-                    mode="expression"
-                    placeholder={arrayMode ? "item.value" : "payload.amount"}
-                    hint={arrayMode ? "Use `item` for the current array item and `event` for the whole event." : undefined}
-                    error={formErrors.valueExpression?.message ?? null}
-                    invalid={Boolean(formErrors.valueExpression || valueDiagnostics.length)}
-                    evaluation={valueReadout}
-                    diagnostics={valueDiagnostics}
-                    validationState={valueValidationState}
-                    onFocus={() => setActivePathTarget(() => ({
-                      label: arrayMode ? "Value from each item" : "Value path",
-                      apply: (path) => setValue("valueExpression", path, { shouldDirty: true, shouldValidate: true }),
-                    }))}
-                  />
-              {filterOpen || draft.filterExpression.trim() ? (
-                <PathField
-                  id="filter-expression"
-                  label="Filter expression"
-                  value={draft.filterExpression}
-                  onChange={(value) => setValue("filterExpression", value, { shouldDirty: true, shouldValidate: true })}
-                  paths={parsedPayload.paths}
-                  payload={eventJson}
-                  mode="expression"
-                  placeholder="eventName == 'checkout'"
-                  optional
-                  invalid={Boolean(filterDiagnostics.length)}
-                  evaluation={filterReadout}
-                  diagnostics={filterDiagnostics}
-                  validationState={filterValidationState}
-                  onFocus={() => setActivePathTarget(() => ({
-                    label: "Filter expression",
-                    apply: (path) => setValue("filterExpression", path, { shouldDirty: true, shouldValidate: true }),
-                  }))}
-                  onRemove={() => {
-                    setValue("filterExpression", "", { shouldDirty: true, shouldValidate: true });
-                    setFilterOpen(false);
-                  }}
-                />
-              ) : (
-                <div className="grid justify-items-start gap-1">
-                  <Button variant="outline" size="xs" type="button" onClick={() => setFilterOpen(true)}>Add filter</Button>
-                  <p className="text-muted-foreground text-xs">Only extract this metric when the Zen condition evaluates to true for the selected event.</p>
-                </div>
-              )}
-              {arrayMode ? <FieldDescription className="text-xs">Applied once to the whole event before values are extracted.</FieldDescription> : null}
-              <Field data-invalid={Boolean(formErrors.granularitySeconds) || undefined} className="gap-1">
-                <FieldLabel htmlFor="granularity-seconds" className="text-xs">Rounding interval</FieldLabel>
-                <div className="flex flex-wrap items-center gap-2">
-                  <InputGroup className="w-24 shrink-0">
-                    <InputGroupInput id="granularity-seconds" className="font-mono" inputMode="numeric" {...register("granularitySeconds")} aria-invalid={Boolean(formErrors.granularitySeconds)} />
-                    <InputGroupAddon align="inline-end"><InputGroupText>sec</InputGroupText></InputGroupAddon>
-                  </InputGroup>
-                  <span className="text-muted-foreground text-xs">Common:</span>
-                  <Button variant="outline" size="xs" type="button" onClick={() => setValue("granularitySeconds", "5", { shouldDirty: true, shouldValidate: true })}>5 sec</Button>
-                  <Button variant="outline" size="xs" type="button" onClick={() => setValue("granularitySeconds", "30", { shouldDirty: true, shouldValidate: true })}>30 sec</Button>
-                  <Button variant="outline" size="xs" type="button" onClick={() => setValue("granularitySeconds", "60", { shouldDirty: true, shouldValidate: true })}>1 min</Button>
-                </div>
-                <FieldDescription className="text-xs">Events round down to this interval before storage.</FieldDescription>
-                <FieldError>{formErrors.granularitySeconds?.message}</FieldError>
-              </Field>
-              <Field className="gap-1">
-                <FieldTitle className="text-xs">Ordered breakdown labels</FieldTitle>
-                <FieldDescription className="text-xs">Output names are unique; order is part of metric identity.</FieldDescription>
-                {arrayMode ? <FieldDescription className="text-xs">Item labels can vary per value; event labels are copied to every value.</FieldDescription> : null}
-                <div className="grid gap-3">
-                  {labels.fields.map((labelField, index) => {
-                    const label = draft.labels[index];
-                    const labelSource = arrayMode ? label?.source ?? "item" : "event";
-                    const labelPaths = labelSource === "item" ? itemLabelPaths : eventLabelPaths;
-                    return (
-                      <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(180px,1fr)_auto]" key={labelField.id}>
-                        <PathField
-                          id={`label-${index + 1}-path`}
-                          label={`Label ${index + 1} ${labelSource} path`}
-                          value={label?.path ?? ""}
-                          onChange={(value) => setLabelPath(index, value)}
-                          paths={labelPaths}
-                          payload={labelSource === "item" ? "" : eventJson}
-                          placeholder={labelSource === "item" ? "e.g. region" : "e.g. context.region"}
-                          error={formErrors.labels?.[index]?.path?.message ?? null}
-                          invalid={Boolean(formErrors.labels?.[index]?.path)}
-                          onFocus={() => setActivePathTarget(() => ({
-                            label: `Label ${index + 1} ${labelSource} path`,
-                            apply: (path) => setLabelPath(index, path),
-                          }))}
-                        />
-                        <div className="grid gap-2">
-                          {arrayMode ? (
-                            <Field className="gap-1">
-                              <FieldLabel htmlFor={`label-${index + 1}-source`} className="text-xs">Read from</FieldLabel>
-                              <Select
-                                items={[{ value: "item", label: "Each item" }, { value: "event", label: "Event" }]}
-                                value={labelSource}
-                                onValueChange={(value) => {
-                                  if (value) setValue(`labels.${index}.source`, value as "event" | "item", { shouldDirty: true, shouldValidate: true });
-                                }}
-                              >
-                                <SelectTrigger id={`label-${index + 1}-source`} size="sm"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="item">Each item</SelectItem>
-                                  <SelectItem value="event">Event</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </Field>
-                          ) : null}
-                          <Field data-invalid={Boolean(formErrors.labels?.[index]?.name) || undefined} className="gap-1">
-                            <FieldLabel htmlFor={`label-${index + 1}-name`} className="text-xs">Label {index + 1} display name</FieldLabel>
-                            <Input id={`label-${index + 1}-name`} className="font-mono" aria-label={`Label ${index + 1} display name`} placeholder="Derived from path" {...register(`labels.${index}.name`)} />
-                            <FieldError>{formErrors.labels?.[index]?.name?.message}</FieldError>
-                          </Field>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} up`} disabled={index === 0} onClick={() => labels.move(index, index - 1)}>↑</Button>
-                          <Button variant="outline" size="xs" type="button" aria-label={`Move label ${index + 1} down`} disabled={index === labels.fields.length - 1} onClick={() => labels.move(index, index + 1)}>↓</Button>
-                          <Button variant="destructive" size="xs" type="button" aria-label={`Remove label ${index + 1}`} onClick={() => labels.remove(index)}>Remove</Button>
-                        </div>
+                    <ZenExpressionEditor
+                      id="metric-filter-expression"
+                      label="Filter expression"
+                      value={draft.filterExpression}
+                      onChange={(value) => update("filterExpression", value)}
+                      fields={eventFields}
+                      diagnostics={filterDiagnostics}
+                      checking={checking}
+                      validationError={validation.error?.message}
+                      context="Whole event · before extracting items"
+                      expected="boolean"
+                      runtimeError={runtimeMessage(filterReadout, "filter")}
+                      hasExample={Boolean(eventJson)}
+                      onTest={testNow}
+                    />
+                  </div>
+                ) : (
+                  <Button
+                    className="w-fit"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setFilterOpen(true)}
+                  >
+                    Add event filter
+                  </Button>
+                )}
+                <CollapsibleSection
+                  label={`Time settings · ${draft.granularitySeconds}s buckets · ${timeSummary}`}
+                  forceOpen={Boolean(conflict)}
+                >
+                  <div className="grid gap-3">
+                    <Field>
+                      <FieldLabel htmlFor="metric-bucket" className="text-xs">
+                        Storage bucket in seconds
+                      </FieldLabel>
+                      <Input
+                        id="metric-bucket"
+                        inputMode="numeric"
+                        {...register("granularitySeconds")}
+                      />
+                      <div className="flex gap-2">
+                        {["5", "30", "60"].map((value) => (
+                          <Button
+                            key={value}
+                            size="xs"
+                            variant="outline"
+                            onClick={() => update("granularitySeconds", value)}
+                          >
+                            {value}s
+                          </Button>
+                        ))}
                       </div>
-                    );
-                  })}
-                  <Button variant="outline" size="sm" type="button" className="w-fit" onClick={() => {
-                    labels.append({ name: "", path: "", source: arrayMode ? "item" : "event" });
-                  }}>Add label</Button>
+                    </Field>
+                    {conflict ? (
+                      <p role="alert" className="text-status-warn text-xs">
+                        {conflict}
+                      </p>
+                    ) : null}
+                    <ToggleGroup
+                      aria-label="Timestamp source"
+                      value={[draft.timestampSource?.kind ?? "inherit"]}
+                      onValueChange={([kind]) => {
+                        if (kind)
+                          update(
+                            "timestampSource",
+                            kind === "inherit"
+                              ? null
+                              : kind === "wallClock"
+                                ? { kind: "wallClock" }
+                                : {
+                                    kind: "field",
+                                    path: "",
+                                    encoding: "iso8601",
+                                    onFailure: "wallClockFallback",
+                                  },
+                          );
+                      }}
+                      size="sm"
+                      variant="outline"
+                      spacing={0}
+                    >
+                      <ToggleGroupItem value="inherit">
+                        Descriptor default
+                      </ToggleGroupItem>
+                      <ToggleGroupItem value="wallClock">
+                        Arrival time
+                      </ToggleGroupItem>
+                      <ToggleGroupItem value="field">
+                        Event field
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                    {draft.timestampSource?.kind === "field"
+                      ? (() => {
+                          const time = draft.timestampSource;
+                          return (
+                            <>
+                              <PathField
+                                id="timestamp-path"
+                                label="Timestamp event path"
+                                value={time.path}
+                                onChange={(path) =>
+                                  update("timestampSource", { ...time, path })
+                                }
+                                paths={eventFields}
+                                payload={eventJson}
+                              />
+                              <Field>
+                                <FieldLabel className="text-xs">
+                                  Timestamp encoding
+                                </FieldLabel>
+                                <Select
+                                  items={[
+                                    { value: "iso8601", label: "ISO 8601" },
+                                    {
+                                      value: "epochSeconds",
+                                      label: "Epoch seconds",
+                                    },
+                                    {
+                                      value: "epochMillis",
+                                      label: "Epoch milliseconds",
+                                    },
+                                  ]}
+                                  value={time.encoding}
+                                  onValueChange={(encoding) => {
+                                    if (encoding)
+                                      update("timestampSource", {
+                                        ...time,
+                                        encoding:
+                                          encoding as typeof time.encoding,
+                                      });
+                                  }}
+                                >
+                                  <SelectTrigger
+                                    aria-label="Timestamp encoding"
+                                    size="sm"
+                                  >
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="iso8601">
+                                      ISO 8601
+                                    </SelectItem>
+                                    <SelectItem value="epochSeconds">
+                                      Epoch seconds
+                                    </SelectItem>
+                                    <SelectItem value="epochMillis">
+                                      Epoch milliseconds
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </Field>
+                              <ToggleGroup
+                                aria-label="Timestamp failure behavior"
+                                value={[time.onFailure]}
+                                onValueChange={([onFailure]) => {
+                                  if (onFailure)
+                                    update("timestampSource", {
+                                      ...time,
+                                      onFailure:
+                                        onFailure as typeof time.onFailure,
+                                    });
+                                }}
+                                size="sm"
+                                variant="outline"
+                                spacing={0}
+                              >
+                                <ToggleGroupItem value="wallClockFallback">
+                                  Use arrival time on failure
+                                </ToggleGroupItem>
+                                <ToggleGroupItem value="rejectOutput">
+                                  Reject output on failure
+                                </ToggleGroupItem>
+                              </ToggleGroup>
+                            </>
+                          );
+                        })()
+                      : null}
+                  </div>
+                </CollapsibleSection>
+              </>,
+            ),
+          },
+          {
+            id: "metric-review",
+            label: "Review",
+            title: definition
+              ? "Review and save this metric"
+              : "Review collection",
+            description:
+              "Collection applies to future matching events. Test examples are never backfilled.",
+            blocked: reviewBlocked,
+            content: layout(
+              <>
+                {definition &&
+                isBreakingDefinitionEdit(definition, draft, descriptors) ? (
+                  <Alert variant="warn">
+                    <AlertDescription>
+                      This changes metric identity. Saving creates a new version
+                      and preserves existing history.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <Field>
+                  <FieldLabel htmlFor="metric-name">Metric name</FieldLabel>
+                  <Input
+                    id="metric-name"
+                    {...register("name")}
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-invalid={Boolean(form.formState.errors.name)}
+                    placeholder="login_latency"
+                  />
+                  <FieldError>{form.formState.errors.name?.message}</FieldError>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="metric-namespace">Namespace</FieldLabel>
+                  <Select
+                    items={namespaces.map((n) => ({
+                      value: n.id,
+                      label: n.name,
+                    }))}
+                    value={draft.namespaceId}
+                    onValueChange={(value) => {
+                      if (value) update("namespaceId", value);
+                    }}
+                  >
+                    <SelectTrigger id="metric-namespace">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {namespaces.map((n) => (
+                        <SelectItem key={n.id} value={n.id}>
+                          {n.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {definition &&
+                  definition.namespaceId !== draft.namespaceId ? (
+                    <FieldDescription>
+                      Moving this metric to the selected namespace.
+                    </FieldDescription>
+                  ) : null}
+                </Field>
+                <div className="grid gap-4 rounded-md border p-3">
+                  <div className="grid gap-2">
+                    <span className="text-muted-foreground text-xs">
+                      Collect from
+                    </span>
+                    {scopeSummary}
+                  </div>
+                  <div className="grid gap-1 text-xs">
+                    <span className="text-muted-foreground">Emit</span>
+                    <code className="break-all">
+                      {draft.valueExpression} · {draft.valueType}
+                    </code>
+                    <span>
+                      {arrayMode
+                        ? `For each item in ${draft.rowSource.kind === "array" ? draft.rowSource.path : ""}`
+                        : "For each matching event"}
+                    </span>
+                  </div>
+                  {draft.filterExpression ? (
+                    <div className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">
+                        Event filter
+                      </span>
+                      <code className="break-all">
+                        {draft.filterExpression}
+                      </code>
+                    </div>
+                  ) : null}
+                  <div className="text-xs">
+                    Break down by{" "}
+                    {draft.labels
+                      .map((l) => `${l.name} (${l.source}.${l.path})`)
+                      .join(", ") || "no labels"}
+                  </div>
+                  <div className="text-xs">
+                    Stored in {draft.granularitySeconds}-second buckets ·{" "}
+                    {timeSummary}
+                  </div>
                 </div>
-              </Field>
-              <ToggleGroup
-                aria-label="Timestamp source"
-                value={[draft.timestampSource?.kind ?? "inherit"]}
-                onValueChange={([next]) => {
-                  if (!next) return;
-                  setValue(
-                    "timestampSource",
-                    next === "inherit"
-                      ? null
-                      : next === "wallClock"
-                        ? { kind: "wallClock" }
-                        : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" },
-                    { shouldDirty: true, shouldValidate: true },
-                  );
-                }}
+                <CollapsibleSection label="Description · optional">
+                  <Textarea
+                    aria-label="Metric description"
+                    {...register("description")}
+                    rows={3}
+                  />
+                </CollapsibleSection>
+                {!examples.length ? (
+                  <Alert>
+                    <AlertDescription>
+                      Untested: no examples are attached. You can save this
+                      configuration disabled.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                {exampleResult?.kind === "preview" &&
+                (exampleResult.value.summary.failed ||
+                  exampleResult.value.summary.missed) ? (
+                  <Alert variant="warn">
+                    <AlertDescription>
+                      Some test rows could not produce measurements. Review
+                      their results before starting collection.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="metric-enabled"
+                    checked={draft.enabled}
+                    onCheckedChange={(enabled) => update("enabled", enabled)}
+                  />
+                  <Label htmlFor="metric-enabled" className="text-xs">
+                    {definition
+                      ? "Keep collecting after saving"
+                      : "Start collecting after creation"}
+                  </Label>
+                </div>
+              </>,
+            ),
+          },
+        ]}
+        actions={
+          <>
+            {draft.enabled ? (
+              <Button
                 size="sm"
                 variant="outline"
-                spacing={0}
+                disabled={saveMutation.isPending || Boolean(reviewBlocked)}
+                onClick={() => void save(false)}
               >
-                <ToggleGroupItem value="inherit">Descriptor default</ToggleGroupItem>
-                <ToggleGroupItem value="wallClock">Arrival time</ToggleGroupItem>
-                <ToggleGroupItem value="field">Event field</ToggleGroupItem>
-              </ToggleGroup>
-              {arrayMode ? <FieldDescription className="text-xs">One timestamp and bucket are shared by every value from this event.</FieldDescription> : null}
-              {draft.timestampSource === null ? (
-                inheritedTimestamp.conflict ? (
-                  <Alert variant="danger">
-                    <AlertDescription>{inheritedTimestamp.conflict}</AlertDescription>
-                  </Alert>
-                ) : (
-                  <FieldDescription>{inheritedTimestamp.summary}</FieldDescription>
-                )
-              ) : null}
-              {(() => {
-                const ts = draft.timestampSource;
-                if (!ts || ts.kind !== "field") return null;
-                return (
-                  <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-                    <PathField
-                      id="timestamp-path"
-                      label="Timestamp event path"
-                      value={ts.path}
-                      onChange={(value) => setValue("timestampSource", { ...ts, path: value }, { shouldDirty: true, shouldValidate: true })}
-                      paths={parsedPayload.paths}
-                      payload={eventJson}
-                      placeholder="timestamp"
-                      error={timestampPathError ?? null}
-                      invalid={Boolean(timestampPathError)}
-                      onFocus={() => setActivePathTarget(() => ({
-                        label: "Timestamp event path",
-                        apply: (path) => setValue("timestampSource", { ...ts, path }, { shouldDirty: true, shouldValidate: true }),
-                      }))}
-                    />
-                    <Field className="gap-1">
-                      <FieldLabel htmlFor="timestamp-encoding" className="text-xs">Timestamp encoding</FieldLabel>
-                      <Select items={[{ value: "iso8601", label: "ISO 8601" }, { value: "epochSeconds", label: "Epoch seconds" }, { value: "epochMillis", label: "Epoch milliseconds" }]} value={ts.encoding} onValueChange={(value) => { if (value) setValue("timestampSource", { ...ts, encoding: value as "epochSeconds" | "epochMillis" | "iso8601" }, { shouldDirty: true, shouldValidate: true }); }}>
-                        <SelectTrigger id="timestamp-encoding" size="sm"><SelectValue /></SelectTrigger>
-                        <SelectContent><SelectItem value="iso8601">ISO 8601</SelectItem><SelectItem value="epochSeconds">Epoch seconds</SelectItem><SelectItem value="epochMillis">Epoch milliseconds</SelectItem></SelectContent>
-                      </Select>
-                    </Field>
-                    <Field className="gap-1">
-                      <FieldLabel htmlFor="timestamp-failure" className="text-xs">On parse failure</FieldLabel>
-                      <Select items={[{ value: "wallClockFallback", label: "Use arrival time" }, { value: "rejectOutput", label: "Reject output" }]} value={ts.onFailure} onValueChange={(value) => { if (value) setValue("timestampSource", { ...ts, onFailure: value as "wallClockFallback" | "rejectOutput" }, { shouldDirty: true, shouldValidate: true }); }}>
-                        <SelectTrigger id="timestamp-failure" size="sm"><SelectValue /></SelectTrigger>
-                        <SelectContent><SelectItem value="wallClockFallback">Use arrival time</SelectItem><SelectItem value="rejectOutput">Reject output</SelectItem></SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
-                );
-              })()}
-                  </div>
-                </Pane>
-                <Pane title="Grounding payload">
-                  <PayloadView json={eventJson} label="Grounding event payload" />
-                </Pane>
-              </Split>
-              </CollapsibleSection>
-            </div>
-          ),
-        },
-        {
-          id: "metric-review",
-          label: "Review",
-          title: definition ? "Review and save this metric" : "Review and create this metric",
-          description: "Confirm what one selected event produces. Collection begins only with future matching events.",
-          blocked: reviewBlocked,
-          content: (
-            <div className="grid gap-4">
-              {definition && isBreakingDefinitionEdit(definition, draft, descriptors) ? <Alert variant="warn"><AlertDescription><strong>New metric version required.</strong> Existing history remains on v{definition.version}.</AlertDescription></Alert> : null}
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] overflow-hidden rounded-lg border bg-card text-xs">
-                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Metric</span><strong className="font-mono">{draft.name}</strong></div>
-                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Measures</span><strong className="font-mono">{draft.valueExpression} · {valueType}</strong></div>
-                <div className="grid gap-1 border-b p-3 sm:border-r sm:border-b-0"><span className="text-muted-foreground">Compares</span><strong>{draft.labels.length ? draft.labels.map(({ name }) => name).join(", ") : "One total"}</strong></div>
-                <div className="grid gap-1 p-3"><span className="text-muted-foreground">Every</span><strong>{draft.granularitySeconds}s</strong></div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox id="metric-enabled" aria-label="Enabled" checked={draft.enabled} onCheckedChange={(checked) => setValue("enabled", checked, { shouldDirty: true, shouldValidate: true })} />
-                <span className="text-xs">Enabled — uncheck to save it disabled</span>
-              </div>
-              <CollapsibleSection label="Advanced: scheduling across descriptors">
-                <div className="grid gap-2">
-                  {descriptors.map((descriptor) => {
-                    const descriptorIndex = draft.descriptors.findIndex(({ descriptorId }) => descriptorId === descriptor.id);
-                    const checkboxId = `scheduled-descriptor-${descriptor.id}`;
-                    return (
-                      <div key={descriptor.id} className={`flex items-center gap-2${descriptor.enabled ? "" : " text-muted-foreground"}`}>
-                        <Checkbox
-                          id={checkboxId}
-                          disabled={!descriptor.enabled}
-                          checked={descriptorIndex >= 0}
-                          onCheckedChange={(checked) => {
-                            if (checked && descriptorIndex < 0) associations.append({ descriptorId: descriptor.id });
-                            if (!checked && descriptorIndex >= 0) associations.remove(descriptorIndex);
-                          }}
-                        />
-                        <Label htmlFor={checkboxId} className="text-xs">{descriptor.name}{descriptor.enabled ? "" : " (disabled)"}</Label>
-                      </div>
-                    );
-                  })}
-                  {formErrors.descriptors?.message ? <FieldError>{formErrors.descriptors.message}</FieldError> : null}
-                </div>
-              <Field className="gap-1">
-                <FieldTitle className="text-xs">Scheduled for</FieldTitle>
-                <KeyValueList>
-                  {draft.descriptors.length ? draft.descriptors.map(({ descriptorId, keyBinding }) => (
-                    <Fragment key={descriptorId}>
-                      <dt>{descriptors.find(({ id }) => id === descriptorId)?.name ?? descriptorId}</dt>
-                      <dd>{keyBinding?.length ? keyBindingLines(keyBinding).join(" · ") : "every value on this index"}</dd>
-                    </Fragment>
-                  )) : <><dt>Descriptors</dt><dd>none — this definition will not be evaluated</dd></>}
-                </KeyValueList>
-              </Field>
-              </CollapsibleSection>
-                <Pane
-                  title="Extraction preview"
-                  aside={(
-                    <span className="flex items-center gap-1.5">
-                      <Badge variant={previewPending ? "info" : previewEvidence.kind === "error" || previewStale ? "warn" : shownPreview ? "ok" : "off"}>
-                        {previewPending ? "Checking" : previewEvidence.kind === "error" ? "Failed" : previewStale ? "Out of date" : shownPreview ? "Current" : "Waiting"}
-                      </Badge>
-                      <Button variant="outline" size="xs" type="button" disabled={previewPending || !previewReady} onClick={() => { runPreview(); }}>{previewPending ? "Previewing…" : "Refresh"}</Button>
-                    </span>
-                  )}
-                  pad
-                >
-                  {shownPreview?.rowSource ? (
-                    shownPreview.rowSource.kind === "event" ? (
-                      <Alert role="status">
-                        <AlertDescription className="grid gap-2">
-                          <KeyValueList>
-                            <dt>Filter</dt><dd>{shownPreview.filter.outcome}</dd>
-                            <dt>Value</dt><dd>{shownScalarRow?.outcome === "emitted" ? `${shownScalarRow.value.value} (${shownScalarRow.value.type})` : shownScalarRow ? `${shownScalarRow.outcome === "missed" ? "Missed" : "Failed"} — ${shownScalarRow.failure.code}: ${shownScalarRow.failure.message}` : "—"}</dd>
-                            <dt>Labels</dt><dd>{shownScalarRow?.outcome === "emitted" && shownScalarRow.labels.length ? shownScalarRow.labels.map(({ name, value }) => `${name}=${value}`).join(", ") : "none"}</dd>
-                            <dt>Timestamp</dt><dd>{shownPreview.timestamp ? `${shownPreview.timestamp.resolvedUnixSeconds} via ${shownPreview.timestamp.source}` : "—"}</dd>
-                            <dt>Bucket</dt><dd>{shownPreview.timestamp ? `${shownPreview.timestamp.bucketUnixSeconds} (${shownPreview.timestamp.granularitySeconds}s)` : "—"}</dd>
-                          </KeyValueList>
-                          {shownPreview.failure ? <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert> : null}
-                        </AlertDescription>
-                      </Alert>
-                    ) : (
-                      <>
-                        <div role="status" aria-live="polite" aria-atomic="true" className="mb-2 text-xs text-muted-foreground">
-                          {shownPreview.summary.emitted} rows emitted · {shownPreview.summary.missed} missed · {shownPreview.summary.failed} failed
-                          {shownPreview.truncated ? " · Showing the first 100 outcomes." : ""}
-                          {!shownPreview.rowSource.candidates && shownPreview.filter.outcome === "passed" && !shownPreview.failure ? " · The array is empty." : ""}
-                        </div>
-                        {shownPreview.failure ? (
-                          <Alert variant="danger"><AlertDescription><strong>{shownPreview.failure.code}:</strong> {shownPreview.failure.message}</AlertDescription></Alert>
-                        ) : null}
-                        <div className="max-w-full overflow-auto">
-                          <Table aria-label="Extraction preview rows" className="text-xs">
-                            <TableCaption>Extraction preview rows</TableCaption>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead scope="col">#</TableHead>
-                                <TableHead scope="col">Value</TableHead>
-                                {draft.labels.map((label) => <TableHead scope="col" key={label.name}>{label.name}</TableHead>)}
-                                <TableHead scope="col">Timestamp</TableHead>
-                                <TableHead scope="col">Bucket</TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {shownPreview.items.map((row, rowIndex) => (
-                                <TableRow key={`${row.itemIndex ?? "event"}-${rowIndex}`}>
-                                  <TableHead scope="row">{row.itemIndex === null ? 1 : row.itemIndex + 1}</TableHead>
-                                  {row.outcome === "emitted" ? (
-                                    <>
-                                      <TableCell>{row.value.value}</TableCell>
-                                      {draft.labels.map((label) => <TableCell key={label.name}>{row.labels.find(({ name }) => name === label.name)?.value ?? "—"}</TableCell>)}
-                                      <TableCell>{shownPreview.timestamp ? `${shownPreview.timestamp.resolvedUnixSeconds} via ${shownPreview.timestamp.source}` : "—"}</TableCell>
-                                      <TableCell>{shownPreview.timestamp?.bucketUnixSeconds ?? "—"}</TableCell>
-                                    </>
-                                  ) : (
-                                    <TableCell colSpan={draft.labels.length + 3}>
-                                      {row.outcome === "missed" ? "Missed" : "Failed"} — {row.failure.code}: {row.failure.message}
-                                    </TableCell>
-                                  )}
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
-                        </div>
-                      </>
-                    )
-                  ) : <Alert role="status"><AlertDescription>{previewReady ? "Checking this selected event automatically…" : "Complete the event and extraction fields to preview this selected event."}</AlertDescription></Alert>}
-                  {previewEvidence.kind === "error" ? (
-                    <Alert variant="warn" role="alert"><AlertDescription>{previewEvidence.message} The last valid preview remains visible when one exists.</AlertDescription></Alert>
-                  ) : null}
-                  <CollapsibleSection label="Definition wire contract">
-                    <KeyValueList>
-                      <dt>Name</dt><dd>{draft.name}</dd>
-                      <dt>Value</dt><dd>{draft.valueExpression}</dd>
-                      <dt>Filter</dt><dd>{draft.filterExpression || "none"}</dd>
-                      <dt>Extraction plan</dt>
-                      <dd>
-                        {arrayMode
-                          ? `For each item in ${draft.rowSource.kind === "array" ? draft.rowSource.path : ""}, emit ${draft.valueExpression}; `
-                          : `For each event, emit ${draft.valueExpression}; `}
-                        {draft.labels.length
-                          ? `${draft.labels.map((label) => {
-                            const source = label.path === label.name
-                              ? label.name
-                              : `${label.path || "(path not set)"} as ${label.name}`;
-                            return `${label.source === "item" ? "use item" : "copy event"} ${source}`;
-                          }).join("; ")}.`
-                          : "No labels."}
-                        {shownPreview?.filter?.outcome === "passed" && hasSuccessfulValueReadout && !shownPreview.failure ? ` This sample emits ${shownPreview.summary?.emitted ?? 0} rows.` : ""}
-                      </dd>
-                      <dt>Descriptors</dt><dd>{draft.descriptors.map(({ descriptorId }) => descriptorId).join(", ") || "none"}</dd>
-                      <dt>Bucket</dt><dd>{draft.granularitySeconds}s</dd>
-                    </KeyValueList>
-                  </CollapsibleSection>
-                </Pane>
-            </div>
-          ),
-        },
-        ]}
-        status={visibleMessage ?? eventBlocked ?? extractionBlocked ?? reviewBlocked ?? "Ready to save."}
-        actions={(
-          <Button size="sm" type="button" disabled={pending || Boolean(eventBlocked) || Boolean(extractionBlocked) || Boolean(reviewBlocked)} onClick={() => void save()}>
-            {saveMutation.isPending ? "Saving…" : definition ? "Save metric" : "Create metric"}
-          </Button>
-        )}
+                Save disabled
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              disabled={
+                saveMutation.isPending ||
+                Boolean(reviewBlocked) ||
+                (draft.enabled && !canActivate)
+              }
+              onClick={() => void save(draft.enabled)}
+            >
+              {saveMutation.isPending
+                ? "Saving…"
+                : draft.enabled
+                  ? definition
+                    ? "Save and collect"
+                    : "Create and start collecting"
+                  : "Save metric"}
+            </Button>
+          </>
+        }
       />
+      {sampleDialog ? (
+        <DescriptorSampleDialog
+          initialTab={canReadSamples ? "traffic" : "json"}
+          subject="metric"
+          descriptorId={
+            draft.descriptors.length === 1
+              ? draft.descriptors[0]?.descriptorId
+              : undefined
+          }
+          paths={
+            selectedDescriptors[0]?.selectors
+              .filter(isKeySelector)
+              .map((s) => s.path) ?? []
+          }
+          canReadSamples={canReadSamples}
+          onClose={() => setSampleDialog(false)}
+          onAdd={addExamples}
+        />
+      ) : null}
       {confirmationDialog}
     </View>
   );

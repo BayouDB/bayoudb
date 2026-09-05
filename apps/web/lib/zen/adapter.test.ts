@@ -18,6 +18,12 @@ describe("Zen 0.55 expression adapter", () => {
     expect(item?.message).toContain("Expected a property");
   });
 
+  test("native byte spans point at the correct character after multibyte text", () => {
+    expect(validateZenExpressions('"é" + @')[0]).toMatchObject({ start: 6, end: 7, message: "Unmatched symbol: @" });
+    expect(validateZenExpressions('"😀" + @')[0]).toMatchObject({ start: 7, end: 8 });
+    expect(validateZenExpressions('"😀" + (2 *)')[0]).toMatchObject({ start: 11, end: 12 });
+  });
+
   test("does not confuse runtime null arithmetic with a compile failure", () => {
     expect(validateZenExpressions("payload.amount + 2", "payload.enabled == true")).toEqual([]);
   });

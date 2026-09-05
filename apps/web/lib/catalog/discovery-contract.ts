@@ -3,12 +3,17 @@ export type SampleDiscoveryRequest = {
   mode: "groups" | "examples";
   paths: string[];
   search: string;
+  searchIn?: "payload" | "group";
   /** Empty groups by top-level field names, without requiring identical payloads. */
   groupBy: string;
   /** Omitted means every group. Empty string names missing/non-scalar values. */
   groupValue?: string;
   cursor?: string;
   limit?: number;
+  /** Restrict to one authorized live descriptor; never grants sample access. */
+  descriptorId?: string;
+  /** Exact canonical key values: AND across paths, OR within a path. */
+  keyFilters?: { path: string; values: string[] }[];
 };
 
 export type DiscoveredSample = {

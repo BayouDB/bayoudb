@@ -1,5 +1,6 @@
 "use client";
 
+import { createClientId } from "@/lib/ui/client-id";
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 
 import type { GrafanaExploreSource } from "@/lib/integrations/grafana";
@@ -51,7 +52,7 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
   const [lastSuccessfulQuery, setLastSuccessfulQuery] = useState<GrafanaExploreSource | null>(null);
   const [isOpen, setOpen] = useState(false);
   const [availableExample, setAvailableExample] = useState<{ id: string; json: string } | null>(null);
-  const offerExample = useCallback((json: string) => setAvailableExample({ id: crypto.randomUUID(), json }), []);
+  const offerExample = useCallback((json: string) => setAvailableExample({ id: createClientId(), json }), []);
   const dismissExample = useCallback(() => setAvailableExample(null), []);
   const setSeed = useCallback((next: TestEventSeed) => {
     setSeedState((current) => {

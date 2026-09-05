@@ -80,3 +80,19 @@ test("long grouping values keep bounded labels and remain independently addressa
   const examples = await query({mode:"examples",search:"large-group",groupValue:second.groups[0]!.value});
   expect(examples.examples).toHaveLength(1);
 });
+
+test("descriptor key discovery searches beyond 200 values and applies typed sibling filters after latest state", async () => {
+  // The production catalog stores canonical, typed keys independently of raw
+  // JSON formatting. Search and selection must use those same key values.
+  await sql(`INSERT INTO event_key_samples SELECT 'descriptor', toUUID('${descriptorId}'), toUInt128(number + 20000), map('appName', if(number % 2 = 0, '1', '"1"'), 'eventName', concat('"typed.', toString(number), '"')), now64(3), generateUUIDv4(), concat('{"appName":', if(number % 2 = 0, '1.0', '"1"'), ',"eventName":"typed.',toString(number),'"}'), now64(3)+INTERVAL 1 DAY FROM numbers(300)`);
+  const scopedAccess = { descriptorIds: [descriptorId], unmatchedId: null };
+  const scoped = (patch: Partial<SampleDiscoveryRequest>) => discoverSamplesQueryUsing(fetch, connection, scopedAccess, { mode: "groups", paths: [], groupBy: "eventName", searchIn: "group", descriptorId, search: "typed.", ...patch });
+  expect((await scoped({ search: "typed.299", keyFilters: [{ path: "appName", values: ['"1"'] }] })).groups).toEqual([{ value: '"typed.299"', entries: 1 }]);
+  expect((await scoped({ search: "typed.299", keyFilters: [{ path: "appName", values: ['1'] }] })).groups).toEqual([]);
+  const first = await scoped({ limit: 20, keyFilters: [{ path: "appName", values: ['1'] }] });
+  const next = await scoped({ limit: 20, cursor: first.nextCursor!, keyFilters: [{ path: "appName", values: ['1'] }] });
+  expect(next.groups).toHaveLength(20);
+  expect(next.groups.some(group => first.groups.some(previous => previous.value === group.value))).toBeFalse();
+  await sql(`INSERT INTO event_key_samples VALUES ('descriptor','${descriptorId}',20299,map('appName','1','eventName','"replaced"'),now64(3)+INTERVAL 1 SECOND,generateUUIDv4(),'{"appName":1,"eventName":"replaced"}',now64(3)+INTERVAL 1 DAY)`);
+  expect((await scoped({ search: "typed.299" })).groups).toEqual([]);
+});

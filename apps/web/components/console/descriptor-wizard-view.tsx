@@ -1,5 +1,6 @@
 "use client";
 
+import { createClientId } from "@/lib/ui/client-id";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -198,7 +199,7 @@ export function DescriptorWizardView({
   }
   function addExamples(json: string[], source: string, reference?: string): boolean {
     if (reference && examples.some(example => example.id === reference)) return true;
-    const next = json.map((value, index) => ({ id: reference && json.length === 1 ? reference : `${crypto.randomUUID()}:${index}`, json: value, source }));
+    const next = json.map((value, index) => ({ id: reference && json.length === 1 ? reference : `${createClientId()}:${index}`, json: value, source }));
     if (examples.length + next.length > MAX_DESCRIPTOR_EXAMPLES) throw new Error("Keep up to 20 test examples. Remove an example before adding more.");
     if ([...examples, ...next].reduce((bytes, example) => bytes + new TextEncoder().encode(example.json).byteLength, 0) > MAX_DESCRIPTOR_EXAMPLES_BYTES) throw new Error("Examples must fit within 4 MiB in total. Remove an example before adding more.");
     setExamples(current => [...current, ...next]);

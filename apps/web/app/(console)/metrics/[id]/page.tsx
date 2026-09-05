@@ -21,7 +21,7 @@ export default async function EditMetricPage({
 }) {
   const session = await getSession();
   if (!session) redirect("/login");
-  const required = ["definitions:read", "definitions:write", "descriptors:read", "descriptor_samples:read"] as const;
+  const required = ["definitions:read", "definitions:write", "descriptors:read"] as const;
   const missing = required.filter((permission) => !hasPermission(session, permission));
   if (missing.length) {
     return (
@@ -57,7 +57,7 @@ export default async function EditMetricPage({
       initialNamespaceId={definition.namespaceId}
       returnTo={firstParameter(query.returnTo) ?? null}
       definition={definition}
-      canReadSamples
+      canReadSamples={hasPermission(session, "descriptor_samples:read")}
     />
   );
 }

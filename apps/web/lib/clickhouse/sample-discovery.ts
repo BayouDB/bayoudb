@@ -12,11 +12,15 @@ const schema = z.object({
   mode: z.enum(["groups", "examples"]),
   paths: z.array(path).max(16),
   search: z.string().trim().max(160),
+  searchIn: z.enum(["payload", "group"]).optional(),
   groupBy: z.union([z.literal(""), path]),
   groupValue: z.string().max(4096).optional(),
   cursor: z.string().max(8192).optional(),
   limit: z.number().int().min(1).max(50).default(20),
-}).strict();
+  descriptorId: z.string().uuid().optional(),
+  keyFilters: z.array(z.object({ path, values: z.array(z.string().max(4096)).min(1).max(64) }).strict()).max(16).optional(),
+}).strict().refine(request => !request.keyFilters?.length || Boolean(request.descriptorId), "Key filters require a descriptor")
+  .refine(request => (request.keyFilters?.reduce((count, filter) => count + filter.values.length, 0) ?? 0) <= 64, "Use at most 64 search values");
 
 export function parseDiscoveryRequest(value: unknown): SampleDiscoveryRequest & { limit: number } {
   const result = schema.safeParse(value);
@@ -90,11 +94,23 @@ export async function discoverSamplesQueryUsing(
   const fields = [...new Set([...request.paths, ...(request.groupBy ? [request.groupBy] : [])])];
   const rawFields = fields.map(rawAt);
   const groupRaw = request.groupBy ? rawFields[fields.indexOf(request.groupBy)]! : "";
-  const group = request.groupBy
+  const payloadGroup = request.groupBy
     ? `if(${groupRaw} != '' AND JSONType(${groupRaw}) NOT IN ('Array', 'Object'), ${groupRaw}, '')`
     : "toJSONString(arraySort(JSONExtractKeys(latest_payload)))";
+  if (request.descriptorId && request.groupBy) parameters.key_group = { type: "String", value: request.groupBy };
+  const group = request.descriptorId && request.groupBy
+    ? `if(mapContains(latest_keys, {key_group:String}), latest_keys[{key_group:String}], ${payloadGroup})`
+    : payloadGroup;
   const predicates = request.paths.map(field => `${rawFields[fields.indexOf(field)]} != ''`);
-  predicates.push("positionCaseInsensitiveUTF8(latest_payload, {search:String}) > 0");
+  predicates.push(`positionCaseInsensitiveUTF8(${request.searchIn === "group" && request.mode === "groups" ? group : "latest_payload"}, {search:String}) > 0`);
+  request.keyFilters?.forEach((filter, i) => {
+    parameters[`key_filter_${i}`] = { type: "String", value: filter.path };
+    const values = filter.values.map((value, j) => {
+      parameters[`key_value_${i}_${j}`] = { type: "String", value };
+      return `latest_keys[{key_filter_${i}:String}] = {key_value_${i}_${j}:String}`;
+    });
+    predicates.push(`(mapContains(latest_keys, {key_filter_${i}:String}) AND (${values.join(" OR ")}))`);
+  });
   if (request.groupValue !== undefined) {
     parameters.group_value = { type: "String", value: request.groupValue };
     predicates.push("group_value = {group_value:String}");
@@ -102,6 +118,7 @@ export async function discoverSamplesQueryUsing(
   const base = `WITH latest AS (
   SELECT sample_scope_kind, sample_scope_id, key_hash,
     argMax(payload, tuple(sampled_at, sample_id)) AS latest_payload,
+    argMax(key_values, tuple(sampled_at, sample_id)) AS latest_keys,
     max(sampled_at) AS latest_seen,
     argMax(expires_at, tuple(sampled_at, sample_id)) AS latest_expiry
   FROM event_key_samples

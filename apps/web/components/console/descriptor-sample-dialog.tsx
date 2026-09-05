@@ -23,13 +23,15 @@ export function discoveryGroupLabel(value: string, groupBy: string): string {
 }
 
 export function DescriptorSampleDialog({
-  initialTab, paths, canReadSamples, onClose, onAdd,
+  initialTab, paths, canReadSamples, onClose, onAdd, subject = "descriptor", descriptorId,
 }: {
   initialTab: "traffic" | "json";
   paths: string[];
   canReadSamples: boolean;
   onClose: () => void;
   onAdd: (json: string[], source: string, reference?: string) => boolean;
+  subject?: "descriptor" | "metric";
+  descriptorId?: string;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [pathText, setPathText] = useState(paths.join(", "));
@@ -58,7 +60,7 @@ export function DescriptorSampleDialog({
     }, 250);
     return () => clearTimeout(timer);
   }, [pathText, search, groupBy, dirty]);
-  const request: SampleDiscoveryRequest = { ...filters, mode: groupValue === undefined ? "groups" : "examples", groupValue, cursor };
+  const request: SampleDiscoveryRequest = { ...filters, mode: groupValue === undefined ? "groups" : "examples", groupValue, cursor, descriptorId };
   const query = useQuery({
     queryKey: ["control", "sample-discovery", request],
     queryFn: ({ signal }) => api<SampleDiscoveryPage>("/api/control/sampling/discover", { method: "POST", body: JSON.stringify(request), signal }),
@@ -82,7 +84,7 @@ export function DescriptorSampleDialog({
       if (controller.signal.aborted) return;
       if ("oversized" in payload) throw new Error("This retained example is too large. Choose another example or paste a smaller object.");
       if (onAdd(parseDescriptorExamples(decodePayload(payload)), sample.sourceName, reference)) {
-        setAdded(current => [...current, reference]); setNotice("Example added. The descriptor is unchanged.");
+        setAdded(current => [...current, reference]); setNotice(`Example added. The ${subject === "metric" ? "event scope" : "descriptor"} is unchanged.`);
       }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load this example.");
@@ -93,7 +95,7 @@ export function DescriptorSampleDialog({
     <DialogContent variant="drawer" className="sm:max-w-3xl">
       <DialogHeader className="border-b p-4 pr-12">
         <DialogTitle>Add test examples</DialogTitle>
-        <DialogDescription>Examples check the descriptor. Browse filters never change it.</DialogDescription>
+        <DialogDescription>Examples test the {subject}. Browse filters never change its event scope.</DialogDescription>
       </DialogHeader>
       <div className="grid min-h-0 content-start gap-4 overflow-auto p-4">
         <ToggleGroup aria-label="Example source" value={[tab]} onValueChange={([next]) => { if (next) setTab(next as typeof tab); }} variant="outline" spacing={0}>
@@ -109,7 +111,7 @@ export function DescriptorSampleDialog({
             <FieldDescription>One object or an array of up to 20 objects. Preview only; nothing is sent to ingestion.</FieldDescription>
           </Field>
         </> : <>
-          <p className="text-muted-foreground text-xs">All authorized retained samples, including events with existing descriptors.</p>
+          <p className="text-muted-foreground text-xs">{descriptorId ? "Retained examples from the selected descriptor." : "All authorized retained samples, including events with existing descriptors."}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field><FieldLabel htmlFor="sample-paths">Containing field paths</FieldLabel><Input id="sample-paths" value={pathText} onChange={event => setPathText(event.target.value)} placeholder="appName, eventName" /><FieldDescription>Comma-separated paths; other fields can vary.</FieldDescription></Field>
             <Field><FieldLabel htmlFor="sample-search">Search retained JSON</FieldLabel><Input id="sample-search" value={search} onChange={event => setSearch(event.target.value)} placeholder="App, event, or another value" /></Field>

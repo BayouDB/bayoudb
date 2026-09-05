@@ -1,0 +1,615 @@
+{
+  "source": "https://github.com/gorules/jdm-editor/tree/master/packages/zen-engine-wasm/src/completion",
+  "packageVersion": "0.23.1",
+  "entries": [
+    {
+      "type": "function",
+      "label": "len",
+      "detail": "(var: `string | any[]`) -> number",
+      "info": "Returns the length of variable",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "contains",
+      "detail": "(haystack: `string | any[]`, needle: `any | string`) -> bool",
+      "info": "Checks if variable contains a needle",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "flatten",
+      "detail": "(arr: `any[]`) -> any[]",
+      "info": "Flattens an array",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "merge",
+      "detail": "(objects: `object[] | any[]`) -> any[] | object",
+      "info": "Merges multiple objects into one.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "mergeDeep",
+      "detail": "(objects: `object[]`) -> object",
+      "info": "Deeply merges multiple objects into one.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "upper",
+      "detail": "(str: `string`) -> string",
+      "info": "Converts all characters in a string to uppercase",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "lower",
+      "detail": "(str: `string`) -> string",
+      "info": "Converts all characters in a string to lowercase",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "trim",
+      "detail": "(str: `string`) -> string",
+      "info": "Returns the string with leading and trailing whitespace removed",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "startsWith",
+      "detail": "(str: `string`, prefix: `string`) -> bool",
+      "info": "Returns true if the string starts with the specified prefix",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "endsWith",
+      "detail": "(str: `string`, suffix: `string`) -> bool",
+      "info": "Returns true if the string ends with the specified suffix",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "matches",
+      "detail": "(str: `string`, pattern: `string`) -> bool",
+      "info": "Returns true if the string matches the specified pattern",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "extract",
+      "detail": "(str: `string`, pattern: `string`) -> string[]",
+      "info": "Extracts matching substrings according to a pattern",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "fuzzyMatch",
+      "detail": "(haystack: `string[] | string`, needle: `string`) -> number | number[]",
+      "info": "Performs a fuzzy search of the needle in the haystack, and returns the match score(s).",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "split",
+      "detail": "(str: `string`, delimiter: `string`) -> string[]",
+      "info": "Splits a string into an array of substrings using the specified delimiter.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "abs",
+      "detail": "(num: `number`) -> number",
+      "info": "Returns the absolute value of a number",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "sum",
+      "detail": "(arr: `number[]`) -> number",
+      "info": "Returns the sum of all elements in the input array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "avg",
+      "detail": "(arr: `number[]`) -> number",
+      "info": "Calculates the average of all elements in the input array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "min",
+      "detail": "(arr: `date[] | number[]`) -> number | date",
+      "info": "Returns the smallest of the elements in the input array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "max",
+      "detail": "(arr: `number[] | date[]`) -> date | number",
+      "info": "Returns the largest of the elements in the input array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "rand",
+      "detail": "(max: `number`) -> number",
+      "info": "Generates a random number between 0 (inclusive) and max (inclusive).",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "median",
+      "detail": "(arr: `number[]`) -> number",
+      "info": "Calculates the median value of all elements in the input array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "mode",
+      "detail": "(arr: `number[]`) -> number",
+      "info": "Finds the mode(s) of the input array, which are the most frequent element(s).",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "floor",
+      "detail": "(num: `number`) -> number",
+      "info": "Rounds a number down to the nearest integer.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "ceil",
+      "detail": "(num: `number`) -> number",
+      "info": "Rounds a number up to the nearest integer.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "round",
+      "detail": "(num: `number`, digits?: `Optional<number>`) -> number",
+      "info": "Rounds a number to a specified number of decimal places.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "trunc",
+      "detail": "(num: `number`, digits?: `Optional<number>`) -> number",
+      "info": "Truncates a number to a specified number of decimal places.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "isNumeric",
+      "detail": "(value: `any`) -> bool",
+      "info": "Checks if the given value is of a numeric type.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "string",
+      "detail": "(value: `any`) -> string",
+      "info": "Converts the given value to a string.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "number",
+      "detail": "(value: `any`) -> number",
+      "info": "Converts the given value to a number.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "bool",
+      "detail": "(value: `any`) -> bool",
+      "info": "Converts the given value to a boolean.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "type",
+      "detail": "(value: `any`) -> string",
+      "info": "Returns a string representing the data type of the value.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "keys",
+      "detail": "(obj: `any[] | object`) -> string[] | number[]",
+      "info": "Returns an array of a given object's own enumerable property names.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "values",
+      "detail": "(obj: `object`) -> any[]",
+      "info": "Returns an array of a given object's own enumerable property values.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "d",
+      "detail": "(dateOrTimezone?: `Optional<any>`, timezone?: `Optional<string>`) -> date",
+      "info": "Returns a new date time instance.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "date",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Converts a numeric timestamp to a unix timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "time",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Extracts the time from a numeric timestamp and returns it as a seconds from beginning of day.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "duration",
+      "detail": "(duration: `any`) -> number",
+      "info": "e.g. 1h30min",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "year",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Extracts the year from a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "dayOfWeek",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Gets the day of the week from a given timestamp, where Sunday might be 0.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "dayOfMonth",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Extracts the day of the month from a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "dayOfYear",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Gets the day of the year from a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "weekOfYear",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Calculates the week of the year from a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "monthOfYear",
+      "detail": "(timestamp: `any`) -> number",
+      "info": "Extracts the month from a given timestamp, typically with January as 1.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "monthString",
+      "detail": "(timestamp: `any`) -> string",
+      "info": "Converts the month from a given timestamp into its string representation (e.g., 'Jan').",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "dateString",
+      "detail": "(timestamp: `any`) -> string",
+      "info": "Converts a timestamp to a human-readable date string.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "weekdayString",
+      "detail": "(timestamp: `any`) -> string",
+      "info": "Converts the day of the week from a given timestamp into its string representation (e.g., 'Mon').",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "startOf",
+      "detail": "(timestamp: `any`, unit: `string`) -> number",
+      "info": "Returns the timestamp representing the start of a specified unit (e.g., day, month, year) based on a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "endOf",
+      "detail": "(timestamp: `any`, unit: `string`) -> number",
+      "info": "Returns the timestamp representing the end of a specified unit (e.g., day, month, year) based on a given timestamp.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "all",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `boolean`",
+      "info": "Checks if all elements in the array satisfy the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "none",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `boolean`",
+      "info": "Checks if no elements in the array satisfy the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "some",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `boolean`",
+      "info": "Checks if at least one element in the array satisfies the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "one",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `boolean`",
+      "info": "Checks if exactly one element in the array satisfies the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "filter",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `T[]`",
+      "info": "Creates a new array with all elements that satisfy the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "map",
+      "detail": "`<T, U>`(array: `T[]`, callback: `Callback<T, U>`) -> `U[]`",
+      "info": "Creates a new array populated with the results of calling the provided function on every element in the calling array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "flatMap",
+      "detail": "`<T, U>`(array: `T[]`, callback: `Callback<T, U[]>`) -> `U[]`",
+      "info": "First maps each element using a mapping function, then flattens the result into a new array.",
+      "methodFor": null
+    },
+    {
+      "type": "function",
+      "label": "count",
+      "detail": "`<T>`(array: `T[]`, callback: `Callback<T, boolean>`) -> `number`",
+      "info": "Counts the number of elements in the array that satisfy the condition defined in the callback.",
+      "methodFor": null
+    },
+    {
+      "type": "method",
+      "label": "add",
+      "detail": "(amount: `string | number`, unit?: `Optional<DurationUnit>`) -> date",
+      "info": "Adds time to a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "sub",
+      "detail": "(amount: `number | string`, unit?: `Optional<DurationUnit>`) -> date",
+      "info": "Subtracts time from a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "set",
+      "detail": "(unit: `DurationUnit`, value: `number`) -> date",
+      "info": "Sets a specific unit of time on a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "format",
+      "detail": "(format?: `Optional<string>`) -> string",
+      "info": "Formats a date into a string representation",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "startOf",
+      "detail": "(unit: `DurationUnit`) -> date",
+      "info": "Returns the start of a specified time unit for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "endOf",
+      "detail": "(unit: `DurationUnit`) -> date",
+      "info": "Returns the end of a specified time unit for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "diff",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> number",
+      "info": "Calculates the difference between two dates",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "tz",
+      "detail": "(timezone: `string`) -> date",
+      "info": "Converts a date to a different timezone",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isSame",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> boolean",
+      "info": "Checks if two dates are the same",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isBefore",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> boolean",
+      "info": "Checks if a date is before another date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isAfter",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> boolean",
+      "info": "Checks if a date is after another date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isSameOrBefore",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> boolean",
+      "info": "Checks if a date is the same as or before another date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isSameOrAfter",
+      "detail": "(otherDate: `date`, unit?: `Optional<DurationUnit>`) -> boolean",
+      "info": "Checks if a date is the same as or after another date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "second",
+      "detail": "() -> number",
+      "info": "Gets the seconds of a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "minute",
+      "detail": "() -> number",
+      "info": "Gets the minutes of a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "hour",
+      "detail": "() -> number",
+      "info": "Gets the hours of a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "day",
+      "detail": "() -> number",
+      "info": "Gets the day of the month for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "dayOfYear",
+      "detail": "() -> number",
+      "info": "Gets the day of the year for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "week",
+      "detail": "() -> number",
+      "info": "Gets the week of the year for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "weekday",
+      "detail": "() -> number",
+      "info": "Gets the day of the week for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "month",
+      "detail": "() -> number",
+      "info": "Gets the month for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "quarter",
+      "detail": "() -> number",
+      "info": "Gets the quarter for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "year",
+      "detail": "() -> number",
+      "info": "Gets the year for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "timestamp",
+      "detail": "() -> number",
+      "info": "Gets the Unix timestamp for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "offsetName",
+      "detail": "() -> string",
+      "info": "Gets the timezone offset name for a date",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isValid",
+      "detail": "() -> bool",
+      "info": "Checks if a date is valid",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isYesterday",
+      "detail": "() -> bool",
+      "info": "Checks if a date is yesterday",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isToday",
+      "detail": "() -> bool",
+      "info": "Checks if a date is today",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isTomorrow",
+      "detail": "() -> bool",
+      "info": "Checks if a date is tomorrow",
+      "methodFor": "Date"
+    },
+    {
+      "type": "method",
+      "label": "isLeapYear",
+      "detail": "() -> bool",
+      "info": "Checks if the year of a date is a leap year",
+      "methodFor": "Date"
+    },
+    {
+      "type": "variable",
+      "label": "$root",
+      "detail": "Root variable",
+      "info": "",
+      "methodFor": null
+    }
+  ]
+}

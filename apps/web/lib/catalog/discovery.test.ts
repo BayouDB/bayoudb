@@ -21,3 +21,15 @@ test("sample permissions are independent and lack of permission fails before any
   expect(scopes.at(-1)).toEqual({descriptorIds:[],unmatchedId:"allowed-scope"}); expect(reads).toBe(2);
   await expect(discoverSamplesUsing(database,principal(["unmatched_samples:read"]),{...request,descriptorIds:["untrusted"]},execute)).rejects.toThrow("Request validation failed"); expect(reads).toBe(2);
 });
+
+test("a requested descriptor is authorized before narrowing discovery and cannot include unmatched samples", async () => {
+  const allowed = "00000000-0000-4000-8000-000000000001";
+  const database = { select: () => ({ from: () => ({ where: () => Promise.resolve([{ id: allowed }]) }) }) } as unknown as Database;
+  const scopes: unknown[] = [];
+  const execute = async (access: unknown) => { scopes.push(access); return { groups: [], examples: [], nextCursor: null }; };
+  await discoverSamplesUsing(database, principal(["descriptor_samples:read", "unmatched_samples:read"]), { ...request, descriptorId: allowed }, execute);
+  expect(scopes).toEqual([{ descriptorIds: [allowed], unmatchedId: null }]);
+  await expect(discoverSamplesUsing(database, principal(["descriptor_samples:read"]), { ...request, descriptorId: "00000000-0000-4000-8000-000000000002" }, execute)).rejects.toThrow("Descriptor");
+  await expect(discoverSamplesUsing(database, principal(["unmatched_samples:read"]), { ...request, descriptorId: allowed }, execute)).rejects.toThrow("Descriptor");
+  expect(scopes).toHaveLength(1);
+});

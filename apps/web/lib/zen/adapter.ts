@@ -39,14 +39,25 @@ function diagnostic(error: unknown, source: string, section: ZenSection): ZenDia
   // parser/compiler. Runtime type failures are expected without an event.
   if (failure.type === "vmError") return null;
   const range = failure.source?.match(/at \((\d+),\s*(\d+)\)/);
-  const start = Math.min(Number(range?.[1] ?? 0), source.length);
-  const rawEnd = Math.min(Number(range?.[2] ?? source.length), source.length);
+  const point = failure.source?.match(/at (\d+)$/);
+  // Native spans are UTF-8 byte offsets; browser editors index UTF-16 units.
+  function editorOffset(raw: number): number {
+    let bytes = 0, offset = 0;
+    for (const character of source) {
+      const width = Buffer.byteLength(character, "utf8");
+      if (bytes + width > raw) break;
+      bytes += width; offset += character.length;
+    }
+    return offset;
+  }
+  const start = editorOffset(Number(range?.[1] ?? point?.[1] ?? 0));
+  const rawEnd = range ? editorOffset(Number(range[2])) : point ? start : source.length;
   return {
     code: failure.type === "parserError" ? "zen_parse_error" : "zen_compile_error",
     section,
     start,
     end: Math.max(start + (start < source.length ? 1 : 0), rawEnd),
-    message: (failure.source ?? "Expression does not compile").replace(/\s+at \(\d+,\s*\d+\)$/, ""),
+    message: (failure.source ?? "Expression does not compile").replace(/\s+at (?:\(\d+,\s*\d+\)|\d+)$/, ""),
   };
 }
 

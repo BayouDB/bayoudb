@@ -6,6 +6,7 @@ import type { UserPrincipal } from "../db/access-control";
 import { getDb, type Database } from "../db/client";
 import { descriptors, unmatchedSamplingConfig } from "../db/schema";
 import { discoverSamplesQuery, parseDiscoveryRequest } from "../clickhouse/sample-discovery";
+import { notFound } from "../errors/application-error";
 
 export function requireDiscoveryPermission(principal: UserPrincipal) {
   if (!hasPermission(principal, "unmatched_samples:read")) requirePermission(principal, "descriptor_samples:read");
@@ -22,7 +23,8 @@ export async function discoverSamplesUsing(database: Database, principal: UserPr
       ? database.select({ id: unmatchedSamplingConfig.sampleScopeId }).from(unmatchedSamplingConfig).where(eq(unmatchedSamplingConfig.singleton, true))
       : Promise.resolve([]),
   ]);
-  return query({ descriptorIds: liveDescriptors.map(row => row.id), unmatchedId: unmatched[0]?.id ?? null }, request);
+  if (request.descriptorId && !liveDescriptors.some(row => row.id === request.descriptorId)) throw notFound("Descriptor");
+  return query({ descriptorIds: liveDescriptors.filter(row => !request.descriptorId || row.id === request.descriptorId).map(row => row.id), unmatchedId: request.descriptorId ? null : unmatched[0]?.id ?? null }, request);
 }
 
 export function discoverSamples(principal: UserPrincipal, input: unknown) {
