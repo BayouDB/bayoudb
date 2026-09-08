@@ -89,7 +89,7 @@ export function Rail({
                 className={cn(
                   "relative flex h-8 items-center gap-2 rounded-md px-2 text-xs before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full",
                   current
-                    ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium before:bg-primary"
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium before:bg-sidebar-primary"
                     : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground before:bg-transparent",
                   item.disabled && "pointer-events-none opacity-40",
                 )}

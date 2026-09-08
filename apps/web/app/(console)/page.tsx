@@ -175,7 +175,7 @@ export default async function Overview() {
                   They have no active descriptor:{" "}
                   {unscheduled.map(({ name }) => name).join(", ")}.
                 </span>
-                <Link className="text-primary ml-auto hover:underline" href="/metrics">
+                <Link className="text-primary-text ml-auto hover:underline" href="/metrics">
                   Fix
                 </Link>
               </AlertDescription>

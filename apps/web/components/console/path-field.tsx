@@ -199,7 +199,7 @@ export function PathField({
       <ComboboxItem key={match.path} value={match} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 text-xs">
         <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono">
           {highlightPath(match.path, fragment).map((part, partIndex) =>
-            part.hit ? <b className="font-semibold text-primary" key={partIndex}>{part.text}</b> : <span key={partIndex}>{part.text}</span>,
+            part.hit ? <b className="font-semibold text-primary-text" key={partIndex}>{part.text}</b> : <span key={partIndex}>{part.text}</span>,
           )}
         </span>
         <span className="text-muted-foreground font-mono text-[10px]">{match.kind}</span>

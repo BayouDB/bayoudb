@@ -2,7 +2,7 @@
 
 ## Product character
 
-BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from distinct surface fills, grouping, and spacing. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; teal marks selection and focus, moss marks successful or ready state, and warm amber is scarce emphasis for the one primary commit action on a surface. No accent fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from distinct surface fills, grouping, and spacing. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; purple marks selection and focus, moss marks successful or ready state, and burnt orange is scarce emphasis for the one primary commit action on a surface. Navigation uses a muted purple selection surface and a narrow brighter indicator. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
 
 ## Namespace scope
 
@@ -20,7 +20,7 @@ Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When sha
 
 ## Color roles
 
-Near-black charcoal surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is the one warm-amber commit-action role used for Create, Save, Publish, and Send; a route must not invent a feature-specific primary color. `secondary`, `accent`, and `control` are charcoal/teal interaction surfaces, and `ring` is the canonical teal focus role. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens; success uses moss and never substitutes for an action. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
+Near-black charcoal surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is the one burnt-orange commit-action role used for Create, Save, Publish, and Send; a route must not invent a feature-specific primary color. `secondary`, `accent`, and `control` are charcoal/purple interaction surfaces, and `ring` is the canonical purple focus role. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens; success uses moss and never substitutes for an action. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Burnt-orange action fills use `primary`; links and inline orange emphasis use the lighter `primary-text` tint to retain text contrast on raised surfaces and popovers. Charcoal surfaces carry a subtle neutral violet tint without changing their lightness hierarchy. Named Tailwind palette utilities are not a product-state color system.
 
 ## Surface hierarchy
 

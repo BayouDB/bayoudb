@@ -113,7 +113,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             <span className="truncate text-[10px] text-muted-foreground">{session.email}</span>
             <span className="truncate text-[10px] text-muted-foreground">{session.roles.map((role) => role.name).join(", ")}</span>
             {session.subject !== DEPLOYMENT_ADMIN_USER_ID ? (
-              <Link className="mt-1 text-[10px] text-primary hover:underline" href="/password/change">Change password</Link>
+              <Link className="mt-1 text-[10px] text-primary-text hover:underline" href="/password/change">Change password</Link>
             ) : null}
           </div>
           <div className="flex justify-end"><SignOut /></div>
