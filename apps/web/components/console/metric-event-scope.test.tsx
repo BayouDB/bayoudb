@@ -155,6 +155,39 @@ function Scope({ canReadSamples = false }: { canReadSamples?: boolean }) {
     </>
   );
 }
+
+test("search keeps old choices visible but disabled until the matching response arrives", async () => {
+  const user = userEvent.setup();
+  let finishSearch: ((response: Response) => void) | undefined;
+  const requests: string[] = [];
+  globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const request = JSON.parse(String(init?.body));
+    requests.push(request.search);
+    if (request.search) return new Promise<Response>((resolve) => { finishSearch = resolve; });
+    return Response.json({ groups: [{ value: '"checkout"', entries: 1 }], examples: [], nextCursor: null });
+  }) as unknown as typeof fetch;
+  renderWithClient(<Scope canReadSamples />);
+  await user.click(screen.getByRole("button", { name: "Choose specific values for eventName" }));
+  const oldChoice = await screen.findByRole("checkbox", { name: 'eventName "checkout"' });
+  await waitFor(() => expect(oldChoice.getAttribute("aria-disabled")).not.toBe("true"));
+  const search = screen.getByLabelText("Search values for eventName");
+  fireEvent.change(search, { target: { value: "inv" } });
+  fireEvent.change(search, { target: { value: "invoice" } });
+  expect((search as HTMLInputElement).value).toBe("invoice");
+  expect(screen.getByRole("checkbox", { name: 'eventName "checkout"' }).getAttribute("aria-disabled")).toBe("true");
+  await waitFor(() => expect(finishSearch).toBeDefined());
+  expect(requests).toEqual(["", "invoice"]);
+  expect(screen.getByRole("checkbox", { name: 'eventName "checkout"' }).getAttribute("aria-disabled")).toBe("true");
+  await user.click(oldChoice);
+  expect(screen.getByLabelText("Saved scope").textContent).toContain('"values":[]');
+  finishSearch!(Response.json({ groups: [{ value: '"invoice.paid"', entries: 1 }], examples: [], nextCursor: null }));
+  const freshChoice = await screen.findByRole("checkbox", { name: 'eventName "invoice.paid"' });
+  await waitFor(() => expect(freshChoice.getAttribute("aria-disabled")).not.toBe("true"));
+  expect(screen.queryByRole("checkbox", { name: 'eventName "checkout"' })).toBeNull();
+  await user.click(freshChoice);
+  expect(screen.getByLabelText("Saved scope").textContent).toContain('"value":"invoice.paid"');
+});
+
 test("replacement replaces the association; specific empty values never become a wildcard", async () => {
   const user = userEvent.setup();
   renderWithClient(<Scope />);

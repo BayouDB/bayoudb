@@ -60,7 +60,7 @@ import {
   rankPaths,
   rowContextPaths,
   rowPathReadout,
-  valueAtPath,
+  createPayloadLookup,
   type PayloadPath,
   type RowContextDiscovery,
 } from "@/lib/ui/payload-paths";
@@ -181,7 +181,7 @@ export function fromDefinition(definition: Definition): DefinitionDraftModel {
 
 /** The metric scalar type observed in the selected sample, if extractable. */
 export function observedValueType(
-  eventJson: string,
+  lookup: ReturnType<typeof createPayloadLookup>,
   expression: string,
   readout: ExpressionReadout | null,
   rowDiscovery?: RowContextDiscovery | null,
@@ -190,8 +190,8 @@ export function observedValueType(
     rowDiscovery && expression.startsWith("item.")
       ? (rowDiscovery.itemPaths.find((path) => path.path === expression) ??
         null)
-      : !rowDiscovery && eventJson && expression.trim()
-        ? valueAtPath(eventJson, expression)
+      : !rowDiscovery && expression.trim()
+        ? lookup(expression)
         : null;
   const localKind =
     local && "found" in local
@@ -275,6 +275,7 @@ function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
 }
 /** Debounced server-side evaluation for a non-path Zen expression. */
 function useZenReadout({
+  lookup,
   expression,
   eventJson,
   payloadError,
@@ -283,6 +284,7 @@ function useZenReadout({
   rowSource,
   rowDiscovery,
 }: {
+  lookup: ReturnType<typeof createPayloadLookup>;
   expression: string;
   eventJson: string;
   payloadError: string | null;
@@ -328,9 +330,9 @@ function useZenReadout({
       Boolean(localItemReadout) ||
       (rowSource.kind === "event" &&
         (eventJson && expression.trim()
-          ? valueAtPath(eventJson, expression).found
+          ? lookup(expression).found
           : false)),
-    [eventJson, expression, localItemReadout, rowSource],
+    [eventJson, expression, localItemReadout, lookup, rowSource],
   );
   const liveInput = useMemo(
     () => ({ expression, eventJson, section, rowSource }),
@@ -667,6 +669,7 @@ export function MetricWizard({
   const eventJson =
     examples.find((example) => example.id === activeId)?.json ?? "";
   const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
+  const lookup = useMemo(() => createPayloadLookup(eventJson), [eventJson]);
   const arrayMode = draft.rowSource.kind === "array";
   const arrayDiscovery = useMemo(
     () => arraySourcePaths(eventJson),
@@ -724,6 +727,7 @@ export function MetricWizard({
   const valueDiagnostics = diagnostics.filter((d) => d.section === "value"),
     filterDiagnostics = diagnostics.filter((d) => d.section === "filter");
   const valueReadout = useZenReadout({
+    lookup,
     expression: draft.valueExpression,
     eventJson,
     payloadError: parsedPayload.error,
@@ -733,6 +737,7 @@ export function MetricWizard({
     rowDiscovery,
   });
   const filterReadout = useZenReadout({
+    lookup,
     expression: draft.filterExpression,
     eventJson,
     payloadError: parsedPayload.error,
@@ -741,7 +746,7 @@ export function MetricWizard({
     rowSource: EVENT_ROW_SOURCE,
   });
   const observedType = observedValueType(
-    eventJson,
+    lookup,
     draft.valueExpression,
     valueReadout,
     arrayMode ? rowDiscovery : null,

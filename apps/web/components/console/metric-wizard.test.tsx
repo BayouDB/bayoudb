@@ -2,6 +2,8 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { createPayloadLookup } from "@/lib/ui/payload-paths";
+
 import type { Definition } from "@/components/console/api";
 import { renderWithClient } from "@/components/console/test-utils";
 
@@ -123,9 +125,9 @@ test("reopening preserves inheritance rather than materializing a descriptor val
     onFailure: "rejectOutput",
   });
 });
-const payload = JSON.stringify({
+const payload = createPayloadLookup(JSON.stringify({
   payload: { amount: 42.5, platform: "web", ok: true, tags: ["a"] },
-});
+}));
 
 test("a plain path infers its metric value type from the grounding payload", () => {
   expect(observedValueType(payload, "payload.amount", null)).toBe("numeric");
@@ -136,7 +138,7 @@ test("nothing is inferred from a type that is not a metric value", () => {
   expect(observedValueType(payload, "payload.ok", null)).toBeNull();
   expect(observedValueType(payload, "payload.tags", null)).toBeNull();
   expect(observedValueType(payload, "payload.missing", null)).toBeNull();
-  expect(observedValueType("", "payload.amount", null)).toBeNull();
+  expect(observedValueType(createPayloadLookup(""), "payload.amount", null)).toBeNull();
   expect(observedValueType(payload, "   ", null)).toBeNull();
 });
 
@@ -180,7 +182,7 @@ test("a locally resolved path outranks a stale evaluated readout", () => {
 test("array value inference requires one common successful scalar kind", () => {
   expect(
     observedValueType(
-      '{"data":[{"value":5},{"value":12}]}',
+      createPayloadLookup('{"data":[{"value":5},{"value":12}]}'),
       "item.value",
       {
         state: "values",
@@ -219,7 +221,7 @@ test("array value inference requires one common successful scalar kind", () => {
   ).toBe("numeric");
   expect(
     observedValueType(
-      "",
+      createPayloadLookup(""),
       "item.value",
       {
         state: "values",

@@ -57,6 +57,65 @@ test.afterAll(async () => {
   await fixture?.stop();
 });
 
+test("catalog search responds locally, preserves rapid edits, and restores browser history", async ({ page, context }) => {
+  const cookie = await fixture.login();
+  const split = cookie.indexOf("=");
+  await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.controlOrigin }]);
+  const namespaceId = await fixture.defaultNamespaceId(cookie);
+  const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
+    name: "Catalog search events", selectors: [{ path: "searchTest", expected: { type: "boolean", value: true } }], timestampSource: { kind: "wallClock" },
+  });
+  for (const name of ["search_checkout_amount", "search_checkout_count", "search_invoice_amount"]) {
+    await fixture.mutate(cookie, "/api/control/definitions", {
+      namespaceId, name, enabled: false, descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+      valueExpression: "amount", filterExpression: null, valueType: "numeric", granularitySeconds: 30,
+      rowSource: { kind: "event" }, labels: [], timestampSource: { kind: "wallClock" },
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${fixture.controlOrigin}/metrics?namespace=${namespaceId}&q=search_`);
+  const search = page.getByPlaceholder("Filter by name");
+  const rows = page.getByRole("list", { name: "Metrics", exact: true }).getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  await expect(page).toHaveURL(/selected=/);
+
+  // Search must work even when server navigation is unavailable. Any RSC
+  // navigation here would unnecessarily reload the already available catalog.
+  const serverNavigations: string[] = [];
+  await page.route("**/metrics?**", async (route) => {
+    if (route.request().headers().rsc === "1") {
+      serverNavigations.push(route.request().url());
+      await route.abort();
+    } else await route.continue();
+  });
+  await search.fill("search_checkout");
+  await expect(rows).toHaveCount(2);
+  await expect(page).toHaveURL(/q=search_checkout&/);
+  const previousUrl = page.url();
+  // Create a distinct same-page history entry and check both traversal directions.
+  await page.evaluate(() => window.history.pushState(null, "", window.location.href));
+  await search.pressSequentially("_amount", { delay: 10 });
+  await expect(search).toHaveValue("search_checkout_amount");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("search_checkout_amount");
+  await expect(page).toHaveURL(/q=search_checkout_amount&/);
+  await page.goBack();
+  await expect(search).toHaveValue("search_checkout");
+  await expect(rows).toHaveCount(2);
+  await expect(page).toHaveURL(previousUrl);
+  await page.goForward();
+  await expect(search).toHaveValue("search_checkout_amount");
+  await expect(rows).toHaveCount(1);
+  await search.fill("no_such_metric");
+  await expect(page.getByText("No metrics match this search", { exact: true })).toBeVisible();
+  await search.fill("");
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBeNull();
+  // Allow the former 200 ms timer to fire if the implementation regresses.
+  await page.waitForTimeout(300);
+  expect(serverNavigations).toEqual([]);
+});
+
 test("an administrator authors a metric and visibly observes collection", async ({ page }, testInfo) => {
   page.setDefaultTimeout(15_000);
   await page.goto(`${fixture.controlOrigin}/login`);

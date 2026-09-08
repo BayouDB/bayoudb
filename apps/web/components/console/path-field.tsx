@@ -23,7 +23,7 @@ import {
 import {
   highlightPath,
   rankPaths,
-  valueAtPath,
+  createPayloadLookup,
   type PayloadPath,
 } from "@/lib/ui/payload-paths";
 
@@ -165,9 +165,10 @@ export function PathField({
   // A completely empty expression opens for discovery. After an operator or a
   // space there is no identifier to complete, so keep the popup quiet.
   const suggestible = mode === "path" || fragment.length > 0 || !value.trim();
+  const lookup = useMemo(() => createPayloadLookup(payload), [payload]);
   const local = useMemo(
-    () => (payload && value.trim() ? valueAtPath(payload, value) : null),
-    [payload, value],
+    () => (payload && value.trim() ? lookup(value) : null),
+    [payload, lookup, value],
   );
   // Locally resolved paths win: their numbers render exactly, without a
   // server round-trip. Anything else defers to the evaluated expression.

@@ -1,6 +1,18 @@
 import { expect, test } from "bun:test";
 
-import { arraySourcePaths, payloadPaths, rowContextPaths, rowPathReadout, valueAtPath } from "./payload-paths";
+import { arraySourcePaths, createPayloadLookup, payloadPaths, rowContextPaths, rowPathReadout, valueAtPath } from "./payload-paths";
+
+test("a reusable payload lookup preserves exact values and rejects absent or inherited paths", () => {
+  const lookup = createPayloadLookup('{"payload":{"id":9007199254740993,"amount":42.5,"empty":null},"items":[1]}');
+  expect(lookup("payload.id")).toEqual({ found: true, kind: "number", text: "9007199254740993" });
+  expect(lookup("payload.amount")).toEqual({ found: true, kind: "number", text: "42.5" });
+  expect(lookup("payload.empty")).toMatchObject({ found: true, kind: "null" });
+  for (const path of ["", "payload.missing", "payload..id", "toString", "__proto__", "items.0"]) {
+    expect(lookup(path).found).toBe(false);
+  }
+  expect(createPayloadLookup("{")("payload.id").found).toBe(false);
+  expect(createPayloadLookup("")("payload.id").found).toBe(false);
+});
 
 test("retains exact numeric previews in ordinary payload paths", () => {
   const result = payloadPaths('{"amount":9007199254740993,"data":[{"value":5}]}');

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -72,7 +72,7 @@ function KeySelection({
       setSettled({ search, filterKey });
       setCursor(undefined);
       setHistory([]);
-    }, 250);
+    }, 200);
     return () => clearTimeout(timer);
   }, [search, filterKey]);
   const dirty = search !== settled.search || filterKey !== settled.filterKey;
@@ -101,17 +101,16 @@ function KeySelection({
         body: JSON.stringify(request),
       }),
     enabled: Boolean(open && selected && canReadSamples && !dirty),
+    placeholderData: keepPreviousData,
     gcTime: 0,
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: false,
   });
-  const busy = query.isFetching || dirty;
-  const groups = dirty
-    ? []
-    : (query.data?.groups ?? []).filter((group) =>
-        taggedScalarFromKeyValue(group.value),
-      );
+  const busy = query.isFetching || dirty || query.isPlaceholderData;
+  const groups = (query.data?.groups ?? []).filter((group) =>
+    taggedScalarFromKeyValue(group.value),
+  );
   const selectedText = selected?.values.map(keyValueFromTaggedScalar) ?? [];
   const context = siblings
     .map(

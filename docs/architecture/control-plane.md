@@ -88,6 +88,8 @@ Three rules follow from that, and each is testable:
 - **Every view fits its viewport.** Navigation is routed, not anchored — `/`, `/query`, `/catalog`, `/descriptors`, `/metrics`, `/derived`, `/keys`, `/settings`, `/mcp`. Only the work surface scrolls, and it scrolls rows, not a document.
 - **A page of text boxes is the last resort.** Metric authoring is a guided sequence with optional representative test events; descriptor authoring starts with shared identity paths and optional examples. Raw fields stay reachable behind an explicit *advanced* affordance for an operator who already knows the answer, and are never the default path.
 
+**Search responsiveness.** Catalog text filtering runs against the loaded catalog immediately; changing search text and normalizing its selection update browser history without a server navigation. Namespace changes and mutations retain their existing authorization and refresh boundaries. Typed text is not replaced by an older URL while an update is pending; back/forward restores URL search state. Sample-backed discovery still coalesces requests, cancels superseded work, and disables stale choices while replacement results load. Field readouts reuse an exact parsed payload within the mounted component rather than parsing JSON on every character; replacing the payload replaces that lookup. No payload cache outlives its component.
+
 #### Authoring Experience
 
 A **first-class** part of the product, not a nice-to-have. Zen's TypeScript bindings mean the UI runs the same rule engine that will later evaluate the rule in Rust — so authoring feedback is exact, not an approximation.

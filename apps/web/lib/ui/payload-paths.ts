@@ -116,27 +116,35 @@ export function payloadPaths(json: string): { paths: PayloadPath[]; error: strin
 
 export type PathValue = { found: boolean; kind: PayloadPathKind | null; text: string };
 
-/** Read one dotted path out of a payload, keeping numbers exact. */
-export function valueAtPath(json: string, path: string): PathValue {
-  const trimmed = path.trim();
-  if (!json.trim() || !trimmed) return { found: false, kind: null, text: "" };
-  let current: unknown;
+/** Parse once per payload; retain the lookup only in its mounted owner. */
+export function createPayloadLookup(json: string): (path: string) => PathValue {
+  let root: unknown;
   try {
-    current = parseExactJson(json);
+    root = json.trim() ? parseExactJson(json) : undefined;
   } catch {
-    return { found: false, kind: null, text: "" };
+    root = undefined;
   }
-  for (const segment of trimmed.split(".")) {
-    if (!segment) return { found: false, kind: null, text: "" };
-    if (current === null || typeof current !== "object" || Array.isArray(current) || isExactJsonNumber(current)) {
-      return { found: false, kind: null, text: "" };
+  return (path) => {
+    const trimmed = path.trim();
+    if (!trimmed) return { found: false, kind: null, text: "" };
+    let current = root;
+    for (const segment of trimmed.split(".")) {
+      if (!segment || current === null || typeof current !== "object" || Array.isArray(current) || isExactJsonNumber(current)) {
+        return { found: false, kind: null, text: "" };
+      }
+      if (!Object.hasOwn(current as Record<string, unknown>, segment)) {
+        return { found: false, kind: null, text: "" };
+      }
+      current = (current as Record<string, unknown>)[segment];
     }
-    if (!Object.hasOwn(current as Record<string, unknown>, segment)) {
-      return { found: false, kind: null, text: "" };
-    }
-    current = (current as Record<string, unknown>)[segment];
-  }
-  return { found: true, kind: kindOf(current), text: previewOf(current) };
+    return { found: true, kind: kindOf(current), text: previewOf(current) };
+  };
+}
+
+/** One-off dotted-path read. Interactive callers reuse createPayloadLookup. */
+export function valueAtPath(json: string, path: string): PathValue {
+  if (!path.trim()) return { found: false, kind: null, text: "" };
+  return createPayloadLookup(json)(path);
 }
 
 /**

@@ -57,7 +57,7 @@ export function DescriptorSampleDialog({
     const timer = setTimeout(() => {
       setFilters({ paths: pathText.split(",").map(p => p.trim()).filter(Boolean), search, groupBy });
       setGroupValue(undefined); setCursor(undefined); setHistory([]);
-    }, 250);
+    }, 200);
     return () => clearTimeout(timer);
   }, [pathText, search, groupBy, dirty]);
   const request: SampleDiscoveryRequest = { ...filters, mode: groupValue === undefined ? "groups" : "examples", groupValue, cursor, descriptorId };

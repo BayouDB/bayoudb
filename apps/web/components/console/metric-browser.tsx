@@ -210,6 +210,8 @@ export function MetricBrowser({
   const [searchDraft, setSearchDraft] = useState(q);
   const [searchOwned, setSearchOwned] = useState(false);
   if (!searchOwned && searchDraft !== q) setSearchDraft(q);
+  if (searchOwned && (searchDraft.trim() ? searchDraft : "") === q) setSearchOwned(false);
+  const filterSearch = searchOwned ? searchDraft : q;
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -253,7 +255,7 @@ export function MetricBrowser({
     () => sortBrowserSources([...metricRows(catalogQuery.data?.metrics ?? []), ...derivedRows(catalogQuery.data?.derived ?? [])]),
     [catalogQuery.data],
   );
-  const searchedRows = useMemo(() => filterRows(rows, q), [q, rows]);
+  const searchedRows = useMemo(() => filterRows(rows, filterSearch), [filterSearch, rows]);
   const metricMatches = searchedRows.filter(({ kind: rowKind }) => rowKind === "metric").length;
   const equationMatches = searchedRows.filter(({ kind: rowKind }) => rowKind === "derived_metric").length;
   const visible = useMemo(
@@ -264,18 +266,23 @@ export function MetricBrowser({
   const chosen = requestedSelected ? visible.find((row) => row.definitionId === requestedSelected) ?? null : null;
   const selected = chosen ?? (twoPane ? visible[0] ?? null : null);
   useEffect(() => {
-    if (namespacesQuery.isPending || catalogQuery.isPending) return;
+    // A pending native-history update or back/forward traversal may precede
+    // Next's search-parameter context. Never normalize from that older state.
+    if (searchParams.toString() !== new URLSearchParams(window.location.search).toString()) return;
+    if (namespacesQuery.isPending || catalogQuery.isPending || searchOwned) return;
     const target = metricBrowserUrl({ namespaceId, kind, q, selected: selected?.definitionId ?? null, notice: creationNotice });
-    if (target !== `/metrics?${new URLSearchParams(searchParams).toString()}`) router.replace(target);
-  }, [catalogQuery.isPending, creationNotice, kind, namespaceId, namespacesQuery.isPending, q, router, searchParams, selected]);
+    if (target !== `/metrics?${searchParams.toString()}`) window.history.replaceState(null, "", target);
+  }, [catalogQuery.isPending, creationNotice, kind, namespaceId, namespacesQuery.isPending, q, searchOwned, searchParams, selected]);
   useEffect(() => {
-    if (!searchOwned || searchDraft === q) return;
-    const timer = setTimeout(() => {
-      navigate({ q: searchDraft.trim() ? searchDraft : null, selected: null }, "replace");
-      setSearchOwned(false);
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [navigate, q, searchDraft, searchOwned]);
+    if (!searchOwned || (searchDraft.trim() ? searchDraft : "") === q) return;
+    const target = metricBrowserUrl({ namespaceId, kind, q: searchDraft, selected: null });
+    window.history.replaceState(null, "", target);
+  }, [kind, namespaceId, q, searchDraft, searchOwned]);
+  useEffect(() => {
+    const restoreSearch = () => setSearchOwned(false);
+    window.addEventListener("popstate", restoreSearch);
+    return () => window.removeEventListener("popstate", restoreSearch);
+  }, []);
   const previewNow = useRef(0);
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const previewBucket = selected?.metric
@@ -430,11 +437,10 @@ export function MetricBrowser({
       listRef={listRef}
       rows={visible}
       catalogRows={rows.length}
-      filteredRows={filteredRows.length}
       selectedId={selected?.definitionId ?? null}
       namespaceName={namespace?.name ?? ""}
       kind={kind}
-      q={q}
+      q={filterSearch}
       loading={catalogQuery.isPending}
       error={catalogError}
       onRetry={() => void catalogQuery.refetch()}
@@ -577,12 +583,11 @@ export function MetricBrowser({
 }
 
 function MetricList({
-  listRef, rows, catalogRows, filteredRows, selectedId, namespaceName, kind, q, loading, error, onRetry, hrefFor, actions,
+  listRef, rows, catalogRows, selectedId, namespaceName, kind, q, loading, error, onRetry, hrefFor, actions,
 }: {
   listRef: React.RefObject<HTMLUListElement | null>;
   rows: Row[];
   catalogRows: number;
-  filteredRows: number;
   selectedId: string | null;
   namespaceName: string;
   kind: MetricBrowserKindFilter;
@@ -597,7 +602,7 @@ function MetricList({
   if (loading) return <Pane title={title} actions={actions} pad><Spinner aria-label={`Loading ${namespaceName} catalog`} /></Pane>;
   if (error) return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{`The ${namespaceName} catalog could not be loaded`}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" type="button" onClick={onRetry}>Retry</Button></EmptyContent></Empty></Pane>;
   if (!rows.length) {
-    const searching = Boolean(q.trim()) && filteredRows > 0;
+    const searching = Boolean(q.trim());
     const emptyTitle = searching ? "No metrics match this search" : kind === "derived" ? `No equations in ${namespaceName}` : `No metrics in ${namespaceName}`;
     const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create either a metric or equation in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
     return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty></Pane>;

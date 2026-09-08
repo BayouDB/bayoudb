@@ -7,6 +7,18 @@ import { PathField } from "@/components/console/path-field";
 
 afterEach(cleanup);
 
+test("path readouts follow replacement samples without retaining cached values", () => {
+  const props = { label: "Value path", value: "amount", onChange: () => {}, paths: [] };
+  const { rerender } = render(<PathField {...props} payload='{"amount":9007199254740993}' />);
+  expect(screen.getByText("9007199254740993")).toBeTruthy();
+  rerender(<PathField {...props} payload='{"amount":42.5}' />);
+  expect(screen.getByText("42.5")).toBeTruthy();
+  expect(screen.queryByText("9007199254740993")).toBeNull();
+  rerender(<PathField {...props} payload="{}" />);
+  expect(screen.getByText(/not present in this sample/i)).toBeTruthy();
+  expect(screen.queryByText("42.5")).toBeNull();
+});
+
 test("an editor without a grounding payload does not claim the path is absent", () => {
   render(
     <PathField
