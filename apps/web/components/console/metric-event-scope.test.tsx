@@ -12,6 +12,7 @@ import { MetricEventScope } from "./metric-event-scope";
 import { renderWithClient } from "./test-utils";
 import type { Descriptor } from "./api";
 import type { DefinitionDescriptor } from "@/lib/db/metadata-types";
+import { newMetricAssociation } from "@/lib/ui/metric-scope";
 const descriptors: Descriptor[] = ["First", "Second"].map((name, i) => ({
   id: `00000000-0000-4000-8000-00000000000${i + 1}`,
   name,
@@ -29,6 +30,114 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
+});
+
+test("key choices filter each other, all-values search offers an escape, and selections survive unmatched combinations", async () => {
+  const user = userEvent.setup();
+  const shared = {
+    ...descriptors[0]!,
+    selectors: [{ path: "appName" }, { path: "eventName" }],
+  };
+  const requests: {
+    groupBy: string;
+    keyFilters: { path: string; values: string[] }[];
+  }[] = [];
+  globalThis.fetch = mock(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      requests.push(request);
+      return Response.json({
+        groups: (request.groupBy === "appName"
+          ? ["checkout", "billing"]
+          : ["payment.completed"]
+        ).map((value) => ({ value: JSON.stringify(value), entries: 1 })),
+        examples: [],
+        nextCursor: null,
+      });
+    },
+  ) as unknown as typeof fetch;
+  function PairScope() {
+    const [associations, setAssociations] = useState([
+      newMetricAssociation(shared),
+    ]);
+    return (
+      <>
+        <MetricEventScope
+          descriptors={[shared]}
+          associations={associations}
+          onChange={setAssociations}
+          canReadSamples
+        />
+        <output aria-label="Saved scope">{JSON.stringify(associations)}</output>
+      </>
+    );
+  }
+  renderWithClient(<PairScope />);
+  expect(requests).toHaveLength(0);
+  await user.click(
+    screen.getByRole("button", { name: "Choose values for appName" }),
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Choose values for appName" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await waitFor(() =>
+    expect(
+      requests.some((request) => request.groupBy === "appName"),
+    ).toBeTrue(),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByLabelText("Observed appName values").textContent,
+    ).toContain("checkout"),
+  );
+  await user.click(
+    await screen.findByRole("checkbox", { name: 'appName "checkout"' }),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Choose values for eventName" }),
+  );
+  await user.click(
+    await screen.findByRole("checkbox", {
+      name: 'eventName "payment.completed"',
+    }),
+  );
+  expect(
+    requests.findLast((r) => r.groupBy === "eventName")?.keyFilters,
+  ).toEqual([{ path: "appName", values: ['"checkout"'] }]);
+  await user.click(
+    screen.getByRole("button", { name: "Choose values for appName" }),
+  );
+  await waitFor(() =>
+    expect(
+      requests.findLast((r) => r.groupBy === "appName")?.keyFilters,
+    ).toEqual([{ path: "eventName", values: ['"payment.completed"'] }]),
+  );
+  await user.click(
+    screen.getAllByRole("button", { name: "Show all observed values" })[0]!,
+  );
+  await waitFor(() =>
+    expect(
+      requests.findLast((r) => r.groupBy === "appName")?.keyFilters,
+    ).toEqual([]),
+  );
+  await user.click(
+    screen.getByRole("button", { name: 'Remove appName "checkout"' }),
+  );
+  await user.click(screen.getByRole("checkbox", { name: 'appName "billing"' }));
+  const saved = JSON.parse(screen.getByLabelText("Saved scope").textContent!);
+  expect(saved[0].keyBinding).toContainEqual({
+    path: "eventName",
+    values: [{ type: "string", value: "payment.completed" }],
+  });
+  expect(saved[0].keyBinding).toContainEqual({
+    path: "appName",
+    values: [{ type: "string", value: "billing" }],
+  });
+  expect(
+    screen.getByText('Values observed with appName = "billing"'),
+  ).toBeTruthy();
 });
 function Scope({ canReadSamples = false }: { canReadSamples?: boolean }) {
   const [associations, setAssociations] = useState<DefinitionDescriptor[]>([
@@ -49,7 +158,11 @@ function Scope({ canReadSamples = false }: { canReadSamples?: boolean }) {
 test("replacement replaces the association; specific empty values never become a wildcard", async () => {
   const user = userEvent.setup();
   renderWithClient(<Scope />);
-  await user.click(screen.getByRole("button", { name: "Specific values" }));
+  await user.click(
+    screen.getByRole("button", {
+      name: "Choose specific values for eventName",
+    }),
+  );
   await user.type(
     screen.getByLabelText("Custom value for eventName"),
     "checkout",
@@ -65,14 +178,17 @@ test("replacement replaces the association; specific empty values never become a
     '"values":[]',
   );
   expect(
-    screen
-      .getByRole("button", { name: "Specific values" })
-      .getAttribute("aria-pressed"),
-  ).toBe("true");
+    screen.getByRole("button", { name: "Use any value for eventName" }),
+  ).toBeTruthy();
   await user.click(screen.getByLabelText("Replace descriptor 1"));
   await user.click(screen.getByRole("option", { name: "Second" }));
   expect(JSON.parse(screen.getByLabelText("Saved scope").textContent!)).toEqual(
-    [{ descriptorId: descriptors[1]!.id }],
+    [
+      {
+        descriptorId: descriptors[1]!.id,
+        keyBinding: [{ path: "eventName", values: [] }],
+      },
+    ],
   );
   await user.click(
     screen.getByRole("button", { name: "Add another descriptor" }),
@@ -81,8 +197,14 @@ test("replacement replaces the association; specific empty values never become a
   await user.click(screen.getByRole("option", { name: "First" }));
   expect(JSON.parse(screen.getByLabelText("Saved scope").textContent!)).toEqual(
     [
-      { descriptorId: descriptors[1]!.id },
-      { descriptorId: descriptors[0]!.id },
+      {
+        descriptorId: descriptors[1]!.id,
+        keyBinding: [{ path: "eventName", values: [] }],
+      },
+      {
+        descriptorId: descriptors[0]!.id,
+        keyBinding: [{ path: "eventName", values: [] }],
+      },
     ],
   );
 });
@@ -103,8 +225,12 @@ test("observed values are paged and search resets the cursor; only an explicit v
     },
   ) as unknown as typeof fetch;
   renderWithClient(<Scope canReadSamples />);
-  await user.click(screen.getByRole("button", { name: "Specific values" }));
-  await screen.findByRole("button", { name: /"checkout"/ });
+  await user.click(
+    screen.getByRole("button", {
+      name: "Choose specific values for eventName",
+    }),
+  );
+  await screen.findByRole("checkbox", { name: /"checkout"/ });
   await user.click(screen.getByRole("button", { name: "More values" }));
   await waitFor(() => expect(requests.at(-1)?.cursor).toBe("next-page"));
   fireEvent.change(screen.getByLabelText("Search values for eventName"), {
@@ -124,7 +250,7 @@ test("observed values are paged and search resets the cursor; only an explicit v
   );
   await user.click(
     within(screen.getByLabelText("Observed eventName values")).getByRole(
-      "button",
+      "checkbox",
       { name: /rare.last/ },
     ),
   );

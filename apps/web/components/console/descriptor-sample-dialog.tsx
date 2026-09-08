@@ -94,7 +94,7 @@ export function DescriptorSampleDialog({
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent variant="drawer" className="sm:max-w-3xl">
       <DialogHeader className="border-b p-4 pr-12">
-        <DialogTitle>Add test examples</DialogTitle>
+        <DialogTitle>{subject === "metric" ? "Try custom examples" : "Add test examples"}</DialogTitle>
         <DialogDescription>Examples test the {subject}. Browse filters never change its event scope.</DialogDescription>
       </DialogHeader>
       <div className="grid min-h-0 content-start gap-4 overflow-auto p-4">
@@ -146,7 +146,7 @@ export function DescriptorSampleDialog({
           setError(null);
           try { if (onAdd(parseDescriptorExamples(json), "Pasted JSON")) onClose(); }
           catch (cause) { setError(cause instanceof Error ? cause.message : "Could not read the examples."); }
-        }}>Add examples</Button> : null}
+        }}>{subject === "metric" ? "Use examples" : "Add examples"}</Button> : null}
       </DialogFooter>
     </DialogContent>
   </Dialog>;

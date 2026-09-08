@@ -30,21 +30,15 @@ async function choosePathOption(page: Page, field: Locator, path: string): Promi
 
 
 async function attachMetricExample(page: Page, json = PHASE4_EVENT_JSON) {
-  await page.getByRole("button", { name: "Add examples", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add test examples" });
-  await dialog.getByRole("button", { name: "Paste JSON" }).click();
+  await page.getByRole("button", { name: "Try custom JSON", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Try custom examples" });
   await dialog.getByLabel("Example JSON").fill(json);
-  await dialog.getByRole("button", { name: "Add examples", exact: true }).click();
+  await dialog.getByRole("button", { name: "Use examples", exact: true }).click();
 }
 
 async function attachRetainedMetricExample(page: Page) {
-  await page.getByRole("button", { name: "Add examples", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add test examples" });
-  await dialog.getByLabel("Group by field").fill("eventName");
-  await dialog.getByRole("button", { name: /eventName = "foo"/ }).click();
-  await dialog.getByRole("button", { name: "Add example", exact: true }).click();
-  await expect(dialog.getByText("Example added. The event scope is unchanged.", { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByLabel("Example results")).toContainText("foo");
+  await expect(page.getByText(/retained example.*across matching key combinations/)).toBeVisible();
 }
 
 async function localInput(page: Page, iso: string): Promise<string> {
@@ -478,6 +472,64 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("status").filter({ hasText: "Deleted namespace Browser acceptance namespace." })).toBeVisible();
 });
 
+test("specific scope searches retained values and automatically carries matching examples into measurement", async ({ page, context }, testInfo) => {
+  page.setDefaultTimeout(15_000);
+  const cookie = await fixture.login();
+  const split = cookie.indexOf("=");
+  await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.controlOrigin }]);
+  const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", { name: "Scoped application events", selectors: [{ path: "appName" }, { path: "eventName" }], timestampSource: { kind: "wallClock" } });
+  const key = await fixture.mutate<{ snapshotVersion: string; value: { apiKey: string } }>(cookie, "/api/control/ingestion-keys", { name: "Scoped example producer" });
+  await fixture.waitForEngineSnapshot(key.snapshotVersion);
+  const events = [
+    { appName: "checkout", eventName: "payment.completed", duration_ms: 42.5 },
+    { appName: "checkout", eventName: "cart.abandoned", duration_ms: 12 },
+    { appName: "billing", eventName: "invoice.paid", duration_ms: 91 },
+    { appName: "billing", eventName: "invoice.created", duration_ms: 100 },
+  ];
+  await fixture.ingest(key.value.apiKey, JSON.stringify(events));
+  await fixture.waitForCatalogEntries("descriptor", descriptor.value.descriptorId, events.length);
+  let discoveryRequests = 0;
+  page.on("request", (request) => { if (request.url().endsWith("/sampling/discover") && request.postDataJSON()?.mode === "examples") discoveryRequests++; });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`${fixture.controlOrigin}/metrics/new?descriptor=${descriptor.value.descriptorId}`);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Choose values for appName" }).click();
+  await page.getByRole("checkbox", { name: 'appName "checkout"', exact: true }).check();
+  await page.getByRole("button", { name: "Choose values for eventName" }).click();
+  const values = page.getByLabel("Observed eventName values");
+  await expect(values).toContainText("payment.completed");
+  await expect(values).not.toContainText("invoice.paid");
+  await page.getByRole("checkbox", { name: 'eventName "payment.completed"', exact: true }).check();
+  await expect(page.getByLabel("Example results")).toContainText("payment.completed");
+  await expect(page.getByText(/1 retained example across/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("region", { name: "Which events feed this metric?" }).evaluate((element) => { element.scrollTop = 0; });
+  await page.screenshot({ path: testInfo.outputPath("scope-desktop.png"), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("region", { name: "Which events feed this metric?" }).evaluate((element) => { element.scrollTop = 0; });
+  expect(await page.getByLabel("Event scope", { exact: true }).evaluate((element) => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("scope-mobile.png"), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const discoveriesBeforeMeasurement = discoveryRequests;
+  await page.getByRole("button", { name: "Continue" }).click();
+  await choosePathOption(page, page.getByRole("combobox", { name: "Value field", exact: true }), "duration_ms");
+  await expect(page.getByLabel("Extracted measurements")).toContainText("42.5");
+  expect(discoveryRequests).toBe(discoveriesBeforeMeasurement);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Use any value for eventName" }).click();
+  await expect(page.getByLabel("Example results")).toContainText("cart.abandoned");
+  await expect(page.getByLabel("Example results")).not.toContainText("invoice.paid");
+  await page.getByRole("button", { name: "Choose values for appName" }).click();
+  await page.getByRole("button", { name: 'Remove appName "checkout"' }).click();
+  await expect(page.getByLabel("Example results").getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
 test("Zen language assistance preserves edits and evaluates representative examples independently of scope", async ({ page, context }) => {
   page.setDefaultTimeout(15_000);
   const cookie = await fixture.login();
@@ -491,7 +543,9 @@ test("Zen language assistance preserves edits and evaluates representative examp
   page.on("pageerror", error => errors.push(error.message));
   await attachMetricExample(page, '[{"appName":"web","eventName":"checkout","duration_ms":36.6},{"appName":"web","eventName":"logout"},{"unrelated":true},{"appName":"web","eventName":"mixed","duration_ms":"slow"}]');
   await expect(page.getByLabel("Replace descriptor 1")).toContainText("Language examples");
-  await expect(page.getByRole("button", { name: "Specific values" })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Use any value for appName" }).click();
+  await page.getByRole("button", { name: "Use any value for eventName" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Expression", exact: true }).click();
   const editor = page.locator("#metric-value-expression");
@@ -513,6 +567,9 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await editor.fill("rou");
   await editor.press("Control+Space");
   await expect(page.getByRole("option", { name: /^round/ })).toBeVisible();
+  // CodeMirror deliberately ignores completion keys for 75 ms after opening.
+  // Wait through that interaction guard before simulating the next keystroke.
+  await page.waitForTimeout(100);
   await editor.press("Enter");
   await expect(editor).toHaveText("round(num)");
   await editor.pressSequentially("duration_ms");

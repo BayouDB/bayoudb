@@ -75,7 +75,7 @@ export function GuidedAuthoringWorkspace({
   if (!active) return null;
 
   return (
-    <div className="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden">
+    <div className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden">
       <nav aria-label="Authoring progress" className="border-b px-4 py-2.5">
         <ol className="mx-auto flex max-w-5xl items-center gap-1">
           {steps.map((step, index) => (
@@ -103,8 +103,8 @@ export function GuidedAuthoringWorkspace({
           </div>
         </div>
       ) : null}
-      <section aria-labelledby={`${active.id}-title`} className="min-h-0 overflow-auto">
-        <div className="mx-auto grid max-w-5xl content-start gap-4 p-4 sm:p-6">
+      <section aria-labelledby={`${active.id}-title`} className="min-h-0 min-w-0 overflow-auto">
+        <div className="mx-auto grid min-w-0 max-w-5xl grid-cols-1 content-start gap-4 p-4 sm:p-6">
           <header className="grid gap-1 border-b pb-4">
             <h2 id={`${active.id}-title`} ref={headingRef} tabIndex={-1} className="text-base font-semibold outline-none">
               {active.title}

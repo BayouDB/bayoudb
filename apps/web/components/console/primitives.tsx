@@ -24,8 +24,8 @@ export type Tone = "ok" | "warn" | "info" | "danger" | "off";
 export function View({ children, hasToolbar = true }: { children: ReactNode; hasToolbar?: boolean }) {
   return (
     <main className={hasToolbar
-      ? "grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]"
-      : "grid min-h-0 grid-rows-[auto_minmax(0,1fr)]"}
+      ? "grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+      : "grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)]"}
     >{children}</main>
   );
 }

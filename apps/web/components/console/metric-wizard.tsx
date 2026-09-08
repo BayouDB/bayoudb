@@ -1,6 +1,5 @@
 "use client";
 
-import { createClientId } from "@/lib/ui/client-id";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Search } from "lucide-react";
@@ -65,12 +64,7 @@ import {
   type PayloadPath,
   type RowContextDiscovery,
 } from "@/lib/ui/payload-paths";
-import {
-  MAX_DESCRIPTOR_EXAMPLES,
-  MAX_DESCRIPTOR_EXAMPLES_BYTES,
-  parseDescriptorExamples,
-  type DescriptorExample,
-} from "@/lib/ui/descriptor-examples";
+import { parseDescriptorExamples } from "@/lib/ui/descriptor-examples";
 import {
   metricExampleInScope,
   metricExpressionFields,
@@ -93,6 +87,8 @@ import { View, ViewHeader } from "./primitives";
 import { GuidedAuthoringWorkspace } from "./wizard";
 import { DescriptorSampleDialog } from "./descriptor-sample-dialog";
 import { MetricEventScope } from "./metric-event-scope";
+import { newMetricAssociation } from "@/lib/ui/metric-scope";
+import { useMetricMatchingExamples } from "./use-metric-matching-examples";
 import { MetricTestExamples, useMetricExamples } from "./metric-test-examples";
 
 const ZenExpressionEditor = dynamic(
@@ -617,10 +613,14 @@ export function MetricWizard({
         : {
             ...blankDraft(initialNamespaceId),
             descriptors: initialDescriptorId
-              ? [{ descriptorId: initialDescriptorId }]
+              ? [
+                  descriptors.find((item) => item.id === initialDescriptorId),
+                ].flatMap((descriptor) =>
+                  descriptor ? [newMetricAssociation(descriptor)] : [],
+                )
               : [],
           },
-    [definition, initialNamespaceId, initialDescriptorId],
+    [definition, initialNamespaceId, initialDescriptorId, descriptors],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
@@ -647,8 +647,12 @@ export function MetricWizard({
       ? defaultDraft.valueExpression
       : "",
   );
-  const [examples, setExamples] = useState<DescriptorExample[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const collection = useMetricMatchingExamples(
+    draft.descriptors,
+    descriptors,
+    canReadSamples,
+  );
+  const { examples, activeId } = collection;
   const [sampleDialog, setSampleDialog] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -709,10 +713,10 @@ export function MetricWizard({
   const diagnostics = !checking ? (validation.data?.diagnostics ?? []) : [];
   const syntaxValid = Boolean(
     draft.valueExpression.trim() &&
-    !checking &&
-    validation.data &&
-    !validation.error &&
-    !diagnostics.length,
+      !checking &&
+      validation.data &&
+      !validation.error &&
+      !diagnostics.length,
   );
   const valueDiagnostics = diagnostics.filter((d) => d.section === "value"),
     filterDiagnostics = diagnostics.filter((d) => d.section === "filter");
@@ -752,12 +756,7 @@ export function MetricWizard({
       inferredMeasurement.current = measurementIdentity;
       setValue("valueType", observedType);
     }
-  }, [
-    valueTypeChosen,
-    observedType,
-    measurementIdentity,
-    setValue,
-  ]);
+  }, [valueTypeChosen, observedType, measurementIdentity, setValue]);
   const selectedDescriptors = draft.descriptors
     .map((a) => descriptors.find((d) => d.id === a.descriptorId))
     .filter((d): d is Descriptor => Boolean(d));
@@ -848,28 +847,16 @@ export function MetricWizard({
     setMode(next);
   }
   function addExamples(json: string[], source: string) {
-    const fresh = [...new Set(json)].filter(
-      (text) => !examples.some((e) => e.json === text),
-    );
-    if (
-      examples.length + fresh.length > MAX_DESCRIPTOR_EXAMPLES ||
-      [...examples.map((e) => e.json), ...fresh].reduce(
-        (bytes, text) => bytes + new TextEncoder().encode(text).byteLength,
-        0,
-      ) > MAX_DESCRIPTOR_EXAMPLES_BYTES
-    ) {
-      setMessage("Keep at most 20 test examples and 4 MiB in total.");
+    try {
+      collection.add(json, source);
+      setMessage(null);
+      return true;
+    } catch (cause) {
+      setMessage(
+        cause instanceof Error ? cause.message : "Could not use the examples.",
+      );
       return false;
     }
-    const added = fresh.map((json) => ({
-      id: createClientId(),
-      json,
-      source,
-    }));
-    setExamples((current) => [...current, ...added]);
-    if (!activeId && added[0]) setActiveId(added[0].id);
-    setMessage(null);
-    return true;
   }
   function toggleLabel(path: string) {
     const source = arrayMode && path.startsWith("item.") ? "item" : "event";
@@ -1021,12 +1008,9 @@ export function MetricWizard({
     <MetricTestExamples
       examples={examples}
       activeId={activeId}
-      onSelect={setActiveId}
-      onRemove={(id) => {
-        setExamples((current) => current.filter((e) => e.id !== id));
-        if (id === activeId)
-          setActiveId(examples.find((e) => e.id !== id)?.id ?? null);
-      }}
+      onSelect={collection.select}
+      onRemove={collection.remove}
+      matching={collection.matching}
       onAdd={() => setSampleDialog(true)}
       {...evidence}
       onTest={testNow}
@@ -1055,7 +1039,7 @@ export function MetricWizard({
     </>
   );
   const layout = (content: React.ReactNode) => (
-    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(15rem,1fr)] lg:has-[[data-editor-expanded=true]]:grid-cols-1">
+    <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(15rem,1fr)] lg:has-[[data-editor-expanded=true]]:grid-cols-1">
       <div className="grid min-w-0 gap-4">{content}</div>
       {examplePanel}
     </div>
@@ -1121,7 +1105,7 @@ export function MetricWizard({
             label: "Events",
             title: "Which events feed this metric?",
             description:
-              "Choose the event scope. Test examples are independent.",
+              "Choose index values. Matching examples appear automatically.",
             blocked: eventsBlocked,
             content: layout(
               <>
@@ -1752,7 +1736,7 @@ export function MetricWizard({
                 {!examples.length ? (
                   <Alert>
                     <AlertDescription>
-                      Untested: no examples are attached. You can save this
+                      Untested: no examples are available. You can save this
                       configuration disabled.
                     </AlertDescription>
                   </Alert>
@@ -1817,7 +1801,7 @@ export function MetricWizard({
       />
       {sampleDialog ? (
         <DescriptorSampleDialog
-          initialTab={canReadSamples ? "traffic" : "json"}
+          initialTab="json"
           subject="metric"
           descriptorId={
             draft.descriptors.length === 1

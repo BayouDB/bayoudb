@@ -295,6 +295,8 @@ test("a valid configuration can reach review and save disabled without reading o
     />,
   );
   expect(screen.queryByLabelText("Value field")).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBeTrue();
+  await user.click(screen.getByRole("button", { name: "Use any value for eventName" }));
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await user.type(screen.getByLabelText("Value field"), "duration_ms");
   await user.keyboard("{Escape}");
