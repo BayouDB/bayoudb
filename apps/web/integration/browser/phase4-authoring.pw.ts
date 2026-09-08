@@ -57,7 +57,7 @@ test.afterAll(async () => {
   await fixture?.stop();
 });
 
-test("an administrator authors a metric and visibly observes collection", async ({ page }) => {
+test("an administrator authors a metric and visibly observes collection", async ({ page }, testInfo) => {
   page.setDefaultTimeout(15_000);
   await page.goto(`${fixture.controlOrigin}/login`);
   await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
@@ -81,6 +81,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByRole("heading", { name: "Review and create this descriptor" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+  await page.screenshot({ path: testInfo.outputPath("descriptor-desktop.png"), fullPage: true });
   await page.getByRole("button", { name: "Paste JSON" }).click();
   await page.getByLabel("Example JSON").fill(PHASE4_EVENT_JSON);
   await page.getByRole("button", { name: "Add examples", exact: true }).click();
@@ -530,7 +531,7 @@ test("specific scope searches retained values and automatically carries matching
   expect(errors).toEqual([]);
 });
 
-test("Zen language assistance preserves edits and evaluates representative examples independently of scope", async ({ page, context }) => {
+test("Zen language assistance preserves edits and evaluates representative examples independently of scope", async ({ page, context }, testInfo) => {
   page.setDefaultTimeout(15_000);
   const cookie = await fixture.login();
   const split = cookie.indexOf("=");
@@ -559,6 +560,15 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await editor.press("Escape");
   await expect(page.getByLabel("Extracted measurements")).toContainText("0.0366");
   await expect(page.getByLabel("Example results")).toContainText("Outside event scope");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("region", { name: "What should each event produce?" }).evaluate((element) => { element.scrollTop = 0; });
+  await page.screenshot({ path: testInfo.outputPath("measurement-desktop.png"), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("region", { name: "What should each event produce?" }).evaluate((element) => { element.scrollTop = 0; });
+  expect(await editor.evaluate((element) => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("measurement-mobile.png"), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("button", { name: /logout · 2/ }).click();
   await expect(page.getByText(/Not observed in this example: duration_ms/)).toBeVisible();
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");

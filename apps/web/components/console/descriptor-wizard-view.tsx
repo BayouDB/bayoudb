@@ -29,7 +29,7 @@ import { MoreActionsMenu } from "./more-actions-menu";
 import { PathField } from "./path-field";
 import { PayloadView } from "./payload-view";
 import { View, ViewHeader } from "./primitives";
-import { GuidedAuthoringWorkspace } from "./wizard";
+import { AuthoringPanel, GuidedAuthoringWorkspace } from "./wizard";
 
 export { descriptorExampleMatch } from "@/lib/ui/descriptor-examples";
 export type DescriptorCreatedResult = "ok";
@@ -291,8 +291,8 @@ export function DescriptorWizardView({
     </>} />
     <GuidedAuthoringWorkspace currentStep={step} onStepChange={setStep} recipe={<><strong>{draft.name || "Unnamed descriptor"}</strong><span>· {keySelectors.length} index fields · {conditions.length} exact conditions</span></>}
       steps={[
-        { id: "descriptor-define", label: "Define", title: "What identifies this family of events?", blocked, content: <div className="grid min-w-0 gap-6 min-[1100px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <div className="grid min-w-0 content-start gap-5">
+        { id: "descriptor-define", label: "Define", title: "What identifies this family of events?", blocked, content: <div className="grid min-w-0 items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <AuthoringPanel title="Event identity">
             {message ? <Alert variant={message.tone}><AlertDescription>{message.text}</AlertDescription></Alert> : null}
             <Field data-invalid={nameTouched && Boolean(issue("name"))}>
               <FieldLabel htmlFor="descriptor-name">Descriptor name</FieldLabel>
@@ -328,7 +328,7 @@ export function DescriptorWizardView({
               </fieldset></CollapsibleContent>
             </Collapsible>
             {versionWarning ? <Alert variant="warn"><AlertDescription>{versionWarning}</AlertDescription></Alert> : null}
-            <div className="rounded-lg border bg-card p-3" aria-label="Descriptor scope">{recipe}</div>
+            <div className="rounded-lg border bg-surface-inset p-3" aria-label="Descriptor scope">{recipe}</div>
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>Advanced selector settings</CollapsibleTrigger>
               <CollapsibleContent className="grid gap-3 pt-3"><p className="text-muted-foreground text-xs">Selector order determines index identity. Examples never change this order.</p>
@@ -341,15 +341,14 @@ export function DescriptorWizardView({
                 </div>)}
               </CollapsibleContent>
             </Collapsible>
-          </div>
-          <aside aria-label="Test examples" className="grid min-w-0 content-start gap-3 border-t pt-4 min-[1100px]:border-t-0 min-[1100px]:border-l min-[1100px]:pt-0 min-[1100px]:pl-5">
-            <div className="flex items-center justify-between"><h3 className="text-sm font-medium">Test examples</h3><span className="text-muted-foreground text-xs">Optional</span></div>
+          </AuthoringPanel>
+          <AuthoringPanel role="complementary" title="Test examples" aside={<span className="text-muted-foreground text-xs">Optional</span>}>
             <p className="text-muted-foreground text-xs">Keep a few different cases to check the shared fields.</p>
             <div className="flex flex-wrap gap-2">{canReadSamples ? <Button type="button" size="sm" variant="outline" onClick={() => setSampleDialog("traffic")}>Browse traffic</Button> : null}<Button type="button" size="sm" variant="outline" onClick={() => setSampleDialog("json")}>Paste JSON</Button></div>
             {journey.availableExample ? <div className="grid gap-2 rounded-lg border bg-card p-3"><p className="text-xs">A sent test event is available.</p><div className="flex flex-wrap gap-1"><Button type="button" size="sm" variant="outline" onClick={() => { try { addExamples(parseDescriptorExamples(journey.availableExample!.json), "Sent test event", journey.availableExample!.id); journey.dismissExample(); } catch (error) { setMessage({ tone: "danger", text: error instanceof Error ? error.message : "Could not add the example." }); } }}>Add to examples</Button><Button type="button" size="sm" variant="ghost" onClick={journey.dismissExample}>Dismiss</Button></div></div> : null}
             {initialKeyHash && !referenceDismissed && canReadSamples ? <div className="grid gap-2 rounded-lg border p-3"><span className="text-xs">A catalog example is available.</span><div className="flex flex-wrap gap-1"><Button type="button" variant="outline" size="sm" disabled={referencePending} onClick={() => void addReference()}>{referencePending ? "Loading…" : "Add catalog example"}</Button><Button type="button" variant="ghost" size="sm" onClick={() => { referenceRequest.current?.abort(); setReferenceDismissed(true); }}>Dismiss catalog example</Button></div></div> : null}
             {exampleChecks}
-          </aside>
+          </AuthoringPanel>
         </div> },
         { id: "descriptor-review", label: "Review", title: descriptor ? "Review and save this descriptor" : "Review and create this descriptor", blocked, content: <div className="grid gap-4">
           {message ? <Alert variant={message.tone}><AlertDescription>{message.text}</AlertDescription></Alert> : null}

@@ -84,7 +84,7 @@ import {
 import { useFirstRun } from "./first-run-provider";
 import { PathField, type ExpressionReadout } from "./path-field";
 import { View, ViewHeader } from "./primitives";
-import { GuidedAuthoringWorkspace } from "./wizard";
+import { AuthoringPanel, GuidedAuthoringWorkspace } from "./wizard";
 import { DescriptorSampleDialog } from "./descriptor-sample-dialog";
 import { MetricEventScope } from "./metric-event-scope";
 import { newMetricAssociation } from "@/lib/ui/metric-scope";
@@ -402,7 +402,7 @@ function CollapsibleSection({
   if (forceOpen) {
     return (
       <section className={cn("rounded-lg border bg-card text-xs", className)}>
-        <div className="border-b px-3 py-2 font-medium text-foreground">
+        <div className="border-b bg-surface-raised px-3 py-2 font-medium text-foreground">
           {label}
         </div>
         <div className="px-3 py-2.5 text-muted-foreground">{children}</div>
@@ -472,7 +472,7 @@ function PayloadFieldBrowser({
           </InputGroupText>
         </InputGroupAddon>
       </InputGroup>
-      <div className="grid overflow-hidden rounded-lg border bg-card sm:grid-cols-[minmax(0,1fr)_minmax(15rem,0.7fr)]">
+      <div className="grid overflow-hidden rounded-lg border bg-surface-inset sm:grid-cols-[minmax(0,1fr)_minmax(15rem,0.7fr)]">
         <div
           className="max-h-80 overflow-auto border-b sm:border-r sm:border-b-0"
           role="listbox"
@@ -524,7 +524,10 @@ function PayloadFieldBrowser({
             </p>
           )}
         </div>
-        <div className="grid content-start gap-3 p-3" aria-live="polite">
+        <div
+          className="grid content-start gap-3 bg-surface-raised p-3"
+          aria-live="polite"
+        >
           {focused ? (
             <>
               <div className="grid gap-1">
@@ -1040,7 +1043,11 @@ export function MetricWizard({
   );
   const layout = (content: React.ReactNode) => (
     <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(15rem,1fr)] lg:has-[[data-editor-expanded=true]]:grid-cols-1">
-      <div className="grid min-w-0 gap-4">{content}</div>
+      <AuthoringPanel
+        title={["Source events", "Measurement", "Metric details"][step]!}
+      >
+        {content}
+      </AuthoringPanel>
       {examplePanel}
     </div>
   );

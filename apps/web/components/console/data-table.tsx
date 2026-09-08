@@ -94,7 +94,7 @@ export function DataTable<T>({
   return (
     <div className="grid min-w-0">
       <Table aria-label={label} className="text-xs">
-      <TableHeader className="bg-background sticky top-0 z-10">
+      <TableHeader className="bg-surface-raised sticky top-0 z-10">
         <TableRow>
           {table.getHeaderGroups()[0]?.headers.map((header) => {
             const meta = header.column.columnDef.meta;

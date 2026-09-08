@@ -69,7 +69,7 @@ const language = new LanguageSupport(
 const theme = EditorView.theme(
   {
     "&": {
-      backgroundColor: "var(--card)",
+      backgroundColor: "var(--surface-inset)",
       color: "var(--foreground)",
       fontSize: "13px",
     },
@@ -84,7 +84,7 @@ const theme = EditorView.theme(
     },
     ".cm-line": { padding: "0 12px" },
     ".cm-gutters": {
-      backgroundColor: "var(--card)",
+      backgroundColor: "var(--surface-inset)",
       color: "var(--muted-foreground)",
       border: "none",
       minWidth: "30px",
@@ -414,8 +414,8 @@ export function ZenExpressionEditor(props: {
           {expanded ? "Collapse editor" : "Expand editor"}
         </Button>
       </div>
-      <div className="min-w-0 overflow-hidden rounded-md border bg-card">
-        <div className="text-muted-foreground flex flex-wrap justify-between gap-2 border-b px-3 py-2 text-xs">
+      <div className="min-w-0 overflow-hidden rounded-md border bg-surface-inset">
+        <div className="text-muted-foreground flex flex-wrap justify-between gap-2 border-b bg-surface-raised px-3 py-2 text-xs">
           <span>Zen expression</span>
           <span>{props.context}</span>
         </div>
@@ -425,7 +425,7 @@ export function ZenExpressionEditor(props: {
         />
         <div
           id={`${props.id}-status`}
-          className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 border-t bg-surface-raised px-3 py-2 text-xs"
           role="status"
         >
           <Badge
@@ -518,7 +518,7 @@ export function ZenExpressionEditor(props: {
           Zen reference
         </a>
       </div>
-      <div className="grid gap-2">
+      <div className="grid gap-3 rounded-lg bg-surface-raised p-3">
         <div
           className="flex flex-wrap items-center gap-1"
           aria-label="Expression assistance"

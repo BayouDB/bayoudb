@@ -63,7 +63,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
       ) : null}
       <div className="max-h-80 max-w-full overflow-auto">
         <Table aria-label={result.stage === "alignment" ? "Aligned inputs" : "Equation preview"} className="text-xs">
-          <TableHeader className="sticky top-0 bg-background">
+          <TableHeader className="sticky top-0 bg-surface-raised">
             <TableRow>
               <StageColumns draft={draft} />
               {result.columns.map((column) => {

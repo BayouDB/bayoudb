@@ -539,7 +539,7 @@ export function MetricBrowser({
           <Empty><EmptyHeader><EmptyTitle>Namespaces could not be loaded</EmptyTitle><EmptyDescription>{namespaceError}</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" type="button" onClick={() => void namespacesQuery.refetch()}>Retry</Button></EmptyContent></Empty>
         </Surface>
       ) : (
-        <Surface label="Metric browser">
+        <Surface pad label="Metric browser">
           {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
           {creationNotice && selected ? (
             <Alert variant="ok" role="status" className="m-2">
@@ -561,7 +561,7 @@ export function MetricBrowser({
           ) : null}
           {failure ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{failure}</AlertDescription></Alert> : null}
           {twoPane ? (
-            <div className="grid min-h-0 grid-cols-[clamp(18rem,20vw,20rem)_minmax(0,1fr)] [&>*+*]:border-l">
+            <div className="grid min-h-0 grid-cols-[clamp(18rem,20vw,20rem)_minmax(0,1fr)] gap-3">
               {list}
               <MetricDetail headingRef={detailHeadingRef} row={selected} namespaceId={namespaceId} grafanaConfig={grafanaConfig} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
             </div>

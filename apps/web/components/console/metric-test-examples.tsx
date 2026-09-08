@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Card, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PayloadView } from "./payload-view";
@@ -180,148 +181,158 @@ export function MetricTestExamples({
   const result = selected ? results[selected.id] : undefined;
   const preview = result?.kind === "preview" ? result.value : null;
   return (
-    <aside
-      className="grid min-w-0 content-start gap-3 rounded-md border bg-card/30 p-3"
+    <Card
+      role="complementary"
+      className="min-w-0 gap-0 py-0"
       aria-label="Test examples"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2 rounded-none border-b bg-surface-raised px-4 py-3">
+        <h3 className="text-sm font-semibold">
           Matching examples{" "}
           <span className="text-muted-foreground">{examples.length}</span>
         </h3>
         <Badge variant="off">Automatic</Badge>
-      </div>
-      {matching.status === "incomplete" ? (
-        <p className="text-muted-foreground text-xs">
-          Choose values for every index key, or explicitly use Any value.
-          Matching examples will appear automatically.
-        </p>
-      ) : matching.status === "unavailable" ? (
-        <p className="text-muted-foreground text-xs">
-          Automatic examples require sample read permission. You can still try
-          custom JSON or save a disabled metric.
-        </p>
-      ) : matching.status === "loading" ? (
-        <p role="status" className="text-muted-foreground text-xs">
-          Finding matching examples…
-        </p>
-      ) : matching.status === "ready" &&
-        matching.retainedCount === 0 &&
-        !matching.limited ? (
-        <p className="text-muted-foreground text-xs">
-          No retained examples match this combination. Keep these values for
-          future events, try custom JSON, or save disabled.
-        </p>
-      ) : matching.retainedCount > 0 ? (
-        <p className="text-muted-foreground text-xs">
-          {matching.retainedCount} retained{" "}
-          {matching.retainedCount === 1 ? "example" : "examples"} across
-          matching key combinations. Examples stay stable while you edit.
-        </p>
-      ) : null}
-      {matching.warnings.length ? (
-        <div role="alert" className="grid gap-1 text-status-warn text-xs">
-          {matching.warnings.map((warning) => (
-            <p key={warning}>{warning}</p>
-          ))}
-        </div>
-      ) : null}
-      {matching.limited ? (
-        <p className="text-muted-foreground text-xs">
-          Some automatic examples are omitted because custom cases use the
-          available space or duplicate them.
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={
-            matching.status === "loading" ||
-            matching.status === "unavailable" ||
-            matching.status === "incomplete"
-          }
-          onClick={matching.refresh}
-        >
-          Refresh examples
-        </Button>
-        <Button size="xs" variant="outline" onClick={onAdd}>
-          Try custom JSON
-        </Button>
-      </div>
-      {examples.length && (ready || Object.keys(results).length) ? (
+      </CardHeader>
+      <div className="grid min-w-0 gap-3 p-4">
+        {matching.status === "incomplete" ? (
+          <p className="text-muted-foreground text-xs">
+            Choose values for every index key, or explicitly use Any value.
+            Matching examples will appear automatically.
+          </p>
+        ) : matching.status === "unavailable" ? (
+          <p className="text-muted-foreground text-xs">
+            Automatic examples require sample read permission. You can still try
+            custom JSON or save a disabled metric.
+          </p>
+        ) : matching.status === "loading" ? (
+          <p role="status" className="text-muted-foreground text-xs">
+            Finding matching examples…
+          </p>
+        ) : matching.status === "ready" &&
+          matching.retainedCount === 0 &&
+          !matching.limited ? (
+          <p className="text-muted-foreground text-xs">
+            No retained examples match this combination. Keep these values for
+            future events, try custom JSON, or save disabled.
+          </p>
+        ) : matching.retainedCount > 0 ? (
+          <p className="text-muted-foreground text-xs">
+            {matching.retainedCount} retained{" "}
+            {matching.retainedCount === 1 ? "example" : "examples"} across
+            matching key combinations. Examples stay stable while you edit.
+          </p>
+        ) : null}
+        {matching.warnings.length ? (
+          <div role="alert" className="grid gap-1 text-status-warn text-xs">
+            {matching.warnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
+        ) : null}
+        {matching.limited ? (
+          <p className="text-muted-foreground text-xs">
+            Some automatic examples are omitted because custom cases use the
+            available space or duplicate them.
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge
-            variant={
-              pending
-                ? "info"
-                : stale
-                  ? Object.keys(results).length
-                    ? "warn"
-                    : "off"
-                  : "ok"
-            }
-          >
-            {pending
-              ? "Updating"
-              : stale
-                ? Object.keys(results).length
-                  ? "Out of date"
-                  : "Not tested"
-                : "Current"}
-          </Badge>
           <Button
             size="xs"
             variant="ghost"
-            disabled={!ready || pending}
-            onClick={onTest}
+            disabled={
+              matching.status === "loading" ||
+              matching.status === "unavailable" ||
+              matching.status === "incomplete"
+            }
+            onClick={matching.refresh}
           >
-            Test now
+            Refresh examples
+          </Button>
+          <Button size="xs" variant="outline" onClick={onAdd}>
+            Try custom JSON
           </Button>
         </div>
-      ) : null}
-      <div
-        className="grid max-h-64 gap-1 overflow-auto"
-        aria-label="Example results"
-      >
-        {examples.map((example, index) => (
-          <div key={example.id} className="flex min-w-0 items-center gap-1">
-            <button
-              type="button"
-              aria-pressed={example.id === activeId}
-              onClick={() => onSelect(example.id)}
-              className={`grid min-w-0 flex-1 gap-1 rounded-md border p-2 text-left text-xs ${example.id === activeId ? "border-primary/40 bg-secondary" : "border-transparent hover:bg-secondary/60"}`}
+        {examples.length && (ready || Object.keys(results).length) ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Badge
+              variant={
+                pending
+                  ? "info"
+                  : stale
+                    ? Object.keys(results).length
+                      ? "warn"
+                      : "off"
+                    : "ok"
+              }
             >
-              <code className="truncate">
-                {metricExampleLabel(example, index)}
-              </code>
-              <span className="text-muted-foreground">
-                {example.retained
-                  ? `${example.source} · ${new Date(example.retained.sampledAt).toLocaleString()}`
-                  : `${example.source} · custom example`}
-              </span>
-              {ready || results[example.id] ? (
-                <span className="text-muted-foreground break-words">
-                  {stale && results[example.id] ? "Previous: " : ""}
-                  {exampleResultText(results[example.id])}
-                </span>
-              ) : null}
-            </button>
-            {!example.retained ? (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={`Remove example ${index + 1}`}
-                onClick={() => onRemove(example.id)}
-              >
-                ×
-              </Button>
-            ) : null}
+              {pending
+                ? "Updating"
+                : stale
+                  ? Object.keys(results).length
+                    ? "Out of date"
+                    : "Not tested"
+                  : "Current"}
+            </Badge>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={!ready || pending}
+              onClick={onTest}
+            >
+              Test now
+            </Button>
           </div>
-        ))}
+        ) : null}
+        <div
+          className="grid max-h-64 gap-1 overflow-auto"
+          aria-label="Example results"
+        >
+          {examples.map((example, index) => (
+            <div key={example.id} className="flex min-w-0 items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                aria-pressed={example.id === activeId}
+                onClick={() => onSelect(example.id)}
+                className={`grid h-auto min-w-0 flex-1 items-start justify-stretch gap-1 rounded-md border p-2.5 text-left text-xs font-normal whitespace-normal ${example.id === activeId ? "border-ring/65 bg-accent" : "border-border bg-surface-inset hover:bg-control-hover"}`}
+              >
+                <code className="truncate">
+                  {metricExampleLabel(example, index)}
+                </code>
+                <span className="text-muted-foreground">
+                  {example.retained
+                    ? `${example.source} · ${new Date(example.retained.sampledAt).toLocaleString()}`
+                    : `${example.source} · custom example`}
+                </span>
+                {ready || results[example.id] ? (
+                  <span className="text-muted-foreground break-words">
+                    {stale && results[example.id] ? "Previous: " : ""}
+                    {exampleResultText(results[example.id])}
+                  </span>
+                ) : null}
+              </Button>
+              {!example.retained ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={`Remove example ${index + 1}`}
+                  onClick={() => onRemove(example.id)}
+                >
+                  ×
+                </Button>
+              ) : null}
+            </div>
+          ))}
+        </div>
       </div>
       {selected ? (
-        <div className="grid gap-3 border-t pt-3">
+        <section
+          className="grid min-w-0 gap-3 border-t bg-surface-raised p-4"
+          aria-label={ready ? "Output preview" : "Selected event"}
+        >
+          <h4 className="text-xs font-semibold">
+            {ready ? "Output preview" : "Selected event"}
+          </h4>
           <span className="text-muted-foreground text-xs">
             {selected.source} ·{" "}
             {stale && result ? "previous result" : "selected example"}
@@ -355,11 +366,11 @@ export function MetricTestExamples({
                 {preview.items.map((row, index) => (
                   <div
                     key={index}
-                    className="grid gap-1 rounded border p-2 text-xs"
+                    className="grid min-w-0 gap-1 rounded-md border bg-surface-inset p-3 text-xs"
                   >
                     {row.outcome === "emitted" ? (
                       <>
-                        <span className="font-mono text-base">
+                        <span className="break-all font-mono text-xl font-medium">
                           {row.value.value}
                         </span>
                         <span className="text-muted-foreground">
@@ -417,11 +428,11 @@ export function MetricTestExamples({
               <PayloadView json={selected.json} label="Selected test event" />
             </div>
           </details>
-        </div>
+        </section>
       ) : null}
-      <p className="text-muted-foreground text-xs">
+      <p className="text-muted-foreground border-t px-4 py-3 text-[11px]">
         Results cover these examples only, not all traffic.
       </p>
-    </aside>
+    </Card>
   );
 }

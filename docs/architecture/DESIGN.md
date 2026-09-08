@@ -2,7 +2,7 @@
 
 ## Product character
 
-BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from spacing and borders. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; teal marks selection and focus, moss marks successful or ready state, and warm amber is scarce emphasis for the one primary commit action on a surface. No accent fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from distinct surface fills, grouping, and spacing. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; teal marks selection and focus, moss marks successful or ready state, and warm amber is scarce emphasis for the one primary commit action on a surface. No accent fills an entire navigation row. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
 
 ## Namespace scope
 
@@ -22,13 +22,19 @@ Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When sha
 
 Near-black charcoal surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is the one warm-amber commit-action role used for Create, Save, Publish, and Send; a route must not invent a feature-specific primary color. `secondary`, `accent`, and `control` are charcoal/teal interaction surfaces, and `ring` is the canonical teal focus role. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens; success uses moss and never substitutes for an action. `syntax-*` tokens color payload syntax. Charts use the five `chart-*` tokens. Named Tailwind palette utilities are not a product-state color system.
 
+## Surface hierarchy
+
+The page `background` is the darkest canvas. Major work areas use an opaque `card` fill, separated by canvas gutters; their identity must be apparent without tracing a border. `surface-raised` distinguishes panel headers and supporting reference tools. `surface-inset` recesses code editors, payloads, and extracted values within a panel. `popover` sits above these work areas, and `sidebar` separates permanent navigation from the canvas. Shared Card and console Pane wrappers own panel boundaries; borders and restrained shadows reinforce the fill, rather than supplying the only separation. Do not dilute major surfaces with opacity utilities.
+
+Guided metric authoring groups configuration in a labelled card on the left and examples in an inspector on the right. The inspector separates example selection from the selected event's output, and the Zen editor separates its editing well from its reference tools. Descriptor authoring uses the same configuration/example grouping. Independent sections receive more space than related fields, while control dimensions and scroll ownership stay compact and unchanged.
+
 ## Interaction states
 
 Focusable controls use the shared direct-control states: control surface and input border at rest; hover border and control surface; visible ring and border on focus; muted, non-interactive disabled state; semantic danger border/ring when invalid. Buttons retain a one-pixel press translation. Popup triggers show active control state while open. Status color is never the only state signal.
 
 ## Density, radius, and type
 
-Keep existing compact spacing, pane dimensions, typography, and work-surface scroll ownership. Controls are dense: standard triggers are 32px and small triggers 28px. Radius is tokenized: controls use `rounded-md`, cards `rounded-lg`, popovers `rounded-xl`, list indicators `rounded-sm`, and badges remain pills. Do not add oversized display type.
+Keep compact controls, typography, and work-surface scroll ownership. Use canvas gutters between major panes and larger gaps between independent authoring sections. Controls are dense: standard triggers are 32px and small triggers 28px. Radius is tokenized: controls use `rounded-md`, cards `rounded-lg`, popovers `rounded-xl`, list indicators `rounded-sm`, and badges remain pills. Do not add oversized display type.
 
 ## Accessibility
 
@@ -39,7 +45,7 @@ All controls retain an accessible name through visible labels, `htmlFor`, or `ar
 Native markup is implementation detail only inside a local UI wrapper or Base UI adapter. `Input type="datetime-local"` and `Input type="number"` remain because their local-time and stepping semantics are required. The descriptor wizard's `Checkbox render={<button type="button" />}` is a Base UI adapter, not feature-level raw-button styling.
 ## First-run layout and state cues
 
-`WizardWorkspace` is the shared authoring layout: narrow controls and one mounted evidence pane that is sticky and independently scrollable on desktop, then becomes the existing disclosure on narrow screens. `Split` callers that opt into `collapseBelow="console"` become one column at 900px and below, with top borders and reading order preserved.
+`GuidedAuthoringWorkspace` keeps progress and commit actions fixed around one scroll-contained active stage. Authoring panels follow the same reading order when they stack on narrow screens. Shared `Split` work areas use canvas gutters between opaque panes and become one column at 900px and below. Pane bodies retain their existing scroll ownership.
 
 ## Guided authoring
 
@@ -61,4 +67,4 @@ Catalog type filters are inclusive pressed chips with counts calculated after te
 - Controls expose labels, keyboard operation, disabled state, and visible focus.
 - Status and chart color retain non-color text/icon/table signals.
 - Rail dimensions, compact density, scroll ownership, and monospace machine data remain intact.
-- No alternate theme, persistence, gradients, or layout redesign was introduced.
+- No alternate theme, persistence, gradients, or information architecture was introduced.

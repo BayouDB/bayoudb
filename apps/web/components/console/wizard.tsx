@@ -2,8 +2,34 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+/** A bounded decision group; headers share the inspector's surface treatment. */
+export function AuthoringPanel({
+  title,
+  aside,
+  children,
+  className,
+  role = "region",
+}: {
+  title: string;
+  aside?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  role?: "region" | "complementary";
+}) {
+  return (
+    <Card className={cn("min-w-0 gap-0 py-0", className)} role={role} aria-label={title}>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2 rounded-none border-b bg-surface-raised px-4 py-3">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {aside}
+      </CardHeader>
+      <CardContent className="grid min-w-0 content-start gap-5 p-4 sm:p-5">{children}</CardContent>
+    </Card>
+  );
+}
 
 export function WizardStepBody({
   lede,
@@ -76,7 +102,7 @@ export function GuidedAuthoringWorkspace({
 
   return (
     <div className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden">
-      <nav aria-label="Authoring progress" className="border-b px-4 py-2.5">
+      <nav aria-label="Authoring progress" className="border-b bg-card px-4 py-2.5">
         <ol className="mx-auto flex max-w-5xl items-center gap-1">
           {steps.map((step, index) => (
             <li className="min-w-0 flex-1" key={step.id}>
@@ -97,15 +123,15 @@ export function GuidedAuthoringWorkspace({
         </ol>
       </nav>
       {recipe ? (
-        <div className="border-b bg-card/35 px-4 py-2">
+        <div className="border-b bg-surface-inset px-4 py-2">
           <div className="text-muted-foreground mx-auto flex max-w-5xl flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             {recipe}
           </div>
         </div>
       ) : null}
       <section aria-labelledby={`${active.id}-title`} className="min-h-0 min-w-0 overflow-auto">
-        <div className="mx-auto grid min-w-0 max-w-5xl grid-cols-1 content-start gap-4 p-4 sm:p-6">
-          <header className="grid gap-1 border-b pb-4">
+        <div className="mx-auto grid min-w-0 max-w-5xl grid-cols-1 content-start gap-6 p-3 sm:p-6">
+          <header className="grid gap-1">
             <h2 id={`${active.id}-title`} ref={headingRef} tabIndex={-1} className="text-base font-semibold outline-none">
               {active.title}
             </h2>
@@ -114,7 +140,7 @@ export function GuidedAuthoringWorkspace({
           {active.content}
         </div>
       </section>
-      <footer className="border-t bg-background/95 px-4 py-2.5 backdrop-blur">
+      <footer className="border-t bg-card px-4 py-2.5">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={currentStep === 0} onClick={() => onStepChange(currentStep - 1)}>
             Back
@@ -148,11 +174,11 @@ function AuthoringPane({
     <section
       aria-label={slot.label}
       className={cn(
-        "grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] border-b min-[901px]:border-b-0",
+        "grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] bg-card border-b min-[901px]:border-b-0",
         className,
       )}
     >
-      <header className="flex min-h-10 items-start gap-2 border-b px-3 py-2">
+      <header className="flex min-h-10 items-start gap-2 border-b bg-surface-raised px-3 py-2">
         <span className="grid min-w-0 gap-0.5">
           <strong className="text-xs font-semibold">{slot.label}</strong>
           {slot.description ? <span className="text-muted-foreground text-[11px] leading-4">{slot.description}</span> : null}
@@ -216,9 +242,9 @@ export function AuthoringWorkspace({
         </div>
         <section
           aria-label={result.label}
-          className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]"
+          className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] bg-card"
         >
-          <header className="flex min-h-10 items-start gap-2 border-b px-3 py-2">
+          <header className="flex min-h-10 items-start gap-2 border-b bg-surface-raised px-3 py-2">
             <span className="grid min-w-0 gap-0.5">
               <strong className="text-xs font-semibold">{result.label}</strong>
               {result.description ? <span className="text-muted-foreground text-[11px] leading-4">{result.description}</span> : null}
@@ -247,7 +273,7 @@ export function AuthoringWorkspace({
           </div>
         </section>
       </div>
-      <footer className="grid gap-2 border-t bg-background/95 px-3 py-2 backdrop-blur sm:flex sm:items-center">
+      <footer className="grid gap-2 border-t bg-card px-3 py-2 sm:flex sm:items-center">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {summary}
           {status ? <span className="text-muted-foreground" role="status">{status}</span> : null}

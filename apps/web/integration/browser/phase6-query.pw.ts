@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
+import { formatMeasurementValue } from "../../lib/ui/query-browser";
 import { chooseSelectOption } from "./select-helper";
 
 let fixture: FullStackFixture;
@@ -159,14 +160,19 @@ async function localInput(page: import("@playwright/test").Page, iso: string): P
   }, iso);
 }
 
-test("an administrator charts every Phase 6 query shape with an accessible table", async ({ page }) => {
+test("an administrator charts every Phase 6 query shape with an accessible table", async ({ page }, testInfo) => {
   await page.goto(`${fixture.controlOrigin}/login`);
   await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
-  await page.getByRole("link", { name: "Query", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.screenshot({ path: testInfo.outputPath("overview-desktop.png"), fullPage: true });
+  await page.getByRole("link", { name: /^Metrics/ }).click();
+  await expect(page.getByText("query_acceptance_amount", { exact: true }).first()).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("metrics-desktop.png"), fullPage: true });
+  await page.getByRole("navigation", { name: "Control plane" }).getByRole("link", { name: "Query", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Query", level: 1 })).toBeVisible();
 
   const query = page.getByRole("main");
@@ -189,6 +195,11 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   await expect(table).toBeVisible();
   await expect(table.getByRole("row")).toHaveCount(5);
+  await page.screenshot({ path: testInfo.outputPath("query-desktop.png"), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("query-mobile.png"), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await resultDisplay.getByRole("button", { name: "Chart" }).click();
 
   // Shape 2: partial-label rollup.
@@ -309,7 +320,7 @@ test("an administrator charts every Phase 6 query shape with an accessible table
   await expect(chart.locator(".recharts-line")).toHaveCount(2);
   await resultDisplay.getByRole("button", { name: "Table" }).click();
   for (const series of body.series) {
-    await expect(table.getByRole("cell", { name: String(series.points[0]!.value), exact: true })).toBeVisible();
+    await expect(table.getByRole("cell", { name: formatMeasurementValue(series.points[0]!.value), exact: true })).toBeVisible();
   }
   await expect(table.getByText("equation", { exact: true }).first()).toBeVisible();
 });
@@ -326,7 +337,7 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
-  await page.getByRole("link", { name: "Query", exact: true }).click();
+  await page.getByRole("navigation", { name: "Control plane" }).getByRole("link", { name: "Query", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Query", level: 1 })).toBeVisible();
 
   const query = page.getByRole("main");
@@ -369,7 +380,7 @@ test("an administrator charts a single-input derived metric", async ({ page }) =
   await expect(query.getByText("2 series", { exact: true })).toBeVisible();
   await expect(chart.locator(".recharts-line")).toHaveCount(2);
   await resultDisplay.getByRole("button", { name: "Table" }).click();
-  await expect(table.getByRole("cell", { name: "7000", exact: true })).toBeVisible();
-  await expect(table.getByRole("cell", { name: "3000", exact: true })).toBeVisible();
+  await expect(table.getByRole("cell", { name: formatMeasurementValue(7000), exact: true })).toBeVisible();
+  await expect(table.getByRole("cell", { name: formatMeasurementValue(3000), exact: true })).toBeVisible();
   await expect(table.getByText("equation", { exact: true }).first()).toBeVisible();
 });
