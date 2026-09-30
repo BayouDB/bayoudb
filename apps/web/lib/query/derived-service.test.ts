@@ -99,7 +99,7 @@ describe("executeDerivedQueryUsing", () => {
     const executed: Executed[] = [];
     const result = await executeDerivedQueryUsing(
       request(),
-      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "us-east" }, value: 3 }), [], executed),
+      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "us-east" }, value: 3 }), [], executed), "default",
     );
     expect(executed.length).toBe(1);
     expect(executed[0]?.budget).toBe(DERIVED_CLICKHOUSE_BUDGET);
@@ -118,7 +118,7 @@ describe("executeDerivedQueryUsing", () => {
         seen.push([namespaceId, definitionId, selection]);
         return version();
       },
-    });
+    }, "default");
     expect(seen).toEqual([[NAMESPACE_ID, DERIVED_DEFINITION, { mode: "current" }]]);
   });
 
@@ -143,7 +143,7 @@ describe("executeDerivedQueryUsing", () => {
         }],
       },
     });
-    const error = await executeDerivedQueryUsing(request(), dependencies(corrupted, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 }), [], executed))
+    const error = await executeDerivedQueryUsing(request(), dependencies(corrupted, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 }), [], executed), "default")
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ code: "validation" });
     expect((error as ApplicationError).fieldErrors).toEqual({
@@ -153,7 +153,7 @@ describe("executeDerivedQueryUsing", () => {
   });
 
   test("an empty read is an empty series list, not an error", async () => {
-    const result = await executeDerivedQueryUsing(request(), dependencies(version(), ""));
+    const result = await executeDerivedQueryUsing(request(), dependencies(version(), ""), "default");
     expect(result.series).toEqual([]);
   });
 
@@ -167,7 +167,7 @@ describe("executeDerivedQueryUsing", () => {
           { bucket: "2026-01-01T00:01:00Z", labels: { zone: "b", region: "us-west" }, value: 2 },
           { bucket: "2026-01-01T00:00:00Z", labels: { zone: "a", region: "us-east" }, value: 5 },
         ),
-      ),
+      ), "default",
     );
     // Labels are sorted by UTF-8 byte order within a series, and series by the
     // byte order of that canonical label object.
@@ -197,7 +197,7 @@ describe("executeDerivedQueryUsing", () => {
       },
     });
     await expect(
-      executeDerivedQueryUsing(request(), dependencies(broken, "", [], executed)),
+      executeDerivedQueryUsing(request(), dependencies(broken, "", [], executed), "default"),
     ).rejects.toMatchObject({ code: "validation" });
     expect(executed).toEqual([]);
   });
@@ -221,7 +221,7 @@ describe("executeDerivedQueryUsing", () => {
       });
       const result = await executeDerivedQueryUsing(
         request(),
-        dependencies(flagged, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 })),
+        dependencies(flagged, rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: 1 })), "default",
       );
       expect(result.series.length).toBe(1);
     },
@@ -234,7 +234,7 @@ describe("executeDerivedQueryUsing", () => {
     ["a non-object label map", rows({ bucket: "2026-01-01T00:00:00Z", labels: [], value: 1 })],
     ["malformed JSON", "{not json"],
   ])("rejects %s from upstream", async (_label, body) => {
-    await expect(executeDerivedQueryUsing(request(), dependencies(version(), body))).rejects.toMatchObject({
+    await expect(executeDerivedQueryUsing(request(), dependencies(version(), body), "default")).rejects.toMatchObject({
       code: "upstream",
     });
   });
@@ -244,7 +244,7 @@ describe("executeDerivedQueryUsing", () => {
     const failing = dependencies(version(), () => {
       throw new Error("Code: 241. DB::Exception: Memory limit exceeded");
     }, observations);
-    const error = await executeDerivedQueryUsing(request(), failing).catch((caught: unknown) => caught);
+    const error = await executeDerivedQueryUsing(request(), failing, "default").catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ApplicationError);
     expect((error as ApplicationError).message).toBe("Aggregate query service unavailable");
     expect(JSON.stringify(observations)).not.toContain("Memory limit");
@@ -257,7 +257,7 @@ describe("executeDerivedQueryUsing", () => {
       { bucket: "2026-01-01T00:01:00Z", labels: {}, value: 2 },
     );
     await expect(
-      executeDerivedQueryUsing(request({ pointLimit: 1 }), dependencies(version(), manyPoints)),
+      executeDerivedQueryUsing(request({ pointLimit: 1 }), dependencies(version(), manyPoints), "default"),
     ).rejects.toMatchObject({ code: "validation" });
 
     const manySeries = rows(
@@ -265,7 +265,7 @@ describe("executeDerivedQueryUsing", () => {
       { bucket: "2026-01-01T00:00:00Z", labels: { region: "b" }, value: 2 },
     );
     await expect(
-      executeDerivedQueryUsing(request({ seriesLimit: 1 }), dependencies(version(), manySeries)),
+      executeDerivedQueryUsing(request({ seriesLimit: 1 }), dependencies(version(), manySeries), "default"),
     ).rejects.toMatchObject({ code: "validation" });
   });
 
@@ -273,7 +273,7 @@ describe("executeDerivedQueryUsing", () => {
     const observations: DerivedQueryObservation[] = [];
     await executeDerivedQueryUsing(
       request({ filters: [{ label: "region", op: "in", values: ["secret-tenant"] }] }),
-      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "a" }, value: 1 }), observations),
+      dependencies(version(), rows({ bucket: "2026-01-01T00:00:00Z", labels: { region: "a" }, value: 1 }), observations), "default",
     );
     expect(observations.length).toBe(1);
     expect(observations[0]).toEqual({
@@ -295,7 +295,7 @@ describe("executeDerivedQueryUsing", () => {
 
   test("a structural rejection from the builder surfaces as validation, not upstream", async () => {
     await expect(
-      executeDerivedQueryUsing(request({ groupBy: ["nope"] }), dependencies(version(), "")),
+      executeDerivedQueryUsing(request({ groupBy: ["nope"] }), dependencies(version(), ""), "default"),
     ).rejects.toMatchObject({ code: "validation" });
   });
 });

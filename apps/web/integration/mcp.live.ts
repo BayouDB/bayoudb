@@ -1,5 +1,7 @@
+import { createOrganizationUsing, switchOrganization } from "../lib/auth/organizations";
+import { getSession } from "../lib/auth/session";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -20,6 +22,10 @@ import {
 import { protectedResourceMetadata } from "../lib/auth/discovery";
 import * as schema from "../lib/db/schema";
 
+const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("probe") });
+const endpointPort = portProbe.port!;
+portProbe.stop(true);
+const endpointOrigin = `http://127.0.0.1:${endpointPort}`;
 const maintenanceUrl =
   process.env.BAYOU_TEST_POSTGRES_URL ??
   "postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres";
@@ -34,7 +40,7 @@ const migrationsDirectory = path.resolve(import.meta.dir, "../../../migrations/p
 const webDirectory = path.resolve(import.meta.dir, "..");
 const authEnvironment = {
   DATABASE_URL: databaseUrl.toString(),
-  BAYOU_PUBLIC_URL: "http://127.0.0.1:3000",
+  BAYOU_PUBLIC_URL: `${endpointOrigin}`,
   BAYOU_AUTH_SECRET: "mcp-live-auth-secret-at-least-32-bytes",
   BAYOU_ADMIN_USERNAME: "admin",
   BAYOU_ADMIN_PASSWORD: "mcp-live-password",
@@ -58,7 +64,7 @@ async function formRequest(
   pathname: string,
   values: Record<string, string>,
 ): Promise<Response> {
-  return auth.handler(new Request(`http://127.0.0.1:3000/api/auth${pathname}`, {
+  return auth.handler(new Request(`${endpointOrigin}/api/auth${pathname}`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(values),
@@ -148,12 +154,12 @@ describe("hosted MCP auth foundation", () => {
       import("../lib/auth/session"),
     ]);
     const loginResponse = await login(new Request(
-      "http://127.0.0.1:3000/api/auth/login",
+      `${endpointOrigin}/api/auth/login`,
       {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          origin: "http://127.0.0.1:3000",
+          origin: `${endpointOrigin}`,
         },
         body: JSON.stringify({
           identifier: "admin",
@@ -167,18 +173,18 @@ describe("hosted MCP auth foundation", () => {
       .join("; ");
     expect(cookie).toContain("session_token=");
     const sessionRequest = new Request(
-      "http://127.0.0.1:3000/api/control/descriptors",
+      `${endpointOrigin}/api/control/descriptors`,
       { headers: { cookie } },
     );
     expect((await getSession(sessionRequest))?.subject).toBe("deployment-admin");
 
     const logoutResponse = await logout(new Request(
-      "http://127.0.0.1:3000/api/auth/logout",
+      `${endpointOrigin}/api/auth/logout`,
       {
         method: "POST",
         headers: {
           cookie,
-          origin: "http://127.0.0.1:3000",
+          origin: `${endpointOrigin}`,
         },
       },
     ));
@@ -225,7 +231,7 @@ describe("hosted MCP auth foundation", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
       scope: "queries:read definitions:read definitions:write validation:write offline_access",
-      resource: "http://127.0.0.1:3000/api/mcp",
+      resource: `${endpointOrigin}/api/mcp`,
       state: "mcp-live-state",
     });
     expect(MCP_SCOPE_DESCRIPTIONS["validation:write"]).toBe(
@@ -240,7 +246,7 @@ describe("hosted MCP auth foundation", () => {
         if (value === null) params.delete(key);
         else params.set(key, value);
       }
-      const url = new URL("http://127.0.0.1:3000/api/auth/oauth2/authorize");
+      const url = new URL(`${endpointOrigin}/api/auth/oauth2/authorize`);
       url.search = params.toString();
       return auth.handler(new Request(url, {
         headers: sessionCookie ? { cookie: sessionCookie } : undefined,
@@ -269,7 +275,7 @@ describe("hosted MCP auth foundation", () => {
     expect(redirectMismatch.headers.get("location")).toContain("error=invalid_redirect");
 
     const unsignedConsent = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      `${endpointOrigin}/api/auth/oauth2/consent`,
       {
         method: "POST",
         headers: { "content-type": "application/json", cookie },
@@ -289,7 +295,7 @@ describe("hosted MCP auth foundation", () => {
       authEnvironment.BAYOU_PUBLIC_URL,
     ).search.slice(1);
     const deniedConsent = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      `${endpointOrigin}/api/auth/oauth2/consent`,
       {
         method: "POST",
         headers: { "content-type": "application/json", cookie },
@@ -309,7 +315,7 @@ describe("hosted MCP auth foundation", () => {
     if (!consentLocation) throw new Error("Authorization did not redirect to consent");
     const oauthQuery = new URL(consentLocation, authEnvironment.BAYOU_PUBLIC_URL).search.slice(1);
     const consentResponse = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/oauth2/consent",
+      `${endpointOrigin}/api/auth/oauth2/consent`,
       {
         method: "POST",
         headers: {
@@ -333,7 +339,7 @@ describe("hosted MCP auth foundation", () => {
       code,
       code_verifier: verifier,
       redirect_uri: redirectUri,
-      resource: "http://127.0.0.1:3000/api/mcp",
+      resource: `${endpointOrigin}/api/mcp`,
     });
     expect(tokenResponse.status).toBe(200);
     const firstToken = tokenResponseSchema.parse(await tokenResponse.json());
@@ -367,17 +373,19 @@ describe("hosted MCP auth foundation", () => {
       code: limitedCode,
       code_verifier: limitedVerifier,
       redirect_uri: redirectUri,
-      resource: "http://127.0.0.1:3000/api/mcp",
+      resource: `${endpointOrigin}/api/mcp`,
     });
     expect(limitedTokenResponse.status).toBe(200);
     const limitedToken = tokenResponseSchema.parse(await limitedTokenResponse.json());
     expect(limitedToken.scope.split(" ").sort()).toEqual(["offline_access", "queries:read"]);
     const claims = decodeJwt(firstToken.access_token);
     expect(claims.sub).toBe("deployment-admin");
-    expect(claims.aud).toBe("http://127.0.0.1:3000/api/mcp");
+    expect(claims.bayou_tenant_id).toBe("default");
+    expect(typeof claims.bayou_membership_id).toBe("string");
+    expect(claims.aud).toBe(`${endpointOrigin}/api/mcp`);
     expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBeLessThanOrEqual(300);
     const jwksResponse = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/jwks",
+      `${endpointOrigin}/api/auth/jwks`,
     ));
     expect(jwksResponse.status).toBe(200);
     const jwks = z.object({ keys: z.array(z.record(z.string(), z.unknown())) })
@@ -386,14 +394,14 @@ describe("hosted MCP auth foundation", () => {
       firstToken.access_token,
       createLocalJWKSet(jwks),
       {
-        issuer: "http://127.0.0.1:3000/api/auth",
-        audience: "http://127.0.0.1:3000/api/mcp",
+        issuer: `${endpointOrigin}/api/auth`,
+        audience: `${endpointOrigin}/api/mcp`,
       },
     )).resolves.toBeDefined();
     const { POST: mcpPost } = await import("../app/api/mcp/route");
     const endpointServer = Bun.serve({
       hostname: "127.0.0.1",
-      port: 3000,
+      port: endpointPort,
       fetch(request) {
         const pathname = new URL(request.url).pathname;
         if (pathname === "/api/mcp") return mcpPost(request);
@@ -406,7 +414,7 @@ describe("hosted MCP auth foundation", () => {
       method: string,
       params: Record<string, unknown>,
       id: number,
-    ) => fetch("http://127.0.0.1:3000/api/mcp", {
+    ) => fetch(`${endpointOrigin}/api/mcp`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
@@ -524,6 +532,17 @@ describe("hosted MCP auth foundation", () => {
         `Namespace page returned.\n${JSON.stringify(namespacesBody.result.structuredContent)}`,
       );
 
+      const secondOrg = await createOrganizationUsing(database, { name: "MCP second organization", slug: "mcp-second" }, "deployment-admin");
+      await database.insert(schema.namespaces).values({ tenantId: secondOrg.id, name: "only-in-second-organization" });
+      const principal = await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie } }));
+      expect(principal?.tenantId).toBe("default");
+      const nextCookie = (await switchOrganization(principal!, secondOrg.id)).split(";", 1)[0]!;
+      expect((await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie: nextCookie } })))?.tenantId).toBe(secondOrg.id);
+      expect(await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie } }))).toBeNull();
+      const oldGrantNamespaces = await modernRequest(firstToken.access_token, "tools/call", { name: "list_namespaces", arguments: { limit: 20 } }, 40);
+      expect(oldGrantNamespaces.status).toBe(200);
+      expect(await oldGrantNamespaces.text()).not.toContain("only-in-second-organization");
+
       const createdNamespaceName = `mcp-live-${runId}`;
       const createdNamespace = await modernRequest(
         firstToken.access_token,
@@ -549,7 +568,7 @@ describe("hosted MCP auth foundation", () => {
       expect(missingScope.headers.get("www-authenticate")).toContain("insufficient_scope");
       expect(missingScope.headers.get("www-authenticate")).toContain("validation:write");
 
-      const legacy = await fetch("http://127.0.0.1:3000/api/mcp", {
+      const legacy = await fetch(`${endpointOrigin}/api/mcp`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${firstToken.access_token}`,
@@ -575,11 +594,13 @@ describe("hosted MCP auth foundation", () => {
       grant_type: "refresh_token",
       client_id: clientId,
       refresh_token: firstToken.refresh_token,
-      resource: "http://127.0.0.1:3000/api/mcp",
+      resource: `${endpointOrigin}/api/mcp`,
     });
     expect(refreshResponse.status).toBe(200);
     const refreshedToken = tokenResponseSchema.parse(await refreshResponse.json());
     expect(refreshedToken.refresh_token).not.toBe(firstToken.refresh_token);
+    expect(decodeJwt(refreshedToken.access_token).bayou_tenant_id).toBe("default");
+    expect(decodeJwt(refreshedToken.access_token).bayou_membership_id).toBe(claims.bayou_membership_id);
     const connectedClients = await listConnectedClientsUsing(database, "deployment-admin");
     expect(connectedClients).toHaveLength(1);
     expect(connectedClients[0]).toMatchObject({
@@ -587,6 +608,16 @@ describe("hosted MCP auth foundation", () => {
       clientName: "MCP live client",
       scopes: ["queries:read", "definitions:read", "definitions:write", "validation:write", "offline_access"],
     });
+    // Removing and re-adding the same person must not resurrect an earlier grant.
+    const revocationServer = Bun.serve({ hostname: "127.0.0.1", port: endpointPort, fetch: request =>
+      new URL(request.url).pathname === "/api/mcp" ? mcpPost(request) : auth.handler(request),
+    });
+    try {
+      await sql`DELETE FROM member WHERE id = ${String(claims.bayou_membership_id)}`;
+      expect((await modernRequest(refreshedToken.access_token, "tools/list", {}, 7)).status).toBe(401);
+      await database.insert(schema.member).values({ id: randomUUID(), organizationId: "default", userId: "deployment-admin", role: "owner" });
+      expect((await modernRequest(refreshedToken.access_token, "tools/list", {}, 8)).status).toBe(401);
+    } finally { revocationServer.stop(true); }
     await disconnectConnectedClientUsing(
       database,
       connectedClients[0]!.consentId,
@@ -597,12 +628,12 @@ describe("hosted MCP auth foundation", () => {
       grant_type: "refresh_token",
       client_id: clientId,
       refresh_token: refreshedToken.refresh_token,
-      resource: "http://127.0.0.1:3000/api/mcp",
+      resource: `${endpointOrigin}/api/mcp`,
     });
     expect(revokedRefresh.status).toBe(400);
 
     const authorizationMetadata = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/.well-known/oauth-authorization-server",
+      `${endpointOrigin}/api/auth/.well-known/oauth-authorization-server`,
     ));
     expect(authorizationMetadata.status).toBe(200);
     const authorizationDocument = z.object({
@@ -610,31 +641,31 @@ describe("hosted MCP auth foundation", () => {
       scopes_supported: z.array(z.string()),
     }).passthrough().parse(await authorizationMetadata.json());
     expect(authorizationDocument.issuer).toBe(
-      "http://127.0.0.1:3000/api/auth",
+      `${endpointOrigin}/api/auth`,
     );
     expect(authorizationDocument.scopes_supported).toContain("queries:read");
     expect(authorizationDocument.scopes_supported).toContain("validation:write");
     expect("registration_endpoint" in authorizationDocument).toBeFalse();
     const resourceMetadata = await protectedResourceMetadata(new Request(
-      "http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/mcp",
+      `${endpointOrigin}/.well-known/oauth-protected-resource/api/mcp`,
     ));
     expect(resourceMetadata.status).toBe(200);
     expect(await resourceMetadata.json()).toMatchObject({
-      resource: "http://127.0.0.1:3000/api/mcp",
-      authorization_servers: ["http://127.0.0.1:3000/api/auth"],
+      resource: `${endpointOrigin}/api/mcp`,
+      authorization_servers: [`${endpointOrigin}/api/auth`],
     });
     const [{ GET: authorizationAlias }, { GET: resourceAlias }] = await Promise.all([
       import("../app/.well-known/oauth-authorization-server/api/auth/route"),
       import("../app/.well-known/oauth-protected-resource/api/mcp/route"),
     ]);
     expect((await authorizationAlias(new Request(
-      "http://127.0.0.1:3000/.well-known/oauth-authorization-server/api/auth",
+      `${endpointOrigin}/.well-known/oauth-authorization-server/api/auth`,
     ))).status).toBe(200);
     expect((await resourceAlias(new Request(
-      "http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/mcp",
+      `${endpointOrigin}/.well-known/oauth-protected-resource/api/mcp`,
     ))).status).toBe(200);
     const registration = await auth.handler(new Request(
-      "http://127.0.0.1:3000/api/auth/oauth2/register",
+      `${endpointOrigin}/api/auth/oauth2/register`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -649,7 +680,7 @@ describe("hosted MCP auth foundation", () => {
 
   test("demo metadata avoids Codex's issuer callback regression", async () => {
     const metadata = () => Response.json({
-      issuer: "http://127.0.0.1:3000/api/auth",
+      issuer: `${endpointOrigin}/api/auth`,
       authorization_response_iss_parameter_supported: true,
     });
 
@@ -680,17 +711,17 @@ describe("hosted MCP auth foundation", () => {
     try {
       const demoAuth = createBayouAuth({ database });
       const metadata = await demoAuth.handler(new Request(
-        "http://127.0.0.1:3000/api/auth/.well-known/oauth-authorization-server",
+        `${endpointOrigin}/api/auth/.well-known/oauth-authorization-server`,
       ));
       const document = z.object({
         registration_endpoint: z.string().url(),
       }).parse(await metadata.json());
       expect(document.registration_endpoint).toBe(
-        "http://127.0.0.1:3000/api/auth/oauth2/register",
+        `${endpointOrigin}/api/auth/oauth2/register`,
       );
 
       const registration = await demoAuth.handler(new Request(
-        "http://127.0.0.1:3000/api/auth/oauth2/register",
+        `${endpointOrigin}/api/auth/oauth2/register`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -720,7 +751,7 @@ describe("hosted MCP auth foundation", () => {
         .map((value) => value.split(";", 1)[0])
         .join("; ");
       const verifier = "demo-mcp-verifier-abcdefghijklmnopqrstuvwxyz0123456789";
-      const authorization = new URL("http://127.0.0.1:3000/api/auth/oauth2/authorize");
+      const authorization = new URL(`${endpointOrigin}/api/auth/oauth2/authorize`);
       authorization.search = new URLSearchParams({
         response_type: "code",
         client_id: client.client_id,
@@ -728,7 +759,7 @@ describe("hosted MCP auth foundation", () => {
         code_challenge: createHash("sha256").update(verifier).digest("base64url"),
         code_challenge_method: "S256",
         scope: "queries:read",
-        resource: "http://127.0.0.1:3000/api/mcp",
+        resource: `${endpointOrigin}/api/mcp`,
         state: "demo-mcp-state",
       }).toString();
       const authorize = await demoAuth.handler(new Request(authorization, {
@@ -741,7 +772,7 @@ describe("hosted MCP auth foundation", () => {
         authEnvironment.BAYOU_PUBLIC_URL,
       ).search.slice(1);
       const consent = await demoAuth.handler(new Request(
-        "http://127.0.0.1:3000/api/auth/oauth2/consent",
+        `${endpointOrigin}/api/auth/oauth2/consent`,
         {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
@@ -752,7 +783,7 @@ describe("hosted MCP auth foundation", () => {
         z.object({ url: z.string() }).parse(await consent.json()).url,
       );
       expect(callback.searchParams.get("iss")).toBe(
-        "http://127.0.0.1:3000/api/auth",
+        `${endpointOrigin}/api/auth`,
       );
     } finally {
       delete process.env.BAYOU_DEMO_MODE;

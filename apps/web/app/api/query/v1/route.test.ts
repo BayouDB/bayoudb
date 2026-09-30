@@ -6,7 +6,7 @@ import type { QueryResponse } from "@/lib/query/types";
 import { POST, POSTUsing } from "./route";
 import type { QueryKeyPrincipal } from "@/lib/db/access-control";
 
-const queryKeyPrincipal: QueryKeyPrincipal = {
+const queryKeyPrincipal: QueryKeyPrincipal = { tenantId: "default",
   kind: "query_key",
   subject: "query-key:test",
   permission: "queries:read",
@@ -206,17 +206,11 @@ test("a derived body reaches the service and the removed flat body is rejected w
   expect(executions).toBe(0);
 });
 
-test("revoked or malformed machine credentials fail closed before storage", async () => {
-  const previous = process.env.BAYOU_QUERY_KEY_SHA256;
-  process.env.BAYOU_QUERY_KEY_SHA256 = "";
-  try {
-    const response = await POST(new Request("http://localhost/api/query/v1", {
+test("malformed machine credentials fail closed before storage", async () => {
+  const response = await POST(new Request("http://localhost/api/query/v1", {
       method: "POST",
-      headers: { authorization: `Bearer byq_${"A".repeat(43)}` },
+      headers: { authorization: "Bearer byq_short" },
       body: "{}",
     }));
     expect(response.status).toBe(401);
-  } finally {
-    if (previous === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256; else process.env.BAYOU_QUERY_KEY_SHA256 = previous;
-  }
 });

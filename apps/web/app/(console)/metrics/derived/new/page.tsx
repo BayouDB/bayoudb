@@ -1,3 +1,4 @@
+import { tenantPage } from "@/lib/auth/tenant";
 import { notFound, redirect } from "next/navigation";
 
 import { DerivedWizard } from "@/components/console/derived-wizard";
@@ -17,35 +18,37 @@ export default async function NewDerivedMetricPage({
 }: {
   searchParams: Promise<{ namespace?: string | string[]; returnTo?: string | string[] }>;
 }) {
-  const session = await getSession();
-  if (!session) redirect("/login");
-  const required = ["definitions:read", "definitions:write"] as const;
-  const missing = required.filter((permission) => !hasPermission(session, permission));
-  if (missing.length) {
-    return (
-      <View>
-        <ViewHeader title="New equation" />
-        <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
-        <Surface center label="Equation authoring unavailable">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>Equation authoring unavailable</EmptyTitle>
-              <EmptyDescription>This session is missing {missing.join(", ")}.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </Surface>
-      </View>
-    );
-  }
+  return tenantPage(async () => {
+    const session = await getSession();
+    if (!session) redirect("/login");
+    const required = ["definitions:read", "definitions:write"] as const;
+    const missing = required.filter((permission) => !hasPermission(session, permission));
+    if (missing.length) {
+      return (
+        <View>
+          <ViewHeader title="New equation" />
+          <Toolbar><span className="text-muted-foreground">Capability required</span></Toolbar>
+          <Surface center label="Equation authoring unavailable">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>Equation authoring unavailable</EmptyTitle>
+                <EmptyDescription>This session is missing {missing.join(", ")}.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </Surface>
+        </View>
+      );
+    }
 
-  const [query, namespaces] = await Promise.all([searchParams, metricNamespaces(session, "definitions:write")]);
-  const namespace = resolveNamespace(namespaces, query.namespace);
-  if (query.namespace !== undefined && !namespace) notFound();
-  return (
-    <DerivedWizard
-      namespaces={namespaces}
-      initialNamespaceId={namespace?.id ?? ""}
-      returnTo={firstParameter(query.returnTo) ?? null}
-    />
-  );
+    const [query, namespaces] = await Promise.all([searchParams, metricNamespaces(session, "definitions:write")]);
+    const namespace = resolveNamespace(namespaces, query.namespace);
+    if (query.namespace !== undefined && !namespace) notFound();
+    return (
+      <DerivedWizard
+        namespaces={namespaces}
+        initialNamespaceId={namespace?.id ?? ""}
+        returnTo={firstParameter(query.returnTo) ?? null}
+      />
+    );
+  });
 }

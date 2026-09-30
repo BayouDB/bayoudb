@@ -50,18 +50,18 @@ async fn mock_server() -> (Url, MockState, tokio::task::JoinHandle<()>) {
 }
 
 fn valid_snapshot(version: u64) -> String {
-    v4_snapshot(version, r#"{"path":"eventName"}"#, "")
+    v5_snapshot(version, r#"{"path":"eventName"}"#, "")
 }
 
 fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
-    v4_snapshot(version, r#"{"path":"eventName"}"#, "").replace(
+    v5_snapshot(version, r#"{"path":"eventName"}"#, "").replace(
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         sha256,
     )
 }
 
 fn valid_indexed_snapshot(version: u64) -> String {
-    v4_snapshot(
+    v5_snapshot(
         version,
         r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
         "",
@@ -69,7 +69,7 @@ fn valid_indexed_snapshot(version: u64) -> String {
 }
 
 fn valid_array_snapshot(version: u64) -> String {
-    v4_snapshot(version, r#"{"path":"eventName"}"#, "")
+    v5_snapshot(version, r#"{"path":"eventName"}"#, "")
         .replace(
             r#""valueExpression":"payload.value""#,
             r#""valueExpression":"item.value""#,
@@ -88,9 +88,9 @@ fn valid_array_snapshot(version: u64) -> String {
 /// spliced inside the definition's single association object, so `""` is the
 /// unbound association ("every value on that index") and `,"keyBinding":[…]`
 /// is a bound one.
-fn v4_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
+fn v5_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
     format!(
-        r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
+        r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"{version}","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}]}}"#
     )
 }
 
@@ -116,8 +116,8 @@ async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
     assert_eq!(outcome, PollOutcome::Swapped { version: 1 });
     let loaded = state.load();
     assert_eq!(loaded.version.get(), 1);
-    assert_eq!(loaded.schedule.definition_count(), 1);
-    assert_eq!(loaded.ingestion_api_keys.len(), 1);
+    assert_eq!(loaded.tenants["default"].schedule.definition_count(), 1);
+    assert_eq!(loaded.tenants["default"].ingestion_api_keys.len(), 1);
     let headers = mock.headers.lock().unwrap();
     assert_eq!(headers[0]["authorization"], "Bearer deployment-secret");
     assert_eq!(headers[0]["if-none-match"], "\"bayou-snapshot-0\"");
@@ -125,7 +125,7 @@ async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
 }
 
 #[tokio::test]
-async fn schema_v4_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
+async fn schema_v5_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -143,16 +143,16 @@ async fn schema_v4_builds_the_descriptor_index_from_the_control_plane_wire_shape
         PollOutcome::Swapped { version: 7 }
     );
     let loaded = state.load();
-    assert_eq!(loaded.schedule.definition_count(), 1);
+    assert_eq!(loaded.tenants["default"].schedule.definition_count(), 1);
     assert!(matches!(
-        loaded.schedule.as_ref(),
+        loaded.tenants["default"].schedule.as_ref(),
         bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
 }
 
 #[tokio::test]
-async fn schema_v4_array_row_source_evaluates_indexed_rows_after_poll() {
+async fn schema_v5_array_row_source_evaluates_indexed_rows_after_poll() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -174,7 +174,8 @@ async fn schema_v4_array_row_source_evaluates_indexed_rows_after_poll() {
         br#"[{"eventName":"checkout","appName":"foo","payload":{"data":[{"value":5,"region":"A"},{"value":12,"region":"B"}],"timestamp":1000}}]"#,
     )
     .unwrap();
-    let extracted = evaluate_batch(&loaded.schedule, batch.events(), 99).unwrap();
+    let extracted =
+        evaluate_batch(&loaded.tenants["default"].schedule, batch.events(), 99).unwrap();
     assert_eq!(extracted.rows.len(), 2);
     assert_eq!(extracted.row_events, vec![0, 0]);
     assert_eq!(
@@ -192,7 +193,7 @@ async fn schema_v4_array_row_source_evaluates_indexed_rows_after_poll() {
 }
 
 #[tokio::test]
-async fn a_malformed_v4_refresh_preserves_the_complete_last_known_good_index() {
+async fn a_malformed_v5_refresh_preserves_the_complete_last_known_good_index() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -217,9 +218,9 @@ async fn a_malformed_v4_refresh_preserves_the_complete_last_known_good_index() {
     assert!(client.poll_once(&state).await.is_err());
     let retained = state.load();
     assert_eq!(retained.version.get(), 1);
-    assert_eq!(retained.schedule.definition_count(), 1);
+    assert_eq!(retained.tenants["default"].schedule.definition_count(), 1);
     assert!(matches!(
-        retained.schedule.as_ref(),
+        retained.tenants["default"].schedule.as_ref(),
         bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
@@ -325,9 +326,17 @@ async fn a_held_request_snapshot_stays_whole_across_a_concurrent_swap() {
     client.poll_once(&state).await.unwrap();
 
     assert_eq!(held_by_request.version.get(), 1);
-    assert_eq!(held_by_request.schedule.definition_count(), 1);
+    assert_eq!(
+        held_by_request.tenants["default"]
+            .schedule
+            .definition_count(),
+        1
+    );
     assert_eq!(state.load().version.get(), 2);
-    assert_eq!(state.load().schedule.definition_count(), 1);
+    assert_eq!(
+        state.load().tenants["default"].schedule.definition_count(),
+        1
+    );
     task.abort();
 }
 
@@ -349,7 +358,7 @@ async fn an_unbuildable_refresh_preserves_last_known_good() {
     assert!(client.poll_once(&state).await.is_err());
     let retained = state.load();
     assert_eq!(retained.version.get(), 1);
-    assert_eq!(retained.schedule.definition_count(), 1);
+    assert_eq!(retained.tenants["default"].schedule.definition_count(), 1);
     task.abort();
 }
 
@@ -445,7 +454,10 @@ async fn a_control_plane_outage_preserves_last_known_good() {
 
     assert!(client.poll_once(&state).await.is_err());
     assert_eq!(state.load().version.get(), 1);
-    assert_eq!(state.load().schedule.definition_count(), 1);
+    assert_eq!(
+        state.load().tenants["default"].schedule.definition_count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -454,7 +466,7 @@ async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape()
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-9\"".to_owned(),
-        v4_snapshot(
+        v5_snapshot(
             9,
             r#"{"path":"kind"}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"},{"type":"string","value":"refund"}]}]"#,
@@ -471,8 +483,9 @@ async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape()
         PollOutcome::Swapped { version: 9 }
     );
     let loaded = state.load();
-    assert_eq!(loaded.schedule.definition_count(), 1);
-    let bayou_engine::snapshot::RuntimeSchedule::Indexed { index, .. } = loaded.schedule.as_ref();
+    assert_eq!(loaded.tenants["default"].schedule.definition_count(), 1);
+    let bayou_engine::snapshot::RuntimeSchedule::Indexed { index, .. } =
+        loaded.tenants["default"].schedule.as_ref();
     // A binding that failed to survive the wire seam would degrade to "every
     // value on this index" — `(1, 0)` — which is silent and exactly the bug
     // index bindings exist to prevent.
@@ -505,7 +518,7 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-2\"".to_owned(),
-        v4_snapshot(
+        v5_snapshot(
             2,
             r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"}]}]"#,
@@ -515,9 +528,9 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     assert!(client.poll_once(&state).await.is_err());
     let retained = state.load();
     assert_eq!(retained.version.get(), 1);
-    assert_eq!(retained.schedule.definition_count(), 1);
+    assert_eq!(retained.tenants["default"].schedule.definition_count(), 1);
     assert!(matches!(
-        retained.schedule.as_ref(),
+        retained.tenants["default"].schedule.as_ref(),
         bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
     task.abort();
@@ -572,7 +585,7 @@ async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
     });
     let state = SnapshotState::empty();
     let mut body: serde_json::Value = serde_json::from_str(&valid_snapshot(1)).unwrap();
-    body["storage"] = serde_json::json!({ "connectionId": "11111111-2222-4333-8444-555555555555", "revision": 1, "schemaVersion": 1, "url": destination, "database": "bayou", "username": "user", "password": "never-log-this" });
+    body["storage"] = serde_json::json!({ "connectionId": "11111111-2222-4333-8444-555555555555", "revision": 1, "schemaVersion": 2, "url": destination, "database": "bayou", "username": "user", "password": "never-log-this" });
     mock.response.lock().unwrap().2 = body.to_string();
     client.poll_once(&state).await.unwrap();
     let old = state.load();
@@ -588,7 +601,7 @@ async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
     );
     client.poll_once(&state).await.unwrap();
     assert!(state.load().ingestion_api_keys.is_empty());
-    assert!(!old.ingestion_api_keys.is_empty());
+    assert!(!old.tenants["default"].ingestion_api_keys.is_empty());
     assert!(Arc::ptr_eq(storage, state.load().storage.as_ref().unwrap()));
     *mock.response.lock().unwrap() = (
         StatusCode::NOT_MODIFIED,
@@ -617,7 +630,7 @@ async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
 }
 
 #[tokio::test]
-async fn snapshot_v4_requires_an_explicit_storage_field() {
+async fn snapshot_v5_requires_an_explicit_storage_field() {
     let (url, mock, task) = mock_server().await;
     mock.response.lock().unwrap().2 = valid_snapshot(1).replace("\"storage\": null,", "");
     let client = SnapshotClient::new(SyncConfig {

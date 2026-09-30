@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::auth::IngestionApiKeyHash;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotVersion(u64);
@@ -67,6 +67,8 @@ impl RuntimeSchedule {
 
 #[derive(Debug)]
 pub struct RuntimeSnapshot {
+    pub tenant_id: Option<String>,
+    pub tenants: HashMap<String, Arc<RuntimeSnapshot>>,
     pub version: SnapshotVersion,
     pub schedule: Arc<RuntimeSchedule>,
     pub ingestion_api_keys: Arc<[IngestionApiKeyHash]>,
@@ -104,6 +106,8 @@ impl RuntimeSnapshot {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            tenant_id: Some("default".to_owned()),
+            tenants: HashMap::new(),
             version: SnapshotVersion::ZERO,
             schedule: Arc::new(RuntimeSchedule::Indexed {
                 resolver: DescriptorResolver::compile(&[])
@@ -144,6 +148,8 @@ impl RuntimeSnapshot {
         sampling: SamplingConfiguration,
     ) -> Self {
         Self {
+            tenant_id: Some("default".to_owned()),
+            tenants: HashMap::new(),
             version: SnapshotVersion(version),
             schedule: Arc::new(RuntimeSchedule::Indexed { resolver, index }),
             ingestion_api_keys: ingestion_api_keys.into(),
@@ -225,6 +231,12 @@ impl SnapshotState {
                 },
             };
         }
+        for tenant in next.tenants.values_mut() {
+            let tenant =
+                Arc::get_mut(tenant).expect("new snapshots have exclusive tenant ownership");
+            tenant.storage = next.storage.clone();
+            tenant.installed_at = Instant::now();
+        }
         let installed = next.version;
         // Age is measured from successful installation, not build or poll time.
         next.installed_at = Instant::now();
@@ -247,6 +259,13 @@ pub(crate) struct WireSnapshot {
     snapshot_version: String,
     #[serde(deserialize_with = "deserialize_storage")]
     storage: Option<crate::storage::StorageConnection>,
+    tenants: Vec<WireTenant>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireTenant {
+    tenant_id: String,
     descriptors: Vec<WireDescriptor>,
     definitions: Vec<WireDefinition>,
     ingestion_api_keys: Vec<WireIngestionApiKey>,
@@ -511,113 +530,147 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
             .snapshot_version
             .parse()
             .map_err(|_| SnapshotBuildError::SnapshotVersion(wire.snapshot_version.clone()))?;
-        let storage_connection = wire.storage;
-        let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
-        let wire_descriptors = wire.descriptors;
-        let mut sampling = SamplingConfiguration::default();
-        if let Some(unmatched) = wire.unmatched_sampling {
-            validate_sampling_ttl(unmatched.sample_scope_id, unmatched.ttl_hours)?;
-            if unmatched.enabled {
-                sampling.unmatched = Some((
-                    unmatched.sample_scope_id,
-                    SamplingScope {
-                        ttl_hours: unmatched.ttl_hours,
-                        // The unmatched scope keys on event shape, which is read
-                        // off the event itself rather than from declared paths.
-                        key_paths: Arc::from([]),
-                    },
+        let mut root = Self::empty();
+        root.tenant_id = None;
+        root.version = SnapshotVersion(version);
+        root.storage_connection = wire.storage;
+        let mut digests = HashSet::new();
+        for tenant in wire.tenants {
+            if tenant.tenant_id.is_empty()
+                || tenant.tenant_id.len() > 128
+                || root.tenants.contains_key(&tenant.tenant_id)
+            {
+                return Err(SnapshotBuildError::Index(
+                    "invalid or duplicate tenant ID".to_owned(),
                 ));
             }
-        }
-        let mut descriptors = Vec::with_capacity(wire_descriptors.len());
-        for descriptor in wire_descriptors {
-            let id = DescriptorId::from_uuid(descriptor.descriptor_id);
-            // Validated before the selectors are touched, so an out-of-range TTL
-            // still reports as a sampling error rather than being masked by a
-            // selector error on the same descriptor. The scope itself cannot be
-            // built until the selectors are compiled, because its key paths come
-            // from them.
-            let sampling_ttl_hours = match descriptor.sampling {
-                Some(scope) => {
-                    validate_sampling_ttl(descriptor.descriptor_id, scope.ttl_hours)?;
-                    scope.enabled.then_some(scope.ttl_hours)
+            let id = tenant.tenant_id.clone();
+            let runtime = build_tenant(tenant, version)?;
+            for key in runtime.ingestion_api_keys.iter() {
+                if !digests.insert(*key) {
+                    return Err(SnapshotBuildError::Index(
+                        "producer key belongs to multiple tenants".to_owned(),
+                    ));
                 }
-                None => None,
-            };
-            let selectors = descriptor
-                .selectors
-                .into_iter()
-                .map(|selector| {
-                    let selector_path = wire_static_path(&selector.path);
-                    // No `expected` on the wire is a key selector. Present is a
-                    // match selector, `{"type":"null"}` included.
-                    let Some(expected) = selector.expected else {
-                        return DescriptorSelector::key(&selector_path).map_err(|error| {
-                            SnapshotBuildError::Descriptor {
-                                descriptor_id: descriptor.descriptor_id,
-                                message: error.to_string(),
-                            }
-                        });
-                    };
-                    let expected = expected.into_scalar().map_err(|message| {
-                        SnapshotBuildError::Descriptor {
-                            descriptor_id: descriptor.descriptor_id,
-                            message,
-                        }
-                    })?;
-                    DescriptorSelector::exact(&selector_path, expected).map_err(|error| {
+            }
+            root.tenants.insert(id, Arc::new(runtime));
+        }
+        Ok(root)
+    }
+}
+
+fn build_tenant(wire: WireTenant, version: u64) -> Result<RuntimeSnapshot, SnapshotBuildError> {
+    let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
+    let wire_descriptors = wire.descriptors;
+    let mut sampling = SamplingConfiguration::default();
+    if let Some(unmatched) = wire.unmatched_sampling {
+        validate_sampling_ttl(unmatched.sample_scope_id, unmatched.ttl_hours)?;
+        if unmatched.enabled {
+            sampling.unmatched = Some((
+                unmatched.sample_scope_id,
+                SamplingScope {
+                    ttl_hours: unmatched.ttl_hours,
+                    // The unmatched scope keys on event shape, which is read
+                    // off the event itself rather than from declared paths.
+                    key_paths: Arc::from([]),
+                },
+            ));
+        }
+    }
+    let mut descriptors = Vec::with_capacity(wire_descriptors.len());
+    for descriptor in wire_descriptors {
+        let id = DescriptorId::from_uuid(descriptor.descriptor_id);
+        // Validated before the selectors are touched, so an out-of-range TTL
+        // still reports as a sampling error rather than being masked by a
+        // selector error on the same descriptor. The scope itself cannot be
+        // built until the selectors are compiled, because its key paths come
+        // from them.
+        let sampling_ttl_hours = match descriptor.sampling {
+            Some(scope) => {
+                validate_sampling_ttl(descriptor.descriptor_id, scope.ttl_hours)?;
+                scope.enabled.then_some(scope.ttl_hours)
+            }
+            None => None,
+        };
+        let selectors = descriptor
+            .selectors
+            .into_iter()
+            .map(|selector| {
+                let selector_path = wire_static_path(&selector.path);
+                // No `expected` on the wire is a key selector. Present is a
+                // match selector, `{"type":"null"}` included.
+                let Some(expected) = selector.expected else {
+                    return DescriptorSelector::key(&selector_path).map_err(|error| {
                         SnapshotBuildError::Descriptor {
                             descriptor_id: descriptor.descriptor_id,
                             message: error.to_string(),
                         }
-                    })
+                    });
+                };
+                let expected =
+                    expected
+                        .into_scalar()
+                        .map_err(|message| SnapshotBuildError::Descriptor {
+                            descriptor_id: descriptor.descriptor_id,
+                            message,
+                        })?;
+                DescriptorSelector::exact(&selector_path, expected).map_err(|error| {
+                    SnapshotBuildError::Descriptor {
+                        descriptor_id: descriptor.descriptor_id,
+                        message: error.to_string(),
+                    }
                 })
-                .collect::<Result<Vec<_>, _>>()?;
-            let compiled = CompiledDescriptor::compile(id, selectors).map_err(|error| {
-                SnapshotBuildError::Descriptor {
-                    descriptor_id: descriptor.descriptor_id,
-                    message: error.to_string(),
-                }
-            })?;
-            if let Some(ttl_hours) = sampling_ttl_hours {
-                // Taken from the compiled descriptor rather than re-derived from
-                // the wire, so the paths sampling keys on are literally the ones
-                // the resolver matched on — same parse, same declared order.
-                sampling.descriptors.insert(
-                    id,
-                    SamplingScope {
-                        ttl_hours,
-                        key_paths: compiled.key_paths().cloned().collect(),
-                    },
-                );
-            }
-            descriptors.push(compiled);
-        }
-
-        let resolver = DescriptorResolver::compile(&descriptors)
-            .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
-        let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
-        // Built once for the whole definition list, never per definition: every
-        // index binding is checked against its descriptor's declared key
-        // selectors, and this product is designed for far more definitions than
-        // descriptors — often exactly one descriptor.
-        let descriptors_by_id: HashMap<_, _> = descriptors
-            .iter()
-            .map(|descriptor| (descriptor.id(), descriptor))
-            .collect();
-        let registrations = wire
-            .definitions
-            .into_iter()
-            .map(|definition| compile_indexed_definition(definition, &descriptors_by_id))
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        let index = RuntimeIndex::build(descriptor_ids, registrations)
-            .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
-
-        let mut snapshot =
-            Self::new_indexed_with_sampling(version, resolver, index, ingestion_api_keys, sampling);
-        snapshot.storage_connection = storage_connection;
-        Ok(snapshot)
+        let compiled = CompiledDescriptor::compile(id, selectors).map_err(|error| {
+            SnapshotBuildError::Descriptor {
+                descriptor_id: descriptor.descriptor_id,
+                message: error.to_string(),
+            }
+        })?;
+        if let Some(ttl_hours) = sampling_ttl_hours {
+            // Taken from the compiled descriptor rather than re-derived from
+            // the wire, so the paths sampling keys on are literally the ones
+            // the resolver matched on — same parse, same declared order.
+            sampling.descriptors.insert(
+                id,
+                SamplingScope {
+                    ttl_hours,
+                    key_paths: compiled.key_paths().cloned().collect(),
+                },
+            );
+        }
+        descriptors.push(compiled);
     }
+
+    let resolver = DescriptorResolver::compile(&descriptors)
+        .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
+    let descriptor_ids: Vec<_> = descriptors.iter().map(CompiledDescriptor::id).collect();
+    // Built once for the whole definition list, never per definition: every
+    // index binding is checked against its descriptor's declared key
+    // selectors, and this product is designed for far more definitions than
+    // descriptors — often exactly one descriptor.
+    let descriptors_by_id: HashMap<_, _> = descriptors
+        .iter()
+        .map(|descriptor| (descriptor.id(), descriptor))
+        .collect();
+    let registrations = wire
+        .definitions
+        .into_iter()
+        .map(|definition| compile_indexed_definition(definition, &descriptors_by_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = RuntimeIndex::build(descriptor_ids, registrations)
+        .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
+
+    let mut snapshot = RuntimeSnapshot::new_indexed_with_sampling(
+        version,
+        resolver,
+        index,
+        ingestion_api_keys,
+        sampling,
+    );
+    snapshot.tenant_id = Some(wire.tenant_id);
+    Ok(snapshot)
 }
 
 fn validate_sampling_ttl(scope_id: Uuid, ttl_hours: u16) -> Result<(), SnapshotBuildError> {
@@ -918,7 +971,7 @@ mod tests {
 
     fn numeric_descriptor_snapshot(value_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}]}}"#
         )
     }
 
@@ -927,7 +980,7 @@ mod tests {
     /// not the order every binding fixture below uses on the wire.
     fn keyed_descriptor_snapshot(definitions_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}]}}"#
         )
     }
 
@@ -943,12 +996,16 @@ mod tests {
 
     fn scheduled_definitions(snapshot: &RuntimeSnapshot, event: &[u8]) -> Vec<Uuid> {
         let batch = crate::batch::Batch::parse(event).unwrap();
-        crate::rule::evaluate_batch(snapshot.schedule.as_ref(), batch.events(), 100)
-            .unwrap()
-            .definitions
-            .iter()
-            .map(|stats| stats.definition_id)
-            .collect()
+        crate::rule::evaluate_batch(
+            snapshot.tenants["default"].schedule.as_ref(),
+            batch.events(),
+            100,
+        )
+        .unwrap()
+        .definitions
+        .iter()
+        .map(|stats| stats.definition_id)
+        .collect()
     }
 
     #[test]
@@ -1064,11 +1121,11 @@ mod tests {
     }
 
     #[test]
-    fn only_schema_v4_is_accepted() {
+    fn only_schema_v5_is_accepted() {
         let valid = keyed_descriptor_snapshot(&keyed_definition(1, ""));
-        for version in [0, 1, 2, 3, 5] {
+        for version in [0, 1, 2, 3, 4, 6] {
             let json = valid.replace(
-                r#""schemaVersion":4"#,
+                r#""schemaVersion":5"#,
                 &format!(r#""schemaVersion":{version}"#),
             );
             let wire: WireSnapshot = serde_json::from_str(&json).unwrap();
@@ -1166,22 +1223,26 @@ mod tests {
     #[test]
     fn additive_sampling_fields_install_and_missing_fields_remain_disabled() {
         let absent: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[]}]}"#,
         )
         .unwrap();
         let absent = RuntimeSnapshot::try_from(absent).unwrap();
-        assert!(absent.sampling.descriptors.is_empty());
-        assert!(absent.sampling.unmatched.is_none());
+        assert!(absent.tenants["default"].sampling.descriptors.is_empty());
+        assert!(absent.tenants["default"].sampling.unmatched.is_none());
 
         let wire: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
         )
         .unwrap();
         let installed = RuntimeSnapshot::try_from(wire).unwrap();
         let descriptor_id = DescriptorId::from_uuid(
             Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap(),
         );
-        let scope = installed.sampling.descriptors.get(&descriptor_id).unwrap();
+        let scope = installed.tenants["default"]
+            .sampling
+            .descriptors
+            .get(&descriptor_id)
+            .unwrap();
         assert_eq!(scope.ttl_hours, 168);
         assert_eq!(
             scope
@@ -1192,7 +1253,11 @@ mod tests {
             vec!["$.kind"],
             "only absent expected fields become key selectors"
         );
-        let unmatched = installed.sampling.unmatched.as_ref().unwrap();
+        let unmatched = installed.tenants["default"]
+            .sampling
+            .unmatched
+            .as_ref()
+            .unwrap();
         assert_eq!(unmatched.1.ttl_hours, 24);
         assert!(unmatched.1.key_paths.is_empty());
     }
@@ -1200,9 +1265,9 @@ mod tests {
     #[test]
     fn malformed_sampling_ttl_rejects_the_whole_refresh() {
         for json in [
-            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
+            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
+            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
         ] {
             let wire: WireSnapshot = serde_json::from_str(json).unwrap();
             assert!(matches!(

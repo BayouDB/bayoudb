@@ -1,3 +1,4 @@
+import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import {
@@ -70,6 +71,7 @@ function assertQueryable(version: ResolvedDerivedMetricVersion): void {
 export async function executeDerivedQueryUsing(
   request: DerivedQueryExecutionRequest,
   dependencies: DerivedQueryDependencies,
+  tenantId: string,
 ): Promise<DerivedQueryExecutionResult> {
   const now = dependencies.now ?? Date.now;
   const startedAt = now();
@@ -77,7 +79,7 @@ export async function executeDerivedQueryUsing(
   if (!version.inputs.length) throw notFound("Equation version");
   assertQueryable(version);
 
-  const built = buildDerivedQuery(version, request);
+  const built = buildDerivedQuery(version, request, "result", tenantId);
   const observe = (outcome: DerivedQueryObservation["outcome"], outputRows: number, failure?: DerivedQueryObservation["failure"]) => {
     dependencies.observe?.({
       outcome,
@@ -162,5 +164,5 @@ export function executeDerivedQuery(request: DerivedQueryExecutionRequest): Prom
   return executeDerivedQueryUsing(request, {
     resolve: resolveDerivedMetricVersion,
     execute: executeClickHouseQuery,
-  });
+  }, currentTenantId());
 }

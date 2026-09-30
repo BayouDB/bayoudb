@@ -152,6 +152,13 @@ credentials, snapshot v4 and engine readiness/recovery; seed-only demo setup.
 One deployment binding with separate connection identity prepares future
 organization ownership and multiple stores. See `runtime-clickhouse.md`.
 
+## Organization multi-tenancy
+
+Better Auth organizations and membership-bound browser/MCP access, tenant-scoped
+roles and machine keys, Postgres RLS, tenant engine schedules, and ClickHouse metric
+and sample isolation. Default-organization bootstrap supports self-hosted/demo mode;
+shared-infrastructure organizations support future SaaS. See `multi-tenancy.md`.
+
 ## Cross-cutting — observability and performance
 
 OTel `MetricsLayer` seam (off unless `OTEL_EXPORTER_OTLP_ENDPOINT` set);

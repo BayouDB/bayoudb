@@ -1,3 +1,4 @@
+import { withTenantUsing, type Database } from "../lib/db/client";
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import {
   POST as post,
@@ -12,6 +13,7 @@ const authInfo = {
   resource: new URL("http://127.0.0.1:3000/api/mcp"),
   extra: {
     principal: {
+      tenantId: "default",
       kind: "user" as const,
       subject: "deployment-admin",
       name: "Deployment administrator",
@@ -195,10 +197,11 @@ describe("POST /api/mcp perimeter", () => {
     const fetcher = mock((_input: RequestInfo | URL, _init?: RequestInit) =>
       Promise.resolve(Response.json(validationReport)));
     globalThis.fetch = fetcher as unknown as typeof fetch;
-    const response = await createMcpTransportHandler("reject").fetch(
+    const scopedDatabase = { transaction: async (run: (tx: unknown) => Promise<Response>) => run({ execute: async () => [] }) } as unknown as Database;
+    const response = await withTenantUsing(scopedDatabase, "default", () => createMcpTransportHandler("reject").fetch(
       toolCallRequest("publish_validation_event", { event: { amount: 49.5 } }),
       { authInfo: { ...authInfo, scopes: ["validation:write"] } },
-    );
+    ));
     expect(response.status).toBe(200);
     const structuredContent = {
       result: {

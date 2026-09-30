@@ -11,11 +11,11 @@ function pairExpression(label: string, value: string): string {
   return `concat(toString(length(${label})), ':', ${label}, toString(length(${value})), ':', ${value})`;
 }
 
-export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): BuiltMetricQuery {
+export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string): BuiltMetricQuery {
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
   const parameters: Record<string, ClickHouseParameter> = {
-    tenant: { type: "String", value: "default" },
+    tenant: { type: "String", value: tenantId },
     from: { type: "DateTime64(3, 'UTC')", value: request.from.replace("T", " ").replace(/Z$/, "") },
     to: { type: "DateTime64(3, 'UTC')", value: request.to.replace("T", " ").replace(/Z$/, "") },
     group_by: { type: "Array(String)", value: arrayParameter(request.groupBy) },
@@ -92,6 +92,6 @@ FORMAT JSONEachRow`,
   };
 }
 
-export function buildMetricQuery(request: MetricQueryRequest, metric: ResolvedMetricVersion): BuiltMetricQuery {
-  return buildMetricVersionsQuery(request, [metric]);
+export function buildMetricQuery(request: MetricQueryRequest, metric: ResolvedMetricVersion, tenantId: string): BuiltMetricQuery {
+  return buildMetricVersionsQuery(request, [metric], tenantId);
 }

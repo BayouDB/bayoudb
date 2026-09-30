@@ -51,7 +51,7 @@ test("users view lists identity details and provisions a required-reset local us
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   try {
-    renderWithClient(<UsersView initialUsers={[existing]} initialRoles={[role]} />);
+    renderWithClient(<UsersView initialUsers={[existing]} initialRoles={[role]} canManageIdentities />);
     expect(screen.getByRole("table", { name: "Users" })).toBeTruthy();
     expect(screen.getByText("credential")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "New user" }));

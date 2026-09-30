@@ -1,3 +1,4 @@
+import { currentTenantId } from "../db/client";
 import "server-only";
 
 import { getDb } from "../db/client";
@@ -187,6 +188,7 @@ export async function publishValidationEventUsing(
   fetcher: typeof fetch,
   config: ValidationIngestConfig,
   input: PublishValidationEventInput,
+  tenantId: string,
 ): Promise<TestEventResult> {
   if (input.descriptorId) {
     const descriptor = (await listDescriptorsUsing(database)).find(({ id }) => id === input.descriptorId);
@@ -213,7 +215,7 @@ export async function publishValidationEventUsing(
   }
 
   const destination = requestUrl(config.url);
-  const headers = { authorization: `Bearer ${config.token}`, "content-type": "application/json" };
+  const headers = { "x-bayou-tenant-id": tenantId, authorization: `Bearer ${config.token}`, "content-type": "application/json" };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), config.deadlineMs);
   try {
@@ -277,5 +279,5 @@ export async function publishValidationEvent(input: PublishValidationEventInput)
   if (!config) {
     return rejected("validation_ingest_not_configured", "Validation ingestion is not configured", 503);
   }
-  return publishValidationEventUsing(getDb(), fetch, config, input);
+  return publishValidationEventUsing(getDb(), fetch, config, input, currentTenantId());
 }

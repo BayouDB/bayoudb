@@ -31,7 +31,7 @@ use crate::sample_queue::SampleQueue;
 use crate::sampling::{
     MAX_SAMPLE_PAYLOAD_BYTES, QuotaRoot, Reservation, SampleSkip, SamplingLimiter,
 };
-use crate::snapshot::{RuntimeSnapshot, SnapshotState};
+use crate::snapshot::{RuntimeSnapshot, SnapshotState, SnapshotVersion};
 use crate::telemetry;
 
 /// The largest request body accepted: 16 MiB.
@@ -85,6 +85,7 @@ pub const DOGFOOD_HEADER: &str = "x-bayou-otel-dogfood";
 pub struct EngineState {
     sample_queue: SampleQueue,
     sample_limiter: SamplingLimiter,
+    sampled_catalog_version: Arc<Mutex<Option<SnapshotVersion>>>,
     sampling_enabled: bool,
     snapshot: SnapshotState,
     pub(crate) validation_ingest_token: Option<ValidationIngestToken>,
@@ -108,6 +109,7 @@ impl EngineState {
         Self {
             sample_queue: SampleQueue::new(sample_limiter.clone()),
             sample_limiter,
+            sampled_catalog_version: Arc::new(Mutex::new(None)),
             sampling_enabled: true,
             snapshot: SnapshotState::with_write_concurrency(limit),
             validation_ingest_token: None,
@@ -130,13 +132,37 @@ impl EngineState {
     /// Replace a harness schedule while explicitly retaining its injected storage.
     pub fn install_schedule(&self, mut snapshot: RuntimeSnapshot) {
         snapshot.storage = self.snapshot.load().storage.clone();
-        self.snapshot.swap(snapshot);
+        let id = snapshot.tenant_id.clone().expect("harness tenant");
+        let mut root = RuntimeSnapshot::empty();
+        root.tenant_id = None;
+        root.version = snapshot.version;
+        root.storage = snapshot.storage.clone();
+        root.tenants.insert(id, Arc::new(snapshot));
+        self.snapshot.swap(root);
     }
 
     /// The atomically replaced control-plane snapshot shared by the poller.
     #[must_use]
     pub fn snapshot_state(&self) -> SnapshotState {
         self.snapshot.clone()
+    }
+
+    /// Catalog-wide pruning must not evict another tenant's sampling quotas.
+    pub(crate) fn prune_sampling(&self, catalog: &RuntimeSnapshot) {
+        let mut version = self
+            .sampled_catalog_version
+            .lock()
+            .expect("sampling version mutex");
+        if version.is_some_and(|previous| previous >= catalog.version) {
+            return;
+        }
+        let active = catalog
+            .tenants
+            .values()
+            .flat_map(|tenant| tenant.sampling.descriptors.keys().copied())
+            .collect();
+        self.sample_limiter.prune_descriptors(&active);
+        *version = Some(catalog.version);
     }
 
     /// Install the deployment credential accepted only by `/ingest/validation`.
@@ -352,7 +378,11 @@ async fn ingest(
     let started = Instant::now();
     let outcome = storage
         .writer
-        .write(&extracted.rows, ingest_options.async_insert_mode)
+        .write(
+            snapshot.tenant_id.as_deref().expect("authenticated tenant"),
+            &extracted.rows,
+            ingest_options.async_insert_mode,
+        )
         .await;
     let write_elapsed = started.elapsed();
 
@@ -895,8 +925,8 @@ fn plan_samples(
     extracted: &Extracted,
     now_millis: i64,
 ) -> Vec<(SampleRow, Reservation, usize)> {
-    let active = snapshot.sampling.descriptors.keys().copied().collect();
-    limiter.prune_descriptors(&active);
+    // Scope UUIDs are globally unique; pruning is performed against the full
+    // catalog during authentication, never against another tenant's schedule.
     let mut rows = Vec::new();
     for (event, resolution) in events.iter().zip(&extracted.resolutions) {
         if resolution.descriptor_ids.is_empty() {
@@ -984,6 +1014,7 @@ fn plan_samples(
                 now_millis.saturating_add(i64::from(scope.ttl_hours) * 3_600_000);
             rows.push((
                 SampleRow {
+                    tenant_id: snapshot.tenant_id.clone().expect("authenticated tenant"),
                     scope_kind: kind,
                     scope_id,
                     key_hash: key.hash,
@@ -1182,7 +1213,9 @@ mod tests {
 
         let (recorded, (status, json)) = capture_with(filter, || {
             runtime.block_on(async {
-                let mut request = Request::post(uri).header("content-type", "application/json");
+                let mut request = Request::post(uri)
+                    .header("x-bayou-tenant-id", "default")
+                    .header("content-type", "application/json");
                 if let Some(credential) = credential {
                     request = request.header("authorization", format!("Bearer {credential}"));
                 }
@@ -1408,6 +1441,7 @@ mod tests {
                 service
                     .call(
                         Request::post(path)
+                            .header("x-bayou-tenant-id", "default")
                             .header("authorization", format!("Bearer {credential}"))
                             .header("content-type", "application/json")
                             .body(Body::from("{}"))
@@ -1601,8 +1635,8 @@ mod tests {
         assert!(
             limiter
                 .reserve_at(QuotaRoot::Descriptor(stale), 0, 2_001)
-                .is_ok(),
-            "application planning prunes removed descriptor scopes"
+                .is_err(),
+            "tenant planning does not prune other tenants' descriptor scopes"
         );
     }
 

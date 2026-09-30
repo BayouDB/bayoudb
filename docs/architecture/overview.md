@@ -47,7 +47,7 @@ Explicitly out of scope for now. Each is a deliberate deferral, not an oversight
 - **Bounded late arrival.** Events may land for arbitrarily old buckets, unbounded.
 - **Cardinality enforcement.** A known hazard we knowingly ship without — see [Knowingly shipping without](operations.md#knowingly-shipping-without).
 - **Built-in model-provider integration.** BayouDB does not send retained events to an AI provider or generate console recommendations. Users may connect their own AI clients through the hosted MCP boundary.
-- **Multi-tenancy.** Single tenant for v1, with `tenant_id` reserved in the ClickHouse sort key so it stays retrofittable — see [Tenancy](overview.md#tenancy).
+- **SaaS operations.** Billing, public signup, invitations, enterprise SSO, and per-tenant infrastructure are separate from the implemented tenant isolation.
 
 ## Architecture
 
@@ -64,21 +64,16 @@ Core property to preserve: **the Rust core engine and runtime are effectively st
 
 ## Tenancy
 
-**Single tenant for v1 — with one column reserved.**
+A Better Auth organization is one tenant. Demo and self-hosted installs start with
+one default organization; the deployment administrator can provision more. Browser
+sessions, MCP grants, query keys, and producer keys each resolve one organization.
+Bayou roles and namespaces are scoped within that organization.
 
-The v1 deployment is one tenant for the engine and ClickHouse data plane, but human visibility is namespace-scoped. Better Auth authenticates local users; Bayou user IDs and role grants determine which namespace-owned definitions and query results a browser user may see. `definitions:read`, `definitions:write`, and `queries:read` may be granted for all current/future namespaces or a selected set, and the permission plus namespace must come from the same role grant. Deployment-wide permissions remain global, and the immutable `Administrator` role bypasses these checks.
+Postgres catalogs use transaction-local tenant scope, row-level security under a
+restricted role, and composite ownership constraints. The engine compiles a separate
+schedule per tenant and stamps authenticated tenant IDs on metrics and retained
+samples. ClickHouse reads bind that ID and use tenant-leading sort keys. Namespaces
+remain a control-plane authorization subdivision and do not enter label hashes.
 
-Namespaces are Postgres logical control-plane scope only. Their UUIDs never become engine or ClickHouse tenants and never enter metric versions, descriptors, snapshots, ClickHouse rows, or `label_hash`. The constant `tenant_id` reserved in the ClickHouse sort key is a future data-plane tenancy seam, not a human authorization filter.
-
-The one exception is the ClickHouse sort key, which reserves `tenant_id` in the **leading position** from day one, holding a constant value:
-
-```sql
-ORDER BY (tenant_id, metric_id, bucket_ts, label_hash)
---        ^^^^^^^^^ constant in v1
-```
-
-Why this one thing and nothing else: virtually every part of multi-tenancy is cheap to retrofit. A `tenant_id` column in Postgres is a migration and a backfill. UI filtering is application code. Descriptor identity is a schema change on a small table. But ClickHouse permits *appending* to a sort key only under narrow conditions and **never prepending** — and `tenant_id` has to be a prefix to be useful, so one tenant's queries scan only their own data. Adding it later means building a new table and re-inserting all history through it, which on the high-volume metrics table is the most expensive migration in the system.
-
-A constant column compresses to nearly nothing and a constant sort-key prefix does no discriminating work at query time, so the reservation costs approximately zero. It buys back the only door that is genuinely expensive to reopen.
-
-If multi-tenancy ever arrives, these are the places it reaches: descriptor identity (two tenants sending `eventName: "login"` must resolve to different descriptors), ingestion auth (an API key would identify a tenant, and the engine would stamp it per row), and sample isolation (cross-tenant sample access would be a breach, not an annoyance, given what payloads may contain).
+See [Tenant isolation](tenancy.md) for the security boundary, provisioning workflow,
+and deployment requirements.

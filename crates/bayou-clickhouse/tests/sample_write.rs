@@ -19,6 +19,7 @@ async fn catalog_key_scope_and_expiry_round_trip_and_schema_has_row_ttl() {
     database
         .sample_client()
         .write(&[SampleRow {
+            tenant_id: "default".to_owned(),
             scope_kind: SampleScopeKind::Descriptor,
             scope_id,
             key_hash: u128::MAX,
@@ -47,7 +48,7 @@ async fn catalog_key_scope_and_expiry_round_trip_and_schema_has_row_ttl() {
     assert!(ddl.contains("ReplacingMergeTree(sampled_at)"), "{ddl}");
     assert!(ddl.contains("PARTITION BY sample_scope_kind"), "{ddl}");
     assert!(
-        ddl.contains("ORDER BY (sample_scope_kind, sample_scope_id, key_hash)"),
+        ddl.contains("ORDER BY (tenant_id, sample_scope_kind, sample_scope_id, key_hash)"),
         "{ddl}"
     );
     assert!(ddl.contains("TTL expires_at"), "{ddl}");

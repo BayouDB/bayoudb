@@ -29,7 +29,7 @@ function databaseForPrincipal(userId = "deployment-admin"): Database {
   return {
     execute: async () => {
       if (call++ === 0) {
-        return [{ userId, storedGeneration: 1, currentGeneration: 1 }];
+        return [{ tenantId: "default",  userId, storedGeneration: 1, currentGeneration: 1 }];
       }
       return [{
         subject: userId,
@@ -64,7 +64,7 @@ describe("UI authentication", () => {
       new Request("https://bayou.test/api/control/descriptors"),
       databaseForPrincipal(),
     );
-    expect(principal).toEqual({
+    expect(principal).toEqual({ tenantId: "default",
       kind: "user",
       subject: "deployment-admin",
       name: "Deployment administrator",

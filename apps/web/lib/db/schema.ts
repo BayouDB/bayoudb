@@ -125,9 +125,42 @@ export const user = pgTable(
     check("user_sessionGeneration_positive_check", sql`${table.sessionGeneration} > 0`),
   ],
 );
+/** Better Auth organizations are Bayou's tenant boundary. */
+export const organization = pgTable("organization", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  logo: text("logo"),
+  metadata: text("metadata"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+export const member = pgTable("member", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  role: text("role").notNull().default("member"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => [unique("member_organization_user_key").on(table.organizationId, table.userId)]);
+export const invitation = pgTable("invitation", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  role: text("role"),
+  status: text("status").notNull().default("pending"),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  inviterId: text("inviter_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+});
+
+// A missing scope must fail an insert, never silently assign a shared tenant.
+const tenantColumn = () => text("tenant_id").notNull()
+  .default(sql`nullif(current_setting('bayou.tenant_id', true), '')`)
+  .references(() => organization.id, { onDelete: "restrict" });
+
 export const roles = pgTable(
   "roles",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     description: text("description"),
@@ -139,9 +172,9 @@ export const roles = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex("roles_name_lower_uidx").on(sql`lower(${table.name})`),
+    uniqueIndex("roles_name_lower_uidx").on(table.tenantId, sql`lower(${table.name})`),
     uniqueIndex("roles_system_key_uidx")
-      .on(table.systemKey)
+      .on(table.tenantId, table.systemKey)
       .where(sql`${table.systemKey} IS NOT NULL`),
     index("roles_namespaceScope_idx").on(table.namespaceScope),
     check(
@@ -182,6 +215,7 @@ export const roles = pgTable(
 export const userRoles = pgTable(
   "user_roles",
   {
+    tenantId: tenantColumn(),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -217,6 +251,7 @@ export const snapshotState = pgTable(
 export const session = pgTable(
   "session",
   {
+    activeOrganizationId: text("active_organization_id").references(() => organization.id),
     id: text("id").primaryKey(),
     expiresAt: timestamp("expires_at").notNull(),
     token: text("token").notNull().unique(),
@@ -491,6 +526,7 @@ export const oauthClientAssertion = pgTable("oauth_client_assertion", {
 export const ingestionApiKeys = pgTable(
   "ingestion_api_keys",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     keyPrefix: text("key_prefix").notNull(),
@@ -511,6 +547,7 @@ export const ingestionApiKeys = pgTable(
 export const descriptors = pgTable(
   "descriptors",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     selectors: jsonb("selectors").$type<DescriptorSelector[]>().notNull(),
@@ -568,7 +605,8 @@ export const descriptors = pgTable(
 export const unmatchedSamplingConfig = pgTable(
   "unmatched_sampling_config",
   {
-    singleton: boolean("singleton").primaryKey().default(true),
+    tenantId: tenantColumn().primaryKey(),
+    singleton: boolean("singleton").notNull().default(true),
     sampleScopeId: uuid("sample_scope_id").notNull().defaultRandom().unique(),
   },
   (table) => [
@@ -587,6 +625,7 @@ export const unmatchedSamplingConfig = pgTable(
 export const namespaces = pgTable(
   "namespaces",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     isDefault: boolean("is_default").notNull().default(false),
@@ -607,16 +646,17 @@ export const namespaces = pgTable(
     // Collision semantics are PostgreSQL's, not the application's: a name is
     // taken when `lower(btrim(name))` already exists among live rows.
     uniqueIndex("namespaces_live_name_key")
-      .on(sql`lower(btrim(${table.name}))`)
+      .on(table.tenantId, sql`lower(btrim(${table.name}))`)
       .where(sql`${table.deletedAt} IS NULL`),
     uniqueIndex("namespaces_one_default_key")
-      .on(table.isDefault)
+      .on(table.tenantId)
       .where(sql`${table.isDefault} AND ${table.deletedAt} IS NULL`),
   ],
 );
 export const roleNamespaces = pgTable(
   "role_namespaces",
   {
+    tenantId: tenantColumn(),
     roleId: uuid("role_id")
       .notNull()
       .references(() => roles.id, { onDelete: "cascade" }),
@@ -636,6 +676,8 @@ export const roleNamespaces = pgTable(
 export const oauthSessionLineage = pgTable(
   "oauth_session_lineage",
   {
+    membershipId: text("membership_id").notNull().references(() => member.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id").notNull().references(() => organization.id),
     sessionId: text("session_id").primaryKey(),
     userId: text("user_id")
       .notNull()
@@ -665,6 +707,7 @@ export const oauthSessionLineage = pgTable(
 export const metricDefinitions = pgTable(
   "metric_definitions",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     namespaceId: uuid("namespace_id")
       .notNull()
@@ -702,6 +745,7 @@ export const metricDefinitions = pgTable(
 export const metricDefinitionVersions = pgTable(
   "metric_definition_versions",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     definitionId: uuid("definition_id").notNull(),
     version: integer("version").notNull(),
@@ -804,6 +848,7 @@ export const metricDefinitionVersions = pgTable(
 export const metricDefinitionDescriptors = pgTable(
   "metric_definition_descriptors",
   {
+    tenantId: tenantColumn(),
     definitionId: uuid("definition_id").notNull(),
     descriptorId: uuid("descriptor_id").notNull(),
     /**
@@ -848,6 +893,7 @@ export const metricDefinitionDescriptors = pgTable(
 export const derivedMetricDefinitions = pgTable(
   "derived_metric_definitions",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     namespaceId: uuid("namespace_id")
       .notNull()
@@ -882,6 +928,7 @@ export const derivedMetricDefinitions = pgTable(
 export const derivedMetricVersions = pgTable(
   "derived_metric_versions",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     definitionId: uuid("definition_id").notNull(),
     version: integer("version").notNull(),
@@ -933,6 +980,7 @@ export const derivedMetricVersions = pgTable(
 export const derivedMetricInputs = pgTable(
   "derived_metric_inputs",
   {
+    tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     derivedVersionId: uuid("derived_version_id").notNull(),
     slot: integer("slot").notNull(),
@@ -1016,3 +1064,14 @@ export const deploymentStorage = pgTable("deployment_storage", {
   singleton: boolean("singleton").primaryKey().default(true),
   connectionId: uuid("connection_id").notNull().references(() => storageConnections.id, { onDelete: "restrict" }),
 }, (table) => [check("deployment_storage_singleton_check", sql`${table.singleton}`)]);
+
+/** Machine query credentials are bound to exactly one organization. */
+export const queryApiKeys = pgTable("query_api_keys", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: tenantColumn(),
+  name: text("name").notNull(),
+  sha256: text("sha256").notNull().unique(),
+  keyPrefix: text("key_prefix").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+});

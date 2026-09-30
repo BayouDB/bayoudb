@@ -19,7 +19,7 @@ describe("definition collection activity", () => {
       return new Response('{"row_count":"3","latest_bucket":"2027-01-15T08:00:00Z"}\n');
     });
 
-    await expect(queryDefinitionActivityUsing(fetcher, connection, metricId)).resolves.toEqual({
+    await expect(queryDefinitionActivityUsing(fetcher, connection, metricId, "default")).resolves.toEqual({
       hasRows: true,
       rowCount: 3,
       latestBucket: "2027-01-15T08:00:00Z",
@@ -36,7 +36,7 @@ describe("definition collection activity", () => {
 
   test("reports an empty metric without inventing a latest bucket", async () => {
     const fetcher = async () => new Response('{"row_count":"0","latest_bucket":null}\n');
-    await expect(queryDefinitionActivityUsing(fetcher, connection, metricId)).resolves.toEqual({
+    await expect(queryDefinitionActivityUsing(fetcher, connection, metricId, "default")).resolves.toEqual({
       hasRows: false,
       rowCount: 0,
       latestBucket: null,
@@ -46,7 +46,7 @@ describe("definition collection activity", () => {
   test("rejects malformed UUIDs before making a request", async () => {
     let called = false;
     const fetcher = async () => { called = true; return new Response(); };
-    await expect(queryDefinitionActivityUsing(fetcher, connection, "x' OR 1=1 --")).rejects.toThrow("Invalid metric UUID");
+    await expect(queryDefinitionActivityUsing(fetcher, connection, "x' OR 1=1 --", "default")).rejects.toThrow("Invalid metric UUID");
     expect(called).toBeFalse();
     expect(() => assertMetricUuid("00000000-0000-0000-0000-000000000000")).not.toThrow();
   });

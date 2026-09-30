@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Check, Clipboard, KeyRound, Terminal } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useCallback, useMemo, useState } from "react";
+import { type ReactNode, type FormEvent, useCallback, useMemo, useState } from "react";
 
 import { api, type IngestionKey } from "@/components/console/api";
 import { DataTable } from "@/components/console/data-table";
@@ -73,11 +73,13 @@ export function IngestionKeysView({
   ingestUrl,
   canRead,
   canWrite,
+  children,
 }: {
   initialKeys: IngestionKey[];
   ingestUrl: string;
   canRead: boolean;
   canWrite: boolean;
+  children?: ReactNode;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -337,6 +339,7 @@ export function IngestionKeysView({
             />
           </div>
         )}
+        {children}
       </Surface>
       <Dialog
         open={createOpen}

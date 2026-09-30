@@ -1,3 +1,4 @@
+import { tenantRoute } from "@/lib/auth/tenant";
 import { authenticateControlRequest } from "@/lib/auth/request";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
 import type { BrowserPrincipal } from "@/lib/auth/session";
@@ -117,5 +118,7 @@ export async function POSTUsing(request: Request, authorize: Authorize, publish:
 }
 
 export function POST(request: Request): Promise<Response> {
-  return POSTUsing(request, async (input) => authenticateControlRequest(input, true), publishValidationEvent);
+  return tenantRoute(request, async () => {
+    return POSTUsing(request, async (input) => authenticateControlRequest(input, true), publishValidationEvent);
+  });
 }

@@ -87,3 +87,10 @@ export function authorizedNamespaceIds(
   }
   return namespaceIds;
 }
+
+/** Tenant administrators never acquire authority over global identities/storage. */
+export function requireDeploymentAdministrator(principal: UserPrincipal): void {
+  if (principal.subject !== "deployment-admin") {
+    throw new ApplicationError("forbidden", "Deployment administrator required");
+  }
+}

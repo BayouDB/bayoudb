@@ -1,11 +1,12 @@
 import { readStorageConnection } from "../storage/store";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
-import { getDb, type Database, type DatabaseTransaction } from "../db/client";
+import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
 import type { TimestampSource } from "../db/metadata-types";
 import { rowSourceFromColumns } from "../db/row-sources";
 import { effectiveTimestampSource, timestampSourceFromColumns } from "../db/timestamps";
 import {
+  organization,
   descriptors,
   ingestionApiKeys,
   metricDefinitionDescriptors,
@@ -21,6 +22,7 @@ import {
   type DescriptorSnapshot,
   type SnapshotReadResult,
   type SnapshotVersion,
+  type TenantSnapshot,
 } from "./snapshot";
 
 const DESCRIPTOR_SAMPLE_TTL_HOURS = 168;
@@ -31,7 +33,7 @@ export interface SnapshotStore {
 }
 
 export class PostgresSnapshotStore implements SnapshotStore {
-  constructor(private readonly database: Database = getDb()) {}
+  constructor(private readonly database: Database = getSystemDb()) {}
 
   async read(expectedVersion?: SnapshotVersion): Promise<SnapshotReadResult> {
     return readSnapshotUsing(this.database, expectedVersion);
@@ -65,6 +67,14 @@ async function readInTransaction(
   // singleton-row read, not a full snapshot read whose result is discarded.
   if (expectedVersion === version) return { kind: "not-modified", version };
 
+  const organizations = await tx.select({ id: organization.id }).from(organization).orderBy(asc(organization.id));
+  const tenants: TenantSnapshot[] = [];
+  for (const { id } of organizations) tenants.push(await readTenant(tx, id));
+  return { kind: "snapshot", snapshot: { schemaVersion: SNAPSHOT_SCHEMA_VERSION, snapshotVersion: version,
+    storage: await readStorageConnection(tx), tenants } };
+}
+
+async function readTenant(tx: DatabaseTransaction, tenantId: string): Promise<TenantSnapshot> {
   const descriptorRows = await tx
     .select({
       descriptorId: descriptors.id,
@@ -75,7 +85,7 @@ async function readInTransaction(
       timestampFailurePolicy: descriptors.timestampFailurePolicy,
     })
     .from(descriptors)
-    .where(and(eq(descriptors.enabled, true), isNull(descriptors.deletedAt)))
+    .where(and(eq(descriptors.tenantId, tenantId), eq(descriptors.enabled, true), isNull(descriptors.deletedAt)))
     .orderBy(asc(descriptors.id));
   const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows.map((row) => ({
     descriptorId: row.descriptorId,
@@ -117,6 +127,7 @@ async function readInTransaction(
     )
     .where(
       and(
+        eq(metricDefinitions.tenantId, tenantId),
         eq(metricDefinitions.enabled, true),
         isNull(metricDefinitions.deletedAt),
         eq(metricDefinitionVersions.isCurrent, true),
@@ -141,6 +152,7 @@ async function readInTransaction(
     )
     .where(
       and(
+        eq(metricDefinitions.tenantId, tenantId),
         eq(metricDefinitions.enabled, true),
         isNull(metricDefinitions.deletedAt),
         eq(descriptors.enabled, true),
@@ -210,29 +222,20 @@ async function readInTransaction(
       sampleScopeId: unmatchedSamplingConfig.sampleScopeId,
     })
     .from(unmatchedSamplingConfig)
-    .where(eq(unmatchedSamplingConfig.singleton, true));
+    .where(eq(unmatchedSamplingConfig.tenantId, tenantId));
   if (!unmatchedSampling) throw new Error("unmatched_sampling_config singleton is missing");
 
   const keyRows = await tx
     .select({ id: ingestionApiKeys.id, sha256: ingestionApiKeys.sha256 })
     .from(ingestionApiKeys)
-    .where(isNull(ingestionApiKeys.revokedAt))
+    .where(and(eq(ingestionApiKeys.tenantId, tenantId), isNull(ingestionApiKeys.revokedAt)))
     .orderBy(asc(ingestionApiKeys.id));
 
   return {
-    kind: "snapshot",
-    snapshot: {
-      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
-      storage: await readStorageConnection(tx),
-      snapshotVersion: version,
+      tenantId,
       descriptors: descriptorSnapshots,
       definitions,
       ingestionApiKeys: keyRows,
-      unmatchedSampling: {
-        enabled: true,
-        ttlHours: UNMATCHED_SAMPLE_TTL_HOURS,
-        sampleScopeId: unmatchedSampling.sampleScopeId,
-      },
-    },
+      unmatchedSampling: { enabled: true, ttlHours: UNMATCHED_SAMPLE_TTL_HOURS, sampleScopeId: unmatchedSampling.sampleScopeId },
   };
 }

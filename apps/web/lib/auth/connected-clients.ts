@@ -3,7 +3,7 @@ import "server-only";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { notFound } from "../errors/application-error";
-import { getDb, type Database } from "../db/client";
+import { getSystemDb, type Database } from "../db/client";
 import {
   oauthAccessToken,
   oauthClient,
@@ -48,7 +48,7 @@ export async function listConnectedClientsUsing(
 }
 
 export function listConnectedClients(userId: string): Promise<ConnectedClient[]> {
-  return listConnectedClientsUsing(getDb(), userId);
+  return listConnectedClientsUsing(getSystemDb(), userId);
 }
 
 export async function disconnectConnectedClientUsing(
@@ -88,5 +88,5 @@ export async function disconnectConnectedClientUsing(
 }
 
 export function disconnectConnectedClient(consentId: string, userId: string): Promise<void> {
-  return disconnectConnectedClientUsing(getDb(), consentId, userId);
+  return disconnectConnectedClientUsing(getSystemDb(), consentId, userId);
 }

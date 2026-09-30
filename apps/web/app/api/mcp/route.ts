@@ -1,13 +1,13 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createInsufficientScopeError } from "@better-auth/core/oauth2";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { getAuth } from "@/lib/auth/runtime";
 import { ALL_MCP_SCOPES, readBayouAuthConfig } from "@/lib/auth/better-auth";
 import { loadUserPrincipalUsing } from "@/lib/db/access-control";
-import { getDb } from "@/lib/db/client";
-import { user } from "@/lib/db/schema";
+import { withTenant, getSystemDb } from "@/lib/db/client";
+import { member, user } from "@/lib/db/schema";
 import { createBayouMcpServer } from "@/lib/mcp/server";
 import { requiredMcpToolScope } from "@/lib/mcp/tools/scopes";
 
@@ -96,8 +96,10 @@ function createProtectedMcpEndpoint() {
     async (request, claims) => {
       const subject = claims.sub;
       const generation = claims.bayou_session_generation;
+      const tenantId = claims.bayou_tenant_id;
+      const membershipId = claims.bayou_membership_id;
       if (
-        typeof subject !== "string"
+        typeof membershipId !== "string" || !membershipId || typeof tenantId !== "string" || !tenantId || typeof subject !== "string"
         || !subject
         || typeof generation !== "number"
         || !Number.isSafeInteger(generation)
@@ -105,7 +107,7 @@ function createProtectedMcpEndpoint() {
       ) {
         return rejectedRequest("Access token subject or session generation is invalid", 401);
       }
-      const database = getDb();
+      const database = getSystemDb();
       const [currentUser] = await database
         .select({ sessionGeneration: user.sessionGeneration })
         .from(user)
@@ -114,7 +116,10 @@ function createProtectedMcpEndpoint() {
       if (!currentUser || currentUser.sessionGeneration !== generation) {
         return rejectedRequest("Access token session generation is stale", 401);
       }
-      const principal = await loadUserPrincipalUsing(database, subject);
+      const [membership] = await database.select({ id: member.id }).from(member)
+        .where(and(eq(member.id, membershipId), eq(member.userId, subject), eq(member.organizationId, tenantId))).limit(1);
+      if (!membership) return rejectedRequest("Organization membership has been revoked", 401);
+      const principal = await loadUserPrincipalUsing(database, subject, tenantId);
       if (!principal) return rejectedRequest("Access token subject is invalid", 401);
       if (principal.passwordChangeRequired) {
         return rejectedRequest("Password change required", 403, "password_change_required");
@@ -136,7 +141,7 @@ function createProtectedMcpEndpoint() {
         resource,
         extra: { subject, principal },
       };
-      return mcpHandler.fetch(request, { authInfo });
+      return withTenant(tenantId, () => mcpHandler.fetch(request, { authInfo }));
     },
     {
       resource: config.resource,

@@ -1,26 +1,25 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { createHash } from "node:crypto";
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 
 import { hasPermission } from "../lib/auth/authorization";
-import { authorizeQueryRequest, authorizeQueryRequestUsing } from "../lib/auth/query";
+import { authorizeQueryRequestUsing } from "../lib/auth/query";
 import type { BrowserAuthSession, QueryKeyPrincipal } from "../lib/db/access-control";
 import type { Database } from "../lib/db/client";
 
 const queryKey = `byq_${"A".repeat(43)}`;
-const originalDigest = process.env.BAYOU_QUERY_KEY_SHA256;
-const browserRequest = new Request("http://localhost/api/query/v1", {
-  headers: { cookie: "better-auth.session_token=opaque" },
-});
-
-beforeEach(() => {
-  process.env.BAYOU_QUERY_KEY_SHA256 = createHash("sha256").update(queryKey).digest("hex");
-});
-
-afterEach(() => {
-  if (originalDigest === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
-  else process.env.BAYOU_QUERY_KEY_SHA256 = originalDigest;
-});
+let accepted = true;
+const browserRequest = new Request("http://localhost/api/query/v1", { headers: { cookie: "better-auth.session_token=opaque" } });
+beforeEach(() => { accepted = true; });
+function queryDatabase(): Database {
+  const builder = { from: () => builder, where: (condition: import("drizzle-orm").SQL) => {
+    const params = new PgDialect().sqlToQuery(condition).params;
+    return { limit: async () => accepted && params.includes(createHash("sha256").update(queryKey).digest("hex")) ? [{ id: "query-key", tenantId: "default" }] : [] };
+  } };
+  return { select: () => builder } as unknown as Database;
+}
+const authorizeMachine = (request: Request) => authorizeQueryRequestUsing(async () => null, request, queryDatabase());
 
 function bearer(value: string): Request {
   return new Request("http://localhost/api/query/v1", { headers: { authorization: `Bearer ${value}` } });
@@ -29,7 +28,7 @@ function databaseForPrincipal(): Database {
   let call = 0;
   return {
     execute: async () => call++ === 0
-      ? [{ userId: "deployment-admin", storedGeneration: 1, currentGeneration: 1 }]
+      ? [{ tenantId: "default",  userId: "deployment-admin", storedGeneration: 1, currentGeneration: 1 }]
       : [{
           subject: "deployment-admin",
           name: "Deployment administrator",
@@ -47,18 +46,18 @@ function databaseForPrincipal(): Database {
 }
 
 test("accepts a configured byq key and observes revocation on the next request", async () => {
-  expect(await authorizeQueryRequest(bearer(queryKey))).toMatchObject({
+  expect(await authorizeMachine(bearer(queryKey))).toMatchObject({ tenantId: "default",
     kind: "query_key",
     permission: "queries:read",
     namespaceAccess: { kind: "all" },
   } satisfies Partial<QueryKeyPrincipal>);
-  process.env.BAYOU_QUERY_KEY_SHA256 = "";
-  await expect(authorizeQueryRequest(bearer(queryKey))).rejects.toMatchObject({ code: "unauthenticated" });
+  accepted = false;
+  await expect(authorizeMachine(bearer(queryKey))).rejects.toMatchObject({ code: "unauthenticated" });
 });
 
 test("rejects ingestion, sync, malformed, and unknown query credentials", async () => {
   for (const credential of [`byu_${"A".repeat(43)}`, "engine-sync-secret", "byq_short", `byq_${"B".repeat(43)}`]) {
-    await expect(authorizeQueryRequest(bearer(credential))).rejects.toMatchObject({ code: "unauthenticated" });
+    await expect(authorizeMachine(bearer(credential))).rejects.toMatchObject({ code: "unauthenticated" });
   }
 });
 

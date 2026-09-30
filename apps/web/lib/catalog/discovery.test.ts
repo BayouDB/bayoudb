@@ -6,7 +6,7 @@ import { discoverSamplesUsing } from "./discovery";
 
 const request={mode:"groups",paths:[],search:"",groupBy:""};
 function principal(permissions: ControlPermission[]): UserPrincipal {
-  return {kind:"user",subject:"operator",name:"Operator",email:"test@example.com",passwordChangeRequired:false,roles:[{id:"role",name:"Role",systemKey:null,permissions,namespaceAccess:{kind:"all"}}]};
+  return { tenantId: "default", kind:"user",subject:"operator",name:"Operator",email:"test@example.com",passwordChangeRequired:false,roles:[{id:"role",name:"Role",systemKey:null,permissions,namespaceAccess:{kind:"all"}}]};
 }
 test("sample permissions are independent and lack of permission fails before any database read",async()=>{
   let reads=0;

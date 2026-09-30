@@ -9,7 +9,7 @@ import {
 import type { UserPrincipal } from "./session";
 
 function principal(roles: UserPrincipal["roles"]): UserPrincipal {
-  return {
+  return { tenantId: "default",
     kind: "user",
     subject: "user-1",
     name: "Test user",

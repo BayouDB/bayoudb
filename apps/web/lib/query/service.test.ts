@@ -45,7 +45,7 @@ describe("aggregate query service", () => {
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: "2027-01-01T00:05:00Z", projected_labels: { region: "us" }, value: 3 }),
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: "2027-01-01T00:00:00Z", projected_labels: { region: "eu" }, value: 2 }),
       ].join("\n"),
-    }));
+    }), "default");
     expect(response.apiVersion).toBe("v1");
     // Membership is proved in Postgres, so the namespace the caller named is
     // the one resolution was asked about and the one the envelope reports.
@@ -66,7 +66,7 @@ describe("aggregate query service", () => {
       { ...base, groupBy: ["secret"] },
       { ...base, bucketSeconds: 7 },
       withSource({ aggregation: { kind: "approx_distinct" } }),
-    ]) await expect(executeQueryUsing(parseQueryRequest(input), dependencies({ execute }))).rejects.toThrow();
+    ]) await expect(executeQueryUsing(parseQueryRequest(input), dependencies({ execute }), "default")).rejects.toThrow();
     expect(calls).toBe(0);
   });
 
@@ -84,7 +84,7 @@ describe("aggregate query service", () => {
       await expect(executeQueryUsing(parseQueryRequest(withSource({ aggregation: { kind } })), dependencies({
         resolve: async () => [stringMetric],
         execute,
-      }))).rejects.toThrow();
+      }), "default")).rejects.toThrow();
     }
     expect(calls).toBe(0);
   });
@@ -93,7 +93,7 @@ describe("aggregate query service", () => {
     const request = parseQueryRequest(withSource({ aggregation: { kind: "percentiles", values: [0.99, 0.5] } }));
     const response = await executeQueryUsing(request, dependencies({
       execute: async () => JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: "2027-01-01T00:00:00Z", projected_labels: {}, values: [5, 99] }),
-    }));
+    }), "default");
     // Every point stays a number: a reader never unpacks an object value.
     expect(response.series.map((series) => series.measurement)).toEqual([
       { kind: "percentile", level: 0.5 },
@@ -108,11 +108,11 @@ describe("aggregate query service", () => {
     await executeQueryUsing(parseQueryRequest(withSource({ version: { mode: "all" } })), dependencies({
       resolve: async () => [metric, second],
       execute: async (_sql, parameters) => { calls += 1; expect(parameters?.metric_id_1?.value).toBe(second.sourceVersionId); return ""; },
-    }));
+    }), "default");
     expect(calls).toBe(1);
     await expect(executeQueryUsing(parseQueryRequest(withSource({ version: { mode: "all" } })), dependencies({
       resolve: async () => Array.from({ length: 65 }, (_, index) => ({ ...metric, sourceVersionId: `018f47a8-20cf-7af7-8f14-${String(index).padStart(12, "0")}`, version: index + 1 })),
-    }))).rejects.toThrow("Request validation failed");
+    }), "default")).rejects.toThrow("Request validation failed");
   });
 
   test("excludeInProgress drops a half-filled current bucket but keeps completed ones", async () => {
@@ -126,7 +126,7 @@ describe("aggregate query service", () => {
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: completed, projected_labels: { region: "us" }, value: 3 }),
         JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket: inProgress, projected_labels: { region: "us" }, value: 9 }),
       ].join("\n"),
-    }));
+    }), "default");
     expect((await rows(false)).series[0]?.points.map((point) => point.value)).toEqual([3, 9]);
     expect((await rows(true)).series[0]?.points.map((point) => point.value)).toEqual([3]);
   });
@@ -147,7 +147,7 @@ describe("aggregate query service", () => {
           expect(request).toMatchObject({ namespaceId: NAMESPACE_ID, definitionId: DEFINITION_ID, version: { mode: "current" }, bucketSeconds: 300, groupBy: ["region"] });
           return derivedResult;
         },
-      },
+      }, "default",
     );
     expect(baseCalls).toBe(0);
     expect(response.source).toEqual({ namespaceId: NAMESPACE_ID, kind: "derived_metric", definitionId: DEFINITION_ID });

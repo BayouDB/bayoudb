@@ -1,3 +1,4 @@
+import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import { resolveStorageConnection } from "../storage/store";
@@ -62,10 +63,12 @@ export async function discoverSamplesQueryUsing(
   connection: ClickHouseConnection,
   access: DiscoveryAccess,
   input: SampleDiscoveryRequest,
+  tenantId: string,
 ): Promise<SampleDiscoveryPage> {
   const request = parseDiscoveryRequest(input);
   const cursor = decodeCursor(request.cursor, request.mode);
   const parameters: Record<string, ClickHouseParameter> = {
+    tenant: { type: "String", value: tenantId },
     limit: { type: "UInt16", value: String(request.limit + 1) },
     search: { type: "String", value: request.search },
   };
@@ -124,7 +127,7 @@ export async function discoverSamplesQueryUsing(
     max(sampled_at) AS latest_seen,
     argMax(expires_at, tuple(sampled_at, sample_id)) AS latest_expiry
   FROM event_key_samples
-  WHERE (${scopes.join(" OR ")})
+  WHERE tenant_id = {tenant:String} AND (${scopes.join(" OR ")})
   GROUP BY sample_scope_kind, sample_scope_id, key_hash
   HAVING latest_expiry > now64(3)
 ), filtered AS (
@@ -184,5 +187,5 @@ ORDER BY toString(sample_scope_kind), sample_scope_id, key_hash LIMIT {limit:UIn
 }
 
 export async function discoverSamplesQuery(access: DiscoveryAccess, input: SampleDiscoveryRequest) {
-  return discoverSamplesQueryUsing(fetch, await resolveStorageConnection(), access, input);
+  return discoverSamplesQueryUsing(fetch, await resolveStorageConnection(), access, input, currentTenantId());
 }

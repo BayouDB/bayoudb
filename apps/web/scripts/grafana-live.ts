@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -12,7 +11,6 @@ const grafanaOrigin = `http://127.0.0.1:${grafanaPort}`;
 const admin = process.env.BAYOU_ADMIN_USERNAME ?? "admin";
 const password = process.env.BAYOU_ADMIN_PASSWORD ?? "admin";
 const auth = `Basic ${Buffer.from(`${admin}:${password}`).toString("base64")}`;
-const queryKey = `byq_${"G".repeat(43)}`;
 
 function run(command: string[], environment: Record<string, string> = {}, cwd = root): void {
   const result = Bun.spawnSync(command, { cwd, env: { ...process.env, ...environment }, stdout: "inherit", stderr: "inherit" });
@@ -24,12 +22,12 @@ async function grafana(pathname: string, init: RequestInit = {}): Promise<Respon
 }
 
 async function main(): Promise<void> {
-  const previous = process.env.BAYOU_QUERY_KEY_SHA256;
-  process.env.BAYOU_QUERY_KEY_SHA256 = createHash("sha256").update(queryKey).digest("hex");
   const fixture = await FullStackFixture.start();
   let composeStarted = false;
   try {
     const cookie = await fixture.login();
+    const machineCredential = await fixture.mutate<{ id: string; key: string }>(cookie, "/api/control/query-keys", { name: "Acceptance dashboard" });
+    const queryKey = machineCredential.key;
     const namespaceId = await fixture.defaultNamespaceId(cookie);
     const alternateNamespace = await fixture.mutate<{ id: string; name: string }>(cookie, "/api/control/namespaces", {
       name: "Grafana alternate",
@@ -52,9 +50,9 @@ async function main(): Promise<void> {
       labels: [{ name: "region", path: "region", source: "event" }],
       timestampSource: { kind: "wallClock" },
     });
-    await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-      ('${definition.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 901, map('region','us'), 10),
-      ('${definition.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
+    await fixture.clickhouse(`INSERT INTO metrics_ingest (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('default', '${definition.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 901, map('region','us'), 10),
+      ('default', '${definition.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 902, map('region','us'), 20)`, fixture.clickhouseDatabase);
 
     const errors = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
       namespaceId,
@@ -69,9 +67,9 @@ async function main(): Promise<void> {
       labels: [{ name: "region", path: "region", source: "event" }],
       timestampSource: { kind: "wallClock" },
     });
-    await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-      ('${errors.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 911, map('region','us'), 2),
-      ('${errors.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 912, map('region','us'), 3)`, fixture.clickhouseDatabase);
+    await fixture.clickhouse(`INSERT INTO metrics_ingest (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('default', '${errors.value.metricId}', now() - INTERVAL 60 SECOND, now() - INTERVAL 55 SECOND, 30, 911, map('region','us'), 2),
+      ('default', '${errors.value.metricId}', now() - INTERVAL 30 SECOND, now() - INTERVAL 25 SECOND, 30, 912, map('region','us'), 3)`, fixture.clickhouseDatabase);
 
     // The same two sources published as one derived metric, so the proxy is
     // exercised on a source whose aggregates the panel cannot choose.
@@ -366,7 +364,8 @@ async function main(): Promise<void> {
       await browser.close();
     }
 
-    await fixture.restartControlPlane({ BAYOU_QUERY_KEY_SHA256: "" });
+    const revoke = await fetch(`${fixture.controlOrigin}/api/control/query-keys`, { method: "DELETE", headers: { cookie, origin: fixture.controlOrigin, "content-type": "application/json" }, body: JSON.stringify({ id: machineCredential.id }) });
+    if (!revoke.ok) throw new Error("Could not revoke query key");
     const revoked = await query(metricSource({ kind: "count" }));
     const revokedDerived = await query({ kind: "derived_metric", definitionId: derived.definitionId, version: { mode: "current" } });
     const revokedDerivedText = await revokedDerived.text();
@@ -410,8 +409,6 @@ async function main(): Promise<void> {
       try { run(["docker", "compose", "-f", "docker/compose.yaml", "-f", "docker/compose.demo.yaml", "stop", "grafana"], { GRAFANA_PORT: String(grafanaPort) }); } catch { /* retain original failure */ }
     }
     await fixture.stop();
-    if (previous === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
-    else process.env.BAYOU_QUERY_KEY_SHA256 = previous;
   }
 }
 

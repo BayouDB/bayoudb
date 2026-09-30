@@ -8,7 +8,7 @@ import { GETUsing } from "./route";
 import type { QueryKeyPrincipal } from "@/lib/db/access-control";
 import type { QuerySource } from "@/lib/query/contract";
 
-const principal: QueryKeyPrincipal = {
+const principal: QueryKeyPrincipal = { tenantId: "default",
   kind: "query_key",
   subject: "query-key:test",
   permission: "queries:read",

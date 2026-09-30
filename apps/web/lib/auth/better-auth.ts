@@ -10,10 +10,10 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { constantTimeEqual, hashPassword, makeSignature, verifyPassword } from "better-auth/crypto";
-import { jwt } from "better-auth/plugins";
+import { jwt, organization } from "better-auth/plugins";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 
-import { getDb, type Database, type DatabaseTransaction } from "../db/client";
+import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
 import * as schema from "../db/schema";
 
 type AuthDatabase = Database | DatabaseTransaction;
@@ -201,14 +201,26 @@ function sessionHooks(database: AuthDatabase): NonNullable<BetterAuthOptions["da
             .limit(1);
           const state = rows[0];
           if (!state || state.disabledAt) return false;
+          const memberships = await database.select({ organizationId: schema.member.organizationId })
+            .from(schema.member).where(eq(schema.member.userId, createdSession.userId))
+            .orderBy(schema.member.createdAt, schema.member.organizationId);
+          const requested = createdSession.activeOrganizationId;
+          const tenantId = typeof requested === "string"
+            ? memberships.find((m) => m.organizationId === requested)?.organizationId
+            : memberships[0]?.organizationId;
+          if (!tenantId) return false;
           return {
             data: {
               ...createdSession,
+              activeOrganizationId: tenantId,
               userSessionGeneration: state.sessionGeneration,
             },
           };
         },
         after: async (createdSession) => {
+          const [membership] = await database.select({ id: schema.member.id }).from(schema.member)
+            .where(and(eq(schema.member.userId, createdSession.userId), eq(schema.member.organizationId, String(createdSession.activeOrganizationId)))).limit(1);
+          if (!membership) throw new APIError("FORBIDDEN", { message: "Organization membership required" });
           const authenticatedAt = new Date();
           const expiry = new Date(createdSession.expiresAt);
           const refreshFloor = new Date(authenticatedAt.getTime() + REFRESH_TOKEN_SECONDS * 1000);
@@ -220,6 +232,8 @@ function sessionHooks(database: AuthDatabase): NonNullable<BetterAuthOptions["da
             .insert(schema.oauthSessionLineage)
             .values({
               sessionId: createdSession.id,
+              tenantId: String(createdSession.activeOrganizationId),
+              membershipId: membership.id,
               userId: createdSession.userId,
               sessionGeneration: generation,
               authenticatedAt,
@@ -297,10 +311,23 @@ function createBayouAuthOptions(
     },
     databaseHooks: sessionHooks(database),
     plugins: [
+      organization({ allowUserToCreateOrganization: false }),
       jwt(),
       mcp({
         loginPage: "/login",
         consentPage: "/oauth/consent",
+        postLogin: {
+          page: "/oauth/consent",
+          shouldRedirect: async () => false,
+          consentReferenceId: async ({ user, session }) => {
+            const tenantId = session.activeOrganizationId;
+            if (typeof tenantId !== "string") throw new APIError("FORBIDDEN", { message: "Organization required" });
+            const [membership] = await database.select({ id: schema.member.id }).from(schema.member)
+              .where(and(eq(schema.member.userId, user.id), eq(schema.member.organizationId, tenantId))).limit(1);
+            if (!membership) throw new APIError("FORBIDDEN", { message: "Organization membership required" });
+            return membership.id;
+          },
+        },
         resource: config.resource,
         allowInsecureHttp: allowDemoClientRegistration,
         scopes: [...ALL_MCP_SCOPES, "offline_access"],
@@ -308,7 +335,7 @@ function createBayouAuthOptions(
         refreshTokenExpiresIn: dependencies.refreshTokenExpiresIn ?? REFRESH_TOKEN_SECONDS,
         extensions: [{
           claims: {
-            accessToken: async ({ user, sessionId }) => {
+            accessToken: async ({ user, sessionId, referenceId }) => {
               if (
                 !user
                 || typeof user.id !== "string"
@@ -333,9 +360,11 @@ function createBayouAuthOptions(
                 ))
                 .returning({
                   sessionGeneration: schema.oauthSessionLineage.sessionGeneration,
+                  tenantId: schema.oauthSessionLineage.tenantId,
+                  membershipId: schema.oauthSessionLineage.membershipId,
                 });
-              return lineage && Number.isSafeInteger(lineage.sessionGeneration) && lineage.sessionGeneration > 0
-                ? { bayou_session_generation: lineage.sessionGeneration }
+              return lineage && lineage.membershipId === referenceId && Number.isSafeInteger(lineage.sessionGeneration) && lineage.sessionGeneration > 0
+                ? { bayou_session_generation: lineage.sessionGeneration, bayou_tenant_id: lineage.tenantId, bayou_membership_id: lineage.membershipId }
                 : {};
             },
           },
@@ -352,13 +381,13 @@ function createBayouAuthOptions(
   };
 }
 
-export function createBayouSessionAuth(database: Database = getDb()) {
+export function createBayouSessionAuth(database: Database = getSystemDb()) {
   const config = readBayouAuthConfig();
   return betterAuth(createBayouAuthOptions(database, config, {}));
 }
 
 export function createBayouAuth(dependencies: BayouAuthDependencies = {}) {
   const config = readBayouAuthConfig();
-  const database = dependencies.database ?? getDb();
+  const database = dependencies.database ?? getSystemDb();
   return betterAuth(createBayouAuthOptions(database, config, dependencies));
 }

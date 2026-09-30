@@ -1,4 +1,5 @@
-import { authorizeQueryRequest, type QueryPrincipal } from "@/lib/auth/query";
+import { tenantQueryRoute } from "@/lib/auth/tenant";
+import { authorizeQueryRequest } from "@/lib/auth/query";
 import { authorizedNamespaceIds, requireNamespacePermission, requirePermission } from "@/lib/auth/authorization";
 import { ApplicationError } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
@@ -88,11 +89,13 @@ export async function GETUsing(request: Request, dependencies: QueryMetadataRout
 }
 
 export function GET(request: Request): Promise<Response> {
-  return GETUsing(request, {
-    authorize: authorizeQueryRequest,
-    listNamespaces: listNamespaceSummaries,
-    getNamespace: getNamespaceSummary,
-    list: listQueryDefinitions,
-    listVersions: listVersionMetadata,
+  return tenantQueryRoute(request, async () => {
+    return GETUsing(request, {
+      authorize: authorizeQueryRequest,
+      listNamespaces: listNamespaceSummaries,
+      getNamespace: getNamespaceSummary,
+      list: listQueryDefinitions,
+      listVersions: listVersionMetadata,
+    });
   });
 }

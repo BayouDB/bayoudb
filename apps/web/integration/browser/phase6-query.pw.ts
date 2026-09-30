@@ -43,11 +43,11 @@ test.beforeAll(async () => {
   });
   for (const [offset, metricId] of [definition.value.metricId, current.value.metricId].entries()) {
     await fixture.clickhouse(`INSERT INTO metrics_ingest
-      (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-      ('${metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, ${301 + offset * 10}, map('region','us','platform','pc'), 10),
-      ('${metricId}', '2027-01-15 08:00:30', '2027-01-15 08:00:40', 30, ${302 + offset * 10}, map('region','us','platform','mobile'), 20),
-      ('${metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, ${303 + offset * 10}, map('region','eu'), 30),
-      ('${metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, ${304 + offset * 10}, map('region','eu','platform',''), 40)`, fixture.clickhouseDatabase);
+      (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('default', '${metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, ${301 + offset * 10}, map('region','us','platform','pc'), 10),
+      ('default', '${metricId}', '2027-01-15 08:00:30', '2027-01-15 08:00:40', 30, ${302 + offset * 10}, map('region','us','platform','mobile'), 20),
+      ('default', '${metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, ${303 + offset * 10}, map('region','eu'), 30),
+      ('default', '${metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, ${304 + offset * 10}, map('region','eu','platform',''), 40)`, fixture.clickhouseDatabase);
   }
 
   // A second numeric source, so a derived metric has two real inputs to align.
@@ -57,9 +57,9 @@ test.beforeAll(async () => {
     valueExpression: "errors",
   });
   await fixture.clickhouse(`INSERT INTO metrics_ingest
-    (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-    ('${errors.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 401, map('region','us','platform','pc'), 5),
-    ('${errors.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 402, map('region','eu','platform','pc'), 5)`,
+    (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+    ('default', '${errors.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 401, map('region','us','platform','pc'), 5),
+    ('default', '${errors.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 402, map('region','eu','platform','pc'), 5)`,
     fixture.clickhouseDatabase);
 
   // Error share over the two sources: 100 × errors ÷ (amount + errors), driven

@@ -47,7 +47,7 @@
 //! use bayou_clickhouse::{AsyncInsertMode, ClickHouseConfig, MetricWriter};
 //! # async fn example(rows: &[bayou_core::MetricRow]) -> Result<(), Box<dyn std::error::Error>> {
 //! let writer = MetricWriter::new(ClickHouseConfig::from_env()?)?;
-//! let outcome = writer.write(rows, AsyncInsertMode::WaitForFlush).await;
+//! let outcome = writer.write("tenant-id", rows, AsyncInsertMode::WaitForFlush).await;
 //!
 //! if outcome.is_complete_success() {
 //!     // 200 — every row reached its requested acknowledgement point.

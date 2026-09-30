@@ -1,3 +1,4 @@
+import { tenantRoute } from "@/lib/auth/tenant";
 import { authenticateControlRequest } from "@/lib/auth/request";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
@@ -15,11 +16,13 @@ import { parseJsonObject } from "@/lib/validation/request";
  * is fixed. Preview readiness is decided by `/preview` itself, per stage.
  */
 export async function POST(request: Request): Promise<Response> {
-  return controlHandler(async () => {
-    const principal = await authenticateControlRequest(request, true);
-    const body = await parseJsonObject(request);
-    const draft = parseDerivedMetricDraft(body.draft);
-    requireNamespacePermission(principal, "definitions:write", draft.namespaceId, "Namespace");
-    return validateDraftUsing(getDb(), draft, "publish");
+  return tenantRoute(request, async () => {
+    return controlHandler(async () => {
+      const principal = await authenticateControlRequest(request, true);
+      const body = await parseJsonObject(request);
+      const draft = parseDerivedMetricDraft(body.draft);
+      requireNamespacePermission(principal, "definitions:write", draft.namespaceId, "Namespace");
+      return validateDraftUsing(getDb(), draft, "publish");
+    });
   });
 }

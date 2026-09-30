@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { createLocalAccountIssuer } from "better-auth/db";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -18,6 +18,8 @@ async function ensureBootstrapState(db: Database): Promise<"created" | "ready"> 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('bayou:auth-bootstrap', 0))`);
 
+    await tx.execute(sql`SELECT set_config('bayou.tenant_id', 'default', true)`);
+    await tx.insert(schema.organization).values({ id: "default", name: "Default", slug: "default" }).onConflictDoNothing();
     const users = await tx
       .select()
       .from(schema.user)
@@ -70,10 +72,11 @@ async function ensureBootstrapState(db: Database): Promise<"created" | "ready"> 
       }
     }
 
+    await tx.insert(schema.member).values({ id: randomUUID(), organizationId: "default", userId: DEPLOYMENT_ADMIN_USER_ID, role: "owner" }).onConflictDoUpdate({ target: [schema.member.organizationId, schema.member.userId], set: { role: "owner" } });
     const systemRoles = await tx
       .select()
       .from(schema.roles)
-      .where(eq(schema.roles.systemKey, "administrator"));
+      .where(and(eq(schema.roles.systemKey, "administrator"), eq(schema.roles.tenantId, "default")));
     if (systemRoles.length > 1) throw new Error("More than one Administrator system role exists");
     const administrator = systemRoles[0] ?? (await tx
       .insert(schema.roles)
@@ -98,7 +101,7 @@ async function ensureBootstrapState(db: Database): Promise<"created" | "ready"> 
     const assignment = await tx
       .select({ userId: schema.userRoles.userId })
       .from(schema.userRoles)
-      .where(eq(schema.userRoles.userId, DEPLOYMENT_ADMIN_USER_ID))
+      .where(and(eq(schema.userRoles.userId, DEPLOYMENT_ADMIN_USER_ID), eq(schema.userRoles.tenantId, "default")))
       .limit(1);
     if (!assignment.some((row) => row.userId === DEPLOYMENT_ADMIN_USER_ID)) {
       await tx.insert(schema.userRoles).values({
@@ -109,12 +112,17 @@ async function ensureBootstrapState(db: Database): Promise<"created" | "ready"> 
       const fixedRoleAssignment = await tx
         .select({ roleId: schema.userRoles.roleId })
         .from(schema.userRoles)
-        .where(eq(schema.userRoles.userId, DEPLOYMENT_ADMIN_USER_ID));
+        .where(and(eq(schema.userRoles.userId, DEPLOYMENT_ADMIN_USER_ID), eq(schema.userRoles.tenantId, "default")));
       if (!fixedRoleAssignment.some((row) => row.roleId === administrator.id)) {
         throw new Error("Deployment administrator is missing the Administrator role");
       }
     }
 
+    const demoKey = process.env.BAYOU_DEMO_QUERY_KEY;
+    if (process.env.BAYOU_DEMO_MODE === "1" && demoKey) {
+      if (!/^byq_[A-Za-z0-9_-]{43}$/.test(demoKey)) throw new Error("Invalid demo query key");
+      await tx.insert(schema.queryApiKeys).values({ tenantId: "default", name: "Demo Grafana", keyPrefix: demoKey.slice(0, 12), sha256: createHash("sha256").update(demoKey).digest("hex") }).onConflictDoNothing();
+    }
     return created ? "created" : "ready";
   });
 }

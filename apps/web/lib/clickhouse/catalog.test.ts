@@ -50,7 +50,7 @@ describe("catalog reads", () => {
       connection,
       "descriptor",
       scopeId,
-      { limit: 2 },
+      { limit: 2 }, "default",
     );
 
     expect(seen.sql).toContain("argMax(key_values, sampled_at)");
@@ -81,7 +81,7 @@ describe("catalog reads", () => {
       connection,
       "unmatched",
       scopeId,
-      { limit: 1 },
+      { limit: 1 }, "default",
     );
     expect(page.entries.map(({ keyHash }) => keyHash)).toEqual(["3"]);
     expect(page.truncated).toBeTrue();
@@ -97,7 +97,7 @@ describe("catalog reads", () => {
       ].join("\n")),
       connection,
       "descriptor",
-      scopeId,
+      scopeId, {}, "default",
     );
     expect(page.facets).toEqual([
       { path: "appName", values: [{ value: '"web"', entries: 2 }] },
@@ -110,11 +110,11 @@ describe("catalog reads", () => {
 
   test("bounds the limit and rejects one past the maximum", async () => {
     const { seen, respond } = capture();
-    await queryCatalogUsing(respond(""), connection, "descriptor", scopeId);
+    await queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {}, "default");
     expect(seen.form?.get("param_limit")).toBe("51");
-    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, { limit: MAX_CATALOG_LIMIT + 1 }))
+    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, { limit: MAX_CATALOG_LIMIT + 1 }, "default"))
       .rejects.toThrow("Request validation failed");
-    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, { limit: 0 }))
+    await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, { limit: 0 }, "default"))
       .rejects.toThrow("Request validation failed");
   });
 
@@ -125,7 +125,7 @@ describe("catalog reads", () => {
         { path: "eventName", values: ['"checkout"', '"refund"'] },
         { path: "appName", values: ['"web"'] },
       ],
-    });
+    }, "default");
     expect(seen.sql).toContain("HAVING latest_key_values[{f0p:String}] IN ({f0v0:String}, {f0v1:String})");
     expect(seen.sql).toContain("AND latest_key_values[{f1p:String}] IN ({f1v0:String})");
     expect(seen.sql).not.toContain("checkout");
@@ -143,7 +143,7 @@ describe("catalog reads", () => {
         lastSeenAt: "2027-01-15T08:00:00.000Z",
         keyHash: "3",
       },
-    });
+    }, "default");
     expect(seen.sql).toContain(
       "last_seen_at < {cursor_time:DateTime64(3, 'UTC')}",
     );
@@ -157,15 +157,15 @@ describe("catalog reads", () => {
     const { respond } = capture();
     await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {
       after: { lastSeenAt: "not-a-time", keyHash: "3" },
-    })).rejects.toThrow("Request validation failed");
+    }, "default")).rejects.toThrow("Request validation failed");
     await expect(queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {
       after: { lastSeenAt: "2027-01-15T08:00:00.000Z", keyHash: "03" },
-    })).rejects.toThrow("Request validation failed");
+    }, "default")).rejects.toThrow("Request validation failed");
   });
 
   test("omits the HAVING clause entirely when nothing is filtered", async () => {
     const { seen, respond } = capture();
-    await queryCatalogUsing(respond(""), connection, "descriptor", scopeId);
+    await queryCatalogUsing(respond(""), connection, "descriptor", scopeId, {}, "default");
     expect(seen.sql).not.toContain("HAVING");
     expect(seen.sql).toContain("GROUP BY key_hash\n  ORDER BY last_seen_at DESC");
   });
@@ -254,7 +254,7 @@ describe("catalog payload reads", () => {
       connection,
       "descriptor",
       scopeId,
-      "340282366920938463463374607431768211455",
+      "340282366920938463463374607431768211455", "default",
     );
     expect(seen.sql).toContain("key_hash = toUInt128({key_hash:String})");
     expect(seen.sql).toContain("argMax(base64Encode(payload), sampled_at)");
@@ -273,16 +273,16 @@ describe("catalog payload reads", () => {
     const { respond } = capture();
     // 2^128 and above wrap to a different, valid-looking combination in SQL.
     for (const hash of ["340282366920938463463374607431768211456", "400000000000000000000000000000000000000"]) {
-      await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, hash))
+      await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, hash, "default"))
         .rejects.toThrow("Request validation failed");
     }
     for (const malformed of ["", "-1", "0x10", "007", "1".repeat(40), "1 "]) {
-      await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, malformed))
+      await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, malformed, "default"))
         .rejects.toThrow("Request validation failed");
     }
     // The inclusive maximum stays addressable.
     const max = (BigInt(2) ** BigInt(128) - BigInt(1)).toString();
-    await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, max))
+    await expect(queryCatalogPayloadUsing(respond(payloadRow()), connection, "descriptor", scopeId, max, "default"))
       .resolves.toBeDefined();
   });
 
@@ -293,7 +293,7 @@ describe("catalog payload reads", () => {
       connection,
       "descriptor",
       scopeId,
-      "1",
+      "1", "default",
     );
     expect(result).toEqual({
       oversized: {
@@ -311,14 +311,14 @@ describe("catalog payload reads", () => {
       connection,
       "descriptor",
       scopeId,
-      "1",
+      "1", "default",
     );
     expect(result).toHaveProperty("oversized");
   });
 
   test("a missing combination is not found rather than an empty payload", async () => {
     const { respond } = capture();
-    await expect(queryCatalogPayloadUsing(respond(""), connection, "descriptor", scopeId, "1"))
+    await expect(queryCatalogPayloadUsing(respond(""), connection, "descriptor", scopeId, "1", "default"))
       .rejects.toThrow("catalog entry not found");
   });
 });

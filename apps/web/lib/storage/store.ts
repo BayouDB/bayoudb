@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { getDb, type Database, type DatabaseTransaction } from "../db/client";
+import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
 import { deploymentStorage, storageConnections } from "../db/schema";
 import { withSnapshotMutationUsing } from "../db/snapshot-transaction";
 import {
@@ -37,7 +37,7 @@ function view(row: typeof storageConnections.$inferSelect): ConnectionView {
   return safe;
 }
 export async function readStorageView(
-  database: Db = getDb(),
+  database: Db = getSystemDb(),
 ): Promise<ConnectionView | null> {
   const row = await readRow(database);
   return row ? view(row) : null;
@@ -62,7 +62,7 @@ export async function resolveStorageConnection(
   scope: StorageScope = DEPLOYMENT_STORAGE,
 ): Promise<StorageConnection> {
   if (scope.kind !== "deployment") throw new Error("Unsupported storage scope");
-  const connection = await readStorageConnection(getDb());
+  const connection = await readStorageConnection(getSystemDb());
   if (!connection)
     throw new ApplicationError(
       "storage_not_configured",
@@ -72,7 +72,7 @@ export async function resolveStorageConnection(
 }
 export async function saveStorageConnection(
   input: Record<string, unknown>,
-  database: Database = getDb(),
+  database: Database = getSystemDb(),
   provision = inspectStorage,
 ) {
   return withSnapshotMutationUsing(database, async (tx) => {
@@ -136,7 +136,7 @@ export async function saveStorageConnection(
 
 export async function testStorageConnection(
   input: Record<string, unknown>,
-  database: Database = getDb(),
+  database: Database = getSystemDb(),
 ) {
   if (input.password !== undefined)
     return inspectStorage(parseConnection(input));

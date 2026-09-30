@@ -1,3 +1,4 @@
+import { tenantRoute } from "@/lib/auth/tenant";
 import { authenticateControlRequest } from "@/lib/auth/request";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
 import type { BrowserPrincipal } from "@/lib/auth/session";
@@ -10,15 +11,17 @@ import { parseJsonObject, requiredUuid } from "@/lib/validation/request";
 import { assertValidZenExpressions } from "@/lib/zen/adapter";
 
 export async function GET(request: Request): Promise<Response> {
-  return controlHandler(async () => {
-    const principal = await authenticateControlRequest(request);
-    const parameters = new URL(request.url).searchParams;
-    // Required, not defaulted: silently reading the default namespace would let a
-    // caller that forgot to scope its request look like it worked.
-    const namespaceId = requiredUuid(parameters.get("namespaceId"), "namespaceId");
-    requireNamespacePermission(principal, "definitions:read", namespaceId, "Namespace");
-    const includeHistory = parameters.get("history") === "true";
-    return { definitions: await listDefinitionsUsing(getDb(), { namespaceId, includeHistory }) };
+  return tenantRoute(request, async () => {
+    return controlHandler(async () => {
+      const principal = await authenticateControlRequest(request);
+      const parameters = new URL(request.url).searchParams;
+      // Required, not defaulted: silently reading the default namespace would let a
+      // caller that forgot to scope its request look like it worked.
+      const namespaceId = requiredUuid(parameters.get("namespaceId"), "namespaceId");
+      requireNamespacePermission(principal, "definitions:read", namespaceId, "Namespace");
+      const includeHistory = parameters.get("history") === "true";
+      return { definitions: await listDefinitionsUsing(getDb(), { namespaceId, includeHistory }) };
+    });
   });
 }
 
@@ -51,5 +54,7 @@ export async function POSTUsing(request: Request, authorize: Authorize): Promise
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return POSTUsing(request, (input) => authenticateControlRequest(input, true));
+  return tenantRoute(request, async () => {
+    return POSTUsing(request, (input) => authenticateControlRequest(input, true));
+  });
 }

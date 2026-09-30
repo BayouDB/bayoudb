@@ -54,7 +54,7 @@ impl RuntimeStorage {
             || url.query().is_some()
             || url.fragment().is_some()
             || url.path() != "/"
-            || connection.schema_version != 1
+            || connection.schema_version != 2
             || connection.revision == 0
             || connection.database.is_empty()
         {
@@ -84,7 +84,7 @@ impl RuntimeStorage {
         let connection = StorageConnection {
             connection_id: Uuid::new_v4(),
             revision: 1,
-            schema_version: 1,
+            schema_version: 2,
             url: c.url.clone(),
             database: c.database.clone(),
             username: c.user.clone(),

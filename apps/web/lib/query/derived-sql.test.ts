@@ -107,8 +107,8 @@ function cteFor(sql: string, slot: number): string {
 
 describe("buildDerivedQuery", () => {
   test("emits byte-deterministic parameterized SQL for the reference definition", () => {
-    const first = buildDerivedQuery(version(), request());
-    const second = buildDerivedQuery(version(), request());
+    const first = buildDerivedQuery(version(), request(), "result", "default");
+    const second = buildDerivedQuery(version(), request(), "result", "default");
     expect(first.parameters).toEqual(second.parameters);
     expect(second.sql).toBe(first.sql);
     expect(first.sql).toBe(
@@ -150,13 +150,13 @@ FORMAT JSONEachRow`,
     // Membership is settled in Postgres and the pinned version UUIDs are
     // globally unique, so a namespace term here would only be dead weight —
     // and a second, weaker place for the scope rule to be wrong.
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     expect(built.sql).not.toContain("namespace");
     expect(boundValues(built)).not.toContain(NAMESPACE_ID);
   });
 
   test("scans metrics exactly once per pinned input", () => {
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     expect(built.physicalScans).toBe(2);
     expect(built.sql.match(/FROM metrics/g)?.length).toBe(2);
     expect(built.sql.match(/^input_\d+ AS \(/gm)?.length).toBe(2);
@@ -175,7 +175,7 @@ FORMAT JSONEachRow`,
         right: { kind: "constant", value: 100 },
       },
     });
-    const built = buildDerivedQuery(single, request());
+    const built = buildDerivedQuery(single, request(), "result", "default");
     expect(built.physicalScans).toBe(1);
     expect(built.sql.match(/FROM metrics/g)?.length).toBe(1);
     expect(built.sql.match(/^input_\d+ AS \(/gm)).toEqual(["input_6 AS ("]);
@@ -192,7 +192,7 @@ FORMAT JSONEachRow`,
   });
 
   test("names CTEs and joins from the persisted slot, never array position", () => {
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     expect(built.sql).toContain("input_6 AS (");
     expect(built.sql).toContain("input_1 AS (");
     expect(built.sql).toContain("FROM input_6 AS driver");
@@ -203,7 +203,7 @@ FORMAT JSONEachRow`,
   test("binds every source UUID, label name, filter value, and formula constant", () => {
     const built = buildDerivedQuery(
       version(),
-      request({ filters: [{ label: "region", op: "in", values: ["us-east"] }] }),
+      request({ filters: [{ label: "region", op: "in", values: ["us-east"] }] }), "result", "default",
     );
     const values = boundValues(built);
     expect(values).toContain(SOURCE_A_VERSION);
@@ -219,7 +219,7 @@ FORMAT JSONEachRow`,
   });
 
   test("maps a renamed source label onto the canonical dimension on both sides of the join", () => {
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     const parameterFor = (value: string) =>
       Object.entries(built.parameters).find(([, parameter]) => parameter.value === value)?.[0];
     expect(built.sql).toContain(`labels[{${parameterFor("datacenter")}:String}] AS d_0`);
@@ -233,7 +233,7 @@ FORMAT JSONEachRow`,
         input({ slot: 1, alias: "budget", labelMappings: [], granularitySeconds: 45 }),
       ],
     });
-    const built = buildDerivedQuery(broadcasting, request());
+    const built = buildDerivedQuery(broadcasting, request(), "result", "default");
     expect(built.sql).toContain("LEFT JOIN input_1 ON driver.output_bucket = input_1.output_bucket\n");
     expect(built.sql).toContain("  GROUP BY output_bucket\n");
     expect(built.sql).toContain("  GROUP BY output_bucket, d_0\n");
@@ -258,14 +258,14 @@ FORMAT JSONEachRow`,
         input({ slot: 1, alias: "successes", granularitySeconds: 45 }),
       ],
     });
-    const built = buildDerivedQuery(twoDimensions, request({ groupBy: ["region", "tier"] }));
+    const built = buildDerivedQuery(twoDimensions, request({ groupBy: ["region", "tier"] }), "result", "default");
     expect(built.sql).toContain("LEFT JOIN input_1 ON driver.output_bucket = input_1.output_bucket AND driver.d_0 = input_1.d_0\n");
     expect(built.sql).not.toContain("driver.d_1 = input_1.d_1");
     expect(built.sql).toContain("  GROUP BY output_bucket, d_0, d_1\n");
   });
 
   test("a dimension the request does not group by is rolled up by every input", () => {
-    const built = buildDerivedQuery(version(), request({ groupBy: [] }));
+    const built = buildDerivedQuery(version(), request({ groupBy: [] }), "result", "default");
     expect(built.sql).toContain("  GROUP BY output_bucket\n");
     expect(built.sql).toContain("map() AS labels");
     expect(built.sql).not.toContain("d_0");
@@ -280,7 +280,7 @@ FORMAT JSONEachRow`,
     });
     const built = buildDerivedQuery(
       broadcasting,
-      request({ filters: [{ label: "region", op: "in", values: ["us-east"] }] }),
+      request({ filters: [{ label: "region", op: "in", values: ["us-east"] }] }), "result", "default",
     );
     const ownerCte = cteFor(built.sql, 6);
     const broadcastCte = cteFor(built.sql, 1);
@@ -295,14 +295,14 @@ FORMAT JSONEachRow`,
         input({ slot: 1, alias: "successes", granularitySeconds: 45, labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }] }),
       ],
     });
-    const built = buildDerivedQuery(filtered, request());
+    const built = buildDerivedQuery(filtered, request(), "result", "default");
     const ownerCte = cteFor(built.sql, 6);
     expect(ownerCte).toContain("LIKE p");
     expect(ownerCte.indexOf("LIKE p")).toBeLessThan(ownerCte.indexOf("GROUP BY"));
   });
 
   test("an omit input stays nullable while a zero input collapses after the join", () => {
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     // Slot 6 is the driver, so slot 1 carries the omit policy here.
     expect(built.sql).toContain("input_1.value");
     expect(built.sql).not.toContain("ifNull(input_1.value, 0)");
@@ -313,17 +313,17 @@ FORMAT JSONEachRow`,
         input({ slot: 1, alias: "successes", granularitySeconds: 45, missingPolicy: "zero", labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }] }),
       ],
     });
-    expect(buildDerivedQuery(zeroed, request()).sql).toContain("ifNull(input_1.value, 0)");
+    expect(buildDerivedQuery(zeroed, request(), "result", "default").sql).toContain("ifNull(input_1.value, 0)");
   });
 
   test("division is safe: a zero denominator yields NULL, never Infinity or a fabricated zero", () => {
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     expect(built.sql).toContain("/ nullIf(");
     expect(built.sql).toContain("WHERE isFinite(value)");
   });
 
   test("the bucket is the least common multiple of every pinned granularity", () => {
-    expect(buildDerivedQuery(version(), request()).bucketSeconds).toBe(90);
+    expect(buildDerivedQuery(version(), request(), "result", "default").bucketSeconds).toBe(90);
     expect(resolveDerivedBucketSeconds(version(), undefined)).toBe(90);
     expect(resolveDerivedBucketSeconds(version(), 180)).toBe(180);
   });
@@ -349,32 +349,32 @@ FORMAT JSONEachRow`,
   });
 
   test("bucket alignment is anchored on the epoch, independent of the requested from", () => {
-    const early = buildDerivedQuery(version(), request({ from: "2026-01-01T00:00:00Z" }));
-    const offset = buildDerivedQuery(version(), request({ from: "2026-01-01T00:07:13Z" }));
+    const early = buildDerivedQuery(version(), request({ from: "2026-01-01T00:00:00Z" }), "result", "default");
+    const offset = buildDerivedQuery(version(), request({ from: "2026-01-01T00:07:13Z" }), "result", "default");
     const bucketExpression = "toStartOfInterval(bucket_ts, INTERVAL 90 SECOND, 'UTC')";
     expect(early.sql).toContain(bucketExpression);
     expect(offset.sql).toContain(bucketExpression);
   });
 
   test("the time range is half-open and excludeInProgress applies once to the derived bucket", () => {
-    const plain = buildDerivedQuery(version(), request());
+    const plain = buildDerivedQuery(version(), request(), "result", "default");
     expect(plain.sql).toMatch(/bucket_ts >= \{p\d+:DateTime64\(3, 'UTC'\)\} AND bucket_ts < \{p\d+:DateTime64\(3, 'UTC'\)\}/);
     expect(plain.sql).not.toContain("INTERVAL 90 SECOND <=");
 
-    const live = buildDerivedQuery(version(), request({ excludeInProgress: true }));
+    const live = buildDerivedQuery(version(), request({ excludeInProgress: true }), "result", "default");
     expect(live.sql.match(/driver\.output_bucket \+ INTERVAL 90 SECOND <=/g)?.length).toBe(1);
   });
 
   test("join keys are length-prefixed nowhere, because dimensions join as typed columns", () => {
     // The measured winner joins on separate `d_N` columns rather than one
     // concatenated key, so there is no concatenation to collide.
-    const built = buildDerivedQuery(version(), request());
+    const built = buildDerivedQuery(version(), request(), "result", "default");
     expect(built.sql).not.toContain("concat(");
     expect(built.sql).toContain("driver.d_0 = input_1.d_0");
   });
 
   test("ordering and the point ceiling are deterministic", () => {
-    const built = buildDerivedQuery(version(), request({ pointLimit: 25 }));
+    const built = buildDerivedQuery(version(), request({ pointLimit: 25 }), "result", "default");
     expect(built.sql).toContain("ORDER BY bucket ASC, labels ASC");
     // One extra row so the caller can detect an overflow rather than truncate.
     expect(built.sql).toContain("LIMIT 26");
@@ -388,20 +388,20 @@ FORMAT JSONEachRow`,
         input({ slot: 1, alias: "successes", granularitySeconds: 45, labelMappings: [{ outputDimensionId: REGION, sourceLabelName: "region" }] }),
       ],
     });
-    expect(buildDerivedQuery(percentile, request()).sql).toContain(
+    expect(buildDerivedQuery(percentile, request(), "result", "default").sql).toContain(
       "arrayElement(quantilesDDMerge(0.01, 0.95)(num_quantiles), 1)",
     );
   });
 
   test("rejects a groupBy or filter that is not a declared dimension", () => {
-    expect(() => buildDerivedQuery(version(), request({ groupBy: ["zone"] }))).toThrow(ApplicationError);
+    expect(() => buildDerivedQuery(version(), request({ groupBy: ["zone"] }), "result", "default")).toThrow(ApplicationError);
     expect(() =>
-      buildDerivedQuery(version(), request({ filters: [{ label: "zone", op: "in", values: ["a"] }] })),
+      buildDerivedQuery(version(), request({ filters: [{ label: "zone", op: "in", values: ["a"] }] }), "result", "default"),
     ).toThrow(ApplicationError);
   });
 
   test("the preview projection keeps every driver row and exposes each raw input value", () => {
-    const built = buildDerivedQuery(version(), request(), "preview");
+    const built = buildDerivedQuery(version(), request(), "preview", "default");
     expect(built.sql).toContain("toNullable(driver.value) AS input_6_value");
     expect(built.sql).toContain("toNullable(input_1.value) AS input_1_value");
     expect(built.sql).toContain("AS missing_input");
@@ -410,7 +410,7 @@ FORMAT JSONEachRow`,
   });
 
   test("the alignment projection emits raw inputs and never compiles the formula", () => {
-    const built = buildDerivedQuery(version(), request(), "alignment_preview");
+    const built = buildDerivedQuery(version(), request(), "alignment_preview", "default");
     // The per-input CTEs still project their own `value`; what matters is the
     // final SELECT list, which is where a compiled formula would appear.
     const projection = built.sql.slice(built.sql.indexOf("\nSELECT\n"), built.sql.indexOf("\nFROM input_"));
@@ -423,8 +423,8 @@ FORMAT JSONEachRow`,
   });
 
   test("alignment reuses the calculated preview's CTEs, joins, and bounds exactly", () => {
-    const alignment = buildDerivedQuery(version(), request(), "alignment_preview");
-    const calculation = buildDerivedQuery(version(), request(), "preview");
+    const alignment = buildDerivedQuery(version(), request(), "alignment_preview", "default");
+    const calculation = buildDerivedQuery(version(), request(), "preview", "default");
     const ctesOf = (sql: string) => sql.slice(0, sql.indexOf("\nSELECT\n"));
     const fromOf = (sql: string) => sql.slice(sql.indexOf("\nFROM input_"));
     // Alignment answers a question about the join, so the join has to be the
@@ -438,7 +438,7 @@ FORMAT JSONEachRow`,
   test("alignment executes a draft whose formula names no configured slot", () => {
     // The whole point: an operator checks their alignment before writing one.
     const formulaless = { ...version(), formulaAst: { kind: "constant" as const, value: 0 } };
-    const built = buildDerivedQuery(formulaless, request(), "alignment_preview");
+    const built = buildDerivedQuery(formulaless, request(), "alignment_preview", "default");
     expect(built.sql).toContain("FORMAT JSONEachRow");
     expect(built.physicalScans).toBe(2);
   });

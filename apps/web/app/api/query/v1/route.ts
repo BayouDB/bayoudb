@@ -1,3 +1,4 @@
+import { tenantQueryRoute } from "@/lib/auth/tenant";
 import { authorizeQueryRequest, type QueryPrincipal } from "@/lib/auth/query";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
 import { MAX_CLICKHOUSE_RESPONSE_BYTES } from "@/lib/clickhouse/client";
@@ -67,5 +68,7 @@ export async function POSTUsing(request: Request, dependencies: QueryRouteDepend
 }
 
 export function POST(request: Request): Promise<Response> {
-  return POSTUsing(request, { authorize: authorizeQueryRequest, execute: executeQuery });
+  return tenantQueryRoute(request, async () => {
+    return POSTUsing(request, { authorize: authorizeQueryRequest, execute: executeQuery });
+  });
 }

@@ -11,7 +11,7 @@
 // key is a real credential for the running deployment, so it never becomes a
 // committed constant.
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
@@ -147,10 +147,6 @@ function queryKey() {
   return `byq_${randomBytes(32).toString("base64url")}`;
 }
 
-function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 export function ensureDemoAuthEnvironment(text, generatedAuthSecret) {
   const configuredControlPlaneUrl = readAssignment(text, "BAYOU_CONTROL_PLANE_URL");
   const configuredPublicUrl = readAssignment(text, "BAYOU_PUBLIC_URL");
@@ -198,20 +194,17 @@ async function ensureEnv() {
   text = ensureDemoAuthEnvironment(text, randomBytes(32).toString("base64url"));
 
   // The raw query key lives here rather than in .demo/ so that it and the
-  // digest the control plane authorizes can never drift apart.
+  // bootstrap inserts into the default organization can never drift apart.
   if (isPlaceholder(readAssignment(text, "BAYOU_DEMO_QUERY_KEY"))) {
     text = text.includes("BAYOU_DEMO_QUERY_KEY")
       ? text
-      : `${text.replace(/\n*$/, "\n")}\n# Written by 'just demo'. Machine Query API credential provisioned into the\n# local Grafana datasource; delete this line and the matching digest above to\n# revoke it. Demo-only — production keys are minted per consumer.\n`;
+      : `${text.replace(/\n*$/, "\n")}\n# Written by 'just demo'. Machine Query API credential provisioned into the\n# local Grafana datasource; revoke it in the console and delete this line to replace it. Demo-only — production keys are minted per consumer.\n`;
     text = setAssignment(text, "BAYOU_DEMO_QUERY_KEY", queryKey());
   }
   if (isPlaceholder(readAssignment(text, "BAYOU_STORAGE_ENCRYPTION_KEY"))) {
     const localKey = await readFile(path.join(root, ".local/storage-encryption-key"), "utf8").catch(() => "");
     text = setAssignment(text, "BAYOU_STORAGE_ENCRYPTION_KEY", /^[A-Za-z0-9+/]{43}=$/.test(localKey) ? localKey : randomBytes(32).toString("base64"));
   }
-  const digest = sha256(readAssignment(text, "BAYOU_DEMO_QUERY_KEY"));
-  const digests = (readAssignment(text, "BAYOU_QUERY_KEY_SHA256") ?? "").split(",").map((item) => item.trim()).filter(Boolean);
-  if (!digests.includes(digest)) text = setAssignment(text, "BAYOU_QUERY_KEY_SHA256", [...digests, digest].join(","));
 
   await writeFile(envPath, text, { mode: 0o600 });
   console.log(created

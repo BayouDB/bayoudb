@@ -3,12 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { createSnapshotHandler } from "./snapshot-route";
 import type { SnapshotStore } from "./snapshot-store";
 
-const snapshot = {
-  storage: null, schemaVersion: 4 as const,
+const snapshot = { tenants: [{ tenantId: "default", descriptors: [], definitions: [], ingestionApiKeys: [] }],
+  storage: null, schemaVersion: 5 as const,
   snapshotVersion: "7",
-  descriptors: [],
-  definitions: [],
-  ingestionApiKeys: [],
+
+
+
 };
 
 function storeReturning(result: Awaited<ReturnType<SnapshotStore["read"]>>) {

@@ -1,0 +1,111 @@
+# Tenant isolation
+
+This is the implemented tenant boundary for single-organization self-hosted installs
+and shared-infrastructure multi-organization deployments.
+
+## Identity and authorization
+
+A Better Auth organization is one Bayou tenant. Users and credentials are global;
+membership and Bayou role grants are tenant-specific. Namespaces remain subdivisions
+of a tenant, never substitutes for tenant isolation. An Administrator grant applies
+only to its tenant. The environment-managed deployment administrator alone controls
+deployment-wide identity and storage administration.
+
+Browser sessions select an active organization. Every request verifies current
+membership and loads current tenant role grants. Removing membership takes effect
+on the next request. Single-tenant installs provision one default organization and
+select it automatically; the same authorization checks apply in both modes.
+
+MCP authorization grants bind to one organization when authorized. Refreshing a
+grant or switching a browser session cannot change that binding. Consent and tokens
+also bind the membership ID: removing and later re-adding a person cannot revive an
+old grant. Switching rotates the browser session and clears all client caches. Query and ingestion
+keys also belong to exactly one tenant. Client-supplied tenant identifiers never
+override a credential's tenant. Public ingestion does not accept browser or MCP
+credentials.
+
+## Control plane
+
+Tenant-owned metadata has a required tenant ID. Names, default namespaces, roles,
+and singleton settings are unique within a tenant. Associations cannot reference
+parents from another tenant. Global authentication tables remain separate from
+tenant catalogs.
+
+Tenant operations execute in an explicit request scope. PostgreSQL row-level
+security provides a second boundary under a restricted, non-owner, non-BYPASSRLS
+role. Tenant selection is transaction-local and cannot leak through pooled
+connections. Unscoped application catalog access fails closed. Privileged access
+is reserved for authentication, tenant provisioning, and engine snapshot assembly.
+
+## Data plane
+
+The shared engine atomically installs tenant-specific descriptor resolvers,
+definition indexes, and sample settings. A producer key resolves exactly one
+tenant snapshot before body parsing. Identical descriptors in different tenants
+must never cause cross-tenant extraction. Validation ingestion carries an explicit
+tenant only after authenticating the private control-plane credential.
+
+Metrics and samples carry the authenticated tenant ID through staging tables,
+materialized views, aggregation, and reads. Sample identity includes tenant scope.
+Every metric, activity, and sample query binds the trusted tenant as a typed
+parameter. Label encoding, label hashes, and sketch accuracy remain unchanged.
+
+The initial storage connection remains deployment-owned. Tenant administrators
+cannot change shared storage credentials or destinations.
+
+## ClickHouse decisions
+
+Workload: observability, append-heavy metric aggregates and bounded raw samples;
+queries select one tenant and a time range. Keep the existing tenant-leading
+metric sort key and time-based partitions. Do not partition by tenant.
+
+This workload-specific choice is **derived**, with high confidence, from
+`schema-pk-prioritize-filters`, `schema-pk-filter-on-orderby`,
+`schema-partition-low-cardinality`, and `decision-partitioning-timeseries`.
+Sources: [primary keys](https://clickhouse.com/docs/best-practices/choosing-a-primary-key)
+and [partitioning](https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/custom-partitioning-key).
+Validation requires two tenants with identical event selectors and labels, proving
+separate extraction, aggregates, sample catalogs, and denied cross-tenant reads.
+
+## Release gate
+
+Organization creation alone is not multi-tenancy. Release requires verified
+isolation across browser, REST, MCP, producer keys, catalog associations, retained
+samples, and query results, including membership revocation and concurrent requests.
+There are no deployed consumers; internal contracts change together without dual
+formats or legacy authentication fallbacks.
+
+## Provisioning and operation
+
+Run the Postgres migrations before starting the new web/engine pair. The migration
+identity needs permission to create the restricted `bayou_tenant` role and grant
+membership to the application database identity. `withTenant` always sets that role
+inside a transaction, even when local development uses a superuser connection.
+RLS policies, column grants, and composite tenant foreign keys are maintained in
+SQL migrations; Drizzle snapshots do not model those manual security constraints.
+Migration 0022 invalidates old browser sessions and OAuth grants, backfills existing
+metadata into `default`, and migration 0023 binds OAuth lineage to membership.
+
+Fresh ClickHouse setup uses storage schema version 2. Existing local databases must
+stop ingestion and apply `migrations/clickhouse/0019_tenant_isolation.sql` before
+restarting. Re-save the existing connection in Settings after applying the ClickHouse
+migration: validation publishes schema version 2 and a new storage revision without
+changing its destination. Snapshot schema 5 and the new row formats must be deployed together.
+Shared storage remains configured once by the deployment administrator.
+
+`auth:bootstrap` creates the default organization and its administrator membership
+idempotently. The organization selector lets the deployment administrator create
+additional organizations, each with a default namespace, Administrator role, and
+sampling settings. There is no anonymous signup. The deployment administrator
+creates accounts in the selected organization; organization administrators can add
+existing accounts by email, assign local roles, and remove membership. Account
+disabling, password resets, and global session revocation remain deployment actions.
+
+Create organization query credentials under Keys. Only SHA-256 digests are stored;
+the secret appears once. Revocation applies on the next request without a restart.
+Producer-key changes propagate through engine snapshot polling. `just demo` seeds
+its generated Grafana key into the default organization's key table.
+
+Public invitations, SSO, billing, usage quotas, tenant deletion, and dedicated
+per-organization infrastructure are outside this implementation. Organizations share
+process and storage capacity; this boundary isolates data, not resource consumption.

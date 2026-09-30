@@ -110,6 +110,7 @@ mod tests {
 
     fn sample() -> SampleRow {
         SampleRow {
+            tenant_id: "default".to_owned(),
             scope_kind: bayou_clickhouse::SampleScopeKind::Unmatched,
             scope_id: uuid::Uuid::from_u128(1),
             key_hash: 7,

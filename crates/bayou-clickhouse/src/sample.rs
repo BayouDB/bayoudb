@@ -24,6 +24,7 @@ impl SampleScopeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SampleRow {
+    pub tenant_id: String,
     pub scope_kind: SampleScopeKind,
     pub scope_id: Uuid,
     /// The catalog's identity within the scope: `bayou_core::SampleKey::hash`.
@@ -126,6 +127,7 @@ impl SampleWriter {
                     })
             };
             let object = serde_json::json!({
+                "tenant_id": row.tenant_id,
                 "sample_scope_kind": row.scope_kind.as_str(),
                 "sample_scope_id": row.scope_id.to_string(),
                 // Decimal text, never a JSON number. See the note above.
@@ -181,6 +183,7 @@ mod tests {
 
     fn row() -> SampleRow {
         SampleRow {
+            tenant_id: "default".to_owned(),
             scope_kind: SampleScopeKind::Descriptor,
             scope_id: Uuid::from_u128(1),
             key_hash: 2,

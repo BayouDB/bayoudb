@@ -1,3 +1,4 @@
+import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import { executeClickHouseQuery } from "../clickhouse/client";
@@ -74,6 +75,7 @@ function measurementOrder(measurement: Measurement): string {
 async function executeBaseMetricQuery(
   request: MetricQueryRequest,
   dependencies: Pick<QueryDependencies, "resolve" | "execute">,
+  tenantId: string,
 ): Promise<QuerySeries[]> {
   const metrics = await dependencies.resolve(request.namespaceId, request.source);
   validateAgainstMetadata(request, metrics);
@@ -81,7 +83,7 @@ async function executeBaseMetricQuery(
   const seriesByKey = new Map<string, QuerySeries>();
   const metricsById = new Map(metrics.map((metric) => [metric.sourceVersionId.toLowerCase(), metric]));
   let points = 0;
-  const built = buildMetricVersionsQuery(request, metrics);
+  const built = buildMetricVersionsQuery(request, metrics, tenantId);
   let text: string;
   try {
     text = await dependencies.execute(built.sql, built.parameters);
@@ -144,6 +146,7 @@ async function executeBaseMetricQuery(
 export async function executeQueryUsing(
   request: QueryRequest,
   dependencies: QueryDependencies,
+  tenantId: string,
 ): Promise<QueryResponse> {
   const envelope = {
     apiVersion: "v1" as const,
@@ -181,7 +184,7 @@ export async function executeQueryUsing(
     };
   }
   const metricRequest: MetricQueryRequest = { ...request, source: request.source };
-  return { ...envelope, series: await executeBaseMetricQuery(metricRequest, dependencies) };
+  return { ...envelope, series: await executeBaseMetricQuery(metricRequest, dependencies, tenantId) };
 }
 
 export function executeQuery(request: QueryRequest): Promise<QueryResponse> {
@@ -189,6 +192,6 @@ export function executeQuery(request: QueryRequest): Promise<QueryResponse> {
     resolve: resolveMetricVersions,
     execute: executeClickHouseQuery,
     executeDerived: executeDerivedQuery,
-  });
+  }, currentTenantId());
 }
 

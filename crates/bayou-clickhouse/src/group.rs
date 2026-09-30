@@ -138,14 +138,30 @@ pub(crate) struct Plan {
 /// group order is stable and reproducible for a given input, which makes a
 /// failing batch reproducible too — and each partition's rows are then chunked
 /// to the limits.
+#[cfg(test)]
 pub(crate) fn plan(rows: &[MetricRow], limits: GroupLimits) -> Plan {
+    plan_with_overhead(rows, limits, 0)
+}
+
+pub(crate) fn plan_with_tenant(rows: &[MetricRow], limits: GroupLimits, tenant_id: &str) -> Plan {
+    let mut n = tenant_id.len();
+    let mut prefix = 1;
+    while n >= 128 {
+        n >>= 7;
+        prefix += 1;
+    }
+    plan_with_overhead(rows, limits, tenant_id.len() + prefix)
+}
+
+fn plan_with_overhead(rows: &[MetricRow], limits: GroupLimits, overhead: usize) -> Plan {
     let mut rejected = Vec::new();
     // Rows of one partition, in the order they arrived, each already encoded.
     let mut buckets: Vec<PartitionBucket> = Vec::new();
 
     for (row_index, row) in rows.iter().enumerate() {
         match encode_row(row) {
-            Ok(encoded) => {
+            Ok(mut encoded) => {
+                encoded.byte_len += overhead;
                 let bucket = match buckets.iter_mut().find(|bucket| {
                     bucket.partition == encoded.partition && bucket.lane == encoded.lane
                 }) {

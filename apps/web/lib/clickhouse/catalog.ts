@@ -1,3 +1,4 @@
+import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import { resolveStorageConnection } from "../storage/store";
@@ -225,11 +226,13 @@ export async function queryCatalogUsing(
     filters?: readonly CatalogFilter[];
     after?: { lastSeenAt: string; keyHash: string };
   } = {},
+  tenantId: string,
 ): Promise<CatalogPage> {
   validateCatalogScopeId(scopeId);
   const limit = boundedLimit(options.limit);
   const filters = options.filters ?? [];
   const parameters: Record<string, ClickHouseParameter> = {
+    tenant: { type: "String", value: tenantId },
     kind: { type: "String", value: kind },
     scope_id: { type: "UUID", value: scopeId },
     // One row past the window answers "are there more combinations than
@@ -272,7 +275,7 @@ FROM (
     argMax(expires_at, sampled_at) AS latest_expires_at,
     argMax(length(payload), sampled_at) AS latest_payload_bytes
   FROM event_key_samples
-  WHERE sample_scope_kind = {kind:String}
+  WHERE tenant_id = {tenant:String} AND sample_scope_kind = {kind:String}
     AND sample_scope_id = {scope_id:UUID}
     AND expires_at > now64(3)
   GROUP BY key_hash${having}
@@ -312,6 +315,7 @@ export async function queryCatalogPayloadUsing(
   kind: CatalogScopeKind,
   scopeId: string,
   keyHash: string,
+  tenantId: string,
 ): Promise<CatalogPayload | { oversized: { keyHash: string; encodedBytes: number } }> {
   validateCatalogScopeId(scopeId);
   validateCatalogKeyHash(keyHash);
@@ -332,7 +336,7 @@ FROM (
     argMax(base64Encode(payload), sampled_at) AS latest_payload_base64,
     argMax(length(base64Encode(payload)), sampled_at) AS latest_encoded_bytes
   FROM event_key_samples
-  WHERE sample_scope_kind = {kind:String}
+  WHERE tenant_id = {tenant:String} AND sample_scope_kind = {kind:String}
     AND sample_scope_id = {scope_id:UUID}
     AND key_hash = toUInt128({key_hash:String})
     AND expires_at > now64(3)
@@ -340,6 +344,7 @@ FROM (
   LIMIT 1
 )
 FORMAT JSONEachRow`, {
+    tenant: { type: "String", value: tenantId },
     kind: { type: "String", value: kind },
     scope_id: { type: "UUID", value: scopeId },
     key_hash: { type: "String", value: keyHash },
@@ -377,9 +382,9 @@ export async function queryCatalog(
     after?: { lastSeenAt: string; keyHash: string };
   },
 ): Promise<CatalogPage> {
-  return queryCatalogUsing(fetch, await resolveStorageConnection(), kind, scopeId, options);
+  return queryCatalogUsing(fetch, await resolveStorageConnection(), kind, scopeId, options, currentTenantId());
 }
 
 export async function queryCatalogPayload(kind: CatalogScopeKind, scopeId: string, keyHash: string) {
-  return queryCatalogPayloadUsing(fetch, await resolveStorageConnection(), kind, scopeId, keyHash);
+  return queryCatalogPayloadUsing(fetch, await resolveStorageConnection(), kind, scopeId, keyHash, currentTenantId());
 }

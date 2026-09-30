@@ -23,7 +23,7 @@ The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version
 3. This repository does not sign release artifacts. For local development only, set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=bayoudb-datasource`, then restart Grafana. Sign the plugin before production distribution.
 4. Add a **BayouDB** datasource and configure:
    - **BayouDB API origin**: an HTTP(S) origin reachable from the Grafana server;
-   - **Query key**: a distinct `byq_` credential whose SHA-256 digest is in `BAYOU_QUERY_KEY_SHA256` on the control plane.
+   - **Query key**: an organization-scoped `byq_` credential created in the BayouDB Keys page.
 5. Choose **Save & test**. The health check discovers namespaces through the same origin and credential used by panels.
 
 The demo Compose stack provisions `jsonData.apiUrl` from `BAYOU_GRAFANA_API_URL`, defaulting to `http://host.docker.internal:3100`. The datasource remains editable in Grafana, so an administrator can override that origin without rebuilding the plugin.

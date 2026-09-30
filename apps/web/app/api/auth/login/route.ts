@@ -9,7 +9,7 @@ import {
 import { checkLoginAttemptUsing, recordLoginAttemptUsing, withCredentialAdvisoryLockUsing } from "@/lib/auth/login-throttle";
 import { requireSameOrigin } from "@/lib/auth/request";
 import { loadBrowserPrincipalUsing, type BrowserAuthSession } from "@/lib/db/access-control";
-import { getDb } from "@/lib/db/client";
+import { getSystemDb } from "@/lib/db/client";
 import { errorResponse } from "@/lib/errors/http";
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+$/;
@@ -81,7 +81,7 @@ export async function POST(request: Request): Promise<Response> {
       ? DEPLOYMENT_ADMIN_EMAIL
       : trimmedIdentifier.toLowerCase();
     const emailLooksValid = EMAIL_SHAPE.test(email);
-    const database = getDb();
+    const database = getSystemDb();
     const outcome = await withCredentialAdvisoryLockUsing(database, email, async (transaction): Promise<LoginOutcome> => {
       const auth = createBayouAuth({ database: transaction });
       const gate = await checkLoginAttemptUsing(transaction, email);

@@ -6,6 +6,17 @@ way.** It is a decision, not a menu. Task 10's end-to-end ingest test and
 everything after it should be implementable from this page without reopening the
 question.
 
+## Tenant isolation acceptance
+
+`bun run test:integration` includes `tenancy.live.ts` for Postgres RLS, cross-tenant
+foreign keys, pooled transaction isolation, privileged-table denial, and scoped
+snapshots; `tenancy-stack.live.ts` verifies two tenants with identical event
+selectors through actual ingestion and Query API results. `mcp.live.ts` checks
+organization switching and refresh-token tenant binding. Run
+`bunx playwright test integration/browser/tenancy.pw.ts` from `apps/web` to exercise
+login, organization creation/switching, catalog separation, and one-time query-key
+state clearing in Chromium. These suites use isolated databases on the shared stack.
+
 ## Runtime storage acceptance
 
 `cd apps/web && bun run test:storage` runs browser acceptance against the test Postgres and ClickHouse endpoints. It starts both app processes before configuration, authors metadata, checks unconfigured 503s, completes Settings setup, verifies query/ingestion activation without restarts, exercises password updates, optimistic concurrency, redaction and seed idempotence. `test:acceptance` includes this suite. The normal integration fixture also initializes ClickHouse through the production bootstrap service, rather than replaying historical SQL.
@@ -113,7 +124,7 @@ is rejected, a descriptor source/path/encoding edit mints new metric IDs for its
 inheriting metrics in one snapshot bump while a failure-policy-only edit keeps
 them, and one ingested event proves the inherited and overridden metrics land in
 the buckets their respective policies dictate. The mutation → snapshot poll →
-indexed ingest → ClickHouse case runs against required snapshot schema v4 and
+indexed ingest → ClickHouse case runs against required snapshot schema v5 and
 proves descriptor scheduling, scalar preservation, and array multi-row
 extraction through the full control- and data-plane path.
 

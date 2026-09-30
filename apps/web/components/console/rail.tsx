@@ -72,7 +72,7 @@ export function Rail({
 }) {
   const pathname = usePathname();
   return (
-    <nav className="flex min-h-0 flex-col gap-3" aria-label="Control plane">
+    <nav className="flex shrink-0 flex-col gap-3" aria-label="Control plane">
       {groups.map((group) => (
         <div className="grid gap-0.5" key={group.label}>
           <p className="text-muted-foreground px-2 pb-0.5 text-[10px] font-medium tracking-widest uppercase max-[900px]:hidden">

@@ -1,3 +1,4 @@
+import { tenantPage } from "@/lib/auth/tenant";
 import { CatalogView } from "@/components/console/catalog-view";
 import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
@@ -12,20 +13,22 @@ export default async function CatalogPage({
     key?: string | string[];
   }>;
 }) {
-  const [session, query] = await Promise.all([getSession(), searchParams]);
-  const canReadDescriptorCatalog = session ? hasPermission(session, "descriptor_samples:read") : false;
-  const canReadUnmatchedCatalog = session ? hasPermission(session, "unmatched_samples:read") : false;
-  const descriptors = session && hasPermission(session, "descriptors:read") ? await listDescriptorsUsing() : [];
+  return tenantPage(async () => {
+    const [session, query] = await Promise.all([getSession(), searchParams]);
+    const canReadDescriptorCatalog = session ? hasPermission(session, "descriptor_samples:read") : false;
+    const canReadUnmatchedCatalog = session ? hasPermission(session, "unmatched_samples:read") : false;
+    const descriptors = session && hasPermission(session, "descriptors:read") ? await listDescriptorsUsing() : [];
 
-  return (
-    <CatalogView
-      descriptors={descriptors}
-      canReadDescriptorCatalog={canReadDescriptorCatalog}
-      canReadUnmatchedCatalog={canReadUnmatchedCatalog}
-      canSendTestEvent={session ? hasPermission(session, "validation:write") : false}
-      initialScope={query.scope === "descriptor" || query.scope === "unmatched" ? query.scope : undefined}
-      initialDescriptorId={typeof query.descriptor === "string" ? query.descriptor : undefined}
-      initialKeyHash={typeof query.key === "string" && query.key.length <= 128 ? query.key : undefined}
-    />
-  );
+    return (
+      <CatalogView
+        descriptors={descriptors}
+        canReadDescriptorCatalog={canReadDescriptorCatalog}
+        canReadUnmatchedCatalog={canReadUnmatchedCatalog}
+        canSendTestEvent={session ? hasPermission(session, "validation:write") : false}
+        initialScope={query.scope === "descriptor" || query.scope === "unmatched" ? query.scope : undefined}
+        initialDescriptorId={typeof query.descriptor === "string" ? query.descriptor : undefined}
+        initialKeyHash={typeof query.key === "string" && query.key.length <= 128 ? query.key : undefined}
+      />
+    );
+  });
 }

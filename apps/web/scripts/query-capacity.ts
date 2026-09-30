@@ -48,7 +48,6 @@ const VERSIONS = 3;
 const HOURS = 24;
 const CLIENTS = 4;
 const SAMPLES = 5;
-const machineKey = `byq_${"Q".repeat(43)}`;
 const root = path.resolve(process.cwd(), "../..");
 
 type SavedDefinition = { snapshotVersion: string; value: { definitionId: string; metricId: string; version: number; revision: number } };
@@ -61,12 +60,12 @@ function percentile(values: number[], level: number): number {
 }
 
 async function main(): Promise<void> {
-  const previous = process.env.BAYOU_QUERY_KEY_SHA256;
-  process.env.BAYOU_QUERY_KEY_SHA256 = createHash("sha256").update(machineKey).digest("hex");
   const fixture = await FullStackFixture.start();
   const startedAt = new Date();
   try {
     const cookie = await fixture.login();
+    const machineCredential = await fixture.mutate<{ id: string; key: string }>(cookie, "/api/control/query-keys", { name: "Acceptance dashboard" });
+    const machineKey = machineCredential.key;
     const namespaceId = await fixture.defaultNamespaceId(cookie);
     const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
       name: "Query capacity fixture",
@@ -104,9 +103,9 @@ async function main(): Promise<void> {
     await fixture.clickhouse("SYSTEM STOP MERGES metrics", fixture.clickhouseDatabase);
     for (const [versionIndex, version] of versions.entries()) {
       for (let hour = 0; hour < HOURS; hour += 1) {
-        await fixture.clickhouse(`INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
+        await fixture.clickhouse(`INSERT INTO metrics_ingest (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
           SELECT
-            '${version.value.metricId}',
+            'default', '${version.value.metricId}',
             toDateTime('2027-01-01 00:00:00', 'UTC') + toIntervalHour(${hour}) + toIntervalSecond(bucket * 30),
             toDateTime('2027-01-01 00:00:00', 'UTC') + toIntervalHour(${hour}) + toIntervalSecond(bucket * 30 + series % 30),
             30,
@@ -261,8 +260,6 @@ async function main(): Promise<void> {
     if (failedBudget) process.exitCode = 1;
   } finally {
     await fixture.stop();
-    if (previous === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
-    else process.env.BAYOU_QUERY_KEY_SHA256 = previous;
   }
 }
 
@@ -465,8 +462,8 @@ async function seedSource(
     const target = source.valueType === "string" ? "metrics_ingest_strings" : "metrics_ingest";
     const columns =
       source.valueType === "string"
-        ? "(metric_id, bucket_ts, granularity_s, label_hash, labels, value)"
-        : "(metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)";
+        ? "(tenant_id, metric_id, bucket_ts, granularity_s, label_hash, labels, value)"
+        : "(tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)";
     const eventTs =
       source.valueType === "string"
         ? ""
@@ -478,7 +475,7 @@ async function seedSource(
     await fixture.clickhouse(
       `INSERT INTO ${target} ${columns}
         SELECT
-          '${source.metricVersionId}',
+          'default', '${source.metricVersionId}',
           ${bucketTs},
           ${eventTs}${options.bucketSeconds},
           reinterpretAsUInt128(sipHash128(concat('${source.metricVersionId}', toString(series)))),
@@ -559,8 +556,8 @@ async function runSemanticFixtures(fixture: FullStackFixture, client: ProofClien
   for (let offset = 0; offset < 3_600; offset += 45) push(metric.fortyFive, offset, 45, { region: "us" }, 3);
 
   await fixture.clickhouse(
-    `INSERT INTO metrics_ingest (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
-     SELECT metric_id, bucket_ts, event_ts, granularity_s,
+    `INSERT INTO metrics_ingest (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
+     SELECT 'default', metric_id, bucket_ts, event_ts, granularity_s,
             reinterpretAsUInt128(sipHash128(label_hash)) AS label_hash, labels, value
      FROM input('metric_id UUID, bucket_ts DateTime(\\'UTC\\'), event_ts DateTime(\\'UTC\\'), granularity_s UInt32, label_hash String, labels Map(String, String), value Float64')
      FORMAT JSONEachRow\n${rows.map((row) => JSON.stringify(row)).join("\n")}`,
@@ -1286,7 +1283,7 @@ async function derivedShippingCapacity(): Promise<void> {
           pointLimit: MAX_QUERY_POINTS,
           excludeInProgress: false,
         };
-        const built = buildDerivedQuery(version, request);
+        const built = buildDerivedQuery(version, request, "result", "default");
 
         // Untimed: the same per-slot aggregate shape the measured statement
         // joins, so its group counts are the statement's intermediate rows.

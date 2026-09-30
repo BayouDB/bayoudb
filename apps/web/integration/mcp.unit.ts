@@ -12,7 +12,7 @@ import { MCP_TOOL_SCOPES, requiredMcpToolScope } from "../lib/mcp/tools/scopes";
 import { QueryValidationError } from "../lib/query/contract";
 import type { UserPrincipal } from "../lib/auth/session";
 
-const queryPrincipal: UserPrincipal = {
+const queryPrincipal: UserPrincipal = { tenantId: "default",
   kind: "user",
   subject: "unit-user",
   name: "Unit User",

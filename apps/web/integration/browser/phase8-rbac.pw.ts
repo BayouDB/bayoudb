@@ -212,8 +212,8 @@ test("administrator-managed local users receive namespace-scoped access and inva
   expect(created.status).toBe(200);
   const definition = definitionSchema.parse(created.body).value;
   await fixture.clickhouse(`INSERT INTO metrics_ingest
-    (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
-    VALUES ('${definition.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 60, 901, map('region','us'), 42)`, fixture.clickhouseDatabase);
+    (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
+    VALUES ('default', '${definition.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 60, 901, map('region','us'), 42)`, fixture.clickhouseDatabase);
 
   await page.goto(`${fixture.controlOrigin}/metrics`);
   await expect(page.locator("strong").filter({ hasText: "rbac_amount" })).toHaveCount(1);

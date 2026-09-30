@@ -192,6 +192,7 @@ const {
   requireSameOrigin,
 } = await import("@/lib/auth/request");
 const testPrincipal = {
+  tenantId: "default",
   kind: "user" as const,
   subject: "operator",
   name: "Operator",
@@ -226,13 +227,23 @@ mock.module("@/lib/auth/request", () => ({
   },
 }));
 
-const { getDb: realGetDb } = await import("@/lib/db/client");
+const realDatabaseModule = { ...(await import("@/lib/db/client")) };
+const { getDb: realGetDb } = realDatabaseModule;
 mock.module("@/lib/db/client", () => ({
+  ...realDatabaseModule,
+  currentTenantId: () => intercepting ? "default" : realDatabaseModule.currentTenantId(),
   getDb: () => {
     if (!intercepting) return realGetDb();
     database.touched = true;
     return fakeDatabase();
   },
+}));
+
+const realTenantModule = { ...(await import("@/lib/auth/tenant")) };
+mock.module("@/lib/auth/tenant", () => ({
+  ...realTenantModule,
+  tenantRoute: (request: Request, run: () => Promise<Response>) => intercepting
+    ? run() : realTenantModule.tenantRoute(request, run),
 }));
 
 const realClickHouse = { ...(await import("@/lib/clickhouse/client")) };

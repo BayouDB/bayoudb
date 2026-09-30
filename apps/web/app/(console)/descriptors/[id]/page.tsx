@@ -1,3 +1,4 @@
+import { tenantPage } from "@/lib/auth/tenant";
 import { notFound } from "next/navigation";
 
 import { DescriptorWizardView } from "@/components/console/descriptor-wizard-view";
@@ -23,21 +24,23 @@ export default async function DescriptorPage({
   params: RouteParams;
   searchParams: SearchParams;
 }) {
-  const [session, { id }, query] = await Promise.all([getSession(), params, searchParams]);
-  const canRead = session ? hasPermission(session, "descriptors:read") : false;
-  const descriptor = canRead
-    ? (await listDescriptorsUsing()).find((item) => item.id === id)
-    : undefined;
-  if (canRead && !descriptor) notFound();
-  return (
-    <DescriptorWizardView
-      mode="edit"
-      initialDescriptor={descriptor}
-      initialKeyHash={typeof query.key === "string" ? query.key : undefined}
-      initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}
-      canRead={canRead}
-      canWrite={session ? hasPermission(session, "descriptors:write") : false}
-      canReadSamples={session ? hasPermission(session, "descriptor_samples:read") || hasPermission(session, "unmatched_samples:read") : false}
-    />
-  );
+  return tenantPage(async () => {
+    const [session, { id }, query] = await Promise.all([getSession(), params, searchParams]);
+    const canRead = session ? hasPermission(session, "descriptors:read") : false;
+    const descriptor = canRead
+      ? (await listDescriptorsUsing()).find((item) => item.id === id)
+      : undefined;
+    if (canRead && !descriptor) notFound();
+    return (
+      <DescriptorWizardView
+        mode="edit"
+        initialDescriptor={descriptor}
+        initialKeyHash={typeof query.key === "string" ? query.key : undefined}
+        initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}
+        canRead={canRead}
+        canWrite={session ? hasPermission(session, "descriptors:write") : false}
+        canReadSamples={session ? hasPermission(session, "descriptor_samples:read") || hasPermission(session, "unmatched_samples:read") : false}
+      />
+    );
+  });
 }

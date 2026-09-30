@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -74,7 +74,7 @@ const databaseUrl = new URL(maintenanceUrl);
 databaseUrl.pathname = `/${databaseName}`;
 
 const admin = postgres(maintenanceUrl, { max: 1 });
-const sql = postgres(databaseUrl.toString(), { max: 4 });
+const sql = postgres(databaseUrl.toString(), { max: 4, connection: { "bayou.tenant_id": "default" } });
 const database = drizzle(sql, { schema });
 
 const catalogEntrySchema = z.object({
@@ -219,6 +219,7 @@ describe.serial("live Postgres metadata boundary", () => {
       userId: DEPLOYMENT_ADMIN_USER_ID,
       password: ENV_PASSWORD_SENTINEL,
     });
+    await database.insert(schema.member).values({ id: randomUUID(), organizationId: "default", userId: DEPLOYMENT_ADMIN_USER_ID, role: "owner" });
     await database.insert(schema.userRoles).values({
       userId: DEPLOYMENT_ADMIN_USER_ID,
       roleId: administrator.id,
@@ -245,7 +246,7 @@ describe.serial("live Postgres metadata boundary", () => {
     // 0011 truncates every application table and reseeds `snapshot_state` at 0,
     // then bumps once so an engine holding a pre-cutover ETag cannot be handed
     // a 304 against rows that no longer exist.
-    expect(state?.snapshotVersion).toBe(BigInt(2));
+    expect(state?.snapshotVersion).toBe(BigInt(4));
   });
   test("row-source label validation rejects missing and null scopes", async () => {
     const [missing] = await sql`
@@ -282,7 +283,7 @@ describe.serial("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: null,
     }, validator);
-    expect(created.snapshotVersion).toBe("3");
+    expect(created.snapshotVersion).toBe("5");
 
     const nonBreaking = await editDefinitionAggregateUsing(database, created.value.definitionId, created.value.revision, {
       namespaceId: defaultNamespaceId,
@@ -299,7 +300,7 @@ describe.serial("live Postgres metadata boundary", () => {
     }, validator);
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
     expect(nonBreaking.value.version).toBe(1);
-    expect(nonBreaking.snapshotVersion).toBe("4");
+    expect(nonBreaking.snapshotVersion).toBe("6");
 
     // Value, labels, and gaining an explicit timestamp override are each an
     // identity change; together they must still mint exactly one new version.
@@ -323,7 +324,7 @@ describe.serial("live Postgres metadata boundary", () => {
     }, validator);
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("5");
+    expect(breaking.snapshotVersion).toBe("7");
 
     // Failure policy decides what happens to an unreadable timestamp, not what
     // a stored point means, so the series continues under the same identity.
@@ -346,7 +347,7 @@ describe.serial("live Postgres metadata boundary", () => {
       },
     }, validator);
     expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
-    expect(policyOnly.snapshotVersion).toBe("6");
+    expect(policyOnly.snapshotVersion).toBe("8");
 
     let directUpdateError: unknown;
     try {
@@ -364,7 +365,7 @@ describe.serial("live Postgres metadata boundary", () => {
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(6));
+    expect(state?.snapshotVersion).toBe(BigInt(8));
   });
 
   test("descriptor changes and associations bump once and serialize deterministically", async () => {
@@ -376,7 +377,7 @@ describe.serial("live Postgres metadata boundary", () => {
       ],
       timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("7");
+    expect(created.snapshotVersion).toBe("9");
 
     const [definition] = await database
       .select({ id: metricDefinitions.id, revision: metricDefinitions.revision })
@@ -387,11 +388,11 @@ describe.serial("live Postgres metadata boundary", () => {
       definition.id,
       created.value.descriptorId,
     );
-    expect(assigned.snapshotVersion).toBe("8");
+    expect(assigned.snapshotVersion).toBe("10");
     // The definition was authored disabled because an enabled one requires an
     // active descriptor; enabling it here is what makes the disable attempt
     // below a real scheduling conflict.
-    expect((await setDefinitionEnabledUsing(database, definition.id, true, definition.revision)).snapshotVersion).toBe("9");
+    expect((await setDefinitionEnabledUsing(database, definition.id, true, definition.revision)).snapshotVersion).toBe("11");
 
     expect((await editDescriptorUsing(database, created.value.descriptorId, {
       name: "checkout event",
@@ -400,7 +401,7 @@ describe.serial("live Postgres metadata boundary", () => {
         { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
       ],
       timestampSource: { kind: "wallClock" },
-    })).snapshotVersion).toBe("10");
+    })).snapshotVersion).toBe("12");
     await expect(setDescriptorEnabledUsing(database, created.value.descriptorId, false))
       .rejects.toThrow("unschedule enabled definitions");
 
@@ -409,21 +410,21 @@ describe.serial("live Postgres metadata boundary", () => {
       selectors: [{ path: "source", expected: { type: "null" } }],
       timestampSource: { kind: "wallClock" },
     });
-    expect(second.snapshotVersion).toBe("11");
+    expect(second.snapshotVersion).toBe("13");
     expect((await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       second.value.descriptorId,
-    )).snapshotVersion).toBe("12");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("13");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("14");
+    )).snapshotVersion).toBe("14");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("15");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("16");
 
     await expect(
       assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
     ).rejects.toThrow();
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(14));
+    expect(state?.snapshotVersion).toBe(BigInt(16));
 
     await expect(
       createDescriptorUsing(database, {
@@ -436,7 +437,7 @@ describe.serial("live Postgres metadata boundary", () => {
       }),
     ).rejects.toThrow("does not match its scalar tag");
     const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
-    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(14));
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(16));
 
     let restrictedDeleteError: unknown;
     try {
@@ -453,24 +454,24 @@ describe.serial("live Postgres metadata boundary", () => {
       new Request("http://localhost/api/engine/snapshot", {
         headers: {
           authorization: "Bearer live-test-sync-token",
-          "if-none-match": '"bayou-snapshot-13"',
+          "if-none-match": '"bayou-snapshot-15"',
         },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe('"bayou-snapshot-14"');
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-16"');
     const body = await response.json();
-    expect(body.schemaVersion).toBe(4);
-    expect(body.snapshotVersion).toBe("14");
-    expect(body.descriptors).toHaveLength(2);
-    const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
+    expect(body.schemaVersion).toBe(5);
+    expect(body.snapshotVersion).toBe("16");
+    expect(body.tenants[0].descriptors).toHaveLength(2);
+    const descriptorIds = body.tenants[0].descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
     expect(descriptorIds).toEqual(descriptorIds.toSorted());
-    expect(body.descriptors.map((descriptor: { selectors: unknown }) => descriptor.selectors)).toContainEqual([
+    expect(body.tenants[0].descriptors.map((descriptor: { selectors: unknown }) => descriptor.selectors)).toContainEqual([
       { path: "eventName", expected: { type: "string", value: "checkout" } },
       { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
     ]);
-    expect(body.definitions).toHaveLength(1);
-    expect(body.definitions[0]).toMatchObject({
+    expect(body.tenants[0].definitions).toHaveLength(1);
+    expect(body.tenants[0].definitions[0]).toMatchObject({
       version: 2,
       valueExpression: "payload.total",
       valueType: "numeric",
@@ -574,12 +575,10 @@ describe.serial("live Postgres metadata boundary", () => {
   }, 210_000);
 
   test("the shared stack propagates sampling policy and preserves metric, preview, quota, TTL, access, and aggregate-query boundaries", async () => {
-    const machineKey = `byq_${"A".repeat(43)}`;
-    const previousQueryKeys = process.env.BAYOU_QUERY_KEY_SHA256;
-    process.env.BAYOU_QUERY_KEY_SHA256 = createHash("sha256").update(machineKey).digest("hex");
     const fixture = await FullStackFixture.start();
     try {
       const cookie = await fixture.login();
+      const { key: machineKey } = await fixture.mutate<{ key: string }>(cookie, "/api/control/query-keys", { name: "Acceptance dashboard" });
       const namespaceId = await fixture.defaultNamespaceId(cookie);
 
       // Reproduce the deployment order: a part exists before ADD INDEX, then
@@ -813,12 +812,12 @@ describe.serial("live Postgres metadata boundary", () => {
       // engine-ingested 49.5 carries `event_ts` 08:00:00 exactly (its event
       // declares `timestamp: 1800000000000`), so it opens the window.
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 101, map('region','us','platform','pc'), 10),
-        ('${definition.value.metricId}', '2027-01-15 08:00:30', '2027-01-15 08:00:40', 30, 102, map('region','us','platform','mobile'), 20),
-        ('${definition.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 103, map('region','eu'), 30),
-        ('${definition.value.metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, 104, map('region','eu','platform',''), 40),
-        ('${definition.value.metricId}', '2027-01-15 08:05:00', '2027-01-15 08:05:10', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:10', 30, 101, map('region','us','platform','pc'), 10),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:00:30', '2027-01-15 08:00:40', 30, 102, map('region','us','platform','mobile'), 20),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:04:00', '2027-01-15 08:04:10', 30, 103, map('region','eu'), 30),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:04:30', '2027-01-15 08:04:40', 30, 104, map('region','eu','platform',''), 40),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:05:00', '2027-01-15 08:05:10', 30, 105, map('region','excluded','platform','pc'), 1000)`, fixture.clickhouseDatabase);
 
       /**
        * Call sites still name `namespaceId`, `definitionId`, `version`, and
@@ -865,9 +864,9 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(((await global.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(149.5);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:05', 30, 801, map('region','éire','platform','東京'), 11),
-        ('${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:15', 30, 802, map('region','éire','platform','東京'), 13)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:05', 30, 801, map('region','éire','platform','東京'), 11),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:25:00', '2027-01-15 08:25:15', 30, 802, map('region','éire','platform','東京'), 13)`, fixture.clickhouseDatabase);
       const utf8Forward = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["region", "platform"] });
       const utf8Reverse = await query({ cookie }, { from: "2027-01-15T08:25:00Z", to: "2027-01-15T08:25:30Z", groupBy: ["platform", "region"] });
       expect(await utf8Reverse.text()).toBe(await utf8Forward.clone().text());
@@ -896,8 +895,8 @@ describe.serial("live Postgres metadata boundary", () => {
       // kinds. `varSamp` would be `nan` here and the service would report it as
       // upstream corruption — which is why the stored state is `varPop`.
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:30:00', '2027-01-15 08:30:07', 30, 901, map('region','lone','platform','pc'), 42)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${definition.value.metricId}', '2027-01-15 08:30:00', '2027-01-15 08:30:07', 30, 901, map('region','lone','platform','pc'), 42)`, fixture.clickhouseDatabase);
       for (const [kind, expected] of [["variance", 0], ["stddev", 0], ["first", 42], ["last", 42]] as const) {
         const lone = await query({ cookie }, { from: "2027-01-15T08:30:00Z", to: "2027-01-15T08:30:30Z", aggregation: { kind }, groupBy: [] });
         expect(lone.status).toBe(200);
@@ -942,11 +941,11 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(emptySet.status).toBe(400);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:01', 30, 601, map('region','wild','platform','%'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:02', 30, 602, map('region','wild','platform','_'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:03', 30, 603, map('region','wild','platform','\\\\'), 1),
-        ('${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:04', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:01', 30, 601, map('region','wild','platform','%'), 1),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:02', 30, 602, map('region','wild','platform','_'), 1),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:03', 30, 603, map('region','wild','platform','\\\\'), 1),
+        ('default', '${definition.value.metricId}', '2027-01-15 08:20:00', '2027-01-15 08:20:04', 30, 604, map('region','wild','platform','x'), 1)`, fixture.clickhouseDatabase);
       const wildcardQuery = async (...patterns: string[]) => query({ cookie }, {
         from: "2027-01-15T08:20:00Z",
         to: "2027-01-15T08:20:30Z",
@@ -963,8 +962,8 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(await remainingPlatforms("\\%", "\\_")).toEqual(["\\", "x"]);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
-        SELECT '${definition.value.metricId}', toDateTime('2027-01-15 08:10:00', 'UTC'),
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value)
+        SELECT 'default', '${definition.value.metricId}', toDateTime('2027-01-15 08:10:00', 'UTC'),
           toDateTime('2027-01-15 08:10:00', 'UTC') + toIntervalSecond(number % 30), 30, 500,
           map('region','quantile','platform','fixture'), toFloat64(number + 1)
         FROM numbers(100)`, fixture.clickhouseDatabase);
@@ -1002,9 +1001,9 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(grafanaFrames.every(({ fields }) => fields[0]?.type === "time" && fields[1]?.type === "number")).toBeTrue();
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest_strings
-        (metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${stringDefinition.value.metricId}', '2027-01-15 08:00:30', 30, 201, map('region','us'), 'mobile'),
-        ('${stringDefinition.value.metricId}', '2027-01-15 08:01:00', 30, 202, map('region','us'), 'pc')`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${stringDefinition.value.metricId}', '2027-01-15 08:00:30', 30, 201, map('region','us'), 'mobile'),
+        ('default', '${stringDefinition.value.metricId}', '2027-01-15 08:01:00', 30, 202, map('region','us'), 'pc')`, fixture.clickhouseDatabase);
       const distinct = await query({ cookie }, {
         definitionId: stringDefinition.value.definitionId,
         aggregation: { kind: "approx_distinct" },
@@ -1014,8 +1013,8 @@ describe.serial("live Postgres metadata boundary", () => {
       expect(((await distinct.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(2);
 
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:20', 30, 106, map('region','late','platform','pc'), 7)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${definition.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:20', 30, 106, map('region','late','platform','pc'), 7)`, fixture.clickhouseDatabase);
       const late = await query({ cookie }, { groupBy: [], aggregation: { kind: "sum" } });
       expect(((await late.json()) as { series: Array<{ points: Array<{ value: number }> }> }).series[0]!.points[0]!.value).toBe(156.5);
 
@@ -1038,8 +1037,8 @@ describe.serial("live Postgres metadata boundary", () => {
         revision: definition.value.revision,
       });
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${historical.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:30', 60, 701, map('region','history','platform','pc'), 3)`, fixture.clickhouseDatabase);
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${historical.value.metricId}', '2027-01-15 08:00:00', '2027-01-15 08:00:30', 60, 701, map('region','history','platform','pc'), 3)`, fixture.clickhouseDatabase);
       const currentHistory = await query({ cookie }, { version: { mode: "current" }, groupBy: [] });
       expect(((await currentHistory.json()) as { series: Array<{ version: number; points: Array<{ value: number }> }> }).series).toMatchObject([{ version: 2, points: [{ value: 3 }] }]);
       const explicitHistory = await query({ cookie }, { version: { mode: "number", number: 1 }, groupBy: [] });
@@ -1129,8 +1128,6 @@ describe.serial("live Postgres metadata boundary", () => {
       await assertPrivateError(await query({ cookie }, { namespaceId: elsewhere.id, version: { mode: "number", number: 1 } }), 404);
     } finally {
       await fixture.stop();
-      if (previousQueryKeys === undefined) delete process.env.BAYOU_QUERY_KEY_SHA256;
-      else process.env.BAYOU_QUERY_KEY_SHA256 = previousQueryKeys;
     }
   }, 210_000);
 
@@ -1308,7 +1305,7 @@ describe.serial("live Postgres metadata boundary", () => {
 
     const snapshot = await readSnapshotUsing(database);
     if (snapshot.kind !== "snapshot") throw new Error("expected a full snapshot");
-    const byMetric = new Map(snapshot.snapshot.definitions.map((row) => [row.metricId, row.timestampSource]));
+    const byMetric = new Map(snapshot.snapshot.tenants[0]!.definitions.map((row) => [row.metricId, row.timestampSource]));
     expect(byMetric.get(inheriting.value.metricId)).toEqual(epochMillis);
     expect(byMetric.get(overriding.value.metricId)).toEqual({ ...epochMillis, path: "payload.other" });
 
@@ -1580,8 +1577,8 @@ describe.serial("live Postgres metadata boundary", () => {
     expect((await listDescriptorsUsing(database)).some((item) => item.id === descriptorId)).toBeFalse();
     const snapshot = await readSnapshotUsing(database);
     if (snapshot.kind !== "snapshot") throw new Error("expected a full snapshot");
-    expect(snapshot.snapshot.descriptors.some((item) => item.descriptorId === descriptorId)).toBeFalse();
-    expect(snapshot.snapshot.definitions
+    expect(snapshot.snapshot.tenants[0]!.descriptors.some((item) => item.descriptorId === descriptorId)).toBeFalse();
+    expect(snapshot.snapshot.tenants[0]!.definitions
       .find((item) => item.metricId === definition.value.metricId)?.descriptors
       .some((item) => item.descriptorId === descriptorId)).toBeFalse();
 
@@ -1594,7 +1591,7 @@ describe.serial("live Postgres metadata boundary", () => {
     const fixture = await FullStackFixture.start();
     // The fixture owns an isolated database; every direct assertion below has
     // to run against it rather than the suite's outer one.
-    const fixtureSql = postgres(fixture.postgresUrl, { max: 2 });
+    const fixtureSql = postgres(fixture.postgresUrl, { max: 2, connection: { "bayou.tenant_id": "default" } });
     const fixtureDb = drizzle(fixtureSql, { schema });
     try {
       const cookie = await fixture.login();
@@ -1784,13 +1781,13 @@ describe.serial("live Postgres metadata boundary", () => {
       // Bucket 08:00 has both inputs; 08:01 has successes only (a missing
       // input); 08:02 has neither value non-zero, so the denominator is 0.
       await fixture.clickhouse(`INSERT INTO metrics_ingest
-        (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-        ('${successes.value.metricId}', '2027-03-01 08:00:00', '2027-03-01 08:00:01', 5, 11, map('datacenter','us'), 30),
-        ('${successes.value.metricId}', '2027-03-01 08:00:05', '2027-03-01 08:00:06', 5, 11, map('datacenter','us'), 60),
-        ('${successes.value.metricId}', '2027-03-01 08:01:00', '2027-03-01 08:01:01', 5, 11, map('datacenter','us'), 15),
-        ('${successes.value.metricId}', '2027-03-01 08:02:00', '2027-03-01 08:02:01', 5, 11, map('datacenter','us'), 0),
-        ('${errors.value.metricId}',    '2027-03-01 08:00:00', '2027-03-01 08:00:30', 60, 21, map('region','us'), 10),
-        ('${errors.value.metricId}',    '2027-03-01 08:02:00', '2027-03-01 08:02:30', 60, 21, map('region','us'), 0)`,
+        (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+        ('default', '${successes.value.metricId}', '2027-03-01 08:00:00', '2027-03-01 08:00:01', 5, 11, map('datacenter','us'), 30),
+        ('default', '${successes.value.metricId}', '2027-03-01 08:00:05', '2027-03-01 08:00:06', 5, 11, map('datacenter','us'), 60),
+        ('default', '${successes.value.metricId}', '2027-03-01 08:01:00', '2027-03-01 08:01:01', 5, 11, map('datacenter','us'), 15),
+        ('default', '${successes.value.metricId}', '2027-03-01 08:02:00', '2027-03-01 08:02:01', 5, 11, map('datacenter','us'), 0),
+        ('default', '${errors.value.metricId}',    '2027-03-01 08:00:00', '2027-03-01 08:00:30', 60, 21, map('region','us'), 10),
+        ('default', '${errors.value.metricId}',    '2027-03-01 08:02:00', '2027-03-01 08:02:30', 60, 21, map('region','us'), 0)`,
         fixture.clickhouseDatabase);
 
       const derivedQuery = (definitionId: string, overrides: Record<string, unknown> = {}) => fetch(`${fixture.controlOrigin}/api/query/v1`, {
@@ -2204,7 +2201,7 @@ test("shared-field discovery excludes deleted descriptors at the database bounda
   const deleted = await createDescriptorUsing(database, { name: "discovery deleted", selectors: [{ path: "appName" }], timestampSource: { kind: "wallClock" } });
   await softDeleteDescriptorUsing(database, deleted.value.descriptorId, deleted.value.revision);
   let scopeIds: string[] = [];
-  await discoverSamplesUsing(database, {
+  await discoverSamplesUsing(database, { tenantId: "default",
     kind: "user", subject: "sample-reader", name: "Sample reader", email: "test@example.com", passwordChangeRequired: false,
     roles: [{ id: "sample-reader", name: "Sample reader", systemKey: null, permissions: ["descriptor_samples:read"], namespaceAccess: { kind: "all" } }],
   }, { mode: "groups", paths: [], search: "", groupBy: "" }, async access => {

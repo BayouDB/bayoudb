@@ -7,7 +7,7 @@ import type {
   TimestampSource,
 } from "../db/metadata-types";
 
-export const SNAPSHOT_SCHEMA_VERSION = 4 as const;
+export const SNAPSHOT_SCHEMA_VERSION = 5 as const;
 
 export type SnapshotVersion = string;
 
@@ -69,6 +69,11 @@ export type EngineSnapshot = {
   storage: import("../storage/types").StorageConnection | null;
   schemaVersion: typeof SNAPSHOT_SCHEMA_VERSION;
   snapshotVersion: SnapshotVersion;
+  tenants: TenantSnapshot[];
+};
+
+export type TenantSnapshot = {
+  tenantId: string;
   descriptors: DescriptorSnapshot[];
   definitions: DefinitionSnapshot[];
   ingestionApiKeys: IngestionApiKeySnapshot[];

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 
-import { getDb, type Database, type DatabaseTransaction } from "../db/client";
+import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
 import { loginThrottle } from "../db/schema";
 
 export const LOGIN_FAILURES_BEFORE_LOCKOUT = 5;
@@ -137,5 +137,5 @@ export async function applyLoginAttemptUsing(
 }
 
 export function applyLoginAttempt(email: string, credentialValid: boolean, now?: Date) {
-  return applyLoginAttemptUsing(getDb(), email, credentialValid, now);
+  return applyLoginAttemptUsing(getSystemDb(), email, credentialValid, now);
 }

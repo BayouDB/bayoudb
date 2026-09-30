@@ -1,0 +1,2 @@
+ALTER TABLE "oauth_session_lineage" ADD COLUMN "membership_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "oauth_session_lineage" ADD CONSTRAINT "oauth_session_lineage_membership_id_member_id_fk" FOREIGN KEY ("membership_id") REFERENCES "public"."member"("id") ON DELETE cascade ON UPDATE no action;

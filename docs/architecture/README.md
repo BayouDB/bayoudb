@@ -5,6 +5,7 @@ This directory is the durable source for the system's design decisions and contr
 | Area | Source |
 | --- | --- |
 | Product boundaries, topology, tenancy | [Overview](overview.md) |
+| Multi-tenant contract and isolation boundaries | [Tenancy](tenancy.md) |
 | Control plane and authoring | [Control plane](control-plane.md) |
 | Visual system and UI components | [Design](DESIGN.md) |
 | Hosted MCP, OAuth, consent, and Catalog Operator tools | [MCP](mcp.md) |

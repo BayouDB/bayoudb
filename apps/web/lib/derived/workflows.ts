@@ -1,3 +1,4 @@
+import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import { and, eq, inArray } from "drizzle-orm";
@@ -59,7 +60,7 @@ export async function previewDerivedMetricUsing(
       version: { mode: "current" },
       ...query,
     },
-    stage === "alignment" ? "alignment_preview" : "preview",
+    stage === "alignment" ? "alignment_preview" : "preview", currentTenantId(),
   );
   const raw = parsePreviewJsonEachRow(
     await executeClickHouseQuery(

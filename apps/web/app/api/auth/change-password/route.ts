@@ -9,7 +9,7 @@ import {
   completeRequiredPasswordChangeUsing,
 } from "@/lib/db/access-control";
 import { validationError } from "@/lib/errors/application-error";
-import { getDb } from "@/lib/db/client";
+import { getSystemDb } from "@/lib/db/client";
 import { errorResponse } from "@/lib/errors/http";
 
 function loginContinuation(oauthQuery: string | undefined): string {
@@ -48,13 +48,13 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (principal.passwordChangeRequired) {
-      await completeRequiredPasswordChangeUsing(getDb(), {
+      await completeRequiredPasswordChangeUsing(getSystemDb(), {
         userId: principal.subject,
         newPassword,
       });
     } else {
       if (currentPassword === null) throw validationError({ currentPassword: ["is required"] });
-      await changeOwnPasswordUsing(getDb(), {
+      await changeOwnPasswordUsing(getSystemDb(), {
         userId: principal.subject,
         currentPassword,
         newPassword,

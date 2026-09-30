@@ -1,3 +1,4 @@
+import { tenantPage } from "@/lib/auth/tenant";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -40,159 +41,161 @@ const tileFoot = "text-muted-foreground flex items-center gap-1.5 text-[11px]";
  * something is wrong should not be met with a spinner.
  */
 export default async function Overview() {
-  const session = await getSession();
-  if (!session) redirect("/login");
-  const canReadDescriptors = hasPermission(session, "descriptors:read");
-  const canReadDefinitions = hasPermission(session, "definitions:read");
-  const canReadKeys = hasPermission(session, "ingestion_keys:read");
-  const canWriteDescriptors = hasPermission(session, "descriptors:write");
-  const canWriteDefinitions = hasPermission(session, "definitions:write");
-  const definitionNamespaceScope = canReadDefinitions
-    ? authorizedNamespaceIds(session, "definitions:read")
-    : new Set<string>();
-  const database = getDb();
-  const [descriptors, catalog, keys, [snapshot]] = await Promise.all([
-    canReadDescriptors
-      ? listDescriptorsUsing(database, definitionNamespaceScope)
-      : Promise.resolve([]),
-    canReadDefinitions
-      ? getMetricCatalogNavigationSummaryUsing(database, definitionNamespaceScope)
-      : Promise.resolve({
-          metricCount: 0,
-          derivedMetricCount: 0,
-          scheduledMetricCount: 0,
-          disabledMetricCount: 0,
-          unscheduledMetrics: [],
-          latestEnabledMetric: null,
-        }),
-    canReadKeys ? listIngestionApiKeysUsing(database) : Promise.resolve([]),
-    // Keep the deployment snapshot visible to every authenticated operator.
-    database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
-  ]);
-  const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
-  const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
-  const unscheduled = catalog.unscheduledMetrics;
-  const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
-  const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
-  const grafanaConfig = readGrafanaBridgeConfig();
-  const grafanaDashboard = grafanaConfig ? grafanaDashboardUrl(grafanaConfig) : null;
+  return tenantPage(async () => {
+    const session = await getSession();
+    if (!session) redirect("/login");
+    const canReadDescriptors = hasPermission(session, "descriptors:read");
+    const canReadDefinitions = hasPermission(session, "definitions:read");
+    const canReadKeys = hasPermission(session, "ingestion_keys:read");
+    const canWriteDescriptors = hasPermission(session, "descriptors:write");
+    const canWriteDefinitions = hasPermission(session, "definitions:write");
+    const definitionNamespaceScope = canReadDefinitions
+      ? authorizedNamespaceIds(session, "definitions:read")
+      : new Set<string>();
+    const database = getDb();
+    const [descriptors, catalog, keys, [snapshot]] = await Promise.all([
+      canReadDescriptors
+        ? listDescriptorsUsing(database, definitionNamespaceScope)
+        : Promise.resolve([]),
+      canReadDefinitions
+        ? getMetricCatalogNavigationSummaryUsing(database, definitionNamespaceScope)
+        : Promise.resolve({
+            metricCount: 0,
+            derivedMetricCount: 0,
+            scheduledMetricCount: 0,
+            disabledMetricCount: 0,
+            unscheduledMetrics: [],
+            latestEnabledMetric: null,
+          }),
+      canReadKeys ? listIngestionApiKeysUsing(database) : Promise.resolve([]),
+      // Keep the deployment snapshot visible to every authenticated operator.
+      database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
+    ]);
+    const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
+    const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
+    const unscheduled = catalog.unscheduledMetrics;
+    const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
+    const ingestUrl = process.env.BAYOU_PUBLIC_INGEST_URL || "http://127.0.0.1:8080/ingest";
+    const grafanaConfig = readGrafanaBridgeConfig();
+    const grafanaDashboard = grafanaConfig ? grafanaDashboardUrl(grafanaConfig) : null;
 
-  return (
-    <View>
-      <ViewHeader
-        title="Overview"
-        caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · single-tenant deployment`}
-        actions={
-          <>
-            {canWriteDescriptors ? (
-              <Link
-                className={buttonVariants({ variant: "outline", size: "sm" })}
-                href="/descriptors/new"
-              >
-                New descriptor
-              </Link>
-            ) : null}
-            {canWriteDefinitions ? (
-              <Link className={buttonVariants({ size: "sm" })} href="/metrics/new">
-                New metric
-              </Link>
-            ) : null}
-          </>
-        }
-      />
-      <Toolbar>
-        <span className="text-muted-foreground">Signed in as</span>
-        <span className="font-mono">{session?.subject}</span>
-        <span className="text-muted-foreground ml-auto">Ingest</span>
-        <code className="font-mono">{ingestUrl}</code>
-      </Toolbar>
-      <Surface pad label="Deployment state">
-        <div className="grid gap-3">
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-2.5">
-            <Card size="sm" className="gap-1.5">
-              <CardHeader>
-                <CardTitle className={tileLabel}>Descriptors</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-1">
-                <p className={tileValue}>{activeDescriptors}</p>
-                <p className={tileFoot}>
-                  {descriptors.length} total · sampling on by default
-                </p>
-              </CardContent>
-            </Card>
-            <Card
-              size="sm"
-              className={
-                unscheduled.length ? "gap-1.5 ring-status-warn-border" : "gap-1.5"
-              }
-            >
-              <CardHeader>
-                <CardTitle className={tileLabel}>Base metrics enabled</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-1">
-                <p
-                  className={
-                    unscheduled.length ? `${tileValue} text-status-warn` : tileValue
-                  }
+    return (
+      <View>
+        <ViewHeader
+          title="Overview"
+          caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · single-tenant deployment`}
+          actions={
+            <>
+              {canWriteDescriptors ? (
+                <Link
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
+                  href="/descriptors/new"
                 >
-                  {enabledMetricCount}
-                </p>
-                <div className={`${tileFoot} flex flex-wrap items-center gap-1.5`}>
-                  {unscheduled.length ? (
-                    <Badge variant="warn">{unscheduled.length} not receiving events</Badge>
-                  ) : null}
-                  <span>{catalog.metricCount} base · {catalog.derivedMetricCount} {catalog.derivedMetricCount === 1 ? "equation" : "equations"}</span>
-                </div>
-              </CardContent>
-            </Card>
-            <Card size="sm" className="gap-1.5">
-              <CardHeader>
-                <CardTitle className={tileLabel}>Ingestion keys</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-1">
-                <p className={tileValue}>{activeKeys}</p>
-                <p className={tileFoot}>{keys.length - activeKeys} revoked</p>
-              </CardContent>
-            </Card>
-            <Card size="sm" className="gap-1.5">
-              <CardHeader>
-                <CardTitle className={tileLabel}>Unclaimed traffic</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-1">
-                <p className={tileValue}>sampled</p>
-                <p className={tileFoot}>24h catalog · startup controlled</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          {unscheduled.length ? (
-            <Alert variant="warn" role="alert">
-              <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
-                <strong className="font-semibold">
-                  {unscheduled.length} enabled metric definitions are not receiving events.
-                </strong>
-                <span>
-                  They have no active descriptor:{" "}
-                  {unscheduled.map(({ name }) => name).join(", ")}.
-                </span>
-                <Link className="text-primary-text ml-auto hover:underline" href="/metrics">
-                  Fix
+                  New descriptor
                 </Link>
-              </AlertDescription>
-            </Alert>
-          ) : null}
+              ) : null}
+              {canWriteDefinitions ? (
+                <Link className={buttonVariants({ size: "sm" })} href="/metrics/new">
+                  New metric
+                </Link>
+              ) : null}
+            </>
+          }
+        />
+        <Toolbar>
+          <span className="text-muted-foreground">Signed in as</span>
+          <span className="font-mono">{session?.subject}</span>
+          <span className="text-muted-foreground ml-auto">Ingest</span>
+          <code className="font-mono">{ingestUrl}</code>
+        </Toolbar>
+        <Surface pad label="Deployment state">
+          <div className="grid gap-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-2.5">
+              <Card size="sm" className="gap-1.5">
+                <CardHeader>
+                  <CardTitle className={tileLabel}>Descriptors</CardTitle>
+                </CardHeader>
+                <CardContent className="grid gap-1">
+                  <p className={tileValue}>{activeDescriptors}</p>
+                  <p className={tileFoot}>
+                    {descriptors.length} total · sampling on by default
+                  </p>
+                </CardContent>
+              </Card>
+              <Card
+                size="sm"
+                className={
+                  unscheduled.length ? "gap-1.5 ring-status-warn-border" : "gap-1.5"
+                }
+              >
+                <CardHeader>
+                  <CardTitle className={tileLabel}>Base metrics enabled</CardTitle>
+                </CardHeader>
+                <CardContent className="grid gap-1">
+                  <p
+                    className={
+                      unscheduled.length ? `${tileValue} text-status-warn` : tileValue
+                    }
+                  >
+                    {enabledMetricCount}
+                  </p>
+                  <div className={`${tileFoot} flex flex-wrap items-center gap-1.5`}>
+                    {unscheduled.length ? (
+                      <Badge variant="warn">{unscheduled.length} not receiving events</Badge>
+                    ) : null}
+                    <span>{catalog.metricCount} base · {catalog.derivedMetricCount} {catalog.derivedMetricCount === 1 ? "equation" : "equations"}</span>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card size="sm" className="gap-1.5">
+                <CardHeader>
+                  <CardTitle className={tileLabel}>Ingestion keys</CardTitle>
+                </CardHeader>
+                <CardContent className="grid gap-1">
+                  <p className={tileValue}>{activeKeys}</p>
+                  <p className={tileFoot}>{keys.length - activeKeys} revoked</p>
+                </CardContent>
+              </Card>
+              <Card size="sm" className="gap-1.5">
+                <CardHeader>
+                  <CardTitle className={tileLabel}>Unclaimed traffic</CardTitle>
+                </CardHeader>
+                <CardContent className="grid gap-1">
+                  <p className={tileValue}>sampled</p>
+                  <p className={tileFoot}>24h catalog · startup controlled</p>
+                </CardContent>
+              </Card>
+            </div>
 
-          <div className="overflow-hidden rounded-lg border">
-            <OverviewSetup
-              descriptorCount={descriptors.length}
-              enabledMetricCount={enabledMetricCount}
-              latestEnabledMetric={catalog.latestEnabledMetric}
-              grafanaConfig={grafanaConfig}
-              grafanaDashboardUrl={grafanaDashboard}
-            />
+            {unscheduled.length ? (
+              <Alert variant="warn" role="alert">
+                <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
+                  <strong className="font-semibold">
+                    {unscheduled.length} enabled metric definitions are not receiving events.
+                  </strong>
+                  <span>
+                    They have no active descriptor:{" "}
+                    {unscheduled.map(({ name }) => name).join(", ")}.
+                  </span>
+                  <Link className="text-primary-text ml-auto hover:underline" href="/metrics">
+                    Fix
+                  </Link>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="overflow-hidden rounded-lg border">
+              <OverviewSetup
+                descriptorCount={descriptors.length}
+                enabledMetricCount={enabledMetricCount}
+                latestEnabledMetric={catalog.latestEnabledMetric}
+                grafanaConfig={grafanaConfig}
+                grafanaDashboardUrl={grafanaDashboard}
+              />
+            </div>
           </div>
-        </div>
-      </Surface>
-    </View>
-  );
+        </Surface>
+      </View>
+    );
+  });
 }

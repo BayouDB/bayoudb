@@ -91,7 +91,7 @@ function reportWithDiagnostics(patch: Record<string, unknown>) {
 
 async function expectMalformedDiagnostics(report: unknown) {
   const { fetcher } = fetchSequence([jsonResponse(report)]);
-  const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT);
+  const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT, "default");
   expect(result).toEqual({
     outcome: "rejected",
     upstreamStatus: 502,
@@ -156,7 +156,7 @@ describe("publishValidationEventUsing", () => {
       jsonResponse({ ...diagnosticReport("7"), accepted: 1 }),
     ]);
 
-    const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT);
+    const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT, "default");
 
     expect(result).toMatchObject({ outcome: "report", upstreamStatus: 200, report: { accepted: 1 } });
     expect(calls).toHaveLength(2);
@@ -164,7 +164,7 @@ describe("publishValidationEventUsing", () => {
     expect(calls[1]!.url).toBe("https://engine.invalid/ingest/validation?diagnostics=summary");
     expect(calls[0]!.init.body).toBe("[]");
     expect(new TextDecoder().decode(calls[1]!.init.body as Uint8Array)).toBe(JSON.stringify(EVENT));
-    expect(calls[0]!.init.headers).toEqual({ authorization: `Bearer ${TOKEN}`, "content-type": "application/json" });
+    expect(calls[0]!.init.headers).toEqual({ "x-bayou-tenant-id": "default", authorization: `Bearer ${TOKEN}`, "content-type": "application/json" });
     expect(calls[1]!.init.headers).toEqual(calls[0]!.init.headers);
     expect(calls.map(({ init }) => ({
       method: init.method,
@@ -191,7 +191,7 @@ describe("publishValidationEventUsing", () => {
       ...INPUT,
       descriptorId,
       target: { definitionId, metricId },
-    });
+    }, "default");
 
     expect(calls[0]!.url).toBe("https://engine.invalid/ingest/validation?diagnostics=summary");
     const realUrl = new URL(calls[1]!.url);
@@ -208,7 +208,7 @@ describe("publishValidationEventUsing", () => {
     const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, {
       ...INPUT,
       requiredSnapshotVersion: "9",
-    });
+    }, "default");
     expect(result).toEqual({ outcome: "not_ready", reason: "engine_snapshot_pending" });
     expect(calls).toHaveLength(1);
   });
@@ -221,12 +221,12 @@ describe("publishValidationEventUsing", () => {
       message: "Validation ingestion is not authorized",
     } as const;
     const preflight = fetchSequence([jsonResponse({ error: { code: TOKEN, message: JSON.stringify(EVENT) } }, status)]);
-    expect(await publishValidationEventUsing(databaseReturning(), preflight.fetcher, CONFIG, INPUT)).toEqual(expected);
+    expect(await publishValidationEventUsing(databaseReturning(), preflight.fetcher, CONFIG, INPUT, "default")).toEqual(expected);
     const realSend = await publishValidationEventUsing(
       databaseReturning(),
       fetchSequence([jsonResponse(diagnosticReport()), jsonResponse({ error: { code: TOKEN, message: JSON.stringify(EVENT) } }, status)]).fetcher,
       CONFIG,
-      INPUT,
+      INPUT, "default",
     );
     expect(realSend).toEqual(expected);
     expect(JSON.stringify(realSend)).not.toContain(TOKEN);
@@ -238,7 +238,7 @@ describe("publishValidationEventUsing", () => {
       jsonResponse(diagnosticReport()),
       jsonResponse({ error: { code: "invalid_event", message: "Event was rejected", internal: "operator detail" }, extra: true }, 422),
     ]);
-    expect(await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT)).toEqual({
+    expect(await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT, "default")).toEqual({
       outcome: "rejected",
       upstreamStatus: 422,
       code: "invalid_event",
@@ -252,7 +252,7 @@ describe("publishValidationEventUsing", () => {
     const originalError = console.error;
     console.error = (...values: unknown[]) => { logged.push(values.map(String).join(" ")); };
     try {
-      const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT);
+      const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT, "default");
       expect(result).toEqual({
         outcome: "rejected",
         upstreamStatus: 502,
@@ -278,7 +278,7 @@ describe("publishValidationEventUsing", () => {
         init?.signal?.addEventListener("abort", () => reject(new Error(`${TOKEN} ${JSON.stringify(EVENT)}`)), { once: true });
       });
     }) as typeof fetch;
-    const result = await publishValidationEventUsing(databaseReturning(), fetcher, { ...CONFIG, deadlineMs: 1 }, INPUT);
+    const result = await publishValidationEventUsing(databaseReturning(), fetcher, { ...CONFIG, deadlineMs: 1 }, INPUT, "default");
     expect(result).toEqual({
       outcome: "rejected",
       upstreamStatus: 502,
@@ -291,7 +291,7 @@ describe("publishValidationEventUsing", () => {
   test("rejects malformed upstream bodies without exposing their contents", async () => {
     const malformed = { accepted: 1, token: TOKEN, event: EVENT };
     const { fetcher } = fetchSequence([jsonResponse(malformed)]);
-    const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT);
+    const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, INPUT, "default");
     expect(result).toEqual({
       outcome: "rejected",
 
@@ -354,7 +354,7 @@ describe("publishValidationEventUsing", () => {
     const { calls, fetcher } = fetchSequence([jsonResponse(diagnosticReport()), jsonResponse(diagnosticReport())]);
     const event = { value: "x".repeat((256 * 1024) - 12) };
     expect(new TextEncoder().encode(JSON.stringify(event)).byteLength).toBe(256 * 1024);
-    expect((await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, { ...INPUT, event })).outcome).toBe("report");
+    expect((await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, { ...INPUT, event }, "default")).outcome).toBe("report");
     expect(calls).toHaveLength(2);
   });
 
@@ -363,7 +363,7 @@ describe("publishValidationEventUsing", () => {
     const result = await publishValidationEventUsing(databaseReturning(), fetcher, CONFIG, {
       ...INPUT,
       event: { value: "x".repeat(256 * 1024) },
-    });
+    }, "default");
     expect(result).toEqual({
       outcome: "rejected",
       upstreamStatus: 413,
@@ -378,7 +378,7 @@ describe("publishValidationEventUsing", () => {
     const descriptorResult = await publishValidationEventUsing(databaseReturning([]), descriptorFetch.fetcher, CONFIG, {
       ...INPUT,
       descriptorId: "11111111-1111-4111-8111-111111111111",
-    });
+    }, "default");
     expect(descriptorResult).toEqual({
       outcome: "rejected",
       upstreamStatus: 400,
@@ -392,7 +392,7 @@ describe("publishValidationEventUsing", () => {
       databaseReturning([{ id: "definition", metricId: "different", enabled: true, descriptorId: null, rowSourceKind: "event", rowSourcePath: null }]),
       targetFetch.fetcher,
       CONFIG,
-      { ...INPUT, target: { definitionId: "definition", metricId: "requested" } },
+      { ...INPUT, target: { definitionId: "definition", metricId: "requested" } }, "default",
     );
     expect(targetResult).toEqual({
       outcome: "rejected",

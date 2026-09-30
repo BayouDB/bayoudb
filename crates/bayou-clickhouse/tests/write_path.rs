@@ -85,7 +85,9 @@ async fn string_rows_populate_uniq_and_leave_every_numeric_state_empty() {
             "east",
         ),
     ];
-    let outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
     assert!(outcome.is_complete_success(), "{outcome:?}");
 
     // `uniqCombined(14)` is exact in the small regime, so 2 is still 2 — and
@@ -124,7 +126,9 @@ async fn rows_written_through_the_ingest_view_read_back_as_merged_aggregates() {
         })
         .collect();
 
-    let outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
     assert!(
         outcome.is_complete_success(),
         "write failed: {:?}",
@@ -228,7 +232,7 @@ async fn tied_event_timestamps_resolve_identically_across_blocks_and_merges() {
     for block in &blocks {
         assert!(
             writer
-                .write(block, AsyncInsertMode::WaitForFlush)
+                .write("default", block, AsyncInsertMode::WaitForFlush)
                 .await
                 .is_complete_success()
         );
@@ -264,7 +268,7 @@ async fn a_single_observation_bucket_has_zero_variance_rather_than_nan() {
     let rows = vec![row("m", JAN, us_east(), 42.0)];
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -287,7 +291,7 @@ async fn the_descriptive_columns_and_the_full_label_map_are_stored() {
     let rows = vec![row("m", JAN, us_east(), 1.0)];
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -316,7 +320,7 @@ async fn the_unused_string_state_is_empty_rather_than_a_fabricated_zero() {
     let rows = vec![row("m", JAN, LabelSet::new(), 7.0)];
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -355,7 +359,7 @@ async fn write_groups_in_different_partitions_are_acknowledged_separately() {
 
     let outcome = db
         .client()
-        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
         .await;
 
     // Three partitions in the batch, so three groups — derived from the data,
@@ -439,7 +443,7 @@ async fn every_group_acknowledgement_agrees_with_what_is_actually_stored() {
 
     let outcome = db
         .client()
-        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
         .await;
 
     // Three partitions, three groups, each with its own acknowledgement.
@@ -534,7 +538,7 @@ async fn the_same_batch_commits_every_group_once_the_fault_is_removed() {
 
     let outcome = db
         .client()
-        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
         .await;
     assert!(outcome.is_complete_success());
     assert_eq!(outcome.committed().count(), 3);
@@ -597,7 +601,7 @@ async fn writes_go_through_the_asynchronous_insert_path() {
     let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -675,7 +679,7 @@ async fn a_view_rebuilt_at_the_wrong_accuracy_is_detected() {
     let rows = vec![row("m", JAN, us_east(), 1.0)];
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -742,7 +746,7 @@ async fn the_stored_label_hash_matches_one_recomputed_from_the_stored_map() {
         .collect();
     assert!(
         db.client()
-            .write(&rows, AsyncInsertMode::WaitForFlush)
+            .write("default", &rows, AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -796,7 +800,7 @@ async fn an_out_of_range_bucket_timestamp_is_rejected_instead_of_being_saturated
 
     let outcome = db
         .client()
-        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
         .await;
 
     assert_eq!(outcome.rejected.len(), 2);
@@ -830,6 +834,7 @@ async fn return_after_buffer_reports_buffered_before_flush_failure() {
     db.query("DROP TABLE metrics_ingest").await;
     db.query(
         "CREATE TABLE metrics_ingest (
+             tenant_id String,
              metric_id UUID,
              bucket_ts DateTime('UTC'),
              event_ts DateTime('UTC'),
@@ -845,6 +850,7 @@ async fn return_after_buffer_reports_buffered_before_flush_failure() {
     let outcome = db
         .client()
         .write(
+            "default",
             &[row("m", JAN, us_east(), 42.0)],
             AsyncInsertMode::ReturnAfterBuffer,
         )
@@ -885,7 +891,9 @@ async fn an_unreachable_server_commits_nothing_and_says_so() {
     let writer = MetricWriter::new(config).unwrap();
 
     let rows = vec![row("m", JAN, us_east(), 1.0), row("m", FEB, us_east(), 2.0)];
-    let outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     assert_eq!(outcome.groups.len(), 2);
     assert!(outcome.nothing_submitted());
@@ -912,7 +920,7 @@ async fn writing_without_the_ingest_table_is_a_permanent_error() {
     let rows = vec![row("m", JAN, us_east(), 1.0)];
     let outcome = db
         .client()
-        .write(&rows, AsyncInsertMode::WaitForFlush)
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
         .await;
 
     assert!(outcome.nothing_submitted());
@@ -943,6 +951,7 @@ async fn bad_credentials_are_a_permanent_error() {
 
     let outcome = writer
         .write(
+            "default",
             &[row("m", JAN, us_east(), 1.0)],
             AsyncInsertMode::WaitForFlush,
         )
@@ -987,7 +996,9 @@ async fn a_chunked_partition_writes_every_row_exactly_once() {
         })
         .collect();
 
-    let outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
     assert_eq!(outcome.groups.len(), 8, "750 rows at 100 per group");
     assert!(outcome.is_complete_success());
     for group in &outcome.groups {
@@ -1030,7 +1041,9 @@ async fn encoded_group_sizes_match_byte_limit_semantics() {
         ..db.config()
     })
     .unwrap();
-    let outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
     assert!(outcome.is_complete_success(), "{outcome:?}");
     assert!(outcome.groups.len() > 1, "fixture must split by bytes");
     assert!(
@@ -1048,6 +1061,7 @@ async fn encoded_group_sizes_match_byte_limit_semantics() {
     })
     .unwrap()
     .write(
+        "default",
         &[row("m", JAN, us_east(), 99.0)],
         AsyncInsertMode::WaitForFlush,
     )
@@ -1068,6 +1082,7 @@ async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
     for value in [10.0, 20.0, 30.0] {
         let outcome = writer
             .write(
+                "default",
                 &[row("m", JAN, us_east(), value)],
                 AsyncInsertMode::WaitForFlush,
             )
@@ -1092,7 +1107,10 @@ async fn repeated_writes_of_one_series_collapse_into_a_single_row() {
 #[ignore = "requires the local stack: just up"]
 async fn an_empty_batch_writes_nothing_and_succeeds() {
     let db = bayou_testkit::clickhouse().await;
-    let outcome = db.client().write(&[], AsyncInsertMode::WaitForFlush).await;
+    let outcome = db
+        .client()
+        .write("default", &[], AsyncInsertMode::WaitForFlush)
+        .await;
     assert!(outcome.is_complete_success());
     assert!(outcome.groups.is_empty());
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");

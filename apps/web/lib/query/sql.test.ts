@@ -33,7 +33,7 @@ function request(overrides: Record<string, unknown> = {}, aggregation: unknown =
 
 describe("pure aggregate SQL builder", () => {
   test("uses PREWHERE, half-open bounds, exact Map projection and trusted coarse interval", () => {
-    const built = buildMetricQuery(request(), metric);
+    const built = buildMetricQuery(request(), metric, "default");
     expect(built.sql).toContain("PREWHERE tenant_id = {tenant:String} AND metric_id IN ({metric_id_0:UUID})");
     expect(built.sql).toContain("bucket_ts >= {from:DateTime64(3, 'UTC')} AND bucket_ts < {to:DateTime64(3, 'UTC')}");
     expect(built.sql).toContain("mapFilter");
@@ -53,7 +53,7 @@ describe("pure aggregate SQL builder", () => {
       { label: "region", op: "not_in", values: [""] },
       { label: "platform", op: "not_like", values: ["pc\\_%", "bot%"] },
     ];
-    const built = buildMetricQuery(request({ filters }), metric);
+    const built = buildMetricQuery(request({ filters }), metric, "default");
     expect(built.sql).not.toContain(payload);
     expect(built.parameters.values_0).toEqual({ type: "Array(String)", value: `['x\\' OR 1=1 --','us']` });
     expect(built.parameters.values_1?.value).toBe("['']");
@@ -64,7 +64,7 @@ describe("pure aggregate SQL builder", () => {
   });
 
   test("renders one fixed-accuracy multi-level sketch merge", () => {
-    const built = buildMetricQuery(request({}, { kind: "percentiles", values: [0.999, 0.5, 0.99] }), metric);
+    const built = buildMetricQuery(request({}, { kind: "percentiles", values: [0.999, 0.5, 0.99] }), metric, "default");
     expect(built.sql.match(/quantilesDDMerge/g)?.length).toBe(1);
     expect(built.sql).toContain("quantilesDDMerge(0.01, 0.5, 0.99, 0.999)(num_quantiles)");
   });
@@ -83,7 +83,7 @@ describe("pure aggregate SQL builder", () => {
       ["stddev", "sqrt(varPopMerge(num_var)) AS value"],
       ["approx_distinct", "uniqCombinedMerge(14)(str_uniq) AS value"],
     ]) {
-      const built = buildMetricQuery(request({}, { kind }), metric);
+      const built = buildMetricQuery(request({}, { kind }), metric, "default");
       expect(built.sql).toContain(expression);
     }
   });
@@ -98,13 +98,13 @@ describe("pure aggregate SQL builder", () => {
     const declared = storageSchema.objects.find((object) => object.name === "metrics")!.sql.match(/AggregateFunction\(uniqCombined\((\d+)\), String\)/);
     expect(declared?.[1]).toBeDefined();
 
-    const built = buildMetricQuery(request({}, { kind: "approx_distinct" }), metric);
+    const built = buildMetricQuery(request({}, { kind: "approx_distinct" }), metric, "default");
     expect(built.sql).toContain(`uniqCombinedMerge(${declared![1]})(str_uniq)`);
   });
 
   test("empty and reordered projections are parameters, never hashes", () => {
-    const empty = buildMetricQuery(request({ groupBy: [] }), metric);
-    const reordered = buildMetricQuery(request({ groupBy: ["platform", "region"] }), metric);
+    const empty = buildMetricQuery(request({ groupBy: [] }), metric, "default");
+    const reordered = buildMetricQuery(request({ groupBy: ["platform", "region"] }), metric, "default");
     expect(empty.parameters.group_by?.value).toBe("[]");
     expect(reordered.parameters.group_by?.value).toContain("platform");
     expect(reordered.sql).not.toContain("label_hash");

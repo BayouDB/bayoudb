@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 
@@ -164,7 +164,7 @@ function ResetPasswordDialog({ user, open, onOpenChange, onSaved }: { user: Mana
   return <Dialog open={open} onOpenChange={(next) => { if (!pending && !next) { setPassword(""); setError(null); } onOpenChange(next); }}><DialogContent aria-label={`Reset password for ${user.name}`}><DialogHeader><DialogTitle>Reset password for {user.name}</DialogTitle><DialogDescription>The user will be signed out and required to change this temporary password.</DialogDescription></DialogHeader>{error ? <Alert variant="danger" role="alert"><AlertDescription>{error}</AlertDescription></Alert> : null}<Field><FieldLabel htmlFor="reset-temporary-password">Temporary password</FieldLabel><Input id="reset-temporary-password" type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} maxLength={MAX_PASSWORD_LENGTH} value={password} disabled={pending} onChange={(event) => setPassword(event.target.value)} /></Field><DialogFooter><Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => onOpenChange(false)}>Cancel</Button><Button type="button" size="sm" disabled={pending} onClick={() => void save()}>{pending ? "Resetting…" : "Reset password"}</Button></DialogFooter></DialogContent></Dialog>;
 }
 
-export function UsersView({ initialUsers, initialRoles }: { initialUsers: ManagedUser[]; initialRoles: Role[] }) {
+export function UsersView({ initialUsers, initialRoles, canManageIdentities = false, children }: { initialUsers: ManagedUser[]; initialRoles: Role[]; canManageIdentities?: boolean; children?: ReactNode }) {
   const queryClient = useQueryClient();
   const usersQuery = useQuery({ queryKey: ["control", "users"], queryFn: ({ signal }) => listUsersRequest(signal), initialData: { users: initialUsers } });
   const rolesQuery = useQuery({ queryKey: ["control", "roles"], queryFn: ({ signal }) => listRolesRequest(signal), initialData: { roles: initialRoles } });
@@ -197,18 +197,19 @@ export function UsersView({ initialUsers, initialRoles }: { initialUsers: Manage
     { accessorKey: "status", header: "Status", cell: ({ row }) => <Badge variant={statusTone(row.original.status)}>{statusLabel(row.original.status)}</Badge> },
     { accessorKey: "sessionCount", header: "Sessions", meta: { numeric: true } },
     { accessorKey: "revision", header: "Revision", meta: { numeric: true } },
-    { id: "actions", header: "Actions", meta: { actions: true, width: "320px" }, cell: ({ row }) => { const user = row.original; return <div className="flex flex-wrap justify-end gap-1"><Button type="button" variant="outline" size="xs" onClick={() => setRolesUser(user)}>Roles</Button><Button type="button" variant="outline" size="xs" onClick={() => setResetUser(user)}>Reset password</Button><Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "revoke" })}>Revoke sessions</Button>{user.status === "disabled" ? <Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "status" })}>Reactivate</Button> : <MoreActionsMenu actions={[{ label: "Disable user…", destructive: true, onSelect: () => setConfirm({ user, kind: "status" }) }]} />}</div>; } },
-  ], []);
+    { id: "actions", header: "Actions", meta: { actions: true, width: "320px" }, cell: ({ row }) => { const user = row.original; return <div className="flex flex-wrap justify-end gap-1"><Button type="button" variant="outline" size="xs" onClick={() => setRolesUser(user)}>Roles</Button>{canManageIdentities && <><Button type="button" variant="outline" size="xs" onClick={() => setResetUser(user)}>Reset password</Button><Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "revoke" })}>Revoke sessions</Button>{user.status === "disabled" ? <Button type="button" variant="outline" size="xs" onClick={() => setConfirm({ user, kind: "status" })}>Reactivate</Button> : <MoreActionsMenu actions={[{ label: "Disable user…", destructive: true, onSelect: () => setConfirm({ user, kind: "status" }) }]} />}</>}</div>; } },
+  ], [canManageIdentities]);
 
   return (
     <View>
-      <ViewHeader title="Users" caption="Manage local users, role assignments, password resets, and active sessions." actions={<Button size="sm" onClick={() => { setError(null); setCreateOpen(true); }}>New user</Button>} />
+      <ViewHeader title="Users" caption="Manage organization members and role assignments." actions={canManageIdentities && <Button size="sm" onClick={() => { setError(null); setCreateOpen(true); }}>New user</Button>} />
       <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{users.length}</span><span className="text-muted-foreground">{users.length === 1 ? "user" : "users"}</span></Toolbar>
       <Surface label="Users">
         {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
         {usersQuery.error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{messageOf(usersQuery.error, "Could not load users.")}</AlertDescription></Alert> : null}
         {error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{error}</AlertDescription></Alert> : null}
         <DataTable columns={columns} rows={users} getRowId={(user) => user.id} label="Users" empty={<Empty><EmptyHeader><EmptyTitle>No users</EmptyTitle><EmptyDescription>Provision a local user to grant console access.</EmptyDescription></EmptyHeader></Empty>} />
+        {children}
       </Surface>
       <CreateUserDialog roles={roles} open={createOpen} onOpenChange={setCreateOpen} onCreated={async (user) => { await refresh(); setNotice(`Created user ${user.name}.`); }} />
       <RolesDialog key={rolesUser?.id ?? "roles-none"} user={rolesUser} roles={roles} open={rolesUser !== null} onOpenChange={(open) => { if (!open) setRolesUser(null); }} onSaved={async () => { await refresh(); setNotice(`Updated roles for ${rolesUser?.name ?? "user"}.`); }} />

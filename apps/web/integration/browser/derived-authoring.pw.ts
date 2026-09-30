@@ -39,9 +39,9 @@ test.beforeAll(async () => {
     });
     const base = name === "acceptance_errors" ? 2 : 8;
     await fixture.clickhouse(`INSERT INTO metrics_ingest
-      (metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
-      ('${definition.value.metricId}', '2027-02-10 09:00:00', '2027-02-10 09:00:05', 30, ${base * 100 + 1}, map('region','us'), ${base}),
-      ('${definition.value.metricId}', '2027-02-10 09:00:30', '2027-02-10 09:00:35', 30, ${base * 100 + 2}, map('region','eu'), ${base * 2})`,
+      (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
+      ('default', '${definition.value.metricId}', '2027-02-10 09:00:00', '2027-02-10 09:00:05', 30, ${base * 100 + 1}, map('region','us'), ${base}),
+      ('default', '${definition.value.metricId}', '2027-02-10 09:00:30', '2027-02-10 09:00:35', 30, ${base * 100 + 2}, map('region','eu'), ${base * 2})`,
     fixture.clickhouseDatabase);
   }
 });

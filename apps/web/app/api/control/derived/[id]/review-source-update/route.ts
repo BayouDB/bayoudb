@@ -1,3 +1,4 @@
+import { tenantRoute } from "@/lib/auth/tenant";
 import { authenticateControlRequest } from "@/lib/auth/request";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
 import { getDerivedMetric } from "@/lib/db/derived";
@@ -15,12 +16,14 @@ type Context = { params: Promise<{ id: string }> };
  * operator gave about the old one has to be given again.
  */
 export async function POST(request: Request, context: Context): Promise<Response> {
-  return controlHandler(async () => {
-    const principal = await authenticateControlRequest(request, true);
-    const { id } = await context.params;
-    const view = await getDerivedMetric(id);
-    requireNamespacePermission(principal, "definitions:write", view.namespaceId, "Derived metric");
-    const body = await parseJsonObject(request);
-    return reviewDerivedMetricSources(id, requiredRevision(body.revision));
+  return tenantRoute(request, async () => {
+    return controlHandler(async () => {
+      const principal = await authenticateControlRequest(request, true);
+      const { id } = await context.params;
+      const view = await getDerivedMetric(id);
+      requireNamespacePermission(principal, "definitions:write", view.namespaceId, "Derived metric");
+      const body = await parseJsonObject(request);
+      return reviewDerivedMetricSources(id, requiredRevision(body.revision));
+    });
   });
 }

@@ -129,7 +129,7 @@ export class FullStackFixture {
   private async initializeDatabases(): Promise<void> {
     this.admin = postgres(this.maintenanceUrl, { max: 1 });
     await this.admin.unsafe(`CREATE DATABASE "${this.databaseName}"`);
-    this.sql = postgres(this.databaseUrl.toString(), { max: 4 });
+    this.sql = postgres(this.databaseUrl.toString(), { max: 4, connection: { "bayou.tenant_id": "default" } });
 
     const postgresMigrations = path.join(root, "migrations/postgres");
     for (const file of (await readdir(postgresMigrations)).filter((name) => name.endsWith(".sql")).sort()) {

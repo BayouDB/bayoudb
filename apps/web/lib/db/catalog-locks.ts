@@ -8,7 +8,7 @@ import { derivedMetricDefinitions, metricDefinitions, namespaces } from "./schem
 /**
  * One name a mutation intends to occupy or release, expressed the way its
  * authoritative partial unique index is: a namespace name is scoped to the whole
- * deployment, a base or derived name is scoped to one namespace, and the two
+ * organization, a base or derived name is scoped to one namespace, and the two
  * catalogs are independent of each other.
  */
 export type CatalogNameLockKey =
@@ -54,7 +54,7 @@ async function nameLockIds(
   );
   const rows = (await tx.execute(sql`
     SELECT DISTINCT hashtextextended(
-      key.kind || ':' || key.namespace_id || ':' || lower(btrim(key.name)), 0
+      current_setting('bayou.tenant_id') || ':' || key.kind || ':' || key.namespace_id || ':' || lower(btrim(key.name)), 0
     )::text AS "lockId"
     FROM (VALUES ${values}) AS key(kind, namespace_id, name)
     ORDER BY 1

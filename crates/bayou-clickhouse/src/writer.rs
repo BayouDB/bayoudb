@@ -12,7 +12,7 @@ use crate::accuracy::{AccuracyDrift, QuantileAccuracy};
 use crate::config::ClickHouseConfig;
 use crate::encode::IngestLane;
 use crate::error::{WriteError, parse_error_code};
-use crate::group::{GroupId, RejectedRow, plan};
+use crate::group::{GroupId, RejectedRow, plan_with_tenant};
 use crate::partition::Partition;
 
 /// The ingest table the write path targets. Never `metrics` directly.
@@ -274,6 +274,7 @@ struct Inner {
 /// that round-trip the same rows through both.
 #[derive(Row, Serialize)]
 struct NumericIngestRow<'a> {
+    tenant_id: &'a str,
     #[serde(with = "clickhouse::serde::uuid")]
     metric_id: uuid::Uuid,
     bucket_ts: u32,
@@ -289,6 +290,7 @@ struct NumericIngestRow<'a> {
 /// See [`NumericIngestRow`] for the rationale.
 #[derive(Row, Serialize)]
 struct StringIngestRow<'a> {
+    tenant_id: &'a str,
     #[serde(with = "clickhouse::serde::uuid")]
     metric_id: uuid::Uuid,
     bucket_ts: u32,
@@ -352,8 +354,13 @@ impl MetricWriter {
     /// This never returns `Err`. A failure belongs to a group, not to the
     /// call, and hoisting one group's error into the return type would erase
     /// exactly the information the caller needs.
-    pub async fn write(&self, rows: &[MetricRow], mode: AsyncInsertMode) -> WriteOutcome {
-        let planned = plan(rows, self.inner.config.limits());
+    pub async fn write(
+        &self,
+        tenant_id: &str,
+        rows: &[MetricRow],
+        mode: AsyncInsertMode,
+    ) -> WriteOutcome {
+        let planned = plan_with_tenant(rows, self.inner.config.limits(), tenant_id);
         let _write_permit = if planned.groups.is_empty() {
             None
         } else {
@@ -369,11 +376,12 @@ impl MetricWriter {
         let rows: Arc<[MetricRow]> = Arc::from(rows);
         let mut tasks = tokio::task::JoinSet::new();
         for group in planned.groups {
+            let tenant_id = tenant_id.to_owned();
             let inner = Arc::clone(&self.inner);
             let rows = Arc::clone(&rows);
             tasks.spawn(async move {
                 let outcome = inner
-                    .submit(group.lane, &rows, &group.row_indices, mode)
+                    .submit(&tenant_id, group.lane, &rows, &group.row_indices, mode)
                     .await;
                 GroupResult {
                     id: group.id,
@@ -469,14 +477,15 @@ impl MetricWriter {
 impl Inner {
     async fn submit(
         &self,
+        tenant_id: &str,
         lane: IngestLane,
         rows: &[MetricRow],
         indices: &[usize],
         mode: AsyncInsertMode,
     ) -> Result<(), WriteError> {
         match lane {
-            IngestLane::Numeric => self.submit_numeric(rows, indices, mode).await,
-            IngestLane::String => self.submit_string(rows, indices, mode).await,
+            IngestLane::Numeric => self.submit_numeric(tenant_id, rows, indices, mode).await,
+            IngestLane::String => self.submit_string(tenant_id, rows, indices, mode).await,
         }
     }
 
@@ -489,6 +498,7 @@ impl Inner {
 
     async fn submit_numeric(
         &self,
+        tenant_id: &str,
         rows: &[MetricRow],
         indices: &[usize],
         mode: AsyncInsertMode,
@@ -502,6 +512,7 @@ impl Inner {
             let row = &rows[idx];
             insert
                 .write(&NumericIngestRow {
+                    tenant_id,
                     metric_id: *row.metric_id().as_uuid(),
                     bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
                     event_ts: u32::try_from(row.event_ts())
@@ -528,6 +539,7 @@ impl Inner {
 
     async fn submit_string(
         &self,
+        tenant_id: &str,
         rows: &[MetricRow],
         indices: &[usize],
         mode: AsyncInsertMode,
@@ -541,6 +553,7 @@ impl Inner {
             let row = &rows[idx];
             insert
                 .write(&StringIngestRow {
+                    tenant_id,
                     metric_id: *row.metric_id().as_uuid(),
                     bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
                     granularity_s: row.granularity().seconds(),

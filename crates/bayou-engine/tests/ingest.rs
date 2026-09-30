@@ -628,7 +628,9 @@ async fn a_committed_group_beside_a_failed_one_is_a_207_naming_only_the_failed_e
         row(FEB_2026, 2.0),
         row(JAN_2026 + 60, 3.0),
     ];
-    let mut outcome = writer.write(&rows, AsyncInsertMode::WaitForFlush).await;
+    let mut outcome = writer
+        .write("default", &rows, AsyncInsertMode::WaitForFlush)
+        .await;
 
     assert_eq!(outcome.groups.len(), 2, "expected one group per partition");
     assert!(

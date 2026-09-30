@@ -21,6 +21,7 @@ describe("PostgresSnapshotStore", () => {
     const tx = {
       select: () => {
         selects += 1;
+        if (selects === 2) return query([{ id: "default" }]);
         return query([{ snapshotVersion: BigInt(12) }]);
       },
     } as unknown as DatabaseTransaction;
@@ -44,7 +45,7 @@ describe("PostgresSnapshotStore", () => {
     });
   });
 
-  test("serializes deterministic schema v4 components from the same transaction", async () => {
+  test("serializes deterministic schema v5 components from the same transaction", async () => {
     const descriptor = {
       descriptorId: "00000000-0000-0000-0000-000000000001",
       selectors: [
@@ -98,12 +99,13 @@ describe("PostgresSnapshotStore", () => {
     const tx = {
       select: () => {
         selects += 1;
+        if (selects === 2) return query([{ id: "default" }]);
         if (selects === 1) return query([{ snapshotVersion: BigInt(13) }]);
-        if (selects === 2) return query([descriptor]);
-        if (selects === 3) return query([definitionRow]);
-        if (selects === 4) return query([association]);
-        if (selects === 5) return query([unmatchedSamplingRow]);
-        return query(selects === 6 ? [apiKey] : []);
+        if (selects === 3) return query([descriptor]);
+        if (selects === 4) return query([definitionRow]);
+        if (selects === 5) return query([association]);
+        if (selects === 6) return query([unmatchedSamplingRow]);
+        return query(selects === 7 ? [apiKey] : []);
       },
     } as unknown as DatabaseTransaction;
     const database = {
@@ -115,15 +117,11 @@ describe("PostgresSnapshotStore", () => {
 
     expect(result).toEqual({
       kind: "snapshot",
-      snapshot: {
-        storage: null, schemaVersion: 4,
-        snapshotVersion: "13",
-        descriptors: [{
+      snapshot: { tenants: [{ tenantId: "default", descriptors: [{
           descriptorId: descriptor.descriptorId,
           selectors: descriptor.selectors,
           sampling: { enabled: true, ttlHours: 168 },
-        }],
-        definitions: [
+        }], definitions: [
           {
             definitionId: definitionRow.definitionId,
             metricId: definitionRow.metricId,
@@ -145,25 +143,29 @@ describe("PostgresSnapshotStore", () => {
               onFailure: "rejectOutput",
             },
           },
-        ],
-        ingestionApiKeys: [apiKey],
-        unmatchedSampling: {
+        ], ingestionApiKeys: [apiKey], unmatchedSampling: {
           enabled: true,
           ttlHours: 24,
           sampleScopeId: unmatchedSamplingRow.sampleScopeId,
-        },
+        } }],
+        storage: null, schemaVersion: 5,
+        snapshotVersion: "13",
+
+
+
+
       },
     });
-    expect(selects).toBe(7);
+    expect(selects).toBe(8);
 
     // The engine distinguishes a key selector from a match on JSON null by the
     // absence of the property, so assert the serialized bytes rather than a
     // structural comparison that treats `expected: undefined` as equal.
     const serialized = JSON.parse(JSON.stringify(result));
-    expect(serialized.snapshot.descriptors[0].selectors[2]).toEqual({ path: "appName" });
-    expect(JSON.stringify(serialized.snapshot.descriptors[0].selectors[2])).toBe('{"path":"appName"}');
+    expect(serialized.snapshot.tenants[0]!.descriptors[0].selectors[2]).toEqual({ path: "appName" });
+    expect(JSON.stringify(serialized.snapshot.tenants[0]!.descriptors[0].selectors[2])).toBe('{"path":"appName"}');
     // An unbound association is the absent property, never `"keyBinding":null`.
-    expect(JSON.stringify(serialized.snapshot.definitions[0].descriptors)).toBe(
+    expect(JSON.stringify(serialized.snapshot.tenants[0]!.definitions[0].descriptors)).toBe(
       `[{"descriptorId":"${descriptor.descriptorId}"}]`,
     );
   });
@@ -174,8 +176,9 @@ describe("PostgresSnapshotStore", () => {
     const tx = {
       select: () => {
         selects += 1;
+        if (selects === 2) return query([{ id: "default" }]);
         if (selects === 1) return query([{ snapshotVersion: BigInt(13) }]);
-        if (selects === 2) return query([]);
+        if (selects === 3) return query([]);
         return query([{
           definitionId,
           metricId: "22222222-2222-2222-2222-222222222222",
@@ -202,7 +205,7 @@ describe("PostgresSnapshotStore", () => {
     await expect(readSnapshotUsing(database, "12")).rejects.toThrow(
       `array row source must have a non-empty path (definition ${definitionId} version 1)`,
     );
-    expect(selects).toBe(4);
+    expect(selects).toBe(5);
   });
 
   test("serializes a bound association as an ordered keyBinding on the wire", async () => {
@@ -248,11 +251,12 @@ describe("PostgresSnapshotStore", () => {
     const tx = {
       select: () => {
         selects += 1;
+        if (selects === 2) return query([{ id: "default" }]);
         if (selects === 1) return query([{ snapshotVersion: BigInt(21) }]);
-        if (selects === 2) return query([]);
-        if (selects === 3) return query([definitionRow]);
-        if (selects === 4) return query(associationRows);
-        if (selects === 5) {
+        if (selects === 3) return query([]);
+        if (selects === 4) return query([definitionRow]);
+        if (selects === 5) return query(associationRows);
+        if (selects === 6) {
           return query([{ enabled: false, ttlHours: 24, sampleScopeId: "44444444-4444-4444-4444-444444444444" }]);
         }
         return query([]);
@@ -264,20 +268,17 @@ describe("PostgresSnapshotStore", () => {
 
     const result = await readSnapshotUsing(database, "20");
 
-    expect(result).toMatchObject({
-      kind: "snapshot",
-      snapshot: {
+    expect(result.kind === "snapshot" ? result.snapshot.tenants[0] : null).toMatchObject({
         definitions: [{
           descriptors: [
             { descriptorId: boundDescriptorId, keyBinding },
             { descriptorId: unboundDescriptorId },
           ],
         }],
-      },
     });
 
     if (result.kind !== "snapshot") throw new Error("expected a full snapshot read");
-    expect(JSON.stringify(result.snapshot.definitions[0]?.descriptors)).toBe(
+    expect(JSON.stringify(result.snapshot.tenants[0]!.definitions[0]?.descriptors)).toBe(
       `[{"descriptorId":"${boundDescriptorId}","keyBinding":[`
       + '{"path":"eventName","values":[{"type":"string","value":"login"},{"type":"string","value":"logout"}]},'
       + '{"path":"payload.orderId","values":[{"type":"number","value":"9007199254740993"}]}]},'

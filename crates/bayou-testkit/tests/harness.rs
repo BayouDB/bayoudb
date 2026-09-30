@@ -55,8 +55,7 @@ async fn a_handle_arrives_named_migrated_and_empty() {
     assert!(db.http_url().starts_with("http"), "{}", db.http_url());
     assert_eq!(db.config().database, db.name());
 
-    // Rule one, observed on the server: every shipped migration applied, in an
-    // order where 0003's view can name 0002's table.
+    // Rule one: the current production schema was installed on a fresh database.
     let tables = db
         .scalar(
             "SELECT groupArray(name) FROM (
@@ -64,11 +63,9 @@ async fn a_handle_arrives_named_migrated_and_empty() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
-    // `descriptor_timestamp_default_cutover` is migration 0018's marker table,
-    // not a data object; a fresh database gets it like any other migration.
     assert_eq!(
         tables,
-        "['descriptor_timestamp_default_cutover','event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier
@@ -95,7 +92,7 @@ async fn two_handles_in_one_process_do_not_see_each_other() {
     assert!(
         first
             .client()
-            .write(&[row], AsyncInsertMode::WaitForFlush)
+            .write("default", &[row], AsyncInsertMode::WaitForFlush)
             .await
             .is_complete_success()
     );
@@ -141,7 +138,7 @@ async fn drop_really_removes_the_database_from_the_server() {
         );
         assert!(
             db.client()
-                .write(&[row], AsyncInsertMode::WaitForFlush)
+                .write("default", &[row], AsyncInsertMode::WaitForFlush)
                 .await
                 .is_complete_success()
         );
@@ -165,9 +162,8 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
         .query_one("SELECT snapshot_version FROM snapshot_state", &[])
         .await
         .expect("query migrated snapshot state");
-    // 0011 and 0018 each bump the singleton once on a fresh database, so
-    // this migration set starts at 2 rather than accumulating pre-cutover bumps.
-    assert_eq!(state.get::<_, i64>(0), 2);
+    // Definition, timestamp, storage, and tenancy cutovers invalidate snapshots.
+    assert_eq!(state.get::<_, i64>(0), 4);
     let trigger = db
         .client()
         .query_one(

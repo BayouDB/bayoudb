@@ -4,15 +4,11 @@
 
 ## Authentication
 
-Use either a Better Auth browser session that resolves to an active Bayou `UserPrincipal` with a role grant containing `queries:read` for the requested namespace, or a dedicated machine bearer key. Browser metadata and query access are filtered to the principal's authorized namespaces; an explicit inaccessible namespace or definition returns 404. Machine keys have format `byq_` plus 32 random base64url bytes. Store only their lowercase SHA-256 digest in the comma-separated `BAYOU_QUERY_KEY_SHA256` deployment secret. A valid `byq_` key has deployment-wide all-namespace query and metadata scope. Removing a digest revokes that key after the Next.js process configuration is reloaded. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API. Authentication and permission checks occur before request parsing, metadata reads, or ClickHouse/storage access.
+Use either a Better Auth browser session that resolves to an active Bayou `UserPrincipal` with a role grant containing `queries:read` for the requested namespace, or a dedicated machine bearer key. Browser metadata and query access are filtered to the principal's authorized namespaces; an explicit inaccessible namespace or definition returns 404. Machine keys have format `byq_` plus 32 random base64url bytes. Create them in the console Keys page (or `POST /api/control/query-keys` with an organization administrator session). Only their SHA-256 digest is stored in Postgres. A valid key has read-only access to all namespaces in its owning organization. Revoking it with `DELETE /api/control/query-keys` takes effect on the next request without reloading the process. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API. Authentication and permission checks occur before request parsing, metadata reads, or ClickHouse/storage access.
 
-Example provisioning:
-
-```sh
-key="byq_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
-printf '%s' "$key" | shasum -a 256
-# Put the digest in BAYOU_QUERY_KEY_SHA256; deliver $key once.
-```
+Browser sessions and machine keys each bind one organization. Organization or namespace
+IDs in a request cannot override that binding. Switching organizations rotates the
+browser session; a query key keeps its original organization.
 
 ## Request
 

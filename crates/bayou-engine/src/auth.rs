@@ -105,7 +105,14 @@ pub(crate) async fn require_ingestion_api_key(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .filter(|value| !value.is_empty());
-    let valid = presented.is_some_and(|api_key| validates(&snapshot, api_key));
+    let selected = presented.and_then(|api_key| {
+        snapshot
+            .tenants
+            .values()
+            .find(|tenant| validates(tenant, api_key))
+            .cloned()
+    });
+    let valid = selected.is_some();
 
     if !valid {
         tracing::warn!("ingest request rejected by API-key authentication");
@@ -122,6 +129,7 @@ pub(crate) async fn require_ingestion_api_key(
             .into_response();
     }
 
+    state.prune_sampling(&snapshot);
     if request.headers().contains_key(crate::app::DOGFOOD_HEADER) {
         let is_dogfood = presented
             .map(IngestionApiKeyHash::hash)
@@ -137,7 +145,9 @@ pub(crate) async fn require_ingestion_api_key(
     }
     // The handler consumes this exact Arc. A concurrent refresh cannot make a
     // request authenticate against one key set and evaluate another rule set.
-    request.extensions_mut().insert(snapshot);
+    request
+        .extensions_mut()
+        .insert(selected.expect("authenticated tenant"));
     next.run(request).await
 }
 
@@ -176,7 +186,15 @@ pub(crate) async fn require_validation_ingest_token(
             .into_response();
     }
 
-    request.extensions_mut().insert(snapshot);
+    let tenant_id = request
+        .headers()
+        .get("x-bayou-tenant-id")
+        .and_then(|v| v.to_str().ok());
+    let Some(tenant) = tenant_id.and_then(|id| snapshot.tenants.get(id)).cloned() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    state.prune_sampling(&snapshot);
+    request.extensions_mut().insert(tenant);
     next.run(request).await
 }
 

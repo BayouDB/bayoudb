@@ -28,7 +28,7 @@ const BLOCKED_PATHS: Record<string, true> = {
 function isBlockedPath(request: Request) {
   const pathname = new URL(request.url).pathname;
   const authPath = pathname.slice("/api/auth".length) || "/";
-  return BLOCKED_PATHS[authPath] === true || authPath.startsWith("/reset-password/") || authPath.startsWith("/delete-user/");
+  return authPath.startsWith("/organization/") || BLOCKED_PATHS[authPath] === true || authPath.startsWith("/reset-password/") || authPath.startsWith("/delete-user/");
 }
 
 async function dispatch(

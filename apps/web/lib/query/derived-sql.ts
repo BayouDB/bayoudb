@@ -61,8 +61,6 @@ export type BuiltDerivedQuery = {
   physicalScans: number;
 };
 
-/** The tenant column exists for a future multi-tenant split; today it is fixed. */
-const TENANT_ID = "default";
 
 const PERCENTILE_RELATIVE_ACCURACY = 0.01;
 
@@ -212,6 +210,7 @@ export function buildDerivedQuery(
   version: ResolvedDerivedMetricVersion,
   request: DerivedQueryExecutionRequest,
   projection: DerivedQueryProjection = "result",
+  tenantId: string,
 ): BuiltDerivedQuery {
   // Slot-keyed, never positional: a draft that survived edits has sparse and
   // reordered slots, and array position would address the wrong input.
@@ -221,7 +220,7 @@ export function buildDerivedQuery(
 
   const bucketSeconds = resolveDerivedBucketSeconds(version, request.bucketSeconds);
   const bag = new ParameterBag();
-  const tenant = bag.bind("String", TENANT_ID);
+  const tenant = bag.bind("String", tenantId);
   // ClickHouse's DateTime64 parameter parser rejects the ISO `T`/`Z` form.
   const from = bag.bind("DateTime64(3, 'UTC')", request.from.replace("T", " ").replace(/Z$/, ""));
   const to = bag.bind("DateTime64(3, 'UTC')", request.to.replace("T", " ").replace(/Z$/, ""));

@@ -2,7 +2,7 @@ import "server-only";
 
 import { headers as nextHeaders } from "next/headers";
 
-import { getDb, type Database } from "../db/client";
+import { getSystemDb, type Database } from "../db/client";
 import {
   loadBrowserPrincipalUsing,
   type BrowserAuthSession,
@@ -43,7 +43,7 @@ async function principalFromHeaders(
 ): Promise<BrowserPrincipal | null> {
   const authSession = await readSession(requestHeaders);
   if (!authSession) return null;
-  return loadBrowserPrincipalUsing(database ?? getDb(), authSession);
+  return loadBrowserPrincipalUsing(database ?? getSystemDb(), authSession);
 }
 
 export async function getSessionUsing(

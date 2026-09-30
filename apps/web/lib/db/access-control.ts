@@ -19,6 +19,7 @@ import { ApplicationError, conflict, notFound, validationError } from "../errors
 import { type Database, type DatabaseTransaction } from "./client";
 import {
   account,
+  member,
   namespaces,
   oauthAccessToken,
   oauthRefreshToken,
@@ -44,6 +45,7 @@ export type RoleGrant = {
 export type UserPrincipal = {
   kind: "user";
   subject: string;
+  tenantId: string;
   name: string;
   email: string;
   roles: readonly RoleGrant[];
@@ -57,6 +59,7 @@ export type BrowserPrincipal = UserPrincipal & {
 export type QueryKeyPrincipal = {
   kind: "query_key";
   subject: string;
+  tenantId: string;
   permission: "queries:read";
   namespaceAccess: { kind: "all" };
 };
@@ -121,6 +124,7 @@ function normalizeRole(value: unknown): RoleGrant | null {
 export async function loadUserPrincipalUsing(
   database: Database | DatabaseTransaction,
   userId: string,
+  tenantId: string,
 ): Promise<UserPrincipal | null> {
   const result = await database.execute(sql`
     SELECT
@@ -148,10 +152,11 @@ export async function loadUserPrincipalUsing(
         )
         FROM user_roles ur
         INNER JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = u.id
+        WHERE ur.user_id = u.id AND r.tenant_id = ${tenantId}
       ), '[]'::jsonb) AS roles
     FROM "user" u
     WHERE u.id = ${userId}
+      AND EXISTS (SELECT 1 FROM member m WHERE m.user_id = u.id AND m.organization_id = ${tenantId})
       AND u.disabled_at IS NULL
     LIMIT 1
   `);
@@ -170,6 +175,7 @@ export async function loadUserPrincipalUsing(
   return {
     kind: "user",
     subject: row.subject,
+    tenantId,
     name: row.name,
     email: row.email,
     roles: grants,
@@ -198,11 +204,13 @@ export async function loadBrowserPrincipalUsing(
 
   const rows = rowsOf<{
     userId: string;
+    tenantId: string;
     storedGeneration: number;
     currentGeneration: number;
   }>(await database.execute(sql`
     SELECT
       s.user_id AS "userId",
+      s.active_organization_id AS "tenantId",
       s.user_session_generation AS "storedGeneration",
       u.session_generation AS "currentGeneration"
     FROM session s
@@ -215,7 +223,7 @@ export async function loadBrowserPrincipalUsing(
   `));
   const row = rows[0];
   if (!row || row.storedGeneration !== sessionGeneration || row.currentGeneration !== sessionGeneration) return null;
-  const principal = await loadUserPrincipalUsing(database, userId);
+  const principal = await loadUserPrincipalUsing(database, userId, row.tenantId);
   if (!principal) return null;
   return {
     ...principal,
@@ -871,6 +879,7 @@ async function userViewsUsing(database: Database | DatabaseTransaction): Promise
           FROM user_roles ur
           INNER JOIN roles r ON r.id = ur.role_id
           WHERE ur.user_id = u.id
+            AND ur.tenant_id = current_setting('bayou.tenant_id', true)
         ) role
       ), '[]'::jsonb) AS roles,
       u.disabled_at AS "disabledAt",
@@ -879,12 +888,15 @@ async function userViewsUsing(database: Database | DatabaseTransaction): Promise
         SELECT COUNT(*)::int
         FROM session s
         WHERE s.user_id = u.id
+          AND s.active_organization_id = current_setting('bayou.tenant_id', true)
           AND s.expires_at > NOW()
           AND s.user_session_generation = u.session_generation
       ) AS "sessionCount",
       u.authorization_revision AS revision,
       u.created_at AS "createdAt"
     FROM "user" u
+    WHERE EXISTS (SELECT 1 FROM member m WHERE m.user_id = u.id
+      AND m.organization_id = nullif(current_setting('bayou.tenant_id', true), ''))
     ORDER BY lower(u.name), u.id
   `));
   return rows.map((row) => ({
@@ -937,7 +949,7 @@ async function lockRolesUsing(tx: DatabaseTransaction, roleIds: readonly string[
   return tx
     .select({ id: roles.id, name: roles.name })
     .from(roles)
-    .where(inArray(roles.id, [...roleIds]))
+    .where(and(inArray(roles.id, [...roleIds]), sql`${roles.tenantId} = current_setting('bayou.tenant_id')`))
     .orderBy(asc(roles.id))
     .for("update");
 }
@@ -997,6 +1009,7 @@ export async function createUserUsing(
         createdAt: now,
         updatedAt: now,
       });
+      await tx.insert(member).values({ id: randomUUID(), organizationId: sql`current_setting('bayou.tenant_id')`, userId: id, role: "member" });
       await tx.insert(userRoles).values(roleIds.map((roleId) => ({ userId: id, roleId })));
     } catch (error) {
       if (uniqueViolation(error, "user_email_lower_uidx")) {

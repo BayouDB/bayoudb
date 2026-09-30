@@ -1,3 +1,4 @@
+import { listOrganizations } from "@/lib/auth/organizations";
 import { eq } from "drizzle-orm";
 import Image from "next/image";
 import { notFound, redirect } from "next/navigation";
@@ -11,7 +12,7 @@ import {
 import { signedOAuthQuery, type OAuthSearchParams } from "@/lib/auth/oauth-query";
 import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
-import { getDb } from "@/lib/db/client";
+import { getSystemDb } from "@/lib/db/client";
 import { oauthClient } from "@/lib/db/schema";
 import { ConsentForm, type ConsentScope } from "./consent-form";
 
@@ -72,7 +73,7 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
   );
   if (!eligible) notFound();
 
-  const [client] = await getDb()
+  const [client] = await getSystemDb()
     .select({ name: oauthClient.name, uri: oauthClient.uri })
     .from(oauthClient)
     .where(eq(oauthClient.clientId, clientId))
@@ -98,10 +99,11 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
           </span>
           <h1 className="text-[15px] leading-snug font-semibold">Authorize {clientName}</h1>
           <CardDescription className="text-xs">
-            {clientHost ? `${clientHost} requests access to this deployment.` : "An MCP client requests access to this deployment."}
+            {clientHost ? `${clientHost} requests access to this organization.` : "An MCP client requests access to this organization."}
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <p className="mb-3 text-sm">Organization: {(await listOrganizations(principal.subject)).find(org => org.id === principal.tenantId)?.name}</p>
           <ConsentForm oauthQuery={oauthQuery} scopes={scopes} />
         </CardContent>
       </Card>
