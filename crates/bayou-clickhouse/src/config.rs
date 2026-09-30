@@ -59,7 +59,7 @@ const DEFAULT_MAX_BYTES_PER_GROUP: usize = 8 * 1024 * 1024;
 const DEFAULT_WRITE_CONCURRENCY: usize = 128;
 
 /// How to reach ClickHouse, and how large a write group may be.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClickHouseConfig {
     /// Base URL, e.g. `http://127.0.0.1:8123`.
     pub url: String,
@@ -91,6 +91,15 @@ pub struct ClickHouseConfig {
     /// notch, swept across 64/96/128/192. Must be positive or the writer
     /// deadlocks.
     pub write_concurrency: usize,
+}
+
+impl std::fmt::Debug for ClickHouseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseConfig")
+            .field("database", &self.database)
+            .field("password", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ClickHouseConfig {

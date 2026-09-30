@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  clickHouseConnectionFromEnvironment,
   DERIVED_CLICKHOUSE_BUDGET,
   executeClickHouseQueryUsing,
 } from "./client";
@@ -86,15 +85,4 @@ describe("ClickHouse server transport", () => {
       .rejects.toThrow("Aggregate query service unavailable");
   });
 
-  test("reads an empty CLICKHOUSE_URL as unset, the way .env.example documents it", () => {
-    const previous = process.env.CLICKHOUSE_URL;
-    try {
-      process.env.CLICKHOUSE_URL = "";
-      expect(clickHouseConnectionFromEnvironment().url).toBe("http://127.0.0.1:8123");
-      process.env.CLICKHOUSE_URL = "https://clickhouse.example.com";
-      expect(clickHouseConnectionFromEnvironment().url).toBe("https://clickhouse.example.com");
-    } finally {
-      if (previous === undefined) delete process.env.CLICKHOUSE_URL; else process.env.CLICKHOUSE_URL = previous;
-    }
-  });
 });

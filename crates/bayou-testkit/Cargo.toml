@@ -22,6 +22,7 @@ path = "src/lib.rs"
 # would build the whole HTTP server to exercise a path that knows nothing about
 # HTTP, and every crate a later phase adds would inherit that too.
 [dependencies]
+serde_json.workspace = true
 bayou-clickhouse = { path = "../bayou-clickhouse" }
 reqwest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

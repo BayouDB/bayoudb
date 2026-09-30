@@ -100,7 +100,8 @@ export async function executeDerivedQueryUsing(
     // handling, and arithmetic all happen server-side; nothing here fetches
     // per-input series or evaluates the formula in application memory.
     text = await dependencies.execute(built.sql, built.parameters, undefined, DERIVED_CLICKHOUSE_BUDGET);
-  } catch {
+  } catch (error) {
+    if (error instanceof ApplicationError && (error.code === "storage_not_configured" || error.code === "storage_unavailable")) throw error;
     observe("failed", 0, "upstream_unavailable");
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }

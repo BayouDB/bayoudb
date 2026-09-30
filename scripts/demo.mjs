@@ -205,6 +205,10 @@ async function ensureEnv() {
       : `${text.replace(/\n*$/, "\n")}\n# Written by 'just demo'. Machine Query API credential provisioned into the\n# local Grafana datasource; delete this line and the matching digest above to\n# revoke it. Demo-only — production keys are minted per consumer.\n`;
     text = setAssignment(text, "BAYOU_DEMO_QUERY_KEY", queryKey());
   }
+  if (isPlaceholder(readAssignment(text, "BAYOU_STORAGE_ENCRYPTION_KEY"))) {
+    const localKey = await readFile(path.join(root, ".local/storage-encryption-key"), "utf8").catch(() => "");
+    text = setAssignment(text, "BAYOU_STORAGE_ENCRYPTION_KEY", /^[A-Za-z0-9+/]{43}=$/.test(localKey) ? localKey : randomBytes(32).toString("base64"));
+  }
   const digest = sha256(readAssignment(text, "BAYOU_DEMO_QUERY_KEY"));
   const digests = (readAssignment(text, "BAYOU_QUERY_KEY_SHA256") ?? "").split(",").map((item) => item.trim()).filter(Boolean);
   if (!digests.includes(digest)) text = setAssignment(text, "BAYOU_QUERY_KEY_SHA256", [...digests, digest].join(","));

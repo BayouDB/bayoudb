@@ -187,6 +187,10 @@ test("administrator-managed local users receive namespace-scoped access and inva
   await login(page, "operator@example.com", "operator-password-123");
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 
+  for (const [path, method] of [["/api/control/storage/connections", "GET"], ["/api/control/storage/connections", "POST"], ["/api/control/storage/connections/test", "POST"]]) {
+    expect((await browserJson(page, path!, method!, method === "POST" ? {} : undefined)).status).toBe(403);
+  }
+
   const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(adminCookie, "/api/control/descriptors", {
     name: "RBAC browser descriptor",
     selectors: [{ path: "rbac", expected: { type: "boolean", value: true } }],

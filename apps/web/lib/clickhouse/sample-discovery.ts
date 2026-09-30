@@ -1,11 +1,13 @@
 import "server-only";
 
+import { resolveStorageConnection } from "../storage/store";
+
 import { z } from "zod";
 import type { SampleDiscoveryPage, SampleDiscoveryRequest } from "../catalog/discovery-contract";
 import { validationError } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import { validateCatalogScopeId } from "./catalog";
-import { clickHouseConnectionFromEnvironment, executeClickHouseQueryUsing, type ClickHouseConnection, type ClickHouseFetcher, type ClickHouseParameter } from "./client";
+import { executeClickHouseQueryUsing, type ClickHouseConnection, type ClickHouseFetcher, type ClickHouseParameter } from "./client";
 
 const path = z.string().trim().max(512).transform((value) => normalizeStaticPath(value, "path"));
 const schema = z.object({
@@ -181,6 +183,6 @@ ORDER BY toString(sample_scope_kind), sample_scope_id, key_hash LIMIT {limit:UIn
   };
 }
 
-export function discoverSamplesQuery(access: DiscoveryAccess, input: SampleDiscoveryRequest) {
-  return discoverSamplesQueryUsing(fetch, clickHouseConnectionFromEnvironment(), access, input);
+export async function discoverSamplesQuery(access: DiscoveryAccess, input: SampleDiscoveryRequest) {
+  return discoverSamplesQueryUsing(fetch, await resolveStorageConnection(), access, input);
 }

@@ -44,7 +44,7 @@ describe("PostgresSnapshotStore", () => {
     });
   });
 
-  test("serializes deterministic schema v3 components from the same transaction", async () => {
+  test("serializes deterministic schema v4 components from the same transaction", async () => {
     const descriptor = {
       descriptorId: "00000000-0000-0000-0000-000000000001",
       selectors: [
@@ -103,7 +103,7 @@ describe("PostgresSnapshotStore", () => {
         if (selects === 3) return query([definitionRow]);
         if (selects === 4) return query([association]);
         if (selects === 5) return query([unmatchedSamplingRow]);
-        return query([apiKey]);
+        return query(selects === 6 ? [apiKey] : []);
       },
     } as unknown as DatabaseTransaction;
     const database = {
@@ -116,7 +116,7 @@ describe("PostgresSnapshotStore", () => {
     expect(result).toEqual({
       kind: "snapshot",
       snapshot: {
-        schemaVersion: 3,
+        storage: null, schemaVersion: 4,
         snapshotVersion: "13",
         descriptors: [{
           descriptorId: descriptor.descriptorId,
@@ -154,7 +154,7 @@ describe("PostgresSnapshotStore", () => {
         },
       },
     });
-    expect(selects).toBe(6);
+    expect(selects).toBe(7);
 
     // The engine distinguishes a key selector from a match on JSON null by the
     // absence of the property, so assert the serialized bytes rather than a

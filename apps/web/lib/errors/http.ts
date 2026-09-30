@@ -9,6 +9,8 @@ const STATUS_BY_CODE = {
   conflict: 409,
   lifecycle_conflict: 409,
   upstream: 502,
+  storage_not_configured: 503,
+  storage_unavailable: 503,
 } as const;
 
 export function errorResponse(error: unknown): Response {

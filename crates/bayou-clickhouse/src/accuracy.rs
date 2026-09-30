@@ -16,8 +16,7 @@
 //!
 //! **Layer one — the client cannot express an accuracy at all.** The
 //! `-State` combinators live in `mv_metrics_ingest`
-//! (`migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql`, which
-//! replaced 0003), not in client
+//! (`apps/web/lib/storage/schema.json`), not in client
 //! SQL. The write path sends raw `f64` observations. There is no code path
 //! from a caller-supplied number to a `quantilesDDState` parameter, because
 //! the crate never emits that call site. That is the strongest guard
@@ -92,7 +91,7 @@ impl QuantileAccuracy {
     /// Check every `quantilesDD*` call in a chunk of SQL against the pin.
     ///
     /// Used against `system.tables.create_table_query` for the deployed
-    /// materialized view, and against the migration file in a unit test — the
+    /// materialized view, and against the canonical schema in a unit test — the
     /// same check on both sides, so the SQL on disk and the SQL the server is
     /// actually running are held to one standard.
     ///
@@ -300,21 +299,23 @@ mod tests {
         ));
     }
 
-    /// The migration is the deployed writer. This is the check that the SQL on
-    /// disk agrees with the constant in Rust.
-    ///
-    /// 0016, not 0003: 0013 dropped 0003's view and 0016 recreated it, so
-    /// 0003's `quantilesDDState(0.01, 0.5)` no longer describes any deployed
-    /// object. Guarding it would keep passing while the live view's accuracy
-    /// went unchecked — the dangerous kind of green.
+    /// Check the actual provisioning asset, not a historical migration.
     #[test]
-    fn the_shipped_migration_builds_states_at_the_pinned_accuracy() {
-        let sql =
-            include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql");
-        assert_eq!(
-            QuantileAccuracy::verify_sql(sql),
-            Ok(QuantileAccuracy::PINNED)
-        );
+    fn the_canonical_schema_builds_states_at_the_pinned_accuracy() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
+                .unwrap();
+        for object in schema["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|object| object["name"] == "metrics" || object["name"] == "mv_metrics_ingest")
+        {
+            assert_eq!(
+                QuantileAccuracy::verify_sql(object["sql"].as_str().unwrap()),
+                Ok(QuantileAccuracy::PINNED)
+            );
+        }
     }
 
     /// No Rust source in this crate may emit a `quantilesDD` call site. If one

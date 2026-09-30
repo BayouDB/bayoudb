@@ -99,7 +99,7 @@ export class FullStackFixture {
     this.nextDistDir = `.next-test-${token}`;
   }
 
-  static async start(): Promise<FullStackFixture> {
+  static async start(options: { configureStorage?: boolean } = {}): Promise<FullStackFixture> {
     const [controlPort, enginePort] = await Promise.all([ephemeralPort(), ephemeralPort()]);
     const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort);
     try {
@@ -108,6 +108,7 @@ export class FullStackFixture {
       await fixture.bootstrapAuth();
       fixture.startProcesses();
       await fixture.waitForWeb();
+      if (options.configureStorage !== false) await fixture.bootstrapStorage();
       return fixture;
     } catch (error) {
       await fixture.stop();
@@ -137,12 +138,6 @@ export class FullStackFixture {
         if (statement.trim()) await this.sql.unsafe(statement);
       }
     }
-
-    await this.clickhouse(`CREATE DATABASE ${this.clickhouseDatabase}`);
-    const clickhouseMigrations = path.join(root, "migrations/clickhouse");
-    for (const file of (await readdir(clickhouseMigrations)).filter((name) => name.endsWith(".sql")).sort()) {
-      await this.clickhouse(await readFile(path.join(clickhouseMigrations, file), "utf8"), this.clickhouseDatabase);
-    }
   }
 
   private configureProcessEnvironment(): void {
@@ -155,6 +150,7 @@ export class FullStackFixture {
       BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
       BAYOU_AUTH_SECRET: authSecret,
+      BAYOU_STORAGE_ENCRYPTION_KEY: Buffer.alloc(32, 42).toString("base64"),
       BAYOU_PUBLIC_URL: this.controlOrigin,
       // Snapshot readiness waits on the engine's info-level replacement event.
       // Do not inherit a developer's narrower RUST_LOG and turn that proof off.
@@ -165,6 +161,15 @@ export class FullStackFixture {
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
       BAYOU_NEXT_DIST_DIR: this.nextDistDir,
     };
+  }
+
+  async bootstrapStorage(): Promise<void> {
+    const child = spawn("bun", ["run", "storage:bootstrap"], { cwd: webRoot, env: this.processEnvironment, stdio: ["ignore", "pipe", "pipe"] });
+    const output: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
+    const exitCode = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    if (exitCode !== 0) throw new Error(`Storage bootstrap failed: ${Buffer.concat(output).toString()}`);
   }
 
   private async bootstrapAuth(): Promise<void> {
@@ -310,7 +315,7 @@ export class FullStackFixture {
           headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
           body: eventJson,
         });
-        if (response.status !== 401) break;
+        if (response.status !== 401 && response.status !== 503) break;
       } catch {
         // Engine is compiling or has not installed the authored snapshot yet.
       }

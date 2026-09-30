@@ -145,6 +145,13 @@ adds the Postgres authorization graph and lockout/session lineage state.
 Namespace-aware control, query, metadata, MCP, and console surfaces are live;
 deployment-wide machine and engine credentials remain disjoint. Complete.
 
+## Runtime ClickHouse configuration
+
+Administrator setup, safe runtime schema initialization, encrypted Postgres
+credentials, snapshot v4 and engine readiness/recovery; seed-only demo setup.
+One deployment binding with separate connection identity prepares future
+organization ownership and multiple stores. See `runtime-clickhouse.md`.
+
 ## Cross-cutting — observability and performance
 
 OTel `MetricsLayer` seam (off unless `OTEL_EXPORTER_OTLP_ENDPOINT` set);

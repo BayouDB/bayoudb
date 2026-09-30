@@ -12,7 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bayou_clickhouse::{AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind, SampleWriter};
+use bayou_clickhouse::{AsyncInsertMode, MetricWriter, SampleRow, SampleScopeKind};
 use bayou_core::{DescriptorId, MetricId, descriptor_sample_key, shape_sample_key};
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -83,7 +83,6 @@ pub const DOGFOOD_HEADER: &str = "x-bayou-otel-dogfood";
 /// Everything a request handler needs. Cheap to clone.
 #[derive(Clone)]
 pub struct EngineState {
-    writer: MetricWriter,
     sample_queue: SampleQueue,
     sample_limiter: SamplingLimiter,
     sampling_enabled: bool,
@@ -95,22 +94,43 @@ pub struct EngineState {
 }
 
 impl EngineState {
-    /// Build the state around a configured writer.
+    /// Start without storage; authenticated snapshots supply the destination.
     #[must_use]
-    pub fn new(writer: MetricWriter) -> Self {
-        let sample_writer = SampleWriter::new(writer.config().clone())
-            .expect("metric writer configuration must also build the sample writer");
+    pub fn unconfigured() -> Self {
+        Self::with_write_concurrency(
+            bayou_clickhouse::ClickHouseConfig::default().write_concurrency,
+        )
+    }
+
+    #[must_use]
+    pub fn with_write_concurrency(limit: usize) -> Self {
         let sample_limiter = SamplingLimiter::default();
-        let sample_queue = SampleQueue::new(sample_writer, sample_limiter.clone());
         Self {
-            writer,
-            sample_queue,
+            sample_queue: SampleQueue::new(sample_limiter.clone()),
             sample_limiter,
             sampling_enabled: true,
-            snapshot: SnapshotState::empty(),
+            snapshot: SnapshotState::with_write_concurrency(limit),
             validation_ingest_token: None,
             body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
+    }
+
+    /// Inject a verified writer for in-process tests and benchmarks.
+    #[must_use]
+    pub fn new(writer: MetricWriter) -> Self {
+        let state = Self::unconfigured();
+        let mut snapshot = RuntimeSnapshot::empty();
+        snapshot.storage = Some(Arc::new(crate::storage::RuntimeStorage::from_writer(
+            writer,
+        )));
+        state.snapshot.initialize(snapshot);
+        state
+    }
+
+    /// Replace a harness schedule while explicitly retaining its injected storage.
+    pub fn install_schedule(&self, mut snapshot: RuntimeSnapshot) {
+        snapshot.storage = self.snapshot.load().storage.clone();
+        self.snapshot.swap(snapshot);
     }
 
     /// The atomically replaced control-plane snapshot shared by the poller.
@@ -139,15 +159,10 @@ impl EngineState {
         sample_limiter: SamplingLimiter,
         sample_queue: SampleQueue,
     ) -> Self {
-        Self {
-            writer,
-            sample_queue,
-            sample_limiter,
-            sampling_enabled: true,
-            snapshot: SnapshotState::empty(),
-            validation_ingest_token: None,
-            body_admission: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
-        }
+        let mut state = Self::new(writer);
+        state.sample_limiter = sample_limiter;
+        state.sample_queue = sample_queue;
+        state
     }
 }
 
@@ -272,6 +287,11 @@ async fn ingest(
     RawQuery(raw_query): RawQuery,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let storage = match snapshot.storage.as_ref() {
+        None => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error": {"code": "storage_not_configured", "message": "ClickHouse storage is not configured"}}))).into_response(),
+        Some(storage) if !storage.is_ready() => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error": {"code": "storage_unavailable", "message": "ClickHouse storage is not ready"}}))).into_response(),
+        Some(storage) => storage,
+    };
     let ingest_options = match parse_ingest_options(raw_query.as_deref()) {
         Ok(options) => options,
         Err((code, message)) => return ingest_option_rejection(code, message),
@@ -330,7 +350,7 @@ async fn ingest(
     // per request are unconditional — timing cannot be started conditionally
     // and stopped otherwise — and are nothing beside the round trip they wrap.
     let started = Instant::now();
-    let outcome = state
+    let outcome = storage
         .writer
         .write(&extracted.rows, ingest_options.async_insert_mode)
         .await;
@@ -353,6 +373,7 @@ async fn ingest(
     // worker owns both rows and reservations; this call never waits for its
     // ClickHouse request and releases immediately if the queue is saturated.
     state.sample_queue.enqueue(
+        storage.sample_writer.clone(),
         samples
             .into_iter()
             .map(|(row, reservation, _event_index)| (row, reservation))
@@ -1146,7 +1167,7 @@ mod tests {
             bayou_core::RowSource::Event,
         )
         .expect("compile test definition");
-        state.snapshot_state().swap(indexed_snapshot_with_sampling(
+        state.install_schedule(indexed_snapshot_with_sampling(
             1,
             vec![definition],
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
@@ -1325,7 +1346,7 @@ mod tests {
             .to_string()
             .parse::<u64>()
             .expect("snapshot version is canonical decimal");
-        state.snapshot_state().swap(empty_indexed_snapshot(
+        state.install_schedule(empty_indexed_snapshot(
             pinned_version + 1,
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
         ));
@@ -1343,7 +1364,7 @@ mod tests {
         let state = EngineState::new(writer)
             .with_validation_ingest_token("unit-test-validation-token".into());
         let snapshot_state = state.snapshot_state();
-        snapshot_state.swap(empty_indexed_snapshot(
+        state.install_schedule(empty_indexed_snapshot(
             1,
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
         ));
@@ -1668,7 +1689,7 @@ mod tests {
             bayou_core::RowSource::Event,
         )
         .unwrap();
-        state.snapshot_state().swap(indexed_snapshot_with_sampling(
+        state.install_schedule(indexed_snapshot_with_sampling(
             1,
             vec![definition],
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
@@ -1867,7 +1888,7 @@ mod tests {
         })
         .expect("build a writer");
         let state = EngineState::new(writer);
-        state.snapshot_state().swap(array_snapshot());
+        state.install_schedule(array_snapshot());
         let mut service = router(state).into_service::<Body>();
         let body_for_rows = |rows: usize| {
             let mut events = Vec::new();

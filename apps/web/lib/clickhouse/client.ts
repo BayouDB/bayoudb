@@ -1,4 +1,5 @@
 import "server-only";
+import { resolveStorageConnection } from "../storage/store";
 
 export type ClickHouseConnection = {
   url: string;
@@ -41,18 +42,6 @@ export class ClickHouseQueryError extends Error {
     super("Aggregate query service unavailable");
     this.name = "ClickHouseQueryError";
   }
-}
-
-export function clickHouseConnectionFromEnvironment(): ClickHouseConnection {
-  return {
-    // `||`, not `??`: .env.example ships CLICKHOUSE_URL empty and documents
-    // that as "use the local default". Treating "" as a configured origin
-    // sends every aggregate query to a relative URL and surfaces as a 502.
-    url: process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123",
-    database: process.env.CLICKHOUSE_DB ?? "bayoudb",
-    username: process.env.CLICKHOUSE_USER ?? "bayoudb",
-    password: process.env.CLICKHOUSE_PASSWORD ?? "bayoudb_dev_password",
-  };
 }
 
 async function boundedText(response: Response, maximumBytes: number): Promise<string> {
@@ -144,7 +133,7 @@ export async function executeClickHouseQueryUsing(
   }
 }
 
-export function executeClickHouseQuery(
+export async function executeClickHouseQuery(
   query: string,
   parameters?: Readonly<Record<string, ClickHouseParameter>>,
   maximumBytes?: number,
@@ -152,7 +141,7 @@ export function executeClickHouseQuery(
 ): Promise<string> {
   return executeClickHouseQueryUsing(
     fetch,
-    clickHouseConnectionFromEnvironment(),
+    await resolveStorageConnection(),
     query,
     parameters,
     maximumBytes,

@@ -29,6 +29,18 @@ otel_compose := docker + " compose " + env_file_arg + " -f docker/compose.observ
 web_dir := "apps/web"
 
 dev_env := '''
+if [ -z "${BAYOU_STORAGE_ENCRYPTION_KEY:-}" ] || [[ "$BAYOU_STORAGE_ENCRYPTION_KEY" == replace-with-* ]]; then
+    mkdir -p .local
+    if [ ! -f .local/storage-encryption-key ]; then
+        storage_key_candidate="$(mktemp .local/storage-encryption-key.XXXXXX)"
+        node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64"))' > "$storage_key_candidate"
+        # Publish the complete key atomically; concurrent recipes keep the winner.
+        ln "$storage_key_candidate" .local/storage-encryption-key 2>/dev/null || test -f .local/storage-encryption-key
+        rm "$storage_key_candidate"
+    fi
+    BAYOU_STORAGE_ENCRYPTION_KEY="$(cat .local/storage-encryption-key)"
+fi
+export BAYOU_STORAGE_ENCRYPTION_KEY
 : "${DATABASE_URL:=postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/bayoudb}"
 : "${BAYOU_ENGINE_SYNC_TOKEN:=bayoudb-local-development-sync-token}"
 : "${BAYOU_VALIDATION_INGEST_TOKEN:=bayoudb-local-development-validation-ingest-token}"
@@ -118,6 +130,7 @@ bootstrap: check-tools
     cd {{web_dir}} && bun install --frozen-lockfile
     @just migrate
     @just auth-bootstrap
+    @just storage-bootstrap
     @echo ""
     @just status
 
@@ -215,23 +228,7 @@ demo *args: check-tools
     (cd apps/grafana-datasource && bun install --frozen-lockfile)
     just migrate
     just auth-bootstrap
-
-    # Migrations are CREATE-only, so a database created before the Phase 2 UUID
-    # cutover survives `just migrate` with the old column types and then fails
-    # on every write — from the engine's log, not from the POST. Checking the
-    # marker column here turns that into one sentence instead of a debugging
-    # session. See README § One command.
-    metric_id_type="$({{compose}} exec -T clickhouse clickhouse-client \
-        --user "${CLICKHOUSE_USER:-bayoudb}" --password "${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}" \
-        --query "SELECT type FROM system.columns WHERE database = '${CLICKHOUSE_DB:-bayoudb}' AND table = 'metrics_ingest' AND name = 'metric_id'")"
-    if [ "$metric_id_type" != "UUID" ]; then
-        echo ""
-        echo "  This ClickHouse database predates the current migrations (metrics_ingest.metric_id"
-        echo "  is ${metric_id_type:-missing}, not UUID). It cannot be upgraded in place, and every write would"
-        echo "  fail. Run 'just reset' — which DELETES local database files under docker/data — then"
-        echo "  'just demo' again."
-        exit 1
-    fi
+    just storage-bootstrap
 
     # The plugin artifact is origin-agnostic; Compose provisions the control
     # plane origin into this demo's editable datasource.
@@ -363,68 +360,19 @@ auth-bootstrap:
     {{dev_env}}
     (cd {{web_dir}} && bun run auth:bootstrap)
 
-# Apply Postgres and ClickHouse migrations to the development databases
+# Apply Postgres migrations to the development database
 migrate:
     #!/usr/bin/env bash
     set -euo pipefail
     {{dev_env}}
     (cd {{web_dir}} && bun run db:migrate)
-    ch_user=${CLICKHOUSE_USER:-bayoudb}; ch_pass=${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}
-    ch_db=${CLICKHOUSE_DB:-bayoudb}; ch_port=${CLICKHOUSE_HTTP_PORT:-8123}
-    for f in migrations/clickhouse/[0-9]*.sql; do
-        if [ "$(basename "$f")" = "0008_materialize_correlated_label_index.sql" ] && [ "${BAYOU_MATERIALIZE_LABEL_INDEX:-0}" != "1" ]; then
-            echo "skipping one-time $f (set BAYOU_MATERIALIZE_LABEL_INDEX=1 once per existing database)"; continue
-        fi
-        # A file whose object a later migration drops and recreates is dead
-        # weight on a fresh database and a hard failure on a migrated one: the
-        # server type-checks `CREATE ... TO metrics AS SELECT` even when
-        # `IF NOT EXISTS` would skip it, so a stale SELECT against changed
-        # column types raises CANNOT_CONVERT_TYPE. The marker lives in the file
-        # itself so this stays one rule rather than a growing skip list.
-        if grep -q '^-- SUPERSEDED-BY:' "$f"; then
-            echo "skipping superseded $f"; continue
-        fi
-        # 0011's new states cannot be backfilled and 0015 discards str_uniq
-        # history, so `metrics` must be truncated across this span — otherwise
-        # pre-migration rows read num_var as `nan` and the query service
-        # reports upstream corruption. Between 0014 and 0015 is the cheap
-        # position: 0015's DROP COLUMN then has no parts left to rewrite. The
-        # old column type is the "not yet applied" marker, so this fires
-        # exactly once per database and re-running `just migrate` is safe.
-        if [ "$(basename "$f")" = "0015_swap_str_uniq_to_uniq_combined.sql" ]; then
-            stale=$(curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-                "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary \
-                "SELECT count() FROM system.columns WHERE database = '$ch_db' AND table = 'metrics' AND name = 'str_uniq' AND type = 'AggregateFunction(uniq, String)'")
-            if [ "$stale" = "1" ]; then
-                echo "truncating metrics before the str_uniq swap (see migrations/clickhouse/README.md)"
-                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS metrics" >/dev/null
-            fi
-        fi
-        # The descriptor-timestamp cutover deletes every descriptor, definition,
-        # and version row in Postgres, so every metric_id in `metrics` and every
-        # sample_scope_id in `event_key_samples` now names an identity that does
-        # not exist. Those rows must go exactly once. The marker table 0018
-        # creates is the "already reset" record: absent means pre-cutover, so
-        # truncate; present means a later `just migrate` must leave new data
-        # alone. Two separate statements because the HTTP interface takes one
-        # query per request. The `ENGINE = Null` ingest tables retain no rows and
-        # are deliberately untouched. See migrations/clickhouse/README.md.
-        if [ "$(basename "$f")" = "0018_mark_descriptor_timestamp_default_cutover.sql" ]; then
-            marked=$(curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-                "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary \
-                "SELECT count() FROM system.tables WHERE database = '$ch_db' AND name = 'descriptor_timestamp_default_cutover'")
-            if [ "$marked" = "0" ]; then
-                echo "truncating metrics and event_key_samples for the descriptor-timestamp cutover (see migrations/clickhouse/README.md)"
-                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS metrics" >/dev/null
-                curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-                    "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "TRUNCATE TABLE IF EXISTS event_key_samples" >/dev/null
-            fi
-        fi
-        curl -sS --fail-with-body -u "$ch_user:$ch_pass" \
-            "http://127.0.0.1:$ch_port/?database=$ch_db" --data-binary "@$f" >/dev/null
-    done
+
+# Seed only: existing control-panel configuration is never overwritten.
+storage-bootstrap:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{dev_env}}
+    cd {{web_dir}} && bun run storage:bootstrap
 
 # Run the Next.js control plane in dev mode (http://localhost:3100 by default)
 dev-web:

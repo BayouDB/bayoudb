@@ -1,5 +1,7 @@
 "use client";
 
+import { StorageSettings } from "./storage-settings";
+import type { ConnectionView } from "@/lib/storage/types";
 import { useState } from "react";
 
 import type { ConnectedClient } from "@/lib/auth/connected-clients";
@@ -12,7 +14,7 @@ import { api } from "./api";
 import { useConfirmationDialog } from "./confirmation-dialog";
 import { Pane, Surface, View, ViewHeader } from "./primitives";
 
-export function SettingsView({ initialConnectedClients }: { initialConnectedClients: ConnectedClient[] }) {
+export function SettingsView({ initialConnectedClients, storage }: { initialConnectedClients: ConnectedClient[]; storage?: { connection: ConnectionView | null } }) {
   const [clients, setClients] = useState(initialConnectedClients);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -43,7 +45,8 @@ export function SettingsView({ initialConnectedClients }: { initialConnectedClie
 
   return (
     <View>
-      <ViewHeader title="Settings" caption="Connected MCP clients" />
+      <ViewHeader title="Settings" caption="Storage and connected clients" />
+      {storage && <StorageSettings initialConnection={storage.connection} />}
       <Surface label="Connected MCP clients">
         <Pane title="Connected MCP clients" aside={<span className="font-mono tabular-nums">{clients.length}</span>} pad>
           <div className="grid min-w-0 gap-3">

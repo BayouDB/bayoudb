@@ -995,3 +995,24 @@ export const derivedMetricInputs = pgTable(
     unique("derived_metric_inputs_id_version_key").on(table.id, table.derivedVersionId),
   ],
 );
+
+/** A storage identity outlives credentials; destination changes require migration. */
+export const storageConnections = pgTable("storage_connections", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  host: text("host").notNull(),
+  port: integer("port").notNull(),
+  secure: boolean("secure").notNull(),
+  database: text("database").notNull(),
+  username: text("username").notNull(),
+  encryptedPassword: text("encrypted_password").notNull(),
+  revision: integer("revision").notNull().default(1),
+  schemaVersion: integer("schema_version").notNull(),
+}, (table) => [
+  check("storage_connection_port_check", sql`${table.port} BETWEEN 1 AND 65535`),
+  check("storage_connection_revision_check", sql`${table.revision} > 0 AND ${table.schemaVersion} > 0`),
+]);
+export const deploymentStorage = pgTable("deployment_storage", {
+  singleton: boolean("singleton").primaryKey().default(true),
+  connectionId: uuid("connection_id").notNull().references(() => storageConnections.id, { onDelete: "restrict" }),
+}, (table) => [check("deployment_storage_singleton_check", sql`${table.singleton}`)]);

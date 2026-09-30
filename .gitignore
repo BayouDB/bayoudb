@@ -31,3 +31,6 @@ docker/grafana/
 .superpowers/
 .agents/
 .pi/
+
+# Local development storage encryption key
+.local/

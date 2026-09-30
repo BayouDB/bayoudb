@@ -1,5 +1,5 @@
+import storageSchema from "../lib/storage/schema.json";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
 import { discoverSamplesQueryUsing } from "../lib/clickhouse/sample-discovery";
 import type { SampleDiscoveryRequest } from "../lib/catalog/discovery-contract";
 
@@ -21,7 +21,7 @@ async function sql(query: string, database = connection.database) {
 const query = (patch: Partial<SampleDiscoveryRequest> = {}) => discoverSamplesQueryUsing(fetch,connection,access,{mode:"groups",paths:["appName","eventName"],search:"",groupBy:"appName",...patch});
 beforeAll(async()=>{
   await sql(`CREATE DATABASE ${connection.database}`,"default");
-  await sql(await readFile(new URL("../../../migrations/clickhouse/0009_create_event_key_samples.sql", import.meta.url),"utf8"));
+  await sql(storageSchema.objects.find((object) => object.name === "event_key_samples")!.sql);
   const schema=await sql("SHOW CREATE TABLE event_key_samples");
   expect(schema).toContain("ReplacingMergeTree(sampled_at)");
   expect(schema).toContain("ORDER BY (sample_scope_kind, sample_scope_id, key_hash)");

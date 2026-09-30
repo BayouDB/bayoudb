@@ -1,3 +1,4 @@
+import { readStorageConnection } from "../storage/store";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { getDb, type Database, type DatabaseTransaction } from "../db/client";
@@ -83,7 +84,7 @@ async function readInTransaction(
   }));
   // The descriptor's default never reaches the wire. It exists only to resolve
   // an inheriting definition into the single required timestamp policy emitted
-  // by schema v3, so no runtime precedence or per-descriptor evaluation is
+  // by the snapshot contract, so no runtime precedence or per-descriptor evaluation is
   // introduced.
   const defaultsByDescriptor = new Map<string, TimestampSource>();
   for (const row of descriptorRows) {
@@ -222,6 +223,7 @@ async function readInTransaction(
     kind: "snapshot",
     snapshot: {
       schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      storage: await readStorageConnection(tx),
       snapshotVersion: version,
       descriptors: descriptorSnapshots,
       definitions,

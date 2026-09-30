@@ -1,9 +1,10 @@
 import "server-only";
 
+import { resolveStorageConnection } from "../storage/store";
+
 import { notFound, validationError } from "../errors/application-error";
 import { normalizeStaticPath } from "../validation/static-path";
 import {
-  clickHouseConnectionFromEnvironment,
   executeClickHouseQueryUsing,
   type ClickHouseConnection,
   type ClickHouseFetcher,
@@ -367,7 +368,7 @@ FORMAT JSONEachRow`, {
   return payload;
 }
 
-export function queryCatalog(
+export async function queryCatalog(
   kind: CatalogScopeKind,
   scopeId: string,
   options?: {
@@ -376,9 +377,9 @@ export function queryCatalog(
     after?: { lastSeenAt: string; keyHash: string };
   },
 ): Promise<CatalogPage> {
-  return queryCatalogUsing(fetch, clickHouseConnectionFromEnvironment(), kind, scopeId, options);
+  return queryCatalogUsing(fetch, await resolveStorageConnection(), kind, scopeId, options);
 }
 
-export function queryCatalogPayload(kind: CatalogScopeKind, scopeId: string, keyHash: string) {
-  return queryCatalogPayloadUsing(fetch, clickHouseConnectionFromEnvironment(), kind, scopeId, keyHash);
+export async function queryCatalogPayload(kind: CatalogScopeKind, scopeId: string, keyHash: string) {
+  return queryCatalogPayloadUsing(fetch, await resolveStorageConnection(), kind, scopeId, keyHash);
 }

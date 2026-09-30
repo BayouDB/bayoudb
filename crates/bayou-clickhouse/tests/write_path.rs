@@ -1127,7 +1127,7 @@ async fn each_test_gets_its_own_migrated_database() {
     // applied migration.
     assert_eq!(
         tables,
-        "['descriptor_timestamp_default_cutover','event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
     );
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
 }

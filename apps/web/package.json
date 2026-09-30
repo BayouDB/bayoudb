@@ -18,10 +18,12 @@
     "test:phase5": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser",
     "test:phase6": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=6 bun run test:browser",
     "test:derived-authoring": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=derived-authoring bun run test:browser",
-    "test:acceptance": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=4 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=6 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=derived-authoring bun run test:browser",
+    "test:acceptance": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=4 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=6 bun run test:browser && BAYOU_ACCEPTANCE_PHASE=derived-authoring bun run test:browser && bun run test:storage",
     "db:generate": "drizzle-kit generate",
     "auth:bootstrap": "node --conditions react-server --import tsx ./scripts/auth-bootstrap.ts",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "storage:bootstrap": "node --conditions react-server --import tsx ./scripts/storage-bootstrap.ts",
+    "test:storage": "BAYOU_ACCEPTANCE_PHASE=storage bun run test:browser"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

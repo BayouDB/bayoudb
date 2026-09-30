@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::auth::IngestionApiKeyHash;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotVersion(u64);
@@ -71,6 +71,8 @@ pub struct RuntimeSnapshot {
     pub schedule: Arc<RuntimeSchedule>,
     pub ingestion_api_keys: Arc<[IngestionApiKeyHash]>,
     pub sampling: Arc<SamplingConfiguration>,
+    pub storage: Option<Arc<crate::storage::RuntimeStorage>>,
+    pub(crate) storage_connection: Option<crate::storage::StorageConnection>,
     installed_at: Instant,
 }
 
@@ -111,6 +113,8 @@ impl RuntimeSnapshot {
             }),
             ingestion_api_keys: Arc::from([]),
             sampling: Arc::new(SamplingConfiguration::default()),
+            storage: None,
+            storage_connection: None,
             installed_at: Instant::now(),
         }
     }
@@ -144,6 +148,8 @@ impl RuntimeSnapshot {
             schedule: Arc::new(RuntimeSchedule::Indexed { resolver, index }),
             ingestion_api_keys: ingestion_api_keys.into(),
             sampling: Arc::new(sampling),
+            storage: None,
+            storage_connection: None,
             installed_at: Instant::now(),
         }
     }
@@ -158,20 +164,33 @@ impl RuntimeSnapshot {
 pub struct SnapshotState {
     current: Arc<ArcSwap<RuntimeSnapshot>>,
     install_lock: Arc<std::sync::Mutex<()>>,
+    write_admission: Arc<tokio::sync::Semaphore>,
 }
 
 impl SnapshotState {
     #[must_use]
     pub fn empty() -> Self {
+        Self::with_write_concurrency(
+            bayou_clickhouse::ClickHouseConfig::default().write_concurrency,
+        )
+    }
+
+    pub fn with_write_concurrency(limit: usize) -> Self {
+        assert!(limit > 0, "write concurrency must be positive");
         Self {
             current: Arc::new(ArcSwap::from_pointee(RuntimeSnapshot::empty())),
             install_lock: Arc::new(std::sync::Mutex::new(())),
+            write_admission: Arc::new(tokio::sync::Semaphore::new(limit)),
         }
     }
 
     #[must_use]
     pub fn load(&self) -> Arc<RuntimeSnapshot> {
         self.current.load_full()
+    }
+
+    pub(crate) fn initialize(&self, snapshot: RuntimeSnapshot) {
+        self.current.store(Arc::new(snapshot));
     }
 
     pub fn swap(&self, next: RuntimeSnapshot) {
@@ -189,6 +208,23 @@ impl SnapshotState {
                 current: current.version,
             };
         }
+        if let Some(connection) = next.storage_connection.take() {
+            next.storage = match current.storage.as_ref() {
+                Some(storage)
+                    if storage.connection.connection_id == connection.connection_id
+                        && storage.connection.revision == connection.revision =>
+                {
+                    Some(storage.clone())
+                }
+                _ => match crate::storage::RuntimeStorage::build(
+                    connection,
+                    self.write_admission.clone(),
+                ) {
+                    Ok(storage) => Some(Arc::new(storage)),
+                    Err(_) => return SnapshotInstallOutcome::InvalidStorage,
+                },
+            };
+        }
         let installed = next.version;
         // Age is measured from successful installation, not build or poll time.
         next.installed_at = Instant::now();
@@ -199,6 +235,7 @@ impl SnapshotState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotInstallOutcome {
+    InvalidStorage,
     Installed(SnapshotVersion),
     Retained { current: SnapshotVersion },
 }
@@ -208,11 +245,19 @@ pub enum SnapshotInstallOutcome {
 pub(crate) struct WireSnapshot {
     schema_version: u32,
     snapshot_version: String,
+    #[serde(deserialize_with = "deserialize_storage")]
+    storage: Option<crate::storage::StorageConnection>,
     descriptors: Vec<WireDescriptor>,
     definitions: Vec<WireDefinition>,
     ingestion_api_keys: Vec<WireIngestionApiKey>,
     #[serde(default)]
     unmatched_sampling: Option<WireUnmatchedSampling>,
+}
+
+fn deserialize_storage<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::storage::StorageConnection>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 #[derive(Debug, Deserialize)]
@@ -404,6 +449,8 @@ enum WireValueType {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotBuildError {
+    #[error("invalid storage configuration")]
+    Storage,
     #[error("unsupported snapshot schema version {0}")]
     SchemaVersion(u32),
     #[error("snapshot version is not an unsigned integer: {0}")]
@@ -464,6 +511,7 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
             .snapshot_version
             .parse()
             .map_err(|_| SnapshotBuildError::SnapshotVersion(wire.snapshot_version.clone()))?;
+        let storage_connection = wire.storage;
         let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
         let wire_descriptors = wire.descriptors;
         let mut sampling = SamplingConfiguration::default();
@@ -565,13 +613,10 @@ impl TryFrom<WireSnapshot> for RuntimeSnapshot {
         let index = RuntimeIndex::build(descriptor_ids, registrations)
             .map_err(|error| SnapshotBuildError::Index(error.to_string()))?;
 
-        Ok(Self::new_indexed_with_sampling(
-            version,
-            resolver,
-            index,
-            ingestion_api_keys,
-            sampling,
-        ))
+        let mut snapshot =
+            Self::new_indexed_with_sampling(version, resolver, index, ingestion_api_keys, sampling);
+        snapshot.storage_connection = storage_connection;
+        Ok(snapshot)
     }
 }
 
@@ -873,7 +918,7 @@ mod tests {
 
     fn numeric_descriptor_snapshot(value_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":3,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}"#
         )
     }
 
@@ -882,7 +927,7 @@ mod tests {
     /// not the order every binding fixture below uses on the wire.
     fn keyed_descriptor_snapshot(definitions_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":3,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
+            r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}"#
         )
     }
 
@@ -1008,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn required_v3_extraction_fields_are_rejected_when_missing() {
+    fn required_v4_extraction_fields_are_rejected_when_missing() {
         let wire = serde_json::from_str::<WireSnapshot>(&keyed_descriptor_snapshot(
             r#"{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"descriptors":[]}"#,
         ));
@@ -1019,11 +1064,11 @@ mod tests {
     }
 
     #[test]
-    fn only_schema_v3_is_accepted() {
+    fn only_schema_v4_is_accepted() {
         let valid = keyed_descriptor_snapshot(&keyed_definition(1, ""));
-        for version in [1, 2, 4] {
+        for version in [0, 1, 2, 3, 5] {
             let json = valid.replace(
-                r#""schemaVersion":3"#,
+                r#""schemaVersion":4"#,
                 &format!(r#""schemaVersion":{version}"#),
             );
             let wire: WireSnapshot = serde_json::from_str(&json).unwrap();
@@ -1121,7 +1166,7 @@ mod tests {
     #[test]
     fn additive_sampling_fields_install_and_missing_fields_remain_disabled() {
         let absent: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":3,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"1","descriptors":[],"definitions":[],"ingestionApiKeys":[]}"#,
         )
         .unwrap();
         let absent = RuntimeSnapshot::try_from(absent).unwrap();
@@ -1129,7 +1174,7 @@ mod tests {
         assert!(absent.sampling.unmatched.is_none());
 
         let wire: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
         )
         .unwrap();
         let installed = RuntimeSnapshot::try_from(wire).unwrap();
@@ -1155,9 +1200,9 @@ mod tests {
     #[test]
     fn malformed_sampling_ttl_rejects_the_whole_refresh() {
         for json in [
-            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
-            r#"{"schemaVersion":3,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
+            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}"#,
+            r#"{"schemaVersion":4, "storage": null,"snapshotVersion":"2","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}"#,
         ] {
             let wire: WireSnapshot = serde_json::from_str(json).unwrap();
             assert!(matches!(

@@ -1,5 +1,7 @@
 # Control plane design
 
+See [Runtime storage connections](storage-connections.md) for connection ownership, setup, and runtime distribution.
+
 ## Components
 
 ### Frontend / API (Next.js)

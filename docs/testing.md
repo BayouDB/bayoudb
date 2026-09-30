@@ -6,6 +6,10 @@ way.** It is a decision, not a menu. Task 10's end-to-end ingest test and
 everything after it should be implementable from this page without reopening the
 question.
 
+## Runtime storage acceptance
+
+`cd apps/web && bun run test:storage` runs browser acceptance against the test Postgres and ClickHouse endpoints. It starts both app processes before configuration, authors metadata, checks unconfigured 503s, completes Settings setup, verifies query/ingestion activation without restarts, exercises password updates, optimistic concurrency, redaction and seed idempotence. `test:acceptance` includes this suite. The normal integration fixture also initializes ClickHouse through the production bootstrap service, rather than replaying historical SQL.
+
 ## The decision
 
 > **Integration tests run against a long-lived shared database stack — the
@@ -109,7 +113,7 @@ is rejected, a descriptor source/path/encoding edit mints new metric IDs for its
 inheriting metrics in one snapshot bump while a failure-policy-only edit keeps
 them, and one ingested event proves the inherited and overridden metrics land in
 the buckets their respective policies dictate. The mutation → snapshot poll →
-indexed ingest → ClickHouse case runs against required snapshot schema v3 and
+indexed ingest → ClickHouse case runs against required snapshot schema v4 and
 proves descriptor scheduling, scalar preservation, and array multi-row
 extraction through the full control- and data-plane path.
 
@@ -178,7 +182,7 @@ Through a helper crate, `bayou-testkit` (`crates/bayou-testkit`), a workspace
 member every other crate takes as a `dev-dependency` only. Its shape:
 
 ```rust
-// Creates bayou_test_<run_id>_<seq>, applies migrations/clickhouse/**, and
+// Creates bayou_test_<run_id>_<seq>, applies the canonical storage schema, and
 // returns a handle whose Drop issues DROP DATABASE.
 let db = bayou_testkit::clickhouse().await;
 
@@ -222,7 +226,7 @@ reconsider — not before.
 Three rules the helper must hold to:
 
 1. **Migrations run on create.** The handle is not returned until the schema
-   from `migrations/clickhouse/**` is applied. A test never does its own DDL for
+   from `apps/web/lib/storage/schema.json` is applied. A test never does its own DDL for
    the production schema — otherwise the schema under test drifts from the
    schema that ships.
 2. **`Drop` drops the database.** RAII, not a cleanup call the test has to

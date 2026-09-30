@@ -263,7 +263,7 @@ struct Inner {
     config: ClickHouseConfig,
     /// Bounds outstanding HTTP submissions. In `ReturnAfterBuffer` mode the
     /// permit releases after buffering, not after a server-side flush.
-    write_concurrency: Semaphore,
+    write_concurrency: Arc<Semaphore>,
 }
 
 /// A `#[derive(Row)]` view over a [`MetricRow`] for the numeric ingest table.
@@ -308,6 +308,14 @@ impl MetricWriter {
     /// per-write one, and it is surfaced immediately rather than on the first
     /// write.
     pub fn new(config: ClickHouseConfig) -> Result<Self, WriteError> {
+        let admission = Arc::new(Semaphore::new(config.write_concurrency));
+        Self::new_with_admission(config, admission)
+    }
+
+    pub fn new_with_admission(
+        config: ClickHouseConfig,
+        admission: Arc<Semaphore>,
+    ) -> Result<Self, WriteError> {
         let client = clickhouse::Client::default()
             .with_url(&config.url)
             .with_user(&config.user)
@@ -317,7 +325,7 @@ impl MetricWriter {
             .with_setting("async_insert", "1");
         let wait_for_flush_client = client.clone().with_setting("wait_for_async_insert", "1");
         let return_after_buffer_client = client.with_setting("wait_for_async_insert", "0");
-        let write_concurrency = Semaphore::new(config.write_concurrency);
+        let write_concurrency = admission;
         Ok(Self {
             inner: Arc::new(Inner {
                 wait_for_flush_client,
@@ -410,6 +418,32 @@ impl MetricWriter {
     ///
     /// Returns [`SchemaCheckError`] if the view is missing, unreadable, or
     /// built at any accuracy other than the pinned one.
+    /// Fail closed until this engine can inspect the schema and use both write lanes.
+    pub async fn verify_storage_access(&self) -> Result<(), SchemaCheckError> {
+        self.verify_sketch_accuracy().await?;
+        let count = self.inner.query("SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings','event_key_samples')".to_owned()).await?;
+        if count.trim() != "6" {
+            return Err(SchemaCheckError::Incomplete);
+        }
+        for (privilege, table) in [
+            ("SELECT", "metrics"),
+            ("SELECT", "event_key_samples"),
+            ("INSERT", "metrics"),
+            ("INSERT", "metrics_ingest"),
+            ("INSERT", "metrics_ingest_strings"),
+            ("INSERT", "event_key_samples"),
+        ] {
+            let allowed = self
+                .inner
+                .query(format!("CHECK GRANT {privilege} ON {table}"))
+                .await?;
+            if allowed.trim() != "1" {
+                return Err(SchemaCheckError::Incomplete);
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_sketch_accuracy(&self) -> Result<QuantileAccuracy, SchemaCheckError> {
         let query = format!(
             "SELECT create_table_query FROM system.tables \
@@ -533,6 +567,8 @@ impl Inner {
     async fn query(&self, sql: String) -> Result<String, WriteError> {
         let mut cursor = self
             .wait_for_flush_client
+            .clone()
+            .with_compression(clickhouse::Compression::None)
             .query(&sql)
             .fetch_bytes("TabSeparatedRaw")
             .map_err(|e| map_error(&self.config.url, &e))?;
@@ -581,12 +617,14 @@ fn map_error(url: &str, error: &clickhouse::error::Error) -> WriteError {
 /// The deployed schema is not the one this crate writes against.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SchemaCheckError {
+    #[error("ClickHouse schema or access privileges are incomplete")]
+    Incomplete,
     #[error("could not read the deployed schema: {0}")]
     Query(#[from] WriteError),
 
     #[error(
         "materialized view `{view}` is not present in database `{database}`; \
-         apply migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql"
+         initialize or restore the canonical BayouDB storage schema"
     )]
     ViewMissing {
         view: &'static str,
@@ -768,131 +806,49 @@ mod tests {
         );
     }
 
+    fn schema_sql(name: &str) -> String {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
+                .unwrap();
+        schema["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|object| object["name"] == name)
+            .unwrap()["sql"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[test]
-    fn the_ingest_objects_named_here_are_the_ones_the_migrations_create() {
-        let table = include_str!("../../../migrations/clickhouse/0002_create_metrics_ingest.sql");
-        // 0003 created the original view; 0013 dropped it and 0016 is the one
-        // that exists on a migrated server. Guarding 0003 would pass forever
-        // while covering an object nothing writes through.
-        let view =
-            include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql");
-        let event_ts =
-            include_str!("../../../migrations/clickhouse/0012_add_metrics_ingest_event_ts.sql");
+    fn the_ingest_objects_match_the_canonical_schema() {
+        let table = schema_sql(INGEST_TABLE);
+        let view = schema_sql(INGEST_VIEW);
         assert!(table.contains(&format!("CREATE TABLE IF NOT EXISTS {INGEST_TABLE}")));
         assert!(view.contains(&format!(
             "CREATE MATERIALIZED VIEW IF NOT EXISTS {INGEST_VIEW}"
         )));
         for column in INSERT_COLUMNS {
-            let declared = if *column == "event_ts" {
-                event_ts
-            } else {
-                table
-            };
-            assert!(
-                declared.contains(column),
-                "no migration declares `{column}`"
-            );
+            assert!(table.contains(column), "schema does not declare {column}");
         }
-        assert!(
-            table.contains("metric_id     UUID"),
-            "the RowBinary encoder writes a fixed-width ClickHouse UUID",
-        );
-        let metrics = include_str!("../../../migrations/clickhouse/0001_create_metrics.sql");
-        assert!(metrics.contains("metric_id     UUID"));
-    }
-
-    /// Each migration must be a single statement: the runner posts a whole
-    /// file as one query and ClickHouse's HTTP interface rejects
-    /// multi-statement bodies outright — `Code: 62, Multi-statements are not
-    /// allowed`. Splitting 0002 from 0003 is the whole reason there are two
-    /// files, and 0013–0017 splits a drop-and-recreate across five, so a later
-    /// edit that recombines any of them must fail here rather than at deploy
-    /// time.
-    ///
-    /// Statements are counted by terminator position rather than by parsing:
-    /// a `;` may legitimately appear inside a `COMMENT '...'` string, but only
-    /// a statement terminator ends a line.
-    #[test]
-    fn each_write_path_migration_holds_exactly_one_statement() {
-        for (name, sql) in [
-            (
-                "0002",
-                include_str!("../../../migrations/clickhouse/0002_create_metrics_ingest.sql"),
-            ),
-            (
-                "0003",
-                include_str!("../../../migrations/clickhouse/0003_create_metrics_ingest_mv.sql"),
-            ),
-            (
-                "0011",
-                include_str!(
-                    "../../../migrations/clickhouse/0011_add_metrics_gauge_dispersion_columns.sql"
-                ),
-            ),
-            (
-                "0012",
-                include_str!("../../../migrations/clickhouse/0012_add_metrics_ingest_event_ts.sql"),
-            ),
-            (
-                "0013",
-                include_str!("../../../migrations/clickhouse/0013_drop_mv_metrics_ingest.sql"),
-            ),
-            (
-                "0014",
-                include_str!(
-                    "../../../migrations/clickhouse/0014_drop_mv_metrics_ingest_strings.sql"
-                ),
-            ),
-            (
-                "0015",
-                include_str!(
-                    "../../../migrations/clickhouse/0015_swap_str_uniq_to_uniq_combined.sql"
-                ),
-            ),
-            (
-                "0016",
-                include_str!("../../../migrations/clickhouse/0016_recreate_mv_metrics_ingest.sql"),
-            ),
-            (
-                "0017",
-                include_str!(
-                    "../../../migrations/clickhouse/0017_recreate_mv_metrics_ingest_strings.sql"
-                ),
-            ),
-        ] {
-            let terminators = sql
-                .lines()
-                .map(str::trim_end)
-                .filter(|line| !line.trim_start().starts_with("--"))
-                .filter(|line| line.ends_with(';'))
-                .count();
-            assert_eq!(terminators, 1, "{name} must contain exactly one statement");
-
-            // One statement-opening keyword at column zero. `ADD COLUMN` and
-            // `DROP COLUMN` clauses are indented continuations of their
-            // `ALTER`, so they do not count.
-            let openers = sql
-                .lines()
-                .filter(|line| {
-                    line.starts_with("CREATE")
-                        || line.starts_with("ALTER")
-                        || line.starts_with("DROP")
-                })
-                .count();
-            assert_eq!(openers, 1, "{name} must contain exactly one statement");
-        }
+        assert!(table.contains("metric_id     UUID"));
+        assert!(schema_sql("metrics").contains("metric_id     UUID"));
     }
 
     #[test]
-    fn the_missing_view_error_points_at_the_migration_that_creates_it() {
-        let err = SchemaCheckError::ViewMissing {
-            view: INGEST_VIEW,
-            database: "bayoudb".to_owned(),
-        };
-        assert!(
-            err.to_string()
-                .contains("0016_recreate_mv_metrics_ingest.sql")
-        );
+    fn canonical_objects_are_single_create_statements() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
+                .unwrap();
+        for object in schema["objects"].as_array().unwrap() {
+            let sql = object["sql"].as_str().unwrap();
+            assert!(sql.starts_with("CREATE "));
+            assert_eq!(sql.lines().filter(|line| line.ends_with(';')).count(), 1);
+            assert!(!sql.lines().any(|line| line.starts_with("DROP ")
+                || line.starts_with("ALTER ")
+                || line.starts_with("TRUNCATE ")));
+        }
     }
 
     #[test]

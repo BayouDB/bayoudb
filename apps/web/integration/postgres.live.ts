@@ -460,7 +460,7 @@ describe.serial("live Postgres metadata boundary", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("etag")).toBe('"bayou-snapshot-14"');
     const body = await response.json();
-    expect(body.schemaVersion).toBe(3);
+    expect(body.schemaVersion).toBe(4);
     expect(body.snapshotVersion).toBe("14");
     expect(body.descriptors).toHaveLength(2);
     const descriptorIds = body.descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
@@ -1121,7 +1121,8 @@ describe.serial("live Postgres metadata boundary", () => {
         headers: { cookie, "content-type": "application/json" },
         body: "not json",
       }), 400);
-      await fixture.restartControlPlane({ CLICKHOUSE_URL: "http://127.0.0.1:1" });
+      // Break only this isolated fixture's storage after proving successful reads.
+      await fixture.clickhouse("RENAME TABLE metrics TO unavailable_metrics", fixture.clickhouseDatabase);
       await assertPrivateError(await query({ cookie }, { version: { mode: "number", number: 1 } }), 502);
       // Membership is proved in Postgres, so the same request the right scope
       // answers with a storage failure is refused outright in the wrong one.

@@ -1,3 +1,4 @@
+import { readStorageView } from "@/lib/storage/store";
 import { SettingsView } from "@/components/console/settings-view";
 import { listConnectedClientsUsing } from "@/lib/auth/connected-clients";
 import { getSession } from "@/lib/auth/session";
@@ -10,6 +11,6 @@ export default async function SettingsPage() {
     : [];
 
   return (
-    <SettingsView initialConnectedClients={connectedClients} />
+    <SettingsView initialConnectedClients={connectedClients} storage={session?.roles.some((role) => role.systemKey === "administrator") ? { connection: await readStorageView(database) } : undefined} />
   );
 }

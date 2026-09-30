@@ -14,17 +14,17 @@ type PlannedSample = (SampleRow, Reservation);
 
 #[derive(Clone)]
 pub struct SampleQueue {
-    sender: SyncSender<Vec<PlannedSample>>,
+    sender: SyncSender<(SampleWriter, Vec<PlannedSample>)>,
     limiter: SamplingLimiter,
 }
 
 impl SampleQueue {
-    pub fn new(writer: SampleWriter, limiter: SamplingLimiter) -> Self {
+    pub fn new(limiter: SamplingLimiter) -> Self {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("build sample writer runtime");
-        Self::with_writer(limiter, move |rows| {
+        Self::with_writer(limiter, move |writer, rows| {
             runtime
                 .block_on(writer.write(rows))
                 .map_err(|error| error.to_string())
@@ -33,16 +33,17 @@ impl SampleQueue {
 
     fn with_writer<F>(limiter: SamplingLimiter, write: F) -> Self
     where
-        F: Fn(&[SampleRow]) -> Result<(), String> + Send + 'static,
+        F: Fn(&SampleWriter, &[SampleRow]) -> Result<(), String> + Send + 'static,
     {
-        let (sender, receiver) = sync_channel::<Vec<PlannedSample>>(SAMPLE_QUEUE_CAPACITY);
+        let (sender, receiver) =
+            sync_channel::<(SampleWriter, Vec<PlannedSample>)>(SAMPLE_QUEUE_CAPACITY);
         let worker_limiter = limiter.clone();
         std::thread::Builder::new()
             .name("bayou-sample-writer".to_owned())
             .spawn(move || {
-                while let Ok(samples) = receiver.recv() {
+                while let Ok((writer, samples)) = receiver.recv() {
                     let rows: Vec<_> = samples.iter().map(|(row, _)| row.clone()).collect();
-                    match write(&rows) {
+                    match write(&writer, &rows) {
                         Ok(()) => telemetry::record_samples_written(rows.len()),
                         Err(error) => {
                             for (_, reservation) in samples {
@@ -63,13 +64,15 @@ impl SampleQueue {
     }
 
     /// Transfers ownership to the worker without waiting for ClickHouse.
-    pub fn enqueue(&self, samples: Vec<PlannedSample>) {
+    pub fn enqueue(&self, writer: SampleWriter, samples: Vec<PlannedSample>) {
         if samples.is_empty() {
             return;
         }
-        if let Err(error) = self.sender.try_send(samples) {
+        if let Err(error) = self.sender.try_send((writer, samples)) {
             let samples = match error {
-                TrySendError::Full(samples) | TrySendError::Disconnected(samples) => samples,
+                TrySendError::Full((_, samples)) | TrySendError::Disconnected((_, samples)) => {
+                    samples
+                }
             };
             let count = samples.len();
             for (_, reservation) in samples {
@@ -92,7 +95,7 @@ impl SampleQueue {
         release: std::sync::mpsc::Receiver<()>,
     ) -> Self {
         let release = std::sync::Mutex::new(release);
-        Self::with_writer(limiter, move |_| {
+        Self::with_writer(limiter, move |_, _| {
             let _ = started.send(());
             let _ = release.lock().unwrap().recv();
             Ok(())
@@ -118,6 +121,61 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn queued_batches_keep_the_credentials_selected_when_enqueued() {
+        use axum::{Router, http::HeaderMap, routing::post};
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let backend = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap| {
+                let sent = sent.clone();
+                async move {
+                    sent.send(
+                        headers
+                            .get("authorization")
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .to_owned(),
+                    )
+                    .unwrap();
+                    ""
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, backend).await.unwrap();
+        });
+        let limiter = SamplingLimiter::default();
+        let queue = SampleQueue::new(limiter.clone());
+        for (index, user) in ["old", "new"].into_iter().enumerate() {
+            let writer = SampleWriter::new(bayou_clickhouse::ClickHouseConfig {
+                url: url.clone(),
+                user: user.into(),
+                password: "secret".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(index as u128 + 1));
+            queue.enqueue(
+                writer,
+                vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())],
+            );
+        }
+        for expected in ["Basic b2xkOnNlY3JldA==", "Basic bmV3OnNlY3JldA=="] {
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                expected
+            );
+        }
+        task.abort();
+    }
+
     #[test]
     fn a_full_queue_releases_the_rejected_batch_immediately() {
         let limiter = SamplingLimiter::default();
@@ -126,23 +184,26 @@ mod tests {
         let queue = SampleQueue::blocking_for_test(limiter.clone(), started_tx, release_rx);
 
         let first_scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(10));
-        queue.enqueue(vec![(
-            sample(),
-            limiter.reserve_at(first_scope, 7, 1).unwrap(),
-        )]);
+        queue.enqueue(
+            SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
+            vec![(sample(), limiter.reserve_at(first_scope, 7, 1).unwrap())],
+        );
         started_rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
         for id in 0..SAMPLE_QUEUE_CAPACITY as u128 {
             let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(id + 100));
-            queue.enqueue(vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())]);
+            queue.enqueue(
+                SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
+                vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())],
+            );
         }
 
         let overflow_scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(999));
-        queue.enqueue(vec![(
-            sample(),
-            limiter.reserve_at(overflow_scope, 7, 1).unwrap(),
-        )]);
+        queue.enqueue(
+            SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
+            vec![(sample(), limiter.reserve_at(overflow_scope, 7, 1).unwrap())],
+        );
         assert!(
             limiter.reserve_at(overflow_scope, 7, 2).is_ok(),
             "queue-full path retained a reservation it did not accept"
@@ -156,11 +217,14 @@ mod tests {
         let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(1));
         let reservation = limiter.reserve_at(scope, 7, 1).unwrap();
         let (failed_tx, failed_rx) = std::sync::mpsc::sync_channel(1);
-        let queue = SampleQueue::with_writer(limiter.clone(), move |_| {
+        let queue = SampleQueue::with_writer(limiter.clone(), move |_, _| {
             let _ = failed_tx.send(());
             Err("injected sample failure".to_owned())
         });
-        queue.enqueue(vec![(sample(), reservation)]);
+        queue.enqueue(
+            SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
+            vec![(sample(), reservation)],
+        );
         failed_rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();

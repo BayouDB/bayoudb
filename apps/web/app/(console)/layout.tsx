@@ -1,3 +1,4 @@
+import { readStorageView } from "@/lib/storage/store";
 import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -48,6 +49,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         }),
   ]);
 
+  const storageConfigured = (await readStorageView()) !== null;
   const groups: RailGroup[] = [
     {
       label: "Observe",
@@ -106,6 +108,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             v1
           </span>
         </div>
+        {!storageConfigured && <div className="rounded border p-2 text-xs" role="status">{isAdministrator ? <Link href="/settings">Connect ClickHouse to start collecting metrics →</Link> : "ClickHouse storage is not configured. Contact an administrator."}</div>}
         <Rail groups={groups}>{null}</Rail>
         <div className="mt-auto grid gap-2 border-t pt-2">
           <div className="grid min-w-0 gap-0.5 px-2 leading-tight max-[900px]:hidden">

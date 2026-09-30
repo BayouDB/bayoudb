@@ -278,6 +278,7 @@ dependencies = [
  "bayou-clickhouse",
  "bayou-core",
  "reqwest",
+ "serde_json",
  "tokio",
  "tokio-postgres",
 ]

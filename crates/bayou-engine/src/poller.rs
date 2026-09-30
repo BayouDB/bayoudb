@@ -66,6 +66,9 @@ impl SnapshotClient {
                     body: current.version.get(),
                 });
             }
+            if let Some(storage) = &current.storage {
+                storage.verify().await;
+            }
             return Ok(PollOutcome::NotModified);
         }
         if response.status() != StatusCode::OK {
@@ -115,7 +118,15 @@ impl SnapshotClient {
         // pointer replacement. The store rechecks its current version under a
         // narrow install lock so concurrent polls cannot roll it backward.
         match state.install_if_newer(next) {
-            SnapshotInstallOutcome::Installed(_) => Ok(PollOutcome::Swapped { version }),
+            SnapshotInstallOutcome::Installed(_) => {
+                if let Some(storage) = &state.load().storage {
+                    storage.verify().await;
+                }
+                Ok(PollOutcome::Swapped { version })
+            }
+            SnapshotInstallOutcome::InvalidStorage => {
+                Err(SnapshotPollError::Build(SnapshotBuildError::Storage))
+            }
             SnapshotInstallOutcome::Retained { current } if current.get() == version => {
                 Ok(PollOutcome::NotModified)
             }
@@ -139,7 +150,7 @@ pub enum SnapshotPollError {
     ResponseTooLarge,
     #[error("snapshot ETag {header:?} does not match body version {body}")]
     EtagMismatch { header: String, body: u64 },
-    #[error("snapshot JSON is invalid: {0}")]
+    #[error("snapshot JSON is invalid")]
     Json(#[from] serde_json::Error),
     #[error("snapshot cannot be built: {0}")]
     Build(#[from] SnapshotBuildError),

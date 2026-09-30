@@ -73,6 +73,7 @@ impl SampleWriter {
     pub fn new(config: ClickHouseConfig) -> Result<Self, SampleWriteError> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             // Sample traffic is sparse enough to outlive ClickHouse's
             // deployment-configurable HTTP keep-alive timeout. Reusing that
             // half-closed socket drops the first best-effort write after idle.

@@ -1,3 +1,5 @@
+import { GET as storageGet, POST as storageSave } from "./storage/connections/route";
+import { POST as storageTest } from "./storage/connections/test/route";
 import { describe, expect, test } from "bun:test";
 
 import { DELETE as descriptorDelete } from "./descriptors/[id]/route";
@@ -24,6 +26,7 @@ const derivedId = "cccccccc-3333-4333-8333-333333333333";
  * awaited, so the matrix can treat them as plain request handlers.
  */
 const handlers: ((request: Request) => Promise<Response>)[] = [
+  storageGet, storageSave, storageTest,
   descriptorsGet,
   definitionsGet,
   keysGet,

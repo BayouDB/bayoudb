@@ -1,5 +1,7 @@
 # Storage and query design
 
+See [Runtime storage connections](storage-connections.md) for connection ownership, setup, and runtime distribution.
+
 ### Database — Metadata Store (Postgres)
 
 System of record for metric definitions, data descriptors, hashed ingestion API keys, and the config the engine needs to build its in-memory index.

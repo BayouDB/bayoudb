@@ -75,7 +75,7 @@ async fn main() {
     let snapshot =
         RuntimeSnapshot::new_indexed(1, resolver, index, vec![IngestionApiKeyHash::hash(KEY)]);
     let state = EngineState::new(writer);
-    state.snapshot_state().swap(snapshot);
+    state.install_schedule(snapshot);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });

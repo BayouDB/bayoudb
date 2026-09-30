@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "name": "metrics",
+      "sql": "CREATE TABLE IF NOT EXISTS metrics\n(\n\n    tenant_id     LowCardinality(String) DEFAULT 'default',\n\n    metric_id     UUID,\n\n    bucket_ts     DateTime('UTC'),\n\n    label_hash    UInt128,\n\n\n    granularity_s SimpleAggregateFunction(max, UInt32),\n\n    labels        SimpleAggregateFunction(any, Map(String, String)),\n\n\n    num_min       AggregateFunction(min, Float64),\n    num_max       AggregateFunction(max, Float64),\n    num_sum       AggregateFunction(sum, Float64),\n    num_count     AggregateFunction(count),\n    num_avg       AggregateFunction(avg, Float64),\n\n    num_quantiles AggregateFunction(quantilesDD(0.01, 0.5), Float64),\n\n\n    num_first AggregateFunction(argMin, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_last AggregateFunction(argMax, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_var AggregateFunction(varPop, Float64),\n    str_uniq AggregateFunction(uniqCombined(14), String),\n    INDEX idx_label_keys   mapKeys(labels)   TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_values mapValues(labels) TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_pairs arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)) TYPE bloom_filter(0.01) GRANULARITY 1\n)\nENGINE = AggregatingMergeTree\nPARTITION BY toYYYYMM(bucket_ts)\nORDER BY (tenant_id, metric_id, bucket_ts, label_hash)\nSETTINGS index_granularity = 8192;",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "LowCardinality(String)",
+          "default": "'default'"
+        },
+        {
+          "name": "metric_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "bucket_ts",
+          "type": "DateTime('UTC')",
+          "default": ""
+        },
+        {
+          "name": "label_hash",
+          "type": "UInt128",
+          "default": ""
+        },
+        {
+          "name": "granularity_s",
+          "type": "SimpleAggregateFunction(max, UInt32)",
+          "default": ""
+        },
+        {
+          "name": "labels",
+          "type": "SimpleAggregateFunction(any, Map(String, String))",
+          "default": ""
+        },
+        {
+          "name": "num_min",
+          "type": "AggregateFunction(min, Float64)",
+          "default": ""
+        },
+        {
+          "name": "num_max",
+          "type": "AggregateFunction(max, Float64)",
+          "default": ""
+        },
+        {
+          "name": "num_sum",
+          "type": "AggregateFunction(sum, Float64)",
+          "default": ""
+        },
+        {
+          "name": "num_count",
+          "type": "AggregateFunction(count)",
+          "default": ""
+        },
+        {
+          "name": "num_avg",
+          "type": "AggregateFunction(avg, Float64)",
+          "default": ""
+        },
+        {
+          "name": "num_quantiles",
+          "type": "AggregateFunction(quantilesDD(0.01, 0.5), Float64)",
+          "default": ""
+        },
+        {
+          "name": "num_first",
+          "type": "AggregateFunction(argMin, Float64, Tuple(DateTime('UTC'), Float64))",
+          "default": ""
+        },
+        {
+          "name": "num_last",
+          "type": "AggregateFunction(argMax, Float64, Tuple(DateTime('UTC'), Float64))",
+          "default": ""
+        },
+        {
+          "name": "num_var",
+          "type": "AggregateFunction(varPop, Float64)",
+          "default": ""
+        },
+        {
+          "name": "str_uniq",
+          "type": "AggregateFunction(uniqCombined(14), String)",
+          "default": ""
+        }
+      ],
+      "engine": "AggregatingMergeTree",
+      "orderBy": "(tenant_id, metric_id, bucket_ts, label_hash)",
+      "partitionBy": "toYYYYMM(bucket_ts)",
+      "ttl": "",
+      "indexes": [
+        "INDEX idx_label_keys   mapKeys(labels)   TYPE bloom_filter(0.01) GRANULARITY 1",
+        "INDEX idx_label_values mapValues(labels) TYPE bloom_filter(0.01) GRANULARITY 1",
+        "INDEX idx_label_pairs arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)) TYPE bloom_filter(0.01) GRANULARITY 1"
+      ]
+    },
+    {
+      "name": "metrics_ingest",
+      "sql": "CREATE TABLE IF NOT EXISTS metrics_ingest\n(\n    metric_id     UUID,\n    bucket_ts     DateTime('UTC'),\n    granularity_s UInt32,\n    label_hash    UInt128,\n    labels        Map(String, String),\n    value         Float64,\n    event_ts DateTime('UTC')\n)\nENGINE = Null;",
+      "columns": [
+        {
+          "name": "metric_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "bucket_ts",
+          "type": "DateTime('UTC')",
+          "default": ""
+        },
+        {
+          "name": "granularity_s",
+          "type": "UInt32",
+          "default": ""
+        },
+        {
+          "name": "label_hash",
+          "type": "UInt128",
+          "default": ""
+        },
+        {
+          "name": "labels",
+          "type": "Map(String, String)",
+          "default": ""
+        },
+        {
+          "name": "value",
+          "type": "Float64",
+          "default": ""
+        },
+        {
+          "name": "event_ts",
+          "type": "DateTime('UTC')",
+          "default": ""
+        }
+      ],
+      "engine": "Null",
+      "orderBy": "",
+      "partitionBy": "",
+      "ttl": "",
+      "indexes": []
+    },
+    {
+      "name": "metrics_ingest_strings",
+      "sql": "CREATE TABLE IF NOT EXISTS metrics_ingest_strings\n(\n    metric_id     UUID,\n    bucket_ts     DateTime('UTC'),\n    granularity_s UInt32,\n    label_hash    UInt128,\n    labels        Map(String, String),\n    value         String\n)\nENGINE = Null;",
+      "columns": [
+        {
+          "name": "metric_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "bucket_ts",
+          "type": "DateTime('UTC')",
+          "default": ""
+        },
+        {
+          "name": "granularity_s",
+          "type": "UInt32",
+          "default": ""
+        },
+        {
+          "name": "label_hash",
+          "type": "UInt128",
+          "default": ""
+        },
+        {
+          "name": "labels",
+          "type": "Map(String, String)",
+          "default": ""
+        },
+        {
+          "name": "value",
+          "type": "String",
+          "default": ""
+        }
+      ],
+      "engine": "Null",
+      "orderBy": "",
+      "partitionBy": "",
+      "ttl": "",
+      "indexes": []
+    },
+    {
+      "name": "event_key_samples",
+      "sql": "CREATE TABLE IF NOT EXISTS event_key_samples\n(\n    sample_scope_kind Enum8('descriptor' = 1, 'unmatched' = 2),\n\n    sample_scope_id   UUID,\n\n    key_hash          UInt128,\n\n    key_values        Map(String, String),\n\n    sampled_at        DateTime64(3, 'UTC'),\n\n    sample_id         UUID,\n\n    payload           String,\n\n    expires_at        DateTime64(3, 'UTC')\n)\nENGINE = ReplacingMergeTree(sampled_at)\nPARTITION BY sample_scope_kind\nORDER BY (sample_scope_kind, sample_scope_id, key_hash)\nTTL expires_at DELETE\nSETTINGS index_granularity = 8192;",
+      "columns": [
+        {
+          "name": "sample_scope_kind",
+          "type": "Enum8('descriptor' = 1, 'unmatched' = 2)",
+          "default": ""
+        },
+        {
+          "name": "sample_scope_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "key_hash",
+          "type": "UInt128",
+          "default": ""
+        },
+        {
+          "name": "key_values",
+          "type": "Map(String, String)",
+          "default": ""
+        },
+        {
+          "name": "sampled_at",
+          "type": "DateTime64(3, 'UTC')",
+          "default": ""
+        },
+        {
+          "name": "sample_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "payload",
+          "type": "String",
+          "default": ""
+        },
+        {
+          "name": "expires_at",
+          "type": "DateTime64(3, 'UTC')",
+          "default": ""
+        }
+      ],
+      "engine": "ReplacingMergeTree(sampled_at)",
+      "orderBy": "(sample_scope_kind, sample_scope_id, key_hash)",
+      "partitionBy": "sample_scope_kind",
+      "ttl": "expires_at DELETE",
+      "indexes": []
+    },
+    {
+      "name": "mv_metrics_ingest",
+      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest TO metrics AS\nSELECT\n    'default'                                    AS tenant_id,\n    metric_id                                    AS metric_id,\n    bucket_ts                                    AS bucket_ts,\n    label_hash                                   AS label_hash,\n    max(granularity_s)                           AS granularity_s,\n    any(labels)                                  AS labels,\n    minState(value)                              AS num_min,\n    maxState(value)                              AS num_max,\n    sumState(value)                              AS num_sum,\n    countState()                                 AS num_count,\n    avgState(value)                              AS num_avg,\n    quantilesDDState(0.01, 0.5)(value)           AS num_quantiles,\n    argMinState(value, (event_ts, value))        AS num_first,\n    argMaxState(value, (event_ts, value))        AS num_last,\n    varPopState(value)                           AS num_var,\n    uniqCombinedStateIf(14)('', 1 = 0)           AS str_uniq\nFROM metrics_ingest\nGROUP BY metric_id, bucket_ts, label_hash;",
+      "select": "SELECT\n    'default'                                    AS tenant_id,\n    metric_id                                    AS metric_id,\n    bucket_ts                                    AS bucket_ts,\n    label_hash                                   AS label_hash,\n    max(granularity_s)                           AS granularity_s,\n    any(labels)                                  AS labels,\n    minState(value)                              AS num_min,\n    maxState(value)                              AS num_max,\n    sumState(value)                              AS num_sum,\n    countState()                                 AS num_count,\n    avgState(value)                              AS num_avg,\n    quantilesDDState(0.01, 0.5)(value)           AS num_quantiles,\n    argMinState(value, (event_ts, value))        AS num_first,\n    argMaxState(value, (event_ts, value))        AS num_last,\n    varPopState(value)                           AS num_var,\n    uniqCombinedStateIf(14)('', 1 = 0)           AS str_uniq\nFROM metrics_ingest\nGROUP BY metric_id, bucket_ts, label_hash",
+      "target": "metrics"
+    },
+    {
+      "name": "mv_metrics_ingest_strings",
+      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings TO metrics\n(\n    tenant_id,\n    metric_id,\n    bucket_ts,\n    label_hash,\n    granularity_s,\n    labels,\n    str_uniq\n) AS\nSELECT\n    'default'                    AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY metric_id, bucket_ts, label_hash;",
+      "select": "SELECT\n    'default'                    AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY metric_id, bucket_ts, label_hash",
+      "target": "metrics"
+    }
+  ]
+}

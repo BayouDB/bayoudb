@@ -1,7 +1,8 @@
 import "server-only";
 
+import { resolveStorageConnection } from "../storage/store";
+
 import {
-  clickHouseConnectionFromEnvironment,
   executeClickHouseQueryUsing,
   type ClickHouseConnection,
   type ClickHouseFetcher,
@@ -41,6 +42,6 @@ FORMAT JSONEachRow`, { metric_id: { type: "UUID", value: metricId } }, 8 * 1024)
   return { hasRows: rowCount > 0, rowCount, latestBucket: row.latest_bucket };
 }
 
-export function queryDefinitionActivity(metricId: string): Promise<DefinitionActivity> {
-  return queryDefinitionActivityUsing(fetch, clickHouseConnectionFromEnvironment(), metricId);
+export async function queryDefinitionActivity(metricId: string): Promise<DefinitionActivity> {
+  return queryDefinitionActivityUsing(fetch, await resolveStorageConnection(), metricId);
 }

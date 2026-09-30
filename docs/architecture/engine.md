@@ -1,5 +1,7 @@
 # Engine design
 
+See [Runtime storage connections](storage-connections.md) for connection ownership, setup, and runtime distribution.
+
 ### Engine / Core
 
 Rust. Stateless. Owns the **ingestion and extraction path**.
@@ -73,15 +75,15 @@ JWT remains the fallback if revocation latency ever needs to be zero — its adv
 
 #### Definition Sync
 
-The engine polls the frontend API for definitions and descriptors — it does **not** connect to Postgres, and the required wire contract is snapshot schema v3.
+The engine polls the frontend API for definitions and descriptors — it does **not** connect to Postgres, and the required wire contract is snapshot schema v4.
 
 - Poll the engine-only snapshot endpoint (`GET /api/engine/snapshot`) every 5–10s, with jitter so N nodes don't wake together. Send the last global snapshot version as an ETag; return `304` only when that version is unchanged.
-- Snapshot schema v3 carries definitions with descriptor associations, a required row source, ordered labels with required `source: "event" | "item"`, one already-resolved timestamp configuration each, descriptors with ordered typed selectors and fixed sampling retention, the stable unmatched sample scope identity, and hashed ingestion API keys. Every component is read in one read-only repeatable-read Postgres transaction and explicitly ordered. A matching ETag remains a singleton version read only.
+- Snapshot schema v4 carries definitions with descriptor associations, a required row source, ordered labels with required `source: "event" | "item"`, one already-resolved timestamp configuration each, descriptors with ordered typed selectors and fixed sampling retention, the stable unmatched sample scope identity, hashed ingestion API keys, and a required nullable storage connection with its revision and credentials. Every component is read in one read-only repeatable-read Postgres transaction and explicitly ordered. A matching ETag remains a singleton version read only.
 - Timestamp *defaults* live on descriptors, but they never reach the wire. The control plane resolves each definition's override-or-inherited policy into the single required `timestampSource` the snapshot already carries, and refuses to serialize a scheduled definition whose inheritance is unresolved or conflicting. The engine therefore keeps exactly one event-scoped policy per definition, with no runtime precedence or per-descriptor evaluation.
 - Runtime schedules are indexed by descriptor and binding; no flat schedule or legacy snapshot compatibility path is supported. A definition is evaluated once per event, and its row source may emit zero or more rows.
 - Polling disables redirects so the service credential is never forwarded to an unvalidated target, and applies finite connect/request timeouts plus a strict response-size cap. A stalled or oversized control-plane response is a failed refresh: retain last-known-good and retry on the normal jittered schedule.
 - Replacement is monotonic at the atomic store boundary. Concurrent refresh attempts may compile concurrently, but an older version can never overwrite a newer installed snapshot.
-- The version covers **every mutable serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor and adding or revoking an ingestion key bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
+- The version covers **every mutable serialized snapshot component**. Creating, editing, disabling, or deleting a definition or descriptor, adding or revoking an ingestion key, and saving storage configuration bump one global monotonic `snapshot_version` in the same Postgres transaction as the change.
 - On change, fetch the **full snapshot**, rebuild and AOT-compile the index, and swap it atomically.
 - Definitions are authored by humans in a UI, so seconds of propagation delay is acceptable.
 

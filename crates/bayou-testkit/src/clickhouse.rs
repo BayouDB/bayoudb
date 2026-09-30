@@ -1,6 +1,5 @@
 //! Per-test ephemeral ClickHouse databases.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SampleWriter};
@@ -77,7 +76,7 @@ impl ClickHouseSettings {
 
 /// A ClickHouse database that exists for the lifetime of this value.
 ///
-/// Created with every shipped migration applied, and dropped by [`Drop`]
+/// Created with the canonical schema applied, and dropped by [`Drop`]
 /// whether the test passed, failed, or panicked.
 pub struct TestDatabase {
     name: String,
@@ -85,11 +84,11 @@ pub struct TestDatabase {
     http: reqwest::Client,
 }
 
-/// Create a uniquely named database with the shipped migrations applied.
+/// Create a uniquely named database with the canonical schema applied.
 ///
 /// # Panics
 ///
-/// If ClickHouse is unreachable, or any migration fails. Both name what was
+/// If ClickHouse is unreachable, or schema initialization fails. Both name what was
 /// attempted; neither degrades into a skip.
 pub async fn clickhouse() -> TestDatabase {
     clickhouse_with(ClickHouseSettings::from_env()).await
@@ -125,7 +124,7 @@ pub async fn clickhouse_with(settings: ClickHouseSettings) -> TestDatabase {
         "create the test database",
     )
     .await;
-    db.apply_migrations().await;
+    db.apply_schema().await;
     db
 }
 
@@ -214,28 +213,21 @@ impl TestDatabase {
         self.query("DROP TABLE metrics_ingest SYNC").await;
     }
 
-    /// Rule one: every shipped migration, in order, before the handle exists.
+    /// Rule one: the canonical schema, in dependency order, before the handle exists.
     ///
-    /// The directory is read rather than a list being hardcoded, so adding
-    /// `0004_*.sql` is picked up by every existing test with no edit here.
-    async fn apply_migrations(&self) {
-        for file in migration_files() {
-            let sql = std::fs::read_to_string(&file)
-                .unwrap_or_else(|e| panic!("read migration {}: {e}", file.display()));
-            // A file whose object a later migration drops and recreates is dead
-            // weight here and a hard failure against an already-migrated
-            // database, because the server type-checks
-            // `CREATE ... TO metrics AS SELECT` even when `IF NOT EXISTS` would
-            // skip it. The marker lives in the file so the runner in `justfile`
-            // and this one apply one rule rather than two skip lists.
-            if sql
-                .lines()
-                .any(|line| line.starts_with("-- SUPERSEDED-BY:"))
-            {
-                continue;
-            }
-            let label = format!("apply migration {}", file.display());
-            self.send(&sql, Some(&self.name), &label).await;
+    /// Use the same versioned asset as control-panel initialization so test
+    /// databases cannot drift from the schema real deployments create.
+    async fn apply_schema(&self) {
+        let baseline: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
+                .expect("schema baseline JSON");
+        for object in baseline["objects"].as_array().expect("schema objects") {
+            self.send(
+                object["sql"].as_str().expect("schema SQL"),
+                Some(&self.name),
+                "initialize schema baseline",
+            )
+            .await;
         }
     }
 
@@ -358,44 +350,6 @@ impl Drop for TestDatabase {
     }
 }
 
-/// Every `NNNN_*.sql` under `migrations/clickhouse`, in filename order.
-///
-/// # Panics
-///
-/// If the directory cannot be read or holds no migrations — an empty result
-/// would otherwise produce an empty database that fails every test with a
-/// confusing `UNKNOWN_TABLE` instead of naming the real problem.
-fn migration_files() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../migrations/clickhouse")
-        .canonicalize()
-        .expect("locate migrations/clickhouse from the testkit crate");
-
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "sql")
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_digit()))
-        })
-        .collect();
-    // Ordering is the filename, per migrations/clickhouse/README.md. 0003
-    // names the table 0002 creates, so this is load-bearing, not cosmetic.
-    files.sort();
-
-    assert!(
-        !files.is_empty(),
-        "no migrations found in {} — the harness would hand back an empty \
-         database and every test would fail on a missing table",
-        dir.display()
-    );
-    files
-}
-
 /// Rule three, in one message: name the endpoint, name the fix.
 fn unreachable(url: &str, what: &str, error: &reqwest::Error) -> String {
     format!(
@@ -466,24 +420,14 @@ mod tests {
     }
 
     #[test]
-    fn every_shipped_migration_is_collected_in_filename_order() {
-        let files: Vec<String> = migration_files()
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-
-        // Not an equality assertion against a hardcoded list: the whole point
-        // is that a new migration is picked up without editing the harness.
-        assert!(files.len() >= 3, "{files:?}");
-        assert_eq!(files[0], "0001_create_metrics.sql");
-        assert!(
-            files.windows(2).all(|w| w[0] < w[1]),
-            "migrations must be sorted: {files:?}"
-        );
-        assert!(
-            !files.iter().any(|f| f.ends_with(".md")),
-            "README.md is not a migration: {files:?}"
-        );
+    fn canonical_schema_is_applied_in_dependency_order() {
+        let baseline: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
+                .unwrap();
+        let objects = baseline["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 6);
+        assert_eq!(objects[0]["name"], "metrics");
+        assert_eq!(objects[5]["name"], "mv_metrics_ingest_strings");
     }
 
     /// Rule three, demonstrated rather than asserted — and without a stack, so

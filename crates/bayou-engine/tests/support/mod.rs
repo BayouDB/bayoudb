@@ -326,7 +326,7 @@ impl TestEngine {
             .expect("bind an ephemeral port");
         let addr = listener.local_addr().expect("read the bound address");
         let state = EngineState::new(writer);
-        state.snapshot_state().swap(snapshot);
+        state.install_schedule(snapshot);
         let app = router(state);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;

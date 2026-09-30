@@ -135,8 +135,8 @@ just bootstrap
 
 That checks your toolchains, starts ClickHouse and Postgres via
 `docker/compose.yaml`, waits on their Compose health checks (no sleeps), installs
-the web app's dependencies, applies both databases' ordered migrations, and
-idempotently creates the fixed Better Auth deployment-administrator account
+the web app's dependencies, applies Postgres migrations, initializes ClickHouse
+through the storage bootstrap, and idempotently creates the fixed Better Auth deployment-administrator account
 before printing the endpoints. Run `just` on its own for the full recipe list.
 Deployments that do not use `just` must run `bun run db:migrate` and then
 `bun run auth:bootstrap` from `apps/web`; an existing valid fixed account is
@@ -160,6 +160,26 @@ forward-only.
 > pre-18 images. The compose file is already correct; this is only a warning
 > against "fixing" it.
 
+### Runtime ClickHouse setup
+
+BayouDB starts with Postgres and no ClickHouse connection. As an administrator,
+open **Settings → ClickHouse storage**, enter the host, HTTP(S) port, TLS choice,
+database, username and password, then save. BayouDB verifies existing objects
+and creates a missing database and tables. Incompatible schemas are rejected
+without rewriting data. Metadata authoring remains available before setup;
+ingestion and analytical requests return 503 until storage is ready.
+
+Provision `BAYOU_STORAGE_ENCRYPTION_KEY` as a base64-encoded 32-byte secret before
+saving a connection, and retain it with deployment backups. Local `just` recipes
+generate a persistent ignored key. Passwords are encrypted in Postgres;
+credential updates reach running engines without a restart. The destination is
+fixed after setup; moving existing data requires a separate migration.
+
+`just bootstrap` and `just demo` seed the connection from `CLICKHOUSE_*` only
+when none exists. These values never override saved runtime configuration.
+One deployment connection is active today; organization isolation and multiple
+stores are deferred. See [storage connections](docs/architecture/storage-connections.md).
+
 ### Running each piece
 
 ```sh
@@ -167,7 +187,8 @@ just demo         # everything, with sample data and Grafana
 just demo --release # same demo, with the Rust engine's release build
 just dev-web      # Next.js control plane → http://localhost:3100
 just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
-just migrate      # apply Postgres + ClickHouse migrations
+just migrate      # apply Postgres migrations
+just storage-bootstrap # seed an absent ClickHouse connection
 just up           # stack only
 just status       # what's running, and where
 just logs         # tail stack logs

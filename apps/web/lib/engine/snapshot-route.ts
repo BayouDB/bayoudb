@@ -8,7 +8,7 @@ import {
 import type { SnapshotStore } from "./snapshot-store";
 
 const COMMON_HEADERS = {
-  "Cache-Control": "private, no-cache",
+  "Cache-Control": "private, no-store",
   Vary: "Authorization",
 };
 

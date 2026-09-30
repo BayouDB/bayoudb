@@ -50,18 +50,18 @@ async fn mock_server() -> (Url, MockState, tokio::task::JoinHandle<()>) {
 }
 
 fn valid_snapshot(version: u64) -> String {
-    v3_snapshot(version, r#"{"path":"eventName"}"#, "")
+    v4_snapshot(version, r#"{"path":"eventName"}"#, "")
 }
 
 fn valid_snapshot_with_hash(version: u64, sha256: &str) -> String {
-    v3_snapshot(version, r#"{"path":"eventName"}"#, "").replace(
+    v4_snapshot(version, r#"{"path":"eventName"}"#, "").replace(
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         sha256,
     )
 }
 
 fn valid_indexed_snapshot(version: u64) -> String {
-    v3_snapshot(
+    v4_snapshot(
         version,
         r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
         "",
@@ -69,7 +69,7 @@ fn valid_indexed_snapshot(version: u64) -> String {
 }
 
 fn valid_array_snapshot(version: u64) -> String {
-    v3_snapshot(version, r#"{"path":"eventName"}"#, "")
+    v4_snapshot(version, r#"{"path":"eventName"}"#, "")
         .replace(
             r#""valueExpression":"payload.value""#,
             r#""valueExpression":"item.value""#,
@@ -88,9 +88,9 @@ fn valid_array_snapshot(version: u64) -> String {
 /// spliced inside the definition's single association object, so `""` is the
 /// unbound association ("every value on that index") and `,"keyBinding":[…]`
 /// is a bound one.
-fn v3_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
+fn v4_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
     format!(
-        r#"{{"schemaVersion":3,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
+        r#"{{"schemaVersion":4, "storage": null,"snapshotVersion":"{version}","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}"#
     )
 }
 
@@ -125,7 +125,7 @@ async fn sends_service_auth_and_etag_then_swaps_a_fully_built_snapshot() {
 }
 
 #[tokio::test]
-async fn schema_v3_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
+async fn schema_v4_builds_the_descriptor_index_from_the_control_plane_wire_shape() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -152,7 +152,7 @@ async fn schema_v3_builds_the_descriptor_index_from_the_control_plane_wire_shape
 }
 
 #[tokio::test]
-async fn schema_v3_array_row_source_evaluates_indexed_rows_after_poll() {
+async fn schema_v4_array_row_source_evaluates_indexed_rows_after_poll() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -192,7 +192,7 @@ async fn schema_v3_array_row_source_evaluates_indexed_rows_after_poll() {
 }
 
 #[tokio::test]
-async fn a_malformed_v3_refresh_preserves_the_complete_last_known_good_index() {
+async fn a_malformed_v4_refresh_preserves_the_complete_last_known_good_index() {
     let (url, mock, task) = mock_server().await;
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
@@ -267,7 +267,7 @@ async fn a_key_add_and_revoke_become_local_auth_changes_after_atomic_polls() {
         }
     };
 
-    assert_eq!(post(old_key).await, StatusCode::BAD_REQUEST);
+    assert_eq!(post(old_key).await, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(post(new_key).await, StatusCode::UNAUTHORIZED);
 
     *mock.response.lock().unwrap() = (
@@ -278,7 +278,7 @@ async fn a_key_add_and_revoke_become_local_auth_changes_after_atomic_polls() {
     client.poll_once(&runtime_state).await.unwrap();
 
     assert_eq!(post(old_key).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(post(new_key).await, StatusCode::BAD_REQUEST);
+    assert_eq!(post(new_key).await, StatusCode::SERVICE_UNAVAILABLE);
     engine_task.abort();
     task.abort();
 }
@@ -454,7 +454,7 @@ async fn a_definition_index_binding_installs_from_the_control_plane_wire_shape()
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-9\"".to_owned(),
-        v3_snapshot(
+        v4_snapshot(
             9,
             r#"{"path":"kind"}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"},{"type":"string","value":"refund"}]}]"#,
@@ -505,7 +505,7 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
     *mock.response.lock().unwrap() = (
         StatusCode::OK,
         "\"bayou-snapshot-2\"".to_owned(),
-        v3_snapshot(
+        v4_snapshot(
             2,
             r#"{"path":"kind","expected":{"type":"string","value":"checkout"}}"#,
             r#","keyBinding":[{"path":"kind","values":[{"type":"string","value":"checkout"}]}]"#,
@@ -520,5 +520,110 @@ async fn a_binding_on_a_match_selector_preserves_last_known_good() {
         retained.schedule.as_ref(),
         bayou_engine::snapshot::RuntimeSchedule::Indexed { .. }
     ));
+    task.abort();
+}
+
+#[tokio::test]
+async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
+    use axum::body::Bytes;
+    use axum::{http::Uri, routing::any};
+    use std::sync::atomic::AtomicBool;
+    let available = Arc::new(AtomicBool::new(false));
+    let backend = Router::new().route(
+        "/",
+        any({
+            let available = available.clone();
+            move |uri: Uri, body: Bytes| {
+                let available = available.clone();
+                async move {
+                    if !available.load(Ordering::Relaxed) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, "offline").into_response();
+                    }
+                    let url = reqwest::Url::parse(&format!("http://localhost{uri}")).unwrap();
+                    let sql = format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&body),
+                        url.query_pairs()
+                            .find(|(name, _)| name == "query")
+                            .map(|(_, query)| query.into_owned())
+                            .unwrap_or_default()
+                    );
+                    let text = if sql.contains("create_table_query") {
+                        "quantilesDDState(0.01, 0.5)(value)"
+                    } else if sql.contains("count()") {
+                        "6"
+                    } else {
+                        "1"
+                    };
+                    (StatusCode::OK, text).into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let destination = format!("http://{}", listener.local_addr().unwrap());
+    let backend_task = tokio::spawn(async move {
+        axum::serve(listener, backend).await.unwrap();
+    });
+    let (url, mock, task) = mock_server().await;
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".to_owned(),
+    });
+    let state = SnapshotState::empty();
+    let mut body: serde_json::Value = serde_json::from_str(&valid_snapshot(1)).unwrap();
+    body["storage"] = serde_json::json!({ "connectionId": "11111111-2222-4333-8444-555555555555", "revision": 1, "schemaVersion": 1, "url": destination, "database": "bayou", "username": "user", "password": "never-log-this" });
+    mock.response.lock().unwrap().2 = body.to_string();
+    client.poll_once(&state).await.unwrap();
+    let old = state.load();
+    let storage = old.storage.as_ref().unwrap();
+    assert!(!storage.is_ready());
+    assert!(!format!("{old:?}").contains("never-log-this"));
+    body["snapshotVersion"] = "2".into();
+    body["ingestionApiKeys"] = serde_json::json!([]);
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-2\"".into(),
+        body.to_string(),
+    );
+    client.poll_once(&state).await.unwrap();
+    assert!(state.load().ingestion_api_keys.is_empty());
+    assert!(!old.ingestion_api_keys.is_empty());
+    assert!(Arc::ptr_eq(storage, state.load().storage.as_ref().unwrap()));
+    *mock.response.lock().unwrap() = (
+        StatusCode::NOT_MODIFIED,
+        "\"bayou-snapshot-2\"".into(),
+        String::new(),
+    );
+    available.store(true, Ordering::Relaxed);
+    client.poll_once(&state).await.unwrap();
+    assert!(storage.is_ready());
+    body["snapshotVersion"] = "3".into();
+    body["storage"]["revision"] = 2.into();
+    body["storage"]["password"] = "rotated-secret".into();
+    *mock.response.lock().unwrap() = (
+        StatusCode::OK,
+        "\"bayou-snapshot-3\"".into(),
+        body.to_string(),
+    );
+    client.poll_once(&state).await.unwrap();
+    let next = state.load();
+    assert!(!Arc::ptr_eq(storage, next.storage.as_ref().unwrap()));
+    assert_eq!(storage.connection.revision, 1);
+    assert_eq!(next.storage.as_ref().unwrap().connection.revision, 2);
+    assert!(next.storage.as_ref().unwrap().is_ready());
+    backend_task.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn snapshot_v4_requires_an_explicit_storage_field() {
+    let (url, mock, task) = mock_server().await;
+    mock.response.lock().unwrap().2 = valid_snapshot(1).replace("\"storage\": null,", "");
+    let client = SnapshotClient::new(SyncConfig {
+        snapshot_url: url,
+        token: "secret".into(),
+    });
+    assert!(client.poll_once(&SnapshotState::empty()).await.is_err());
     task.abort();
 }

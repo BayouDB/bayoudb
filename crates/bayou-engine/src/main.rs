@@ -3,7 +3,6 @@
 use std::net::SocketAddr;
 
 use anyhow::Context as _;
-use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SchemaCheckError};
 use bayou_engine::{
     DEFAULT_LOG_FILTER, EngineState, MAX_BODY_BYTES, MAX_IN_FLIGHT_REQUESTS, SnapshotClient,
     SyncConfig, router, sampling_enabled_from_env, validate_ingress_bind,
@@ -43,14 +42,6 @@ async fn main() -> anyhow::Result<()> {
         validation_ingest_token_from_env().context("read validation ingestion configuration")?;
     let sampling_enabled = sampling_enabled_from_env().context("read sampling configuration")?;
 
-    let config = ClickHouseConfig::from_env().context("read ClickHouse configuration")?;
-    let clickhouse_url = config.url.clone();
-    let database = config.database.clone();
-    let write_concurrency = config.write_concurrency;
-    let writer = MetricWriter::new(config).context("build the ClickHouse writer")?;
-
-    check_schema(&writer).await?;
-
     let addr: SocketAddr = std::env::var(ENV_ADDR)
         .unwrap_or_else(|_| DEFAULT_ADDR.to_owned())
         .parse()
@@ -62,7 +53,19 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind {addr}"))?;
 
-    let state = EngineState::new(writer)
+    let write_concurrency: usize = std::env::var("CLICKHOUSE_WRITE_CONCURRENCY")
+        .unwrap_or_else(|_| {
+            bayou_clickhouse::ClickHouseConfig::default()
+                .write_concurrency
+                .to_string()
+        })
+        .parse()
+        .context("CLICKHOUSE_WRITE_CONCURRENCY must be a positive integer")?;
+    anyhow::ensure!(
+        write_concurrency > 0,
+        "CLICKHOUSE_WRITE_CONCURRENCY must be positive"
+    );
+    let state = EngineState::with_write_concurrency(write_concurrency)
         .with_validation_ingest_token(validation_ingest_token)
         .with_sampling_enabled(sampling_enabled);
     let snapshot_state = state.snapshot_state();
@@ -70,12 +73,9 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(
         %addr,
-        clickhouse = %clickhouse_url,
-        %database,
         snapshot = %snapshot_url,
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
-        write_concurrency = write_concurrency,
         sampling_enabled,
         "bayou-engine listening"
     );
@@ -84,37 +84,4 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("serve")?;
     Ok(())
-}
-
-/// Verify at startup that the deployed materialized view builds sketches at the
-/// pinned relative accuracy.
-///
-/// The two failures are treated differently on purpose.
-///
-/// * **Drift or a missing view is fatal.** A view built at another accuracy
-///   silently repoints every sketch it writes, the coarser mapping wins every
-///   future merge, and the original values are unrecoverable. Starting anyway
-///   would mean corrupting data for as long as the process runs. Refusing to
-///   start is the loud failure that condition deserves.
-/// * **An unreachable server is not.** "ClickHouse is down right now" is
-///   exactly the condition this engine is designed to report to producers
-///   rather than hide, and it cannot report anything if it refuses to boot.
-///   The check is logged and the engine serves.
-async fn check_schema(writer: &MetricWriter) -> anyhow::Result<()> {
-    match writer.verify_sketch_accuracy().await {
-        Ok(accuracy) => {
-            tracing::info!(relative_accuracy = accuracy.as_f64(), "schema verified");
-            Ok(())
-        }
-        Err(SchemaCheckError::Query(e)) => {
-            tracing::warn!(
-                error = %e,
-                "could not verify the deployed schema; starting anyway and reporting write \
-                 failures to producers"
-            );
-            Ok(())
-        }
-        Err(fatal) => Err(anyhow::Error::new(fatal)
-            .context("the deployed ClickHouse schema is not the one this engine writes against")),
-    }
 }

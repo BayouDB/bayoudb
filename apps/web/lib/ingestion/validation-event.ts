@@ -228,7 +228,12 @@ export async function publishValidationEventUsing(
     if (preflight.status === 401 || preflight.status === 403) {
       return rejected("validation_ingest_unauthorized", "Validation ingestion is not authorized", 502);
     }
-    const preflightReport = validatedReport(await preflight.json().catch(() => null), config.token, eventJson);
+    const preflightBody: unknown = await preflight.json().catch(() => null);
+    if (preflight.status === 503 && isObject(preflightBody) && isObject(preflightBody.error)) {
+      const code = preflightBody.error.code;
+      if (code === "storage_not_configured" || code === "storage_unavailable") return rejected(code, "ClickHouse storage is not ready", 503);
+    }
+    const preflightReport = validatedReport(preflightBody, config.token, eventJson);
     if (!preflightReport) {
       return rejected("malformed_upstream", "The ingestion service returned an invalid response", 502);
     }

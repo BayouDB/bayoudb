@@ -6,7 +6,9 @@ export type ApplicationErrorCode =
   | "not_found"
   | "conflict"
   | "lifecycle_conflict"
-  | "upstream";
+  | "upstream"
+  | "storage_not_configured"
+  | "storage_unavailable";
 
 export type FieldErrors = Record<string, string[]>;
 

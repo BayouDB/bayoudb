@@ -461,7 +461,7 @@ describe("hosted MCP auth foundation", () => {
           tools: z.array(z.object({ name: z.string() }).passthrough()),
         }).passthrough(),
       }).passthrough().parse(await tools.json());
-      expect(toolsBody.result.tools).toHaveLength(27);
+      expect(toolsBody.result.tools).toHaveLength(24);
       expect(toolsBody.result.tools.some(({ name }) => name.includes("delete"))).toBeFalse();
       const guide = await modernRequest(
         firstToken.access_token,

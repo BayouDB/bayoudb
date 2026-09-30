@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import storageSchema from "../storage/schema.json";
 
 import { parseQueryRequest, type MetricQueryRequest } from "./contract";
 import { buildMetricQuery } from "./sql";
@@ -89,17 +89,13 @@ describe("pure aggregate SQL builder", () => {
   });
 
   /**
-   * The `uniqCombined` precision is named in two places — the migration that
+   * The `uniqCombined` precision is named in two places — the canonical schema that
    * declares the column and the read above. The server rejects a mismatch with
    * `Code: 43 ILLEGAL_TYPE_OF_ARGUMENT` rather than answering wrongly, so a
    * plain agreement test is sufficient and a guard newtype would be overkill.
    */
-  test("the read precision matches the precision the migration stores", () => {
-    const migration = readFileSync(
-      new URL("../../../../migrations/clickhouse/0015_swap_str_uniq_to_uniq_combined.sql", import.meta.url),
-      "utf8",
-    );
-    const declared = migration.match(/AggregateFunction\(uniqCombined\((\d+)\), String\)/);
+  test("the read precision matches the precision the schema stores", () => {
+    const declared = storageSchema.objects.find((object) => object.name === "metrics")!.sql.match(/AggregateFunction\(uniqCombined\((\d+)\), String\)/);
     expect(declared?.[1]).toBeDefined();
 
     const built = buildMetricQuery(request({}, { kind: "approx_distinct" }), metric);

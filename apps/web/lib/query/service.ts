@@ -85,7 +85,8 @@ async function executeBaseMetricQuery(
   let text: string;
   try {
     text = await dependencies.execute(built.sql, built.parameters);
-  } catch {
+  } catch (error) {
+    if (error instanceof ApplicationError && (error.code === "storage_not_configured" || error.code === "storage_unavailable")) throw error;
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }
   let rows: QueryRow[];
