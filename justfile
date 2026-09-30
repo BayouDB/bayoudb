@@ -149,25 +149,29 @@ status:
 # ---------------------------------------------------------------------------
 
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
-# Pass --release to run the Rust engine with Cargo's release profile.
+# Pass --saas for customer organizations; --release selects the release engine.
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{justfile_directory()}}"
     engine_cargo_args=()
     engine_build="debug"
-    case "{{args}}" in
-        "")
-            ;;
-        "--release")
+    demo_saas=false
+    for option in {{args}}; do
+      case "$option" in
+        --release)
             engine_cargo_args+=(--release)
             engine_build="release"
             ;;
+        --saas)
+            demo_saas=true
+            ;;
         *)
-            echo "usage: just demo [--release]" >&2
+            echo "usage: just demo [--saas] [--release]" >&2
             exit 2
             ;;
-    esac
+      esac
+    done
 
     # .env is written before anything reads it, and sourced here rather than
     # relying on just's dotenv-load: that runs at parse time, which is before
@@ -291,6 +295,7 @@ demo *args: check-tools
     done
 
     node scripts/demo.mjs seed
+    if $demo_saas; then node scripts/demo-saas.mjs seed; fi
 
     echo "==> Starting Grafana"
     {{demo_compose}} up -d --force-recreate --wait --wait-timeout 180 grafana
@@ -305,6 +310,11 @@ demo *args: check-tools
     echo "                  dashboard 'BayouDB demo — login duration', datasource provisioned"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
+    if $demo_saas; then
+        node scripts/demo-saas.mjs traffic >.demo/logs/saas-traffic.log 2>&1 &
+        pids+=($!)
+        node scripts/demo-saas.mjs accounts
+    fi
     echo ""
     echo "  WARNING: Trusted-LAN demo: HTTP credentials and API keys are plaintext on ports"
     echo "           ${control_port}, ${grafana_port}, and ${engine_port}."

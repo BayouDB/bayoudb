@@ -11,7 +11,9 @@ type LoginPageProps = {
 };
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const oauthQuery = signedOAuthQuery(await searchParams) ?? undefined;
+  const params = await searchParams;
+  const oauthQuery = signedOAuthQuery(params) ?? undefined;
+  const email = !oauthQuery && typeof params.email === "string" ? params.email.slice(0, 254) : undefined;
   const session = await getSession();
   if (session?.passwordChangeRequired) {
     redirect(`/password/change${oauthQuery ? `?oauth_query=${encodeURIComponent(oauthQuery)}` : ""}`);
@@ -34,11 +36,11 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           </span>
           <h1 className="text-[15px] leading-snug font-semibold">Sign in to BayouDB</h1>
           <CardDescription className="text-xs">
-            Single-tenant administrator control plane.
+            Sign in to your organization’s metrics workspace.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <LoginForm oauthQuery={oauthQuery} />
+          <LoginForm oauthQuery={oauthQuery} initialIdentifier={email} />
         </CardContent>
       </Card>
     </main>

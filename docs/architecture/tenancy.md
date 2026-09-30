@@ -109,3 +109,15 @@ its generated Grafana key into the default organization's key table.
 Public invitations, SSO, billing, usage quotas, tenant deletion, and dedicated
 per-organization infrastructure are outside this implementation. Organizations share
 process and storage capacity; this boundary isolates data, not resource consumption.
+
+## SaaS demo scenario
+
+`just demo --saas` adds two customer organizations, one customer administrator per
+organization, and a read-only analyst with membership in both. Demo provisioning
+uses the existing authenticated organization, user, role, and key APIs. Customer
+sessions have ordinary tenant authorization; no demo access bypass is introduced.
+Organizations receive matching metric names but distinct event values and credentials.
+The deployment administrator and the default-tenant Grafana dashboard remain operator
+surfaces. Demo identities and credentials persist in private local demo state so
+restarting does not accumulate users or keys. This simulates provisioned customer
+accounts, not public signup, billing, SSO, or invitation delivery.

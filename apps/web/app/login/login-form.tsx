@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
-export function LoginForm({ oauthQuery }: { oauthQuery?: string }) {
+export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: string; initialIdentifier?: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -54,7 +54,7 @@ export function LoginForm({ oauthQuery }: { oauthQuery?: string }) {
     <form onSubmit={submit} className="grid gap-3">
       <Field>
         <FieldLabel className="text-xs" htmlFor="identifier">Email or administrator username</FieldLabel>
-        <Input id="identifier" name="identifier" autoComplete="username" required />
+        <Input id="identifier" name="identifier" autoComplete="username" defaultValue={initialIdentifier} required />
       </Field>
       <Field>
         <FieldLabel className="text-xs" htmlFor="password">Password</FieldLabel>

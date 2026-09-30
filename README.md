@@ -127,6 +127,39 @@ in force. The `byq_` machine key it provisions into Grafana is generated locally
 and recorded as `BAYOU_DEMO_QUERY_KEY`; no credential in this repository is a
 committed constant.
 
+### Try the SaaS customer experience
+
+```sh
+just demo --saas
+# Optional optimized engine:
+just demo --saas --release
+```
+
+This adds two isolated customer organizations, **Acme Analytics** and
+**Northstar Commerce**, to the regular demo. Startup prints a login link and a
+generated password for each customer administrator and a shared read-only
+analyst. Use separate browser profiles, or sign out between accounts.
+
+- Customer administrators can manage their own metrics, producer/query keys,
+  roles, and membership. They cannot create organizations, provision global
+  accounts, or configure shared storage.
+- The analyst belongs to both organizations. Use the **Organization** selector
+  to switch workspaces and browse each customer's descriptors and metrics;
+  authoring and administration are unavailable.
+- Both customers have a `login_duration` metric, an hour of history, and fresh
+  events every five seconds. Northstar's sample latency is about three times
+  Acme's. Each owner sees only their company's catalog and data.
+
+The deployment administrator and Grafana retain the regular demo's operator
+view; Grafana is not a customer portal. These are preprovisioned customer
+accounts, not a public signup or billing flow.
+
+Passwords and tenant key material persist in git-ignored `.demo/saas-state.json`
+with owner-only file permissions. Re-runs reuse accounts, organizations, and
+keys; keep that file while keeping the demo databases. Live customer traffic
+logs go to `.demo/logs/saas-traffic.log`. Ctrl-C stops all demo traffic; running
+plain `just demo` later leaves the saved customer workspaces in place.
+
 ### Databases and dependencies only
 
 ```sh

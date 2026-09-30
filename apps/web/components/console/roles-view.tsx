@@ -342,7 +342,7 @@ export function RolesView({ initialRoles, initialNamespaces }: { initialRoles: R
 
   return (
     <View>
-      <ViewHeader title="Roles" caption="Roles combine permissions with deployment-wide or namespace-scoped grants." actions={<Button size="sm" onClick={() => { setDialogRole(null); setDialogOpen(true); }}>New role</Button>} />
+      <ViewHeader title="Roles" caption="Roles combine permissions with organization-wide or namespace-scoped grants." actions={<Button size="sm" onClick={() => { setDialogRole(null); setDialogOpen(true); }}>New role</Button>} />
       <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{roles.length}</span><span className="text-muted-foreground">{roles.length === 1 ? "role" : "roles"}</span></Toolbar>
       <Surface label="Roles">
         {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
