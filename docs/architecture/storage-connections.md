@@ -13,3 +13,13 @@ The engine installs metadata/key changes even while ClickHouse is unavailable. E
 Canonical schema assets are shared by provisioning and test tooling. Verification covers column types/order/defaults, keys, TTL/index definitions, materialized-view projections and quantile accuracy 0.01. Cloud's SharedMergeTree equivalents are accepted without weakening semantic checks. Label/hash encodings, aggregate semantics, batching, acknowledgement modes and query budgets are unchanged.
 
 `BAYOU_STORAGE_ENCRYPTION_KEY` is a base64-encoded 32-byte key provisioned outside Postgres. Keep it with the deployment secrets and backups; losing it makes saved passwords unreadable. Bootstrap only seeds an absent binding and never overwrites console changes. This release does not implement encryption-key rotation or custom certificate management.
+
+## Offline schema upgrades
+
+`just storage-migrate` upgrades the saved destination with ingestion stopped. It
+retains its endpoint, credentials, and connection identity, validates the resulting
+schema, then advances the saved schema version, connection revision, and snapshot
+version together. A current schema is a no-op. The demo invokes this after seed-only
+bootstrap and before starting either application process. Schema-v1 retained samples
+are copied into the tenant-scoped table under `default`; interrupted upgrades can
+resume without discarding the source table or duplicating copied sample IDs.

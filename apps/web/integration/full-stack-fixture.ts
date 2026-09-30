@@ -164,12 +164,20 @@ export class FullStackFixture {
   }
 
   async bootstrapStorage(): Promise<void> {
-    const child = spawn("bun", ["run", "storage:bootstrap"], { cwd: webRoot, env: this.processEnvironment, stdio: ["ignore", "pipe", "pipe"] });
+    await this.runStorageCommand("storage:bootstrap");
+  }
+
+  async migrateStorage(): Promise<void> {
+    await this.runStorageCommand("storage:migrate");
+  }
+
+  private async runStorageCommand(command: string): Promise<void> {
+    const child = spawn("bun", ["run", command], { cwd: webRoot, env: this.processEnvironment, stdio: ["ignore", "pipe", "pipe"] });
     const output: Buffer[] = [];
     child.stdout?.on("data", (chunk: Buffer) => output.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => output.push(chunk));
     const exitCode = await new Promise<number | null>((resolve) => child.once("exit", resolve));
-    if (exitCode !== 0) throw new Error(`Storage bootstrap failed: ${Buffer.concat(output).toString()}`);
+    if (exitCode !== 0) throw new Error(`${command} failed: ${Buffer.concat(output).toString()}`);
   }
 
   private async bootstrapAuth(): Promise<void> {

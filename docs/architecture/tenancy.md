@@ -86,11 +86,11 @@ SQL migrations; Drizzle snapshots do not model those manual security constraints
 Migration 0022 invalidates old browser sessions and OAuth grants, backfills existing
 metadata into `default`, and migration 0023 binds OAuth lineage to membership.
 
-Fresh ClickHouse setup uses storage schema version 2. Existing local databases must
-stop ingestion and apply `migrations/clickhouse/0019_tenant_isolation.sql` before
-restarting. Re-save the existing connection in Settings after applying the ClickHouse
-migration: validation publishes schema version 2 and a new storage revision without
-changing its destination. Snapshot schema 5 and the new row formats must be deployed together.
+Fresh ClickHouse setup uses storage schema version 2. For existing local databases,
+stop ingestion and run `just storage-migrate`; it applies the tenancy cutover and
+publishes the validated storage revision. `just demo` performs this automatically
+before starting the web and engine. Snapshot schema 5 and the new row formats must
+be deployed together.
 Shared storage remains configured once by the deployment administrator.
 
 `auth:bootstrap` creates the default organization and its administrator membership

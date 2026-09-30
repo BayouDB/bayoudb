@@ -249,7 +249,7 @@ demo *args: check-tools
     else
         control_plane_pids=""
     fi
-    if [ -z "$control_plane_pids" ] && (exec 3<>"/dev/tcp/127.0.0.1/${control_port}" 2>/dev/null); then
+    if [ -z "$control_plane_pids" ] && (exec 3<>"/dev/tcp/127.0.0.1/${control_port}") 2>/dev/null; then
         exec 3>&-
         control_plane_pids="(unknown pid)"
     fi
@@ -266,6 +266,13 @@ demo *args: check-tools
         echo "    or set BAYOU_CONTROL_PLANE_URL to a free port for this run."
         exit 1
     fi
+
+    if (exec 3<>"/dev/tcp/127.0.0.1/${engine_port}") 2>/dev/null; then
+        echo "==> Engine port ${engine_port} is already in use. Stop that engine before the offline storage upgrade."
+        exit 1
+    fi
+    echo "==> Checking the saved ClickHouse schema and applying offline upgrades"
+    just storage-migrate
 
     echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run dev --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &
@@ -373,6 +380,13 @@ storage-bootstrap:
     set -euo pipefail
     {{dev_env}}
     cd {{web_dir}} && bun run storage:bootstrap
+
+# Upgrade the saved ClickHouse destination. Stop ingestion before running.
+storage-migrate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{dev_env}}
+    cd {{web_dir}} && bun run storage:migrate
 
 # Run the Next.js control plane in dev mode (http://localhost:3100 by default)
 dev-web:

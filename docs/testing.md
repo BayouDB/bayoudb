@@ -17,6 +17,10 @@ organization switching and refresh-token tenant binding. Run
 login, organization creation/switching, catalog separation, and one-time query-key
 state clearing in Chromium. These suites use isolated databases on the shared stack.
 
+`storage-migration.live.ts` reproduces the demo's schema-v1 snapshot rejection,
+then exercises fresh and interrupted upgrades, data preservation, idempotence, and
+the actual demo seed script's ingestion/Query API/Grafana provisioning path.
+
 ## Runtime storage acceptance
 
 `cd apps/web && bun run test:storage` runs browser acceptance against the test Postgres and ClickHouse endpoints. It starts both app processes before configuration, authors metadata, checks unconfigured 503s, completes Settings setup, verifies query/ingestion activation without restarts, exercises password updates, optimistic concurrency, redaction and seed idempotence. `test:acceptance` includes this suite. The normal integration fixture also initializes ClickHouse through the production bootstrap service, rather than replaying historical SQL.
