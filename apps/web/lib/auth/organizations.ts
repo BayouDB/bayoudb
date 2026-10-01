@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes, randomUUID } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { getSystemDb, type Database } from "../db/client";
+import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
 import { member, organization, session } from "../db/schema";
 import { validationError, ApplicationError } from "../errors/application-error";
 import { getAuth } from "./runtime";
@@ -22,7 +22,7 @@ export async function listOrganizations(userId: string) {
 }
 
 export async function createOrganizationUsing(
-  database: Database,
+  database: Database | DatabaseTransaction,
   input: { name: string; slug: string },
   ownerId: string,
 ) {

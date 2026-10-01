@@ -63,20 +63,12 @@ async function ensureUser(cookie, state, email, name, roleId) {
   let { users } = await control(cookie, "GET", "/api/control/users");
   let user = users.find(user => user.email === email);
   if (!user) {
-    try {
-      user = await control(cookie, "POST", "/api/control/users", {
-        name, email, temporaryPassword: identity.password, requirePasswordChange: false, roleIds: [roleId],
-      });
-    } catch (error) {
-      if (error.status !== 409) throw error;
-      // The shared analyst already exists in the other customer organization.
-      // Authenticate the saved identity before adding an existing account.
-      await login(email, identity.password);
-      await control(cookie, "POST", "/api/control/organizations/members", { email });
-      ({ users } = await control(cookie, "GET", "/api/control/users"));
-      user = users.find(user => user.email === email);
-      await control(cookie, "PATCH", `/api/control/users/${user.id}`, { revision: user.revision, roleIds: [roleId] });
-    }
+    const invite = await control(cookie, "POST", "/api/control/organizations/invitations", { email, roleIds: [roleId] });
+    await control("", "POST", "/api/auth/invitations/accept", {
+      token: new URL(invite.url).hash.slice(1), name, password: identity.password,
+    });
+    ({ users } = await control(cookie, "GET", "/api/control/users"));
+    user = users.find(user => user.email === email);
   }
   identity.id = user.id;
   await save(state);

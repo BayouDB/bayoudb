@@ -24,7 +24,7 @@ Better Auth is the authentication and session provider. It owns browser sessions
 
 The environment-managed `deployment-admin` remains the bootstrap/emergency administrator and source of `BAYOU_ADMIN_PASSWORD`, but it is not the only browser principal. Managed local users may be assigned the immutable `Administrator` system role, which grants every current and future permission, or custom role grants with organization-wide and namespace-scoped permissions. Disabled users cannot authenticate; reset-required users are limited to logout and their own password-change route; a changed user generation invalidates older browser and OAuth sessions.
 
-Public sign-up, direct Better Auth email sign-in, profile mutation, and email-reset endpoints remain blocked. The custom login and password routes preserve same-origin checks, authenticate before parsing or storage, and retain progressive lockout keyed by the canonical credential rather than a deployment-wide identity.
+Direct Better Auth signup/sign-in, organization mutation, profile mutation, and email-reset endpoints remain blocked. Bayou owns signup and invitation acceptance (see [Tenant isolation](tenancy.md)); neither accepts MCP credentials. Custom credential routes preserve same-origin checks, and password verification through login or invitation acceptance uses the shared progressive lockout keyed by the canonical credential.
 
 OAuth scopes are exact tool/action grants, not Bayou role grants:
 

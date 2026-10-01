@@ -96,17 +96,40 @@ Shared storage remains configured once by the deployment administrator.
 `auth:bootstrap` creates the default organization and its administrator membership
 idempotently. The organization selector lets the deployment administrator create
 additional organizations, each with a default namespace, Administrator role, and
-sampling settings. There is no anonymous signup. The deployment administrator
-creates accounts in the selected organization; organization administrators can add
-existing accounts by email, assign local roles, and remove membership. Account
-disabling, password resets, and global session revocation remain deployment actions.
+sampling settings. Authenticated users may create additional organizations; creation
+makes the creator that organization's Administrator and never grants platform access.
+
+Public `/signup` creates a local identity, organization, Administrator membership,
+default namespace, sampling settings, and browser session atomically. Existing
+accounts sign in before creating another organization. Signup never attaches a
+new password to an existing identity. `BAYOU_SIGNUP_ENABLED=false` disables public
+signup for private installs; invitations remain available.
+
+`/users` is the selected organization's Members screen: local role assignments,
+invitation links, pending invitations, and membership removal. Administrators invite
+an email with explicit local roles. Invitations expire after seven days, are
+single-use and revocable, and store only a SHA-256 token digest. The link carries
+the secret in a URL fragment; preview and acceptance send it in POST bodies.
+Acceptance creates a credential for a new person, or verifies the existing
+person's password under the shared login throttle before adding membership. It
+never changes an existing password or replaces existing membership roles. Roles
+and the inviter's current Administrator authority are rechecked on acceptance.
+Invitation creation and acceptance are atomic; deleted roles invalidate the grant.
+Links are copied and shared by the administrator; email delivery is not configured.
+
+`/admin/users` is a separate platform administration shell. Only the environment
+administrator can list identities across organizations, disable/reactivate accounts,
+reset passwords, or revoke global sessions. These actions use `/api/platform/users`;
+organization admins cannot call them. Platform visibility does not implicitly add
+membership to customer organizations. Organization removal revokes access only to
+that organization; it does not disable the person's shared login.
 
 Create organization query credentials under Keys. Only SHA-256 digests are stored;
 the secret appears once. Revocation applies on the next request without a restart.
 Producer-key changes propagate through engine snapshot polling. `just demo` seeds
 its generated Grafana key into the default organization's key table.
 
-Public invitations, SSO, billing, usage quotas, tenant deletion, and dedicated
+Email delivery, email verification for public signup, SSO, billing, usage quotas, tenant deletion, and dedicated
 per-organization infrastructure are outside this implementation. Organizations share
 process and storage capacity; this boundary isolates data, not resource consumption.
 
@@ -119,5 +142,5 @@ sessions have ordinary tenant authorization; no demo access bypass is introduced
 Organizations receive matching metric names but distinct event values and credentials.
 The deployment administrator and the default-tenant Grafana dashboard remain operator
 surfaces. Demo identities and credentials persist in private local demo state so
-restarting does not accumulate users or keys. This simulates provisioned customer
-accounts, not public signup, billing, SSO, or invitation delivery.
+restarting does not accumulate users or keys. This simulates customer accounts using the same invitation acceptance flow; billing,
+SSO, and email delivery remain outside the demo.

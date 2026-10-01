@@ -1,12 +1,10 @@
 import { parseJsonObject } from "@/lib/validation/request";
-import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { authenticateControlRequest } from "@/lib/auth/request";
 import { requireAdministrator } from "@/lib/auth/authorization";
 import { getSystemDb } from "@/lib/db/client";
 import {
   member,
-  user,
   userRoles,
   oauthAccessToken,
   oauthRefreshToken,
@@ -14,33 +12,6 @@ import {
 } from "@/lib/db/schema";
 import { controlHandler } from "@/lib/errors/http";
 import { notFound, validationError } from "@/lib/errors/application-error";
-export function POST(request: Request) {
-  return controlHandler(async () => {
-    const principal = await authenticateControlRequest(request, true);
-    requireAdministrator(principal);
-    const { email } = await parseJsonObject(request);
-    if (typeof email !== "string")
-      throw validationError({ email: ["Email is required"] });
-    return getSystemDb().transaction(async (tx) => {
-      const [target] = await tx
-        .select({ id: user.id })
-        .from(user)
-        .where(eq(user.email, email.trim().toLowerCase()))
-        .limit(1);
-      if (!target) throw notFound("User");
-      await tx
-        .insert(member)
-        .values({
-          id: randomUUID(),
-          organizationId: principal.tenantId,
-          userId: target.id,
-          role: "member",
-        })
-        .onConflictDoNothing();
-      return { id: target.id };
-    });
-  });
-}
 export function DELETE(request: Request) {
   return controlHandler(async () => {
     const principal = await authenticateControlRequest(request, true);

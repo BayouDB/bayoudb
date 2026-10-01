@@ -141,8 +141,8 @@ generated password for each customer administrator and a shared read-only
 analyst. Use separate browser profiles, or sign out between accounts.
 
 - Customer administrators can manage their own metrics, producer/query keys,
-  roles, and membership. They cannot create organizations, provision global
-  accounts, or configure shared storage.
+  roles, and membership. They invite teammates and can create additional
+  organizations. Global account controls and shared storage remain platform-only.
 - The analyst belongs to both organizations. Use the **Organization** selector
   to switch workspaces and browse each customer's descriptors and metrics;
   authoring and administration are unavailable.
@@ -151,8 +151,13 @@ analyst. Use separate browser profiles, or sign out between accounts.
   Acme's. Each owner sees only their company's catalog and data.
 
 The deployment administrator and Grafana retain the regular demo's operator
-view; Grafana is not a customer portal. These are preprovisioned customer
-accounts, not a public signup or billing flow.
+view; Grafana is not a customer portal. The demo seeds accounts through the
+invitation flow. To try self-service onboarding, open `/signup`: it creates an
+organization and signs in its first administrator. Use **Members → Invite member**
+to create a seven-day link for a teammate; no invitation email is sent. The
+deployment administrator has a separate **Platform admin** directory of accounts
+and their organizations. Set `BAYOU_SIGNUP_ENABLED=false` for invitation-only
+installs. Billing and email delivery are not implemented.
 
 Passwords and tenant key material persist in git-ignored `.demo/saas-state.json`
 with owner-only file permissions. Re-runs reuse accounts, organizations, and

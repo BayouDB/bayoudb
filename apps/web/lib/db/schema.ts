@@ -152,6 +152,21 @@ export const invitation = pgTable("invitation", {
   inviterId: text("inviter_id").notNull().references(() => user.id, { onDelete: "cascade" }),
 });
 
+// Bayou invitations carry tenant-local role grants; Better Auth's invitation
+// endpoints remain blocked. Secrets are returned once and only digests persist.
+export const organizationInvites = pgTable("organization_invites", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  roleIds: uuid("role_ids").array().notNull(),
+  createdBy: text("created_by").notNull().references(() => user.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => [index("organization_invites_tenant_idx").on(table.tenantId)]);
+
 // A missing scope must fail an insert, never silently assign a shared tenant.
 const tenantColumn = () => text("tenant_id").notNull()
   .default(sql`nullif(current_setting('bayou.tenant_id', true), '')`)

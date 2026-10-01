@@ -21,6 +21,22 @@ state clearing in Chromium. These suites use isolated databases on the shared st
 then exercises fresh and interrupted upgrades, data preservation, idempotence, and
 the actual demo seed script's ingestion/Query API/Grafana provisioning path.
 
+## SaaS onboarding acceptance
+
+`integration/onboarding.live.ts` exercises atomic signup/session provisioning,
+rollback on duplicate organizations, shared identities, invitation role isolation,
+secret hashing, expiry/revocation/reissue, shared password lockout, inviter
+revocation, and concurrent single-use acceptance against isolated Postgres.
+It is included in `bun run test:integration`.
+
+`bunx playwright test integration/browser/onboarding.pw.ts` verifies mobile signup,
+organization member invitations for new and existing accounts, tenant-local role
+changes across workspace switching, and the platform directory's global boundary.
+`tenancy.pw.ts` verifies cache clearing; `saas-demo.pw.ts` verifies idempotent demo
+provisioning through the same invitation APIs. `BAYOU_ACCEPTANCE_PHASE=rbac bunx
+playwright test integration/browser/phase8-rbac.pw.ts` retains forced password
+change, namespace scope, and global identity invalidation coverage.
+
 ## Runtime storage acceptance
 
 `cd apps/web && bun run test:storage` runs browser acceptance against the test Postgres and ClickHouse endpoints. It starts both app processes before configuration, authors metadata, checks unconfigured 503s, completes Settings setup, verifies query/ingestion activation without restarts, exercises password updates, optimistic concurrency, redaction and seed idempotence. `test:acceptance` includes this suite. The normal integration fixture also initializes ClickHouse through the production bootstrap service, rather than replaying historical SQL.

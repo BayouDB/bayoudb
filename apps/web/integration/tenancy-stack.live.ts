@@ -165,17 +165,17 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
     const adminRole = roles.roles.find(
       (role: { name: string }) => role.name === "Administrator",
     );
-    const local = await fixture.mutate<{ id: string; revision: number }>(
-      cookie,
-      "/api/control/users",
-      {
-        name: "Tenant operator",
-        email: "tenant-operator@example.test",
-        temporaryPassword: "operator-password-123",
-        requirePasswordChange: false,
-        roleIds: [adminRole.id],
-      },
-    );
+    async function inviteOperator() {
+      const invite = await fixture.mutate<{ url: string }>(cookie, "/api/control/organizations/invitations", {
+        email: "tenant-operator@example.test", roleIds: [adminRole.id],
+      });
+      const accepted = await call("/api/auth/invitations/accept", {
+        token: new URL(invite.url).hash.slice(1), name: "Tenant operator", password: "operator-password-123",
+      }, "");
+      expect(accepted.status).toBe(200);
+    }
+    await inviteOperator();
+    const local = (await fetch(`${fixture.controlOrigin}/api/control/users`, { headers: { cookie } }).then(r => r.json())).users.find((u: { email: string }) => u.email === "tenant-operator@example.test");
     const login = await call(
       "/api/auth/login",
       {
@@ -204,7 +204,7 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
     expect(
       (
         await call(
-          `/api/control/users/${local.id}/status`,
+          `/api/platform/users/${local.id}/status`,
           { revision: local.revision, disabled: true },
           operatorCookie,
         )
@@ -246,14 +246,8 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         })
       ).status,
     ).toBe(401);
-    expect(
-      (
-        await call("/api/control/organizations/members", {
-          email: "tenant-operator@example.test",
-        })
-      ).status,
-    ).toBe(200);
-    // Rejoining creates a fresh membership and cannot restore old browser access or roles.
+    await inviteOperator();
+    // Rejoining creates a fresh membership and cannot restore old browser access; new roles come from the invitation.
     expect(
       (
         await fetch(`${fixture.controlOrigin}/api/control/users`, {
@@ -266,7 +260,7 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
     }).then((r) => r.json());
     expect(
       members.users.find((u: { id: string }) => u.id === local.id).roles,
-    ).toEqual([]);
+    ).toEqual([{ id: adminRole.id, name: "Administrator" }]);
     const revoked = await call(
       "/api/control/query-keys",
       { id: b.query.id },

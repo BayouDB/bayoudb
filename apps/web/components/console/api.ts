@@ -462,16 +462,6 @@ export function listUsersRequest(signal?: AbortSignal): Promise<{ users: Managed
   return api<{ users: ManagedUser[] }>("/api/control/users", signal ? { signal } : undefined);
 }
 
-export function createUserRequest(input: {
-  name: string;
-  email: string;
-  temporaryPassword: string;
-  requirePasswordChange: boolean;
-  roleIds: string[];
-}): Promise<ManagedUser> {
-  return api<ManagedUser>("/api/control/users", { method: "POST", body: JSON.stringify(input) });
-}
-
 export function updateUserRolesRequest(
   user: Pick<ManagedUser, "id" | "revision">,
   roleIds: string[],
@@ -486,7 +476,7 @@ export function updateUserStatusRequest(
   user: Pick<ManagedUser, "id" | "revision">,
   disabled: boolean,
 ): Promise<{ id: string; revision: number }> {
-  return api<{ id: string; revision: number }>(`/api/control/users/${user.id}/status`, {
+  return api<{ id: string; revision: number }>(`/api/platform/users/${user.id}/status`, {
     method: "POST",
     body: JSON.stringify({ revision: user.revision, disabled }),
   });
@@ -496,14 +486,14 @@ export function resetUserPasswordRequest(
   user: Pick<ManagedUser, "id" | "revision">,
   temporaryPassword: string,
 ): Promise<{ id: string; revision: number; sessionGeneration: number }> {
-  return api<{ id: string; revision: number; sessionGeneration: number }>(`/api/control/users/${user.id}/reset-password`, {
+  return api<{ id: string; revision: number; sessionGeneration: number }>(`/api/platform/users/${user.id}/reset-password`, {
     method: "POST",
     body: JSON.stringify({ revision: user.revision, temporaryPassword }),
   });
 }
 
 export function revokeUserSessionsRequest(user: Pick<ManagedUser, "id">): Promise<{ id: string; sessionGeneration: number }> {
-  return api<{ id: string; sessionGeneration: number }>(`/api/control/users/${user.id}/revoke-sessions`, {
+  return api<{ id: string; sessionGeneration: number }>(`/api/platform/users/${user.id}/revoke-sessions`, {
     method: "POST",
     body: JSON.stringify({}),
   });

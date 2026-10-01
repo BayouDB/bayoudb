@@ -1,3 +1,4 @@
+import { chooseSelectOption } from "./select-helper";
 import { expect, test, type Page } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -80,7 +81,7 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
       await page.getByLabel("Password", { exact: true }).fill(state.users[email].password);
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await expect(page.getByLabel("Organization", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Create organization", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Create organization", exact: true })).toBeVisible();
     }
     for (const [slug, name, other] of [
       ["demo-acme", "Acme Analytics", "Northstar Commerce"],
@@ -90,16 +91,13 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
       try {
         const page = await context.newPage();
         await signIn(page, `owner@${slug.slice(5)}.demo.bayoudb.test`);
-        await expect(page.getByLabel("Organization", { exact: true })).toHaveValue(state.customers[slug].organizationId);
-        await expect(page.locator("#organization option")).toHaveCount(1);
+        await expect(page.getByLabel("Organization", { exact: true })).toContainText(name);
         await page.goto(`${fixture.controlOrigin}/descriptors`);
         await expect(page.getByText(`${name} login events`, { exact: true })).toBeVisible();
         await expect(page.getByText(`${other} login events`, { exact: true })).toHaveCount(0);
         await page.goto(`${fixture.controlOrigin}/keys`);
         await expect(page.getByRole("button", { name: "Create query key" })).toBeVisible();
-        const forbidden = await context.request.post(`${fixture.controlOrigin}/api/control/organizations`, {
-          headers: { origin: fixture.controlOrigin }, data: { name: "Forbidden", slug: "forbidden" },
-        });
+        const forbidden = await context.request.get(`${fixture.controlOrigin}/api/platform/users`);
         expect(forbidden.status()).toBe(403);
         await page.screenshot({ path: testInfo.outputPath(`${slug}-keys.png`), fullPage: true });
       } finally { await context.close(); }
@@ -108,20 +106,19 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
     try {
       const page = await context.newPage();
       await signIn(page, "analyst@demo.bayoudb.test");
-      await expect(page.locator("#organization option")).toHaveCount(2);
-      for (const [customer, name, other] of [
+      for (const [, name, other] of [
         [acme, "Acme Analytics", "Northstar Commerce"],
         [northstar, "Northstar Commerce", "Acme Analytics"],
       ] as const) {
         const selector = page.getByLabel("Organization", { exact: true });
-        if (await selector.inputValue() !== customer.organizationId) {
+        if (!(await selector.textContent())?.includes(name)) {
           await page.goto(`${fixture.controlOrigin}/descriptors`);
           await Promise.all([
             page.waitForURL(`${fixture.controlOrigin}/`),
-            selector.selectOption(customer.organizationId),
+            chooseSelectOption(page, selector, name),
           ]);
         }
-        await expect(page.getByLabel("Organization", { exact: true })).toHaveValue(customer.organizationId);
+        await expect(page.getByLabel("Organization", { exact: true })).toContainText(name);
         await page.goto(`${fixture.controlOrigin}/descriptors`);
         await expect(page.getByText(`${name} login events`, { exact: true })).toBeVisible();
         await expect(page.getByText(`${other} login events`, { exact: true })).toHaveCount(0);

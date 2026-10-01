@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { signupEnabled } from "@/lib/auth/onboarding";
 import Image from "next/image";
 import { redirect } from "next/navigation";
 
@@ -41,6 +43,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         </CardHeader>
         <CardContent>
           <LoginForm oauthQuery={oauthQuery} initialIdentifier={email} />
+          {!oauthQuery && signupEnabled() && <p className="mt-4 text-center text-xs text-muted-foreground">New to BayouDB? <Link href="/signup" className="text-primary-text hover:underline">Create an organization</Link></p>}
         </CardContent>
       </Card>
     </main>

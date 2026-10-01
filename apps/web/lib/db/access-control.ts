@@ -587,7 +587,7 @@ function normalizeRoleWrite(input: RoleWriteInput): NormalizedRoleWrite {
   return { name, description, permissions, namespaceAccess, requestedNamespaceIds: [...namespaceIds].sort() };
 }
 
-function normalizeRoleIds(value: unknown, required = false): string[] {
+export function normalizeRoleIds(value: unknown, required = false): string[] {
   if (!Array.isArray(value)) throw validationError({ roleIds: ["must be an array"] });
   if (required && value.length === 0) throw validationError({ roleIds: ["must contain at least one role"] });
   const ids = uniqueStrings(value, "roleIds");
@@ -597,7 +597,7 @@ function normalizeRoleIds(value: unknown, required = false): string[] {
   return ids.sort();
 }
 
-function normalizeEmail(value: unknown): string {
+export function normalizeEmail(value: unknown): string {
   if (typeof value !== "string") throw validationError({ email: ["must be a valid email address"] });
   const email = value.trim().toLowerCase();
   if (email.length > 320 || !/^[^\s@]+@[^\s@]+$/.test(email)) {
@@ -606,7 +606,7 @@ function normalizeEmail(value: unknown): string {
   return email;
 }
 
-function normalizeUserName(value: unknown): string {
+export function normalizeUserName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
   if (!name || [...name].length > 100) {
     throw validationError({ name: ["must be 1 through 100 characters after trimming"] });
@@ -844,12 +844,13 @@ export async function deleteRoleUsing(
   });
 }
 
-async function userViewsUsing(database: Database | DatabaseTransaction): Promise<UserView[]> {
+async function userViewsUsing(database: Database | DatabaseTransaction, platform = false): Promise<(UserView & { organizations: { id: string; name: string }[] })[]> {
   const rows = parseRows<{
     id: string;
     name: string;
     email: string;
     identityProviders: unknown;
+    organizations: { id: string; name: string }[];
     roles: unknown;
     disabledAt: unknown;
     mustChangePassword: boolean;
@@ -861,6 +862,8 @@ async function userViewsUsing(database: Database | DatabaseTransaction): Promise
       u.id,
       u.name,
       u.email,
+      ${platform ? sql`COALESCE((SELECT jsonb_agg(jsonb_build_object('id', o.id, 'name', o.name) ORDER BY o.name)
+        FROM member m JOIN organization o ON o.id = m.organization_id WHERE m.user_id = u.id), '[]'::jsonb)` : sql`'[]'::jsonb`} AS organizations,
       COALESCE((
         SELECT jsonb_agg(provider.provider_id ORDER BY provider.provider_id)
         FROM (
@@ -888,21 +891,22 @@ async function userViewsUsing(database: Database | DatabaseTransaction): Promise
         SELECT COUNT(*)::int
         FROM session s
         WHERE s.user_id = u.id
-          AND s.active_organization_id = current_setting('bayou.tenant_id', true)
+          AND ${platform ? sql`true` : sql`s.active_organization_id = current_setting('bayou.tenant_id', true)`}
           AND s.expires_at > NOW()
           AND s.user_session_generation = u.session_generation
       ) AS "sessionCount",
       u.authorization_revision AS revision,
       u.created_at AS "createdAt"
     FROM "user" u
-    WHERE EXISTS (SELECT 1 FROM member m WHERE m.user_id = u.id
-      AND m.organization_id = nullif(current_setting('bayou.tenant_id', true), ''))
+    WHERE ${platform ? sql`true` : sql`EXISTS (SELECT 1 FROM member m WHERE m.user_id = u.id
+      AND m.organization_id = nullif(current_setting('bayou.tenant_id', true), ''))`}
     ORDER BY lower(u.name), u.id
   `));
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
     email: row.email,
+    organizations: row.organizations,
     identityProviders: parseJson<unknown[]>(row.identityProviders, [])
       .filter((provider): provider is string => typeof provider === "string"),
     roles: parseJson<unknown[]>(row.roles, []).flatMap((role) => {
@@ -925,6 +929,10 @@ async function userViewsUsing(database: Database | DatabaseTransaction): Promise
 
 export async function listUsersUsing(database: Database | DatabaseTransaction): Promise<{ users: UserView[] }> {
   return { users: await userViewsUsing(database) };
+}
+
+export async function listPlatformUsersUsing(database: Database) {
+  return { users: await userViewsUsing(database, true) };
 }
 
 async function lockUserUsing(tx: DatabaseTransaction, id: string) {

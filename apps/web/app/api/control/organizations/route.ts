@@ -1,6 +1,5 @@
 import { parseJsonObject } from "@/lib/validation/request";
 import { authenticateControlRequest } from "@/lib/auth/request";
-import { requireDeploymentAdministrator } from "@/lib/auth/authorization";
 import {
   createOrganizationUsing,
   listOrganizations,
@@ -19,7 +18,6 @@ export function GET(request: Request) {
 export function POST(request: Request) {
   return controlHandler(async () => {
     const principal = await authenticateControlRequest(request, true);
-    requireDeploymentAdministrator(principal);
     const input = await parseJsonObject(request);
     return createOrganizationUsing(
       getSystemDb(),

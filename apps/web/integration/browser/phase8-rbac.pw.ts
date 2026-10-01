@@ -80,14 +80,15 @@ async function createRole(page: Page, namespace: Namespace): Promise<void> {
 
 async function createUser(page: Page, role: Role): Promise<void> {
   await page.goto(`${fixture.controlOrigin}/users`);
-  await page.getByRole("button", { name: "New user" }).click();
-  const dialog = page.getByRole("dialog", { name: "Create user" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Operator");
+  await page.getByRole("button", { name: "Invite member", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Invite member" });
   await dialog.getByLabel("Email", { exact: true }).fill("operator@example.com");
-  await dialog.getByLabel("Temporary password", { exact: true }).fill("temporary-password");
-  await dialog.getByRole("checkbox", { name: new RegExp(`^${role.name}\\b`) }).click();
-  await page.getByRole("button", { name: "Create user" }).click();
-  await expect(page.getByRole("status")).toContainText("Created user Operator.");
+  await dialog.getByRole("checkbox", { name: new RegExp(`^${role.name}`) }).click();
+  await dialog.getByRole("button", { name: "Create invitation" }).click();
+  const link = await page.getByRole("dialog", { name: "Share invitation" }).getByLabel("Invitation link").inputValue();
+  await fixture.mutate("", "/api/auth/invitations/accept", { token: new URL(link).hash.slice(1), name: "Operator", password: "initial-password" });
+  await resetUserPassword(await fetchUser(), "temporary-password");
+  await page.getByRole("dialog", { name: "Share invitation" }).getByRole("button", { name: "Done" }).click();
 }
 
 async function fetchNamespaces(): Promise<Namespace[]> {
@@ -127,7 +128,7 @@ async function updateRole(role: Role, namespaceIds: string[]): Promise<Role> {
 }
 
 async function updateUserStatus(user: ManagedUser, disabled: boolean): Promise<void> {
-  const result = await adminJson(`/api/control/users/${user.id}/status`, {
+  const result = await adminJson(`/api/platform/users/${user.id}/status`, {
     method: "POST",
     body: JSON.stringify({ revision: user.revision, disabled }),
   });
@@ -135,7 +136,7 @@ async function updateUserStatus(user: ManagedUser, disabled: boolean): Promise<v
 }
 
 async function resetUserPassword(user: ManagedUser, temporaryPassword: string): Promise<void> {
-  const result = await adminJson(`/api/control/users/${user.id}/reset-password`, {
+  const result = await adminJson(`/api/platform/users/${user.id}/reset-password`, {
     method: "POST",
     body: JSON.stringify({ revision: user.revision, temporaryPassword }),
   });

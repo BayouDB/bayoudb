@@ -87,11 +87,15 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         ],
       },
       ...(isAdministrator ? [{
-        label: "Manage",
+        label: "Organization",
         items: [
-          { href: "/users", label: "Users", icon: "users" as const },
+          { href: "/users", label: "Members", icon: "users" as const },
           { href: "/roles", label: "Roles", icon: "shield" as const },
         ],
+      }] : []),
+      ...(session.subject === DEPLOYMENT_ADMIN_USER_ID ? [{
+        label: "Platform",
+        items: [{ href: "/admin/users", label: "Platform admin", icon: "shield" as const }],
       }] : []),
     ];
 
@@ -112,8 +116,8 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
               v1
             </span>
           </div>
-          {!storageConfigured && <div className="rounded border p-2 text-xs" role="status">{isAdministrator ? <Link href="/settings">Connect ClickHouse to start collecting metrics →</Link> : "ClickHouse storage is not configured. Contact an administrator."}</div>}
-          <OrganizationSwitcher organizations={await listOrganizations(session.subject)} activeId={session.tenantId} canCreate={session.subject === DEPLOYMENT_ADMIN_USER_ID} />
+          {!storageConfigured && <div className="rounded border p-2 text-xs" role="status">{session.subject === DEPLOYMENT_ADMIN_USER_ID ? <Link href="/settings">Connect ClickHouse to start collecting metrics →</Link> : "Storage is not ready. Contact your platform administrator."}</div>}
+          <OrganizationSwitcher organizations={await listOrganizations(session.subject)} activeId={session.tenantId} />
           <Rail groups={groups}>{null}</Rail>
           <div className="mt-auto grid gap-2 border-t pt-2">
             <div className="grid min-w-0 gap-0.5 px-2 leading-tight max-[900px]:hidden">

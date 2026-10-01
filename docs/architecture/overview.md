@@ -47,7 +47,7 @@ Explicitly out of scope for now. Each is a deliberate deferral, not an oversight
 - **Bounded late arrival.** Events may land for arbitrarily old buckets, unbounded.
 - **Cardinality enforcement.** A known hazard we knowingly ship without — see [Knowingly shipping without](operations.md#knowingly-shipping-without).
 - **Built-in model-provider integration.** BayouDB does not send retained events to an AI provider or generate console recommendations. Users may connect their own AI clients through the hosted MCP boundary.
-- **SaaS operations.** Billing, public signup, invitations, enterprise SSO, and per-tenant infrastructure are separate from the implemented tenant isolation.
+- **SaaS operations.** Billing, email delivery and verification, enterprise SSO, and per-tenant infrastructure are deferred. Organization signup, invitation links, and separate platform identity administration are implemented; see [Tenant isolation](tenancy.md).
 
 ## Architecture
 
