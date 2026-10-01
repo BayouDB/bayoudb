@@ -24,8 +24,8 @@ the actual demo seed script's ingestion/Query API/Grafana provisioning path.
 ## SaaS onboarding acceptance
 
 `integration/onboarding.live.ts` exercises atomic signup/session provisioning,
-rollback on duplicate organizations, shared identities, invitation role isolation,
-secret hashing, expiry/revocation/reissue, shared password lockout, inviter
+rollback on invalid organizations, automatic unique slugs, shared identities,
+invitation role isolation, secret hashing, expiry/revocation/reissue, shared password lockout, inviter
 revocation, and concurrent single-use acceptance against isolated Postgres.
 It is included in `bun run test:integration`.
 

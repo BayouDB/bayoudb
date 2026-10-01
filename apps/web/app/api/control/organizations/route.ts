@@ -23,7 +23,6 @@ export function POST(request: Request) {
       getSystemDb(),
       {
         name: typeof input.name === "string" ? input.name : "",
-        slug: typeof input.slug === "string" ? input.slug : "",
       },
       principal.subject,
     );

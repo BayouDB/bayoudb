@@ -30,14 +30,14 @@ beforeAll(async () => {
   a = (
     await createOrganizationUsing(
       db,
-      { name: "Tenant A", slug: "tenant-a" },
+      { name: "Tenant A" },
       "owner",
     )
   ).id;
   b = (
     await createOrganizationUsing(
       db,
-      { name: "Tenant B", slug: "tenant-b" },
+      { name: "Tenant B" },
       "owner",
     )
   ).id;

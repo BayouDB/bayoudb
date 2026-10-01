@@ -124,10 +124,6 @@ export async function signupUsing(
           typeof input.organizationName === "string"
             ? input.organizationName
             : "",
-        slug:
-          typeof input.organizationSlug === "string"
-            ? input.organizationSlug
-            : "",
       },
       id,
     );

@@ -1,3 +1,4 @@
+import { createOrganizationUsing } from "../lib/auth/organizations";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -83,7 +84,6 @@ describe.serial("SaaS identity lifecycle", () => {
       email: " OwnerA@example.test ",
       password: "owner-a-password",
       organizationName: "Acme",
-      organizationSlug: "acme",
     });
     a = first.organization.id;
     originalA = first.cookie;
@@ -100,7 +100,6 @@ describe.serial("SaaS identity lifecycle", () => {
       email: "ownerb@example.test",
       password: "owner-b-password",
       organizationName: "Northstar",
-      organizationSlug: "northstar",
     });
     b = second.organization.id;
     const identityB = await principal(second.cookie);
@@ -116,16 +115,15 @@ describe.serial("SaaS identity lifecycle", () => {
     });
     expect((await listPlatformUsersUsing(db)).users).toHaveLength(2);
   });
-  test("duplicate organization and invalid signup roll back credentials; existing identities are never overwritten", async () => {
+  test("invalid organization creation rolls back credentials; existing identities are never overwritten", async () => {
     await expect(
       signupUsing(db, {
         name: "Duplicate",
         email: "duplicate@example.test",
         password: "password-1234",
-        organizationName: "Acme",
-        organizationSlug: "acme",
+        organizationName: "   ",
       }),
-    ).rejects.toThrow("already exists");
+    ).rejects.toThrow("Request validation failed");
     expect(
       await db
         .select()
@@ -138,7 +136,6 @@ describe.serial("SaaS identity lifecycle", () => {
         email: "OWNERa@example.test",
         password: "new-password",
         organizationName: "Hijack",
-        organizationSlug: "hijack",
       }),
     ).rejects.toThrow("Sign in");
     expect((await principal(originalA))?.name).toBe("Owner A");
@@ -260,14 +257,12 @@ describe.serial("SaaS identity lifecycle", () => {
       "not found",
     );
     const customRole = randomUUID();
-    await db
-      .insert(schema.roles)
-      .values({
-        id: customRole,
-        tenantId: a,
-        name: "Temporary",
-        permissions: ["queries:read"],
-      });
+    await db.insert(schema.roles).values({
+      id: customRole,
+      tenantId: a,
+      name: "Temporary",
+      permissions: ["queries:read"],
+    });
     const removedRole = await invite("role@example.test", a, ownerA, [
       customRole,
     ]);
@@ -317,5 +312,20 @@ describe.serial("SaaS identity lifecycle", () => {
         password: "password-123",
       }),
     ).rejects.toThrow("Administrator permission required");
+  });
+  test("organization names need no user-supplied slug, including concurrent duplicates and non-Latin names", async () => {
+    const names = ["Acme", "Acme", "研发团队", "é".repeat(80)];
+    const created = await Promise.all(
+      names.map((name) => createOrganizationUsing(db, { name }, ownerA)),
+    );
+    expect(created.map((org) => org.name)).toEqual(names);
+    expect(new Set(created.map((org) => org.slug)).size).toBe(names.length);
+    for (const org of created) {
+      expect(org.slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+      expect(org.slug.length).toBeLessThanOrEqual(63);
+      expect(
+        (await loadUserPrincipalUsing(db, ownerA, org.id))?.roles[0]?.systemKey,
+      ).toBe("administrator");
+    }
   });
 });

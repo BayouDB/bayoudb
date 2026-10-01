@@ -89,10 +89,11 @@ async function seed() {
   let cookie = await login();
   const { organizations } = await control(cookie, "GET", "/api/control/organizations");
   for (const customer of CUSTOMERS) {
-    const organization = organizations.find(org => org.slug === customer.slug)
-      ?? await control(cookie, "POST", "/api/control/organizations", { name: customer.name, slug: customer.slug });
-    cookie = await switchOrganization(cookie, organization.id);
     const saved = state.customers[customer.slug] ??= {};
+    const organization = organizations.find(org => org.id === saved.organizationId)
+      ?? organizations.find(org => org.name === customer.name)
+      ?? await control(cookie, "POST", "/api/control/organizations", { name: customer.name });
+    cookie = await switchOrganization(cookie, organization.id);
     saved.organizationId = organization.id;
     const { roles } = await control(cookie, "GET", "/api/control/roles");
     const administrator = roles.find(role => role.name === "Administrator");

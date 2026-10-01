@@ -34,7 +34,7 @@ test("organization switching clears catalogs and one-time query credentials", as
       .getByRole("button", { name: "Create organization", exact: true })
       .click();
     await page.getByLabel("Organization name").fill("Second organization");
-    await page.getByLabel("Organization slug").fill("second-organization");
+    await expect(page.getByLabel("Organization slug")).toHaveCount(0);
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       page.getByLabel("Organization", { exact: true }),

@@ -9,8 +9,6 @@ import { api } from "@/components/console/api";
 export function SignupForm() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const [slug, setSlug] = useState("");
-  const [slugEdited, setSlugEdited] = useState(false);
   return (
     <form
       className="grid gap-3"
@@ -18,6 +16,14 @@ export function SignupForm() {
         event.preventDefault();
         if (pending) return;
         const data = new FormData(event.currentTarget);
+        if (data.get("password") !== data.get("confirmPassword")) {
+          setError("Passwords do not match.");
+          event.currentTarget
+            .querySelector<HTMLInputElement>('[name="confirmPassword"]')
+            ?.focus();
+          return;
+        }
+        data.delete("confirmPassword");
         setPending(true);
         setError(undefined);
         try {
@@ -74,6 +80,24 @@ export function SignupForm() {
         <FieldDescription>Use 8–128 characters.</FieldDescription>
       </Field>
       <Field>
+        <FieldLabel htmlFor="signup-confirm-password">
+          Confirm password
+        </FieldLabel>
+        <Input
+          id="signup-confirm-password"
+          name="confirmPassword"
+          type="password"
+          onChange={() => {
+            if (error === "Passwords do not match.") setError(undefined);
+          }}
+          autoComplete="new-password"
+          required
+          minLength={8}
+          maxLength={128}
+          disabled={pending}
+        />
+      </Field>
+      <Field>
         <FieldLabel htmlFor="signup-organization">Organization name</FieldLabel>
         <Input
           id="signup-organization"
@@ -82,36 +106,7 @@ export function SignupForm() {
           required
           maxLength={80}
           disabled={pending}
-          onChange={(event) => {
-            if (!slugEdited)
-              setSlug(
-                event.target.value
-                  .toLowerCase()
-                  .replace(/[^a-z0-9]+/g, "-")
-                  .replace(/^-|-$/g, "")
-                  .slice(0, 63),
-              );
-          }}
         />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="signup-slug">Organization slug</FieldLabel>
-        <Input
-          id="signup-slug"
-          name="organizationSlug"
-          value={slug}
-          onChange={(event) => {
-            setSlugEdited(true);
-            setSlug(event.target.value);
-          }}
-          required
-          maxLength={63}
-          pattern="[a-z0-9]+(-[a-z0-9]+)*"
-          disabled={pending}
-        />
-        <FieldDescription>
-          A unique name using lowercase letters, numbers, and hyphens.
-        </FieldDescription>
       </Field>
       {error && (
         <Alert variant="danger" role="alert">

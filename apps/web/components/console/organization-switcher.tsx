@@ -33,8 +33,6 @@ export function OrganizationSwitcher({
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
-  const [slugEdited, setSlugEdited] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   async function switchTo(organizationId: string, destination = "/") {
     setPending(true);
@@ -158,7 +156,7 @@ export function OrganizationSwitcher({
               try {
                 const org = await api<{ id: string }>(
                   "/api/control/organizations",
-                  { method: "POST", body: JSON.stringify({ name, slug }) },
+                  { method: "POST", body: JSON.stringify({ name }) },
                 );
                 await switchTo(org.id, "/users");
               } catch (cause) {
@@ -181,34 +179,7 @@ export function OrganizationSwitcher({
                 maxLength={80}
                 disabled={pending}
                 value={name}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  if (!slugEdited)
-                    setSlug(
-                      event.target.value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, "-")
-                        .replace(/^-|-$/g, "")
-                        .slice(0, 63),
-                    );
-                }}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="organization-slug">
-                Organization slug
-              </FieldLabel>
-              <Input
-                id="organization-slug"
-                required
-                pattern="[a-z0-9]+(-[a-z0-9]+)*"
-                maxLength={63}
-                disabled={pending}
-                value={slug}
-                onChange={(event) => {
-                  setSlugEdited(true);
-                  setSlug(event.target.value);
-                }}
+                onChange={(event) => setName(event.target.value)}
               />
             </Field>
             {error && (

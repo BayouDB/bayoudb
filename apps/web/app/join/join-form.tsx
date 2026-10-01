@@ -46,6 +46,17 @@ export function JoinForm() {
             event.preventDefault();
             if (pending) return;
             const data = new FormData(event.currentTarget);
+            if (
+              !invitation.existingAccount &&
+              data.get("password") !== data.get("confirmPassword")
+            ) {
+              setError("Passwords do not match.");
+              event.currentTarget
+                .querySelector<HTMLInputElement>('[name="confirmPassword"]')
+                ?.focus();
+              return;
+            }
+            data.delete("confirmPassword");
             setPending(true);
             setError(undefined);
             try {
@@ -114,6 +125,26 @@ export function JoinForm() {
               disabled={pending}
             />
           </Field>
+          {!invitation.existingAccount && (
+            <Field>
+              <FieldLabel htmlFor="join-confirm-password">
+                Confirm password
+              </FieldLabel>
+              <Input
+                id="join-confirm-password"
+                name="confirmPassword"
+                type="password"
+                onChange={() => {
+                  if (error === "Passwords do not match.") setError(undefined);
+                }}
+                autoComplete="new-password"
+                required
+                minLength={8}
+                maxLength={128}
+                disabled={pending}
+              />
+            </Field>
+          )}
           <Button type="submit" disabled={pending}>
             {pending
               ? "Joining…"

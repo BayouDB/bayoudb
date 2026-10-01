@@ -532,7 +532,7 @@ describe("hosted MCP auth foundation", () => {
         `Namespace page returned.\n${JSON.stringify(namespacesBody.result.structuredContent)}`,
       );
 
-      const secondOrg = await createOrganizationUsing(database, { name: "MCP second organization", slug: "mcp-second" }, "deployment-admin");
+      const secondOrg = await createOrganizationUsing(database, { name: "MCP second organization" }, "deployment-admin");
       await database.insert(schema.namespaces).values({ tenantId: secondOrg.id, name: "only-in-second-organization" });
       const principal = await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie } }));
       expect(principal?.tenantId).toBe("default");

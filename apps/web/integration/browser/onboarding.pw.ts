@@ -12,6 +12,14 @@ test("signup, team invitations, organization switching, and platform administrat
   const errors: string[] = [];
   try {
     const owner = await ownerContext.newPage();
+    let signupRequests = 0;
+    owner.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        request.url().endsWith("/api/auth/signup")
+      )
+        signupRequests++;
+    });
     owner.on("pageerror", (error) => errors.push(error.message));
     await owner.setViewportSize({ width: 390, height: 844 });
     await owner.goto(`${fixture.controlOrigin}/login`);
@@ -22,9 +30,23 @@ test("signup, team invitations, organization switching, and platform administrat
       .getByLabel("Password", { exact: true })
       .fill("owner-password-123");
     await owner.getByLabel("Organization name").fill("Acme Analytics");
-    await expect(owner.getByLabel("Organization slug")).toHaveValue(
-      "acme-analytics",
-    );
+    await expect(owner.getByLabel("Organization slug")).toHaveCount(0);
+    await owner
+      .getByLabel("Confirm password", { exact: true })
+      .fill("different-password");
+    await owner
+      .getByRole("button", { name: "Create organization", exact: true })
+      .click();
+    await expect(
+      owner.getByRole("alert").filter({ hasText: "Passwords do not match." }),
+    ).toBeVisible();
+    expect(signupRequests).toBe(0);
+    await expect(
+      owner.getByLabel("Confirm password", { exact: true }),
+    ).toBeFocused();
+    await owner
+      .getByLabel("Confirm password", { exact: true })
+      .fill("owner-password-123");
     expect(
       await owner.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -121,6 +143,27 @@ test("signup, team invitations, organization switching, and platform administrat
     ).toBeVisible();
     await member.getByLabel("Your name").fill("Team Reader");
     await member.getByLabel("Choose a password").fill("reader-password-123");
+    let acceptanceRequests = 0;
+    member.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        request.url().endsWith("/api/auth/invitations/accept")
+      )
+        acceptanceRequests++;
+    });
+    await member
+      .getByLabel("Confirm password", { exact: true })
+      .fill("different-password");
+    await member
+      .getByRole("button", { name: "Create account and join" })
+      .click();
+    await expect(
+      member.getByRole("alert").filter({ hasText: "Passwords do not match." }),
+    ).toBeVisible();
+    expect(acceptanceRequests).toBe(0);
+    await member
+      .getByLabel("Confirm password", { exact: true })
+      .fill("reader-password-123");
     await member
       .getByRole("button", { name: "Create account and join" })
       .click();
@@ -154,6 +197,7 @@ test("signup, team invitations, organization switching, and platform administrat
       .getByRole("button", { name: "Create organization", exact: true })
       .click();
     await owner.getByLabel("Organization name").fill("Northstar");
+    await expect(owner.getByLabel("Organization slug")).toHaveCount(0);
     await owner.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       owner.getByLabel("Organization", { exact: true }),
@@ -164,11 +208,14 @@ test("signup, team invitations, organization switching, and platform administrat
     const secondLink = await invite(owner, "Administrator");
     await member.goto(secondLink);
     await expect(member.getByLabel("Your name")).toHaveCount(0);
+    await expect(
+      member.getByLabel("Confirm password", { exact: true }),
+    ).toHaveCount(0);
     await member.getByLabel("Your existing password").fill("wrong-password");
     await member.getByRole("button", { name: "Sign in and join" }).click();
-    await expect(member.getByRole("alert").filter({ hasText: "Invalid credentials" })).toContainText(
-      "Invalid credentials",
-    );
+    await expect(
+      member.getByRole("alert").filter({ hasText: "Invalid credentials" }),
+    ).toContainText("Invalid credentials");
     await member
       .getByLabel("Your existing password")
       .fill("reader-password-123");

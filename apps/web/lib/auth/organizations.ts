@@ -2,7 +2,11 @@ import "server-only";
 import { randomBytes, randomUUID } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
+import {
+  getSystemDb,
+  type Database,
+  type DatabaseTransaction,
+} from "../db/client";
 import { member, organization, session } from "../db/schema";
 import { validationError, ApplicationError } from "../errors/application-error";
 import { getAuth } from "./runtime";
@@ -23,43 +27,35 @@ export async function listOrganizations(userId: string) {
 
 export async function createOrganizationUsing(
   database: Database | DatabaseTransaction,
-  input: { name: string; slug: string },
+  input: { name: string },
   ownerId: string,
 ) {
   const name = typeof input.name === "string" ? input.name.trim() : "";
-  const slug = typeof input.slug === "string" ? input.slug.trim() : "";
-  if (
-    !name ||
-    name.length > 80 ||
-    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
-    slug.length > 63
-  ) {
+  if (!name || name.length > 80) {
     throw validationError({
-      organization: [
-        "Name (1–80 characters) and lowercase URL slug (1–63 characters) are required",
-      ],
+      organization: ["Organization name must be 1–80 characters"],
     });
   }
   const id = randomUUID();
+  // The UUID suffix makes names reusable, including concurrent signups. Slugs
+  // are internal identifiers; people only choose their organization's name.
+  const stem =
+    name
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 26)
+      .replace(/^-|-$/g, "") || "organization";
+  const slug = `${stem}-${id}`;
   return database.transaction(async (tx) => {
-    const [created] = await tx
-      .insert(organization)
-      .values({ id, name, slug })
-      .onConflictDoNothing({ target: organization.slug })
-      .returning({ id: organization.id });
-    if (!created)
-      throw new ApplicationError(
-        "conflict",
-        "An organization with this slug already exists",
-      );
-    await tx
-      .insert(member)
-      .values({
-        id: randomUUID(),
-        organizationId: id,
-        userId: ownerId,
-        role: "owner",
-      });
+    await tx.insert(organization).values({ id, name, slug });
+    await tx.insert(member).values({
+      id: randomUUID(),
+      organizationId: id,
+      userId: ownerId,
+      role: "owner",
+    });
     // Provision every required singleton atomically with membership. A partial
     // organization is never visible to a session or the ingestion snapshot.
     await tx.execute(

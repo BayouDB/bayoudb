@@ -70,7 +70,7 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
     const org = await fixture.mutate<{ id: string }>(
       cookie,
       "/api/control/organizations",
-      { name: "Second tenant", slug: "second-tenant" },
+      { name: "Second tenant" },
     );
     const switched = await call("/api/control/organizations/switch", {
       organizationId: org.id,
