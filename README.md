@@ -76,9 +76,11 @@ ingestion key, backfills an hour of `login` events, and provisions Grafana with
 the BayouDB datasource and a dashboard already pointed at the demo metric.
 Fresh events keep arriving every five seconds while it runs.
 
-The default runs the Rust engine with Cargo's debug profile. Use
-`just demo --release` to run it with Cargo's release profile; the Next.js
-control plane still runs in dev mode.
+The default runs the Rust engine with Cargo's debug profile and the Next.js
+control plane in dev mode with hot reload. `just demo --release` uses Cargo's
+release profile and builds the UI ahead of time with `next build`, then serves
+it with `next start`. Startup includes the production build so first visits
+don't wait for development route compilation.
 
 When startup finishes, `just demo` prints one detected host plus the canonical
 URLs and credentials. Open those printed URLs from machine A or any machine B
@@ -131,7 +133,7 @@ committed constant.
 
 ```sh
 just demo --saas
-# Optional optimized engine:
+# Optional optimized engine and precompiled UI:
 just demo --saas --release
 ```
 
@@ -222,7 +224,7 @@ stores are deferred. See [storage connections](docs/architecture/storage-connect
 
 ```sh
 just demo         # everything, with sample data and Grafana
-just demo --release # same demo, with the Rust engine's release build
+just demo --release # release engine + precompiled production UI
 just dev-web      # Next.js control plane → http://localhost:3100
 just dev-engine   # Rust ingest engine → http://127.0.0.1:8080
 just migrate      # apply Postgres migrations

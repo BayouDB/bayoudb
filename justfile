@@ -149,19 +149,21 @@ status:
 # ---------------------------------------------------------------------------
 
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
-# Pass --saas for customer organizations; --release selects the release engine.
+# Pass --saas for customer organizations; --release builds the engine and UI for production.
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{justfile_directory()}}"
     engine_cargo_args=()
     engine_build="debug"
+    web_command="dev"
     demo_saas=false
     for option in {{args}}; do
       case "$option" in
         --release)
             engine_cargo_args+=(--release)
             engine_build="release"
+            web_command="start"
             ;;
         --saas)
             demo_saas=true
@@ -203,7 +205,7 @@ demo *args: check-tools
 
     mkdir -p .demo/logs
     pids=()
-    # Each job is a subshell whose real work (next dev under bun, cargo's child
+    # Each job is a subshell whose real work (Next.js under Node, cargo's child
     # binary) is a grandchild, so killing the recorded pid alone would leave the
     # ports held. Walk the tree instead.
     kill_tree() {
@@ -239,13 +241,6 @@ demo *args: check-tools
     echo "==> Building the Grafana datasource plugin"
     (cd apps/grafana-datasource && bun run build >/dev/null)
 
-    # Turbopack's persistent dev cache survives across sessions and can retain
-    # corrupted Tailwind class candidates from an earlier editing session; the
-    # symptom is a demo that serves 500s with "Parsing CSS source code failed"
-    # for globals.css. The demo is a first-impression command, so it always
-    # starts from a cold cache rather than inheriting one.
-    rm -rf {{web_dir}}/.next/dev/cache
-
     # Fail fast if the control-plane port is already bound. Without this, Next.js
     # exits with EADDRINUSE and the demo appears to hang in its readiness loop.
     if command -v lsof >/dev/null 2>&1; then
@@ -278,8 +273,18 @@ demo *args: check-tools
     echo "==> Checking the saved ClickHouse schema and applying offline upgrades"
     just storage-migrate
 
-    echo "==> Starting the control plane and the engine ($engine_build build; first engine build can take a few minutes)"
-    (cd {{web_dir}} && bun run dev --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &
+    if [ "$web_command" = "start" ]; then
+        echo "==> Building the control plane for production"
+        (cd {{web_dir}} && bun run build)
+    else
+        # Turbopack's persistent dev cache can retain corrupted Tailwind class
+        # candidates from an earlier editing session and serve CSS parse 500s.
+        # Start development demos from a cold cache instead of inheriting one.
+        rm -rf {{web_dir}}/.next/dev/cache
+    fi
+
+    echo "==> Starting the control plane ($web_command) and the engine ($engine_build build; first engine build can take a few minutes)"
+    (cd {{web_dir}} && bun run "$web_command" --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &
     pids+=($!)
     cargo run "${engine_cargo_args[@]:0}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
     pids+=($!)
