@@ -36,6 +36,7 @@ declare module "@grafana/ui" {
     width?: number | "auto";
     minWidth?: number;
     maxWidth?: number;
+    prefixIcon?: "chart-line" | "calculator-alt";
   };
   export type InlineFieldProps = {
     label?: string;
@@ -76,6 +77,7 @@ declare module "@grafana/ui" {
   export function Drawer(props: DrawerProps): unknown;
   export function FilterInput(props: FilterInputProps): unknown;
   export function IconButton(props: IconButtonProps): unknown;
+  export function Icon(props: { name: "chart-line" | "calculator-alt"; title?: string; size?: "sm" | "md" }): unknown;
 }
 declare module "@grafana/data" {
   export class DataSourceApi<Q, O> { constructor(settings: unknown); }

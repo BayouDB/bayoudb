@@ -23,7 +23,7 @@ mock.module("@grafana/ui", () => ({
     props,
     children: [
       ...typeof props.placeholder === "string" ? [props.placeholder] : [],
-      ...(props.options as Array<{ value: string; label?: string; description?: string }>)
+      ...(props.options as Array<{ value: string; label?: string; description?: string; group?: string }>)
         .flatMap((option) => [option.label ?? option.value, ...option.description ? [option.description] : []]),
     ],
   } satisfies ElementNode),
@@ -33,6 +33,8 @@ mock.module("@grafana/ui", () => ({
     ({ type: "drawer", props, children: [props.title, props.subtitle, ...(children ?? []) as unknown[]] } satisfies ElementNode),
   FilterInput: (props: Record<string, unknown>): unknown =>
     ({ type: "filterinput", props, children: [props.placeholder] } satisfies ElementNode),
+  Icon: (props: Record<string, unknown>): unknown =>
+    ({ type: "icon", props, children: [] } satisfies ElementNode),
   IconButton: (props: Record<string, unknown>): unknown =>
     ({ type: "iconbutton", props, children: [] } satisfies ElementNode),
 }));
@@ -101,7 +103,7 @@ const derivedQuery: BayouQuery = {
 
 type FormProps = Parameters<typeof import("../src/editors").QueryEditorForm>[0];
 type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<string | null> };
-type Dropdown = ElementNode & { props: { id: string; options: Array<{ value: string; label?: string; description?: string }>; onChange(option: { value: string }): void } };
+type Dropdown = ElementNode & { props: { id: string; options: Array<{ value: string; label?: string; description?: string; group?: string }>; onChange(option: { value: string }): void } };
 
 /** Each dropdown is addressed by the id its label points at. */
 function dropdown(node: unknown, id: string): Dropdown {
@@ -422,17 +424,17 @@ test("a filter row is disabled for a metric without labels and never charts an e
   expect(exhaustedPicker.props.disabled).toBe(true);
 });
 
-test("the metric dropdown preserves names and places a compact kind badge in descriptions", async () => {
+test("the metric dropdown keeps plain names with source icons and grouped options", async () => {
   const { tree, patches } = await render({ query: baseQuery });
   const metric = dropdown(tree, "bayou-metric");
 
-  // Name is the full, unprefixed value in the selected field. Its type remains
-  // scannable as a compact marker on the muted description line.
+  // Names stay searchable without type suffixes; an icon and menu groups carry the kind.
   expect(metric.props.options).toEqual([
-    { value: definitions[1]!.definitionId, label: "checkout_revenue · metric", description: "numeric · 1m · no labels — Order totals per checkout" },
-    { value: definitions[0]!.definitionId, label: "login_latency · metric", description: "numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "checkout_revenue", group: "Metrics", description: "numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "login_latency", group: "Metrics", description: "numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
+  expect(metric.props.prefixIcon).toBe("chart-line");
 
   const renamed = await render({
     query: baseQuery,
@@ -442,7 +444,7 @@ test("the metric dropdown preserves names and places a compact kind badge in des
   expect(renamedMetric.props.value).toBe(baseQuery.definitionId);
   expect(renamedMetric.props.options[1]).toMatchObject({
     value: baseQuery.definitionId,
-    label: "request_latency · metric",
+    label: "request_latency", group: "Metrics",
   });
   expect(renamed.patches).toEqual([]);
 
@@ -500,7 +502,8 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(openText).toContain("2 of 2 definitions in default");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
-  expect(openText).toContain("login_latency · metric · v3 numeric · 1m · region platform");
+  expect(openText).toContain("login_latency v3 · numeric · 1m · region platform");
+  expect(elements(drawer, "icon")[0]!.props).toMatchObject({ name: "chart-line", title: "Metric" });
 
   // Search covers name and description, and the needle must arrive unescaped.
   expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
@@ -541,13 +544,15 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   const { tree } = await render({ definitions: mixedDefinitions, query: derivedQuery });
   const rendered = text(tree);
 
-  // The picker keeps the name and kind prominent; shape and prose stay
-  // together on the second line.
+  // The saved equation uses a calculator icon; shape and prose stay on the second line.
   expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "checkout_error_share · equation",
+    label: "checkout_error_share",
+    group: "Saved equations",
     description: "1m · % · region platform — Share of checkouts that failed",
   });
+
+  expect(dropdown(tree, "bayou-metric").props.prefixIcon).toBe("calculator-alt");
 
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.

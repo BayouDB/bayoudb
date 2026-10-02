@@ -1,5 +1,5 @@
 import React from "react";
-import { Combobox, Drawer, FilterInput, IconButton, InlineField } from "@grafana/ui";
+import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
@@ -156,11 +156,13 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
-/** Name/type/status/version form the selector's scannable first line. */
-function definitionLabel(definition: BayouDefinitionMetadata): string {
-  return definition.kind === "metric"
-    ? `${definition.name} · metric · v${definition.currentVersion}`
-    : `${definition.name} · equation · ${DERIVED_STATUS[definition.status]} · v${definition.currentVersion}`;
+/** Source kinds stay recognizable without becoming part of the metric name. */
+function definitionIcon(definition: BayouDefinitionMetadata): "chart-line" | "calculator-alt" {
+  return definition.kind === "metric" ? "chart-line" : "calculator-alt";
+}
+
+function definitionKindLabel(definition: BayouDefinitionMetadata): string {
+  return definition.kind === "metric" ? "Metric" : "Saved equation";
 }
 
 /** Name first, then kind, then UUID: a stable order the operator can predict. */
@@ -211,9 +213,9 @@ function definitionShape(definition: BayouDefinitionMetadata): string {
 }
 
 /**
- * The dropdown option gives type a compact text badge on its description line.
- * Its shape follows because it distinguishes otherwise similar definitions;
- * prose trails the technical detail and may ellipsize with the menu.
+ * Shape distinguishes otherwise similar definitions; prose trails the technical
+ * detail and may ellipsize with the menu. Source kind is shown by an icon in the
+ * selected field and a group heading in the menu.
  */
 function describeDefinition(definition: BayouDefinitionMetadata): string {
   const shape = definitionShape(definition);
@@ -430,8 +432,13 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
           "aria-pressed": selected,
           onClick: () => onSelect(definition.definitionId),
         },
-          h("span", { style: STYLES.itemName }, definitionLabel(definition)),
-          h("span", { style: STYLES.itemMeta }, describeDefinition(definition)),
+          h("span", { style: { ...STYLES.itemName, display: "flex", alignItems: "center", gap: 8 } },
+            h(Icon, { name: definitionIcon(definition), title: definitionKindLabel(definition), size: "sm" }), definition.name),
+          h("span", { style: STYLES.itemMeta }, [
+            `v${definition.currentVersion}`,
+            ...definition.kind === "derived_metric" ? [DERIVED_STATUS[definition.status]] : [],
+            describeDefinition(definition),
+          ].join(" · ")),
         );
       }),
       shown.length < matches.length
@@ -509,11 +516,13 @@ export function QueryEditorForm({
     });
   }
   const namespaceValue = namespace || namespaceUnavailable ? query.namespaceId! : null;
-  const definitionOptions: Option[] = catalog.map((item) => ({
-    value: item.definitionId,
-    label: `${item.name} · ${item.kind === "metric" ? "metric" : "equation"}`,
-    description: describeDefinition(item),
-  }));
+  const definitionOptions: Option[] = ["metric", "derived_metric"].flatMap((kind) =>
+    catalog.filter((item) => item.kind === kind).map((item) => ({
+      value: item.definitionId,
+      label: item.name,
+      group: item.kind === "metric" ? "Metrics" : "Saved equations",
+      description: describeDefinition(item),
+    })));
   if (query.definitionId && !definition && !loading && scoped) {
     definitionOptions.push({
       value: query.definitionId,
@@ -709,6 +718,8 @@ export function QueryEditorForm({
         id: "bayou-metric",
         label: "Metric",
         stacked: true,
+        prefixIcon: definition ? definitionIcon(definition) : undefined,
+        title: definition ? definitionKindLabel(definition) : undefined,
         options: definitionOptions,
         value: definitionValue,
         placeholder: loading
@@ -957,7 +968,7 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         return h("div", { key: input.slot, style: { ...STYLES.section, gap: 12, padding: "8px 0" }, role: "group", "aria-label": `Input ${letter}` },
           h("div", { style: STYLES.row },
             h("strong", { style: { fontFamily: "monospace", fontSize: 13, color: ACCENT, width: 22, flexShrink: 0 } }, letter),
-            h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`,
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`, prefixIcon: definition ? "chart-line" : undefined, title: "Metric",
               options: [...catalog.map((item) => ({ value: item.definitionId, label: item.name, description: describeDefinition(item) })),
                 ...input.definitionId && !definition ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
               value: input.definitionId ?? null, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
