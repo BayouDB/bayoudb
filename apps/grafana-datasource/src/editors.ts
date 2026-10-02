@@ -704,7 +704,7 @@ export function QueryEditorForm({
       ? h("p", { style: STYLES.muted }, "No namespace is readable with this query credential.")
       : null,
     !metadataCompatible ? h("p", { style: STYLES.warning }, "The selected historical versions use incompatible value types or labels. Choose a specific version.") : null,
-    h("div", { style: { ...STYLES.row, alignItems: "flex-end", gap: 16, padding: "4px 0" } },
+    h("div", { style: { ...STYLES.row, alignItems: "flex-end", gap: 4, padding: "4px 0" } },
       h(Dropdown, {
         id: "bayou-metric",
         label: "Metric",
@@ -721,25 +721,25 @@ export function QueryEditorForm({
         maxWidth: 48,
         onChange: (option) => changeDefinition(option.value),
       }),
-      h(IconButton, {
+      h("span", { style: { ...STYLES.picker, justifyContent: "center", height: 32, width: 32 } }, h(IconButton, {
         name: "search",
         tooltip: "Browse the catalog with full descriptions",
         variant: "secondary",
         // An empty namespace is worth opening: the drawer is where it says so.
         disabled: !scoped,
         onClick: () => onExplorer({ open: true, search: "" }),
-      }),
+      })),
+    ),
+    h("div", { style: { ...STYLES.row, borderTop: `1px solid ${BORDER}`, paddingTop: 16 } },
+      h("span", { style: STYLES.rowLabel }, "Rollup"),
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
-        stacked: true,
         options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
         disabled: !scoped || (derivedTarget ? !derived : !metadata || !metadataCompatible),
-        width: "auto",
-        minWidth: 14,
-        maxWidth: 24,
+        width: 30,
         onChange: (option) => onPatch({ bucketSeconds: option.value ? Number(option.value) : undefined }),
       }),
     ),
