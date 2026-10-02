@@ -84,6 +84,12 @@ function clearedTarget(query: BayouQuery, namespaceId: string): BayouQuery {
   delete target.aggregations;
   delete target.groupBy;
   delete target.filters;
+  delete target.equation;
+  if (query.sourceKind === "inline_equation" && query.equation) {
+    target.sourceKind = "inline_equation";
+    target.equation = { expression: query.equation.expression, name: query.equation.name,
+      inputs: query.equation.inputs.map(({ slot }) => ({ slot, aggregation: { kind: "sum" }, filters: [] })) };
+  }
   return target;
 }
 
@@ -95,7 +101,8 @@ function carriesSource(query: BayouQuery): boolean {
     || query.bucketSeconds !== undefined
     || query.aggregations !== undefined
     || query.groupBy !== undefined
-    || query.filters !== undefined;
+    || query.filters !== undefined
+    || query.equation !== undefined;
 }
 
 
@@ -264,7 +271,7 @@ export class EditorSession {
     this.set({ definitions, definitionsLoading: false, definitionsError: null });
 
     const query = this.query();
-    if (query.namespaceId !== namespaceId || query.definitionId !== undefined) return;
+    if (query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation") return;
     // An empty namespace seeds nothing and stays unconfigured; it is a state to
     // read, not a failure to retry.
     const seeded = seedTarget(query, namespaceId, definitions);

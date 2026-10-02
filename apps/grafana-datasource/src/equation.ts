@@ -1,0 +1,82 @@
+import { compileFormulaExpression } from "../../web/lib/derived/expression";
+import { minimumBucketSeconds } from "../../web/lib/derived/formula";
+import type { ChartEquationRequest, ChartEquationResponse } from "../../web/lib/query/equation-contract";
+import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
+import type { GrafanaFrame } from "./mapping";
+
+export type { ChartEquationResponse };
+export const inputLetter = (slot: number): string => String.fromCharCode(65 + slot);
+
+export function compileChartEquation(equation: BayouChartEquation) {
+  const compiled = compileFormulaExpression(equation.expression.toLowerCase(), equation.inputs.map(({ slot }) => ({ slot, alias: inputLetter(slot).toLowerCase() })));
+  if (!compiled.ok) return { error: compiled.message };
+  const unused = equation.inputs.filter(({ slot }) => !compiled.usedSlots.includes(slot));
+  if (unused.length) return { error: `Use ${unused.map(({ slot }) => inputLetter(slot)).join(", ")} in the formula or remove the unused input.` };
+  const incomplete = equation.inputs.find((input) => !input.definitionId || !input.version);
+  if (incomplete) return { error: `Choose a metric for ${inputLetter(incomplete.slot)}.` };
+  if (!equation.inputs.length || equation.inputs.length > 4) return { error: "Choose one through four inputs." };
+  return { ast: compiled.ast };
+}
+
+export function equationInputMetadata(input: BayouEquationInput, definitions: BayouDefinitionMetadata[]) {
+  const definition = definitions.find((item) => item.kind === "metric" && item.definitionId === input.definitionId);
+  return definition?.kind === "metric" ? definition.versions.find((version) => version.version === input.version) : undefined;
+}
+
+export function equationShape(inputs: BayouEquationInput[], definitions: BayouDefinitionMetadata[]) {
+  const versions = inputs.map((input) => equationInputMetadata(input, definitions));
+  if (!versions.length || versions.some((version) => !version)) return { labels: [], minimum: 0 };
+  return {
+    labels: versions[0]!.labels.map(({ name }) => name).filter((name) => versions.every((version) => version!.labels.some((label) => label.name === name))),
+    minimum: minimumBucketSeconds(versions.map((version) => version!.granularitySeconds)),
+  };
+}
+
+export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false): ChartEquationRequest {
+  if (!target.namespaceId || !target.equation) throw new Error(`${target.refId}: choose a namespace and equation inputs`);
+  const compiled = compileChartEquation(target.equation);
+  if (!compiled.ast) throw new Error(`${target.refId}: ${compiled.error}`);
+  return {
+    namespaceId: target.namespaceId,
+    inputs: target.equation.inputs.map((input) => ({
+      slot: input.slot, definitionId: input.definitionId!, version: { mode: "number", number: input.version! },
+      aggregation: input.aggregation,
+      filters: input.filters.filter((filter) => filter.label && filter.values.length > 0),
+    })),
+    formulaAst: compiled.ast, from: from.toISOString(), to: to.toISOString(),
+    groupBy: target.equation.groupBy ?? [], bucketSeconds: target.equation.bucketSeconds,
+    seriesLimit: 1000, pointLimit: 50_000, excludeInProgress,
+  };
+}
+
+export function equationResponseToFrames(response: ChartEquationResponse, target: BayouQuery): GrafanaFrame[] {
+  const title = target.equation?.name?.trim() || target.equation?.expression || "Equation";
+  const width = response.bucketSeconds * 1000;
+  if (!Number.isFinite(width) || width <= 0) throw new Error("BayouDB returned an invalid equation interval");
+  return response.series.map((series) => {
+    const times: number[] = [];
+    const values: Array<number | null> = [];
+    for (const point of series.points) {
+      const time = Date.parse(point.bucket);
+      if (!Number.isFinite(time) || !Number.isFinite(point.value)) throw new Error("BayouDB returned a non-finite point");
+      const previous = times.at(-1);
+      // One null marker breaks a missing interval without expanding a sparse
+      // month into millions of synthetic points. No arithmetic on input series.
+      if (previous !== undefined && time - previous > width) {
+        times.push(previous + width);
+        values.push(null);
+      }
+      times.push(time);
+      values.push(point.value);
+    }
+    const labels = Object.entries(series.labels).map(([key, value]) => `${key}=${value}`).join(", ");
+    const name = labels ? `${title} ${labels}` : title;
+    return {
+      name, refId: target.refId, length: times.length,
+      fields: [
+        { name: "Time", type: "time", values: times, config: {} },
+        { name: title, type: "number", values, labels: series.labels, config: { displayName: name } },
+      ],
+    };
+  });
+}

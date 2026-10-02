@@ -3,11 +3,14 @@ import { Combobox, Drawer, FilterInput, IconButton, InlineField } from "@grafana
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
+import { compileChartEquation, equationInputMetadata, equationShape, inputLetter } from "./equation";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { EditorSessionState, ExplorerState } from "./session";
 import { EditorSession, INITIAL_SESSION_STATE } from "./session";
 import type {
+  BayouChartEquation,
+  BayouEquationInput,
   BayouDefinitionMetadata,
   BayouDependencyIssue,
   BayouDerivedDefinitionMetadata,
@@ -44,7 +47,7 @@ type QueryEditorFormProps = {
   loadingLabels: ReadonlySet<string>;
   explorer: ExplorerState;
   editing: string | null;
-  onPatch(changes: Partial<BayouQuery>): void;
+  onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
   onNamespace(namespaceId: string): void;
   onRetryNamespaces(): void;
   onRetryDefinitions(): void;
@@ -491,6 +494,36 @@ export function QueryEditorForm({
       description: "This definition was deleted, or this credential cannot see it.",
     });
   }
+  const modePicker = h("div", { style: STYLES.row, role: "group", "aria-label": "Query mode" },
+    ...[{ value: "catalog", label: "Metric / saved equation" }, { value: "inline_equation", label: "Chart equation" }].map((mode) => h("button", {
+      key: mode.value, type: "button", style: (query.sourceKind === "inline_equation") === (mode.value === "inline_equation") ? STYLES.chipOn : STYLES.chip,
+      "aria-pressed": (query.sourceKind === "inline_equation") === (mode.value === "inline_equation"),
+      onClick: () => {
+        if ((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")) return;
+        if (mode.value === "catalog") { onPatch({ sourceKind: definition?.kind ?? "metric" }); return; }
+        const first = aggregations[0];
+        const initial: BayouChartEquation = { expression: "A / B * 100", inputs: [
+          { slot: 0, definitionId: base?.definitionId, version: query.version?.mode === "number" ? metadata?.version : base?.currentVersion,
+            aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? "sum" }, filters: base ? query.filters ?? [] : [] },
+          { slot: 1, aggregation: { kind: "sum" }, filters: [] },
+        ] };
+        onPatch({ sourceKind: "inline_equation", equation: query.equation ?? initial }, false);
+      },
+    }, mode.label)),
+  );
+  if (query.sourceKind === "inline_equation") return h("div", { style: STYLES.root },
+    modePicker,
+    h("p", { style: STYLES.muted }, "Calculate with metrics in this chart. Saved with the Grafana panel; no BayouDB equation is created."),
+    h(Dropdown, { id: "bayou-namespace", label: "Namespace", options: namespaceOptions, value: namespaceValue,
+      loading: namespacesLoading, disabled: namespacesLoading || namespaces.length === 0, width: 30,
+      placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) }),
+    namespacesError ? h("p", { role: "alert", style: STYLES.warning }, namespacesError,
+      h("button", { type: "button", onClick: onRetryNamespaces }, "Retry namespaces")) : null,
+    definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
+      h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
+    namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
+    h(ChartEquationEditor, { query, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch }),
+  );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
     ? [
@@ -613,6 +646,7 @@ export function QueryEditorForm({
   }
 
   return h("div", { style: STYLES.root },
+    modePicker,
     error ? h("p", { style: STYLES.warning, role: "status" }, error) : null,
     namespacesError ? h("p", { style: STYLES.warning, role: "alert" },
       namespacesError,
@@ -887,6 +921,127 @@ export function QueryEditorForm({
   );
 }
 
+/** A deliberately small, panel-local authoring surface. No alignment wizard. */
+export function ChartEquationEditor({ query, definitions, loading, disabled, onPatch }: {
+  query: BayouQuery; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
+  onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
+}) {
+  const equation = query.equation ?? { expression: "", inputs: [] };
+  const catalog = definitions.filter((item): item is BayouMetricDefinitionMetadata => item.kind === "metric");
+  const shape = equationShape(equation.inputs, catalog);
+  const compilation = compileChartEquation(equation);
+  const unavailable = !loading && equation.inputs.find((input) => input.definitionId && !equationInputMetadata(input, catalog));
+  const invalidSplit = (equation.groupBy ?? []).find((label) => !shape.labels.includes(label));
+  const invalidInterval = equation.bucketSeconds !== undefined && shape.minimum > 0
+    && (equation.bucketSeconds < shape.minimum || equation.bucketSeconds % shape.minimum !== 0);
+  const problem = compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
+    || (invalidSplit ? `Split label ${invalidSplit} is not shared by every input. Remove it or choose matching metrics.` : undefined)
+    || (invalidInterval ? "Choose Auto or an interval compatible with every input." : undefined)
+    || (shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
+  const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
+  const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
+  const apply = () => { if (!problem && !disabled) onPatch({}, true); };
+  return h("div", { style: { ...STYLES.root, gap: 12 } },
+    h("div", { style: STYLES.section },
+      ...equation.inputs.map((input) => {
+        const letter = inputLetter(input.slot);
+        const definition = catalog.find((item) => item.definitionId === input.definitionId);
+        const metadata = equationInputMetadata(input, catalog);
+        const options = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS.filter((option) => option.value !== "percentiles");
+        const functions = [...options, ...(metadata?.valueType === "string" ? [] : PERCENTILES.map((value) => ({ value: `p:${value}`, label: `p${value * 100}`, description: "One percentile value per bucket" })))];
+        const selected = input.aggregation.kind === "percentiles" ? `p:${input.aggregation.values[0]}` : input.aggregation.kind;
+        if (!functions.some((option) => option.value === selected)) functions.push({ value: selected, label: selected, description: "Selected aggregate" });
+        const filters = input.filters;
+        const changeFilter = (index: number, changes: Partial<BayouFilter>) => patchInput(input.slot, { filters: filters.map((filter, at) => at === index ? { ...filter, ...changes } : filter) });
+        return h("div", { key: input.slot, style: { ...STYLES.section, border: `1px solid ${BORDER}`, borderRadius: 4, padding: 10 }, role: "group", "aria-label": `Input ${letter}` },
+          h("div", { style: STYLES.row },
+            h("strong", { style: { fontFamily: "monospace", fontSize: 15, width: 20 } }, letter),
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`,
+              options: [...catalog.map((item) => ({ value: item.definitionId, label: item.name, description: describeDefinition(item) })),
+                ...input.definitionId && !definition ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
+              value: input.definitionId ?? null, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 34,
+              onChange: (option) => {
+                const next = catalog.find((item) => item.definitionId === option.value)!;
+                const version = next.versions.find((item) => item.version === next.currentVersion)!;
+                patchInput(input.slot, { definitionId: next.definitionId, version: version.version,
+                  aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" }, filters: [] });
+              } }),
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-function`, label: `${letter} aggregate`, options: functions,
+              value: selected, disabled: disabled || !metadata, width: 20,
+              onChange: (option) => patchInput(input.slot, { aggregation: option.value.startsWith("p:")
+                ? { kind: "percentiles", values: [Number(option.value.slice(2))] } : { kind: option.value as Exclude<BayouFunction["kind"], "percentiles"> } }) }),
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-version`, label: `${letter} version`,
+              options: definition?.versions.map((version) => ({ value: String(version.version), label: `v${version.version}${version.version === definition.currentVersion ? " · latest" : ""}` })) ?? [],
+              value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 15,
+              onChange: (option) => {
+                const version = definition!.versions.find((item) => item.version === Number(option.value))!;
+                patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" } });
+              } }),
+            h("button", { type: "button", style: STYLES.remove, "aria-label": `Remove input ${letter}`, disabled: equation.inputs.length === 1,
+              onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
+          ),
+          ...filters.map((filter, index) => h("div", { key: index, style: STYLES.row },
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-filter-${index}`, label: `${letter} filter label`, width: 18,
+              options: metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? [], value: filter.label,
+              onChange: (option) => changeFilter(index, { label: option.value, values: [] }) }),
+            h(Dropdown, { id: `equation-${query.refId}-${letter}-operator-${index}`, label: `${letter} filter operator`, options: FILTER_OPERATORS, value: filter.op, width: 12,
+              onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }) }),
+            ...filter.values.map((value) => h("button", { key: value, type: "button", style: STYLES.chipOn, "aria-label": `Remove ${letter} filter value ${value}`,
+              onClick: () => changeFilter(index, { values: filter.values.filter((item) => item !== value) }) }, `${value} ×`)),
+            h("input", { style: { ...STYLES.input, width: 190 }, "aria-label": `${letter} filter value`, placeholder: "Exact value, then Enter",
+              onKeyDown: (event: { key: string; target: { value: string }; preventDefault(): void }) => {
+                if (event.key !== "Enter" || !event.target.value) return;
+                event.preventDefault();
+                changeFilter(index, { values: [...new Set([...filter.values, event.target.value])] });
+                event.target.value = "";
+              } }),
+            h("button", { type: "button", style: STYLES.remove, "aria-label": `Remove ${letter} filter ${index + 1}`,
+              onClick: () => patchInput(input.slot, { filters: filters.filter((_, at) => at !== index) }) }, "×"),
+            filter.values.length === 0 ? h("span", { style: STYLES.muted }, "Add a value to apply this filter") : null,
+          )),
+          h("button", { type: "button", style: { ...STYLES.chip, justifySelf: "start" }, disabled: disabled || !metadata?.labels.length,
+            onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, `+ Filter ${letter}`),
+        );
+      }),
+      h("button", { type: "button", style: { ...STYLES.chip, justifySelf: "start" }, disabled: equation.inputs.length >= 4 || disabled,
+        onClick: () => {
+          const slot = [0, 1, 2, 3].find((slot) => !equation.inputs.some((input) => input.slot === slot))!;
+          patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [] }] });
+        } }, "+ Add input"),
+    ),
+    h("label", { style: STYLES.field }, h("span", { style: STYLES.fieldLabel }, "Formula"),
+      h("input", { style: { ...STYLES.input, fontFamily: "monospace", maxWidth: 640 }, value: equation.expression,
+        placeholder: "A / B * 100", maxLength: 2048, "aria-invalid": !!compilation.error,
+        onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
+        onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === "Enter") { event.preventDefault(); apply(); } } })),
+    h("div", { style: STYLES.row }, h("span", { style: STYLES.muted }, "Try:"),
+      ...[{ name: "Percentage", text: "A / B * 100" }, { name: "Ratio", text: "A / B" }, { name: "Difference", text: "A - B" }, { name: "Sum", text: "A + B" }].map((example) =>
+        h("button", { key: example.name, type: "button", style: STYLES.chip, title: example.text, onClick: () => {
+          const inputs = [...equation.inputs];
+          for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [] });
+          patchEquation({ expression: example.text, inputs });
+        } }, `${example.name} · ${example.text}`))),
+    h("p", { style: STYLES.muted }, "A–D are inputs above. Use numbers, + − * / and parentheses. Each input is aggregated before calculation."),
+    problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
+    h("div", { style: STYLES.row }, h("span", { style: STYLES.rowLabel }, "Split by"),
+      ...[...new Set([...shape.labels, ...equation.groupBy ?? []])].map((label) => {
+        const selected = (equation.groupBy ?? []).includes(label);
+        return h("button", { key: label, type: "button", style: selected ? STYLES.chipOn : STYLES.chip, "aria-pressed": selected,
+          onClick: () => patchEquation({ groupBy: selected ? equation.groupBy!.filter((item) => item !== label) : [...equation.groupBy ?? [], label] }) }, label);
+      }),
+      h("span", { style: STYLES.muted }, equation.groupBy?.length ? "Matches the same label values across every input" : "One line · only shared labels can split the result")),
+    h("div", { style: STYLES.row },
+      h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 28,
+        options: [{ value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
+        value: equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
+        onChange: (option) => patchEquation({ bucketSeconds: option.value ? Number(option.value) : undefined }) }),
+      h("label", { style: { ...STYLES.row, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
+        onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
+    h("p", { style: STYLES.muted }, "Versions stay pinned. Missing inputs or division by zero leave gaps. Apply to update the chart."),
+    h("button", { type: "button", style: { ...STYLES.chipOn, justifySelf: "start", height: 32 }, disabled: disabled || !!problem, onClick: apply }, "Apply equation"),
+  );
+}
+
 export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: QueryEditorProps) {
   const [state, setState] = React.useState<EditorSessionState>(INITIAL_SESSION_STATE);
   // Grafana delivers query props asynchronously after `onChange`; the session
@@ -915,16 +1070,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   // A value dropdown must arrive populated: a filter row restored from a saved
   // dashboard never receives the focus or click that used to trigger discovery.
-  const filterLabels = Array.from(new Set((target.filters ?? []).map((filter) => filter.label))).sort();
+  const filterLabels = target.sourceKind === "inline_equation" ? [] : Array.from(new Set((target.filters ?? []).map((filter) => filter.label))).sort();
   React.useEffect(() => {
     for (const label of filterLabels) {
       if (!state.labelValues.has(label)) session.loadLabelValues(label);
     }
   }, [filterLabels.join("\u0000"), target.namespaceId, target.definitionId, JSON.stringify(target.version ?? {}), state.definitions.length]);
 
-  function patch(changes: Partial<BayouQuery>) {
+  function patch(changes: Partial<BayouQuery>, run = true) {
     if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
-    session.patchTarget(changes);
+    session.patchTarget(changes, run);
   }
 
   return h(QueryEditorForm, {

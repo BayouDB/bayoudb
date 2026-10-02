@@ -498,6 +498,11 @@ benchmark-derived-query-shipping-capacity:
 test-grafana-live:
     cd {{web_dir}} && bun run scripts/grafana-live.ts
 
+# Verify chart equations against the shared stack and an already-running Grafana
+test-grafana-equations-live:
+    cd apps/grafana-datasource && bun run build
+    cd {{web_dir}} && bun run scripts/grafana-equation-live.ts
+
 # build-web is last: it is the slowest, and typecheck/lint fail faster on the
 # same code. It is also the only check that exercises next.config.ts as it is
 # actually loaded — `tsc --noEmit` accepts things a real build rejects.

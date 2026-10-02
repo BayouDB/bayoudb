@@ -3,7 +3,7 @@ import type { BayouApiResponse, BayouMeasurement } from "./types";
 export type GrafanaField = {
   name: string;
   type: "time" | "number";
-  values: Array<number>;
+  values: Array<number | null>;
   /**
    * `displayName` is the only deterministic legend control: without it Grafana
    * composes frame name, field name, and labels into `sum v1 region=eu sum eu`.

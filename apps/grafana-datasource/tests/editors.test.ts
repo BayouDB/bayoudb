@@ -736,3 +736,39 @@ test("datasource settings expose an editable API origin without disturbing crede
     secureJsonFields: { queryKey: true },
   }]);
 });
+
+test("chart equations use lettered metric inputs, shared splits, and explicit Apply", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
+    expression: "A / B * 100", inputs: [0, 1].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [] })),
+  } };
+  const commits: Array<{ patch: Partial<BayouQuery>; run: boolean | undefined }> = [];
+  const { tree } = await render({ query, definitions: mixedDefinitions, onPatch: (patch, run) => commits.push({ patch, run }) });
+  expect(text(tree)).toContain("Saved with the Grafana panel");
+  expect(text(tree)).toContain("Missing inputs or division by zero leave gaps");
+  expect(dropdown(tree, "equation-A-A-metric").props.options.some((option: { value: string }) => option.value === derivedDefinition.definitionId)).toBe(false);
+  const formula = elements(tree, "input").find((element) => element.props.value === "A / B * 100")!;
+  (formula.props.onChange as (event: unknown) => void)({ target: { value: "A /" } });
+  expect(commits[0]!.run).toBe(false);
+  expect(commits[0]!.patch.equation!.expression).toBe("A /");
+  const apply = elements(tree, "button").find((element) => text(element) === "Apply equation")!;
+  (apply.props.onClick as () => void)();
+  expect(commits.at(-1)).toEqual({ patch: {}, run: true });
+  const invalid = await render({ query: { ...query, equation: { ...query.equation!, expression: "A /" } } });
+  expect(elements(invalid.tree, "button").find((element) => text(element) === "Apply equation")!.props.disabled).toBe(true);
+  const remove = elements(tree, "button").find((element) => element.props["aria-label"] === "Remove input A")!;
+  (remove.props.onClick as () => void)();
+  expect(commits.at(-1)!.patch.equation!.inputs.map((input) => input.slot)).toEqual([1]);
+});
+
+test("changing equation inputs never silently drops a split or accepts an incompatible interval", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
+    expression: "A + B", groupBy: ["region"], bucketSeconds: 31,
+    inputs: definitions.map((definition, slot) => ({ slot, definitionId: definition.definitionId, version: definition.currentVersion, aggregation: { kind: "sum" }, filters: [] })),
+  } };
+  const { tree } = await render({ query });
+  expect(text(tree)).toContain("Split label region is not shared");
+  expect(elements(tree, "button").find((element) => text(element) === "region")!.props["aria-pressed"]).toBe(true);
+  const unsplit = await render({ query: { ...query, equation: { ...query.equation!, groupBy: [] } } });
+  expect(text(unsplit.tree)).toContain("Choose Auto or an interval compatible");
+  expect(elements(unsplit.tree, "button").find((element) => text(element) === "Apply equation")!.props.disabled).toBe(true);
+});

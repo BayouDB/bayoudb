@@ -50,3 +50,43 @@ just test-grafana-live
 ```
 
 The harness builds the plugin for an isolated control-plane fixture, force-recreates Grafana, provisions the datasource with `secureJsonData`, verifies the key is absent from Grafana's datasource JSON, and sends scalar and percentile requests through the real datasource proxy. Headless Chromium then runs **Save & test** in Grafana 12.4.6 and verifies the multi-function (`sum`, `max`) and percentile (`p50`, `p99`) frame legends in real time-series panels before the harness proves key revocation after a control-plane restart. It writes evidence to `target/benchmark-results/grafana-runtime-local.json` and stops Grafana afterward.
+
+## Chart equations
+
+Choose **Chart equation** in a BayouDB query to calculate a value just for that
+panel. Pick metrics for **A** and **B**, choose an aggregate for each, then write
+`A / B * 100` or select a Percentage, Ratio, Difference, or Sum example. Press
+**Apply equation** or Enter in the formula. The optional **Legend** field names
+the result. Save the dashboard to keep the equation; it creates no BayouDB
+catalog object and requires only the datasource's existing query credential.
+
+Up to four inputs are supported. Remove B to scale one metric (for example
+`A / 1000`), or add C/D for more arithmetic. Letters refer to inputs inside this
+equation, not Grafana query reference IDs. Each input pins the metric version
+shown beside it. An input accepts one aggregate, including a single percentile.
+**Filter A/B** narrows only that input: choose a label and `in`/`not in`, type an
+exact value and press Enter to add it to the set. Empty filter rows are ignored.
+
+**Split by** offers labels declared by every input. Each input is aggregated at
+that split before the formula runs, so a ratio of sums stays a ratio of sums.
+With no split, the equation produces one global line. **Auto** chooses the
+smallest interval compatible with every input's stored resolution. Missing
+inputs and zero denominators omit points; the plugin inserts null markers
+between discontinuous buckets so Grafana can show gaps (unless the panel is
+configured to connect nulls).
+
+Chart equations deliberately omit saved equations as inputs, label renaming,
+broadcasting, missing-as-zero policies, and cross-version reads. Use a stored
+BayouDB equation when you need those alignment controls or a reusable catalog
+entry.
+
+With the shared databases and Grafana already running, run the isolated live
+acceptance (from `apps/web`; credentials can come from the root `.env`):
+
+```sh
+(cd ../grafana-datasource && bun run build)
+bun --env-file ../../.env scripts/grafana-equation-live.ts
+```
+
+It creates and removes its own datasource, dashboard, and fixture databases.
+Evidence is written under `target/benchmark-results/grafana-chart-equation*`.

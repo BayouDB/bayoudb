@@ -97,6 +97,7 @@ Three layers, three homes, three commands.
 | Grafana datasource contract/build | `apps/grafana-datasource/tests/*.test.ts` | No | `cd apps/grafana-datasource && bun run check` |
 | Query endpoint capacity (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-query-capacity` |
 | Derived shipping capacity diagnostic (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-derived-query-shipping-capacity` |
+| Grafana chart equations, including UI save/reload (operator-run) | `apps/web/scripts/grafana-equation-live.ts` | Yes + running Grafana | `just test-grafana-equations-live` |
 | Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem

@@ -36,6 +36,40 @@ Consequences worth stating plainly: derived metrics cannot be inputs to other de
 
 **Namespace containment is a lifecycle rule, not a rewrite.** Its consequences fall out of pinning rather than being added to it. An unreferenced base definition may move between namespaces after creation. A base definition pinned by *any* historical `derived_metric_inputs.source_definition_id` — including a pin owned by a soft-deleted derived metric — may not, and the attempt is the lifecycle conflict 409 `Cannot move a metric that is pinned by a derived metric`. A **published** derived definition is therefore namespace-immutable: its retained pins make the one guarded, non-cascading move that policy allows unreachable, and `updateDerivedMetricUsing` answers a differing `namespaceId` with 409 `Published derived metrics cannot move between namespaces`. There is no cascading move, no partial move, and no pin rewriting — immutable versions and their pinned UUIDs are never touched, which is the same guarantee §1 already makes about source edits. `derived_metric_inputs` continues to pin `sourceDefinitionId` plus `sourceMetricVersionId`; a source is never resolved or persisted by name, so a rename in either catalog cannot move a pin.
 
+## Chart equations in Grafana
+
+A **chart equation** is an ad-hoc, panel-owned calculation. It is stored in the
+Grafana target, never in the BayouDB catalog. `POST /api/query/v1/equation` accepts
+one through four base-metric inputs, each with a stable slot, an explicit metric
+version number, one aggregate (one level for percentiles), and optional filters;
+the formula travels as the same bounded typed AST used by stored equations.
+The editor compiles visible arithmetic text using the shared expression compiler.
+Invalid text cannot execute an older AST. A query credential with `queries:read`
+can execute it without definition-authoring permissions.
+
+All inputs must resolve in the request's tenant and namespace. Each requested
+split label must exist on **every** selected version and matches by exact name
+and value. Inputs roll up to those labels before arithmetic. There is no broadcast,
+label renaming, nested equation input, all-version read, or missing-as-zero option.
+Every input must appear in the formula. Consequently the result is the intersection
+of populated input buckets and label combinations; the first input can serve as
+the planner's driver without exposing a base-metric choice to the operator.
+Division by zero leaves gaps. The shared LCM bucket and existing request, execution,
+and response budgets apply. Execution reuses the stored-equation planner and
+result validation; no client or Node joins, arithmetic, or catalog writes occur.
+The response identifies the source as `inline_equation`, includes the effective
+`bucketSeconds`, and carries no invented stored-equation/version identity. Grafana
+inserts one null marker between discontinuous result buckets so its default
+rendering shows a gap without expanding all absent buckets.
+
+The editor offers a separate **Chart equation** mode beside the catalog mode:
+lettered input rows, a formula with percentage/ratio/difference/sum examples,
+shared-label split controls, a compatible interval, and an optional legend name.
+Input filters belong to their row. Versions are pinned on selection and visible;
+switching versions is explicit. Formula edits are saved immediately but run only
+on Apply or Enter, so typing does not produce repeated queries. Removing an input
+never renumbers its peers. Namespace changes clear the equation's inputs.
+
 ## 2. Dependency status and review UX
 
 This contract is settled **before** any schema plan, because the failure it prevents is a schema-shaped one: a status query that silently drops the rows it should be reporting on.

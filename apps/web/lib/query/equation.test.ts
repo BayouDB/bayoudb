@@ -1,0 +1,86 @@
+import { expect, test } from "bun:test";
+import { parseChartEquationRequest } from "./equation-contract";
+import { executeChartEquationUsing } from "./equation-service";
+import { DERIVED_CLICKHOUSE_BUDGET } from "../clickhouse/client";
+import type { ResolvedMetricVersion } from "./types";
+
+const namespaceId = "11111111-1111-4111-8111-111111111111";
+const definitionId = "22222222-2222-4222-8222-222222222222";
+const sourceVersionId = "33333333-3333-4333-8333-333333333333";
+const input = (slot: number) => ({ slot, definitionId, version: { mode: "number", number: 2 }, aggregation: { kind: "sum" }, filters: [] });
+const body = () => ({
+  namespaceId, from: "2026-01-01T00:00:00Z", to: "2026-01-01T01:00:00Z", groupBy: ["region"],
+  inputs: [input(0), input(2)],
+  formulaAst: { kind: "binary", op: "/", left: { kind: "input", slot: 0 }, right: { kind: "input", slot: 2 } },
+});
+const metric: ResolvedMetricVersion = { definitionId, sourceVersionId, version: 2, valueType: "numeric", granularitySeconds: 30, labels: [{ name: "region", path: "region" }] };
+
+test("chart equation transport pins inputs and rejects unsupported semantics before storage", () => {
+  expect(parseChartEquationRequest(body()).inputs.map((input) => input.slot)).toEqual([0, 2]);
+  for (const change of [
+    { inputs: [] }, { inputs: [input(0), input(0)] }, { inputs: [input(4)] },
+    { inputs: Array.from({ length: 5 }, (_, slot) => input(slot)) },
+    { inputs: [{ ...input(0), version: { mode: "all" } }] },
+    { inputs: [{ ...input(0), version: { mode: "current" } }] },
+    { inputs: [{ ...input(0), kind: "derived_metric" }] },
+    { inputs: [{ ...input(0), aggregation: { kind: "percentiles", values: [0.5, 0.99] } }] },
+    { inputs: [{ ...input(0), filters: [{ label: "region", op: "in", values: [] }] }] },
+    { filters: [] }, { source: { kind: "derived_metric" } },
+    { formulaAst: { kind: "input", slot: 0 } },
+    { formulaAst: { kind: "input", slot: 1 } },
+    { formulaAst: { kind: "constant", value: Infinity } },
+    { formulaAst: { kind: "binary", op: "toString", left: { kind: "input", slot: 0 }, right: { kind: "input", slot: 2 } } },
+    { formulaAst: { kind: "sql", value: "SELECT 1" } },
+    { formulaAst: null },
+    { bucketSeconds: -1 }, { pointLimit: 50_001 }, { namespaceId: "missing" },
+  ]) expect(() => parseChartEquationRequest({ ...body(), ...change })).toThrow();
+  let tree: unknown = { kind: "input", slot: 0 };
+  for (let i = 0; i < 65; i++) tree = { kind: "negate", operand: tree };
+  expect(() => parseChartEquationRequest({ ...body(), formulaAst: tree })).toThrow("validation");
+});
+
+test("chart equations use namespace-scoped pinned resolution and one bounded statement", async () => {
+  const request = parseChartEquationRequest(body());
+  const resolutions: unknown[] = [];
+  let executions = 0;
+  let statement = "";
+  let bindings: unknown;
+  let budgetUsed: unknown;
+  const result = await executeChartEquationUsing(request, {
+    resolve: async (namespace, source) => { resolutions.push([namespace, source]); return [{ ...metric, granularitySeconds: resolutions.length === 1 ? 30 : 45 }]; },
+    execute: async (sql, parameters, _bytes, budget) => {
+      executions++;
+      statement = sql;
+      bindings = parameters;
+      budgetUsed = { budget, maximumBytes: _bytes };
+      return JSON.stringify({ bucket: request.from, labels: { region: "us" }, value: 0.25 });
+    },
+  }, "test-tenant");
+  expect(executions).toBe(1);
+  expect(budgetUsed).toEqual({ budget: DERIVED_CLICKHOUSE_BUDGET, maximumBytes: undefined });
+  expect(statement).toContain("LEFT JOIN");
+  expect(statement).toContain("nullIf");
+  expect(statement).toContain("90");
+  expect(statement).not.toContain(sourceVersionId);
+  expect(JSON.stringify(bindings)).toContain("test-tenant");
+  expect(resolutions).toEqual([0, 2].map(() => [namespaceId, { definitionId, version: { mode: "number", number: 2 } }]));
+  expect(result.source).toEqual({ namespaceId, kind: "inline_equation" });
+  expect(result.series).toEqual([{ labels: { region: "us" }, points: [{ bucket: "2026-01-01T00:00:00.000Z", value: 0.25 }] }]);
+});
+
+test("missing sources, nonshared splits, unsupported aggregates and incompatible intervals never execute", async () => {
+  let executions = 0;
+  const execute = async () => { executions++; return ""; };
+  for (const resolved of [[], [{ ...metric, labels: [] }], [{ ...metric, valueType: "string" as const }], [{ ...metric, version: 3 }], [{ ...metric, granularitySeconds: 0 }]]) {
+    await expect(executeChartEquationUsing(parseChartEquationRequest(body()), { resolve: async () => resolved, execute }, "default")).rejects.toThrow();
+  }
+  await expect(executeChartEquationUsing(parseChartEquationRequest({ ...body(), bucketSeconds: 31 }), { resolve: async () => [metric], execute }, "default")).rejects.toThrow();
+  expect(executions).toBe(0);
+});
+
+test("one-input equations, empty results and limits reuse stored-equation result validation", async () => {
+  const request = parseChartEquationRequest({ ...body(), inputs: [input(0)], formulaAst: { kind: "input", slot: 0 } });
+  const empty = await executeChartEquationUsing(request, { resolve: async () => [metric], execute: async (sql) => { expect(sql).not.toContain("LEFT JOIN"); return ""; } }, "default");
+  expect(empty.series).toEqual([]);
+  await expect(executeChartEquationUsing({ ...request, pointLimit: 1 }, { resolve: async () => [metric], execute: async () => [1, 2].map((value) => JSON.stringify({ bucket: request.from, labels: {}, value })).join("\n") }, "default")).rejects.toThrow();
+});

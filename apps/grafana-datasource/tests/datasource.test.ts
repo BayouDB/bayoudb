@@ -47,7 +47,7 @@ function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; names
           return { data: { namespaces: options.namespaces ?? namespaces } as T };
         }
         if (options.queryFailure !== undefined) throw options.queryFailure;
-        return { data: envelope([]) as T };
+        return { data: (request.url.endsWith("/equation") ? { ...envelope([]), bucketSeconds: 60 } : envelope([])) as T };
       },
     },
   };
@@ -569,4 +569,35 @@ describe("BayouDB Grafana datasource", () => {
     expect(requests).toHaveLength(2);
     expect(requests[0]).toEqual({ url: "/api/datasources/proxy/uid/bayou/bayou/api/query/v1/metadata", method: "GET" });
   });
+});
+
+test("an inline equation makes one proxy call and invalid text never executes a previous formula", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const { backend, requests } = recordingBackend();
+  const datasource = new BayouDataSource({ uid: "test", jsonData: { excludeInProgress: true } }, backend);
+  const target = { refId: "A", namespaceId: PLATFORM, sourceKind: "inline_equation" as const, equation: {
+    expression: "A * 100", inputs: [{ slot: 0, definitionId: "definition", version: 1, aggregation: { kind: "sum" as const }, filters: [] }],
+  } };
+  const range = { from: { toDate: () => from }, to: { toDate: () => to } };
+  expect((await datasource.query({ targets: [target], range })).error).toBeUndefined();
+  const posts = requests.filter((request) => request.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.url).toEndWith("/api/query/v1/equation");
+  expect(posts[0]!.data).toMatchObject({ excludeInProgress: true, inputs: [{ slot: 0, version: { mode: "number", number: 1 } }] });
+  requests.length = 0;
+  const invalid = await datasource.query({ targets: [{ ...target, equation: { ...target.equation, expression: "A /" } }], range });
+  expect(invalid.data).toEqual([]);
+  expect(invalid.error?.message).toContain("expected");
+  expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+});
+
+
+test("Query API equation validation details reach the Grafana error message", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const { backend } = recordingBackend({ queryFailure: { data: { error: { message: "Request validation failed", fields: { inputs: ["B: region is not declared by the selected metric version"] } } } } });
+  const result = await new BayouDataSource({ uid: "test", jsonData: {} }, backend).query({
+    targets: [{ refId: "A", namespaceId: PLATFORM, definitionId: "definition", aggregations: [{ kind: "sum" }] }],
+    range: { from: { toDate: () => from }, to: { toDate: () => to } },
+  });
+  expect(result.error?.message).toBe("B: region is not declared by the selected metric version");
 });

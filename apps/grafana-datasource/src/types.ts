@@ -24,7 +24,8 @@ export type BayouQuery = {
    */
   namespaceId?: string;
   /** Which catalog `definitionId` names. Absent reads as a base metric. */
-  sourceKind?: BayouSourceKind;
+  sourceKind?: BayouSourceKind | "inline_equation";
+  equation?: BayouChartEquation;
   definitionId?: string;
   version?: BayouVersion;
   bucketSeconds?: number;
@@ -37,6 +38,22 @@ export type BayouQuery = {
   /** Derived targets group by canonical dimension names. */
   groupBy?: string[];
   filters?: BayouFilter[];
+};
+
+export type BayouEquationInput = {
+  /** A=0 through D=3. Removing a row never renumbers another input. */
+  slot: number;
+  definitionId?: string;
+  version?: number;
+  aggregation: BayouAggregation;
+  filters: BayouFilter[];
+};
+export type BayouChartEquation = {
+  expression: string;
+  groupBy?: string[];
+  bucketSeconds?: number;
+  name?: string;
+  inputs: BayouEquationInput[];
 };
 
 export type BayouOptions = {

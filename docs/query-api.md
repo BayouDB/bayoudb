@@ -150,3 +150,59 @@ With **`?namespaceId=<uuid>&kind=metric|derived_metric&definitionId=<uuid>`** it
 Discovery never returns formula ASTs, pinned source UUIDs, stored filter labels or values, rendered SQL, hosts, or credentials.
 
 `status` is `current` for an enabled, issue-free definition, `needs_review` for an enabled one with any dependency issue, and `disabled` for a disabled definition whatever its pins look like. `issue` is one of `unavailable`, `deleted`, `disabled`, or `superseded`, in that precedence; an `unavailable` issue also carries `unavailableReason`, classified in the order `missing_version`, `missing_definition`, `ownership_mismatch`, `namespace_mismatch`, `missing_current_version`, `non_queryable`. `namespace_mismatch` means the pinned source belongs to another namespace, renders as `Source belongs to another namespace`, and — like every `unavailable` reason — blocks the query rather than returning partial data.
+
+## Ad-hoc chart equations
+
+`POST /api/query/v1/equation` executes a panel-owned equation without writing a
+catalog definition. It uses the same authentication, tenant/namespace checks,
+64 KiB body limit, 31-day range, result limits, and bounded ClickHouse executor
+as the catalog query surface. It accepts the common time, bucket, grouping,
+limit, and `excludeInProgress` fields; input selection replaces `source`, and
+filters belong to individual inputs.
+
+```json
+{
+  "namespaceId": "11111111-1111-4111-8111-111111111111",
+  "from": "2026-01-01T00:00:00Z",
+  "to": "2026-01-01T01:00:00Z",
+  "groupBy": ["region"],
+  "inputs": [
+    {
+      "slot": 0,
+      "definitionId": "22222222-2222-4222-8222-222222222222",
+      "version": { "mode": "number", "number": 1 },
+      "aggregation": { "kind": "sum" },
+      "filters": []
+    },
+    {
+      "slot": 1,
+      "definitionId": "33333333-3333-4333-8333-333333333333",
+      "version": { "mode": "number", "number": 2 },
+      "aggregation": { "kind": "sum" },
+      "filters": []
+    }
+  ],
+  "formulaAst": {
+    "kind": "binary", "op": "/",
+    "left": { "kind": "input", "slot": 0 },
+    "right": { "kind": "input", "slot": 1 }
+  }
+}
+```
+
+One through four base-metric inputs have unique slots 0–3 and explicit numbered
+versions. Percentile inputs select exactly one level. The AST supports `input`,
+finite `constant`, `negate` (`operand`), and `binary` (`op`, `left`, `right`), with
+operators `+`, `-`, `*`, `/`, at most 64 nodes, and every configured input used.
+Formula text, unknown fields, saved-equation inputs, current/all version modes,
+label mappings, and missing-value overrides are rejected.
+
+Every grouped label must exist on every input; same-name labels match by exact
+value. Inputs aggregate before alignment and arithmetic. With no grouping, each
+input is rolled up globally first. Missing inputs and zero denominators omit the
+point. The default bucket is the least common multiple of the selected stored
+resolutions; explicit widths must be multiples of it.
+
+Responses have `apiVersion: "v1"`, `source: { kind: "inline_equation",
+namespaceId }`, `from`, `to`, the effective `bucketSeconds`, and `series` containing
+`labels` and `points`. They carry no catalog definition or version identity.

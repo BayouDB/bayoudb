@@ -13,6 +13,7 @@ import {
 } from "./contract";
 import type { GrafanaFrame } from "./mapping";
 import { responseToFrames } from "./mapping";
+import { buildEquationApiRequest, equationResponseToFrames, type ChartEquationResponse } from "./equation";
 import type {
   BayouApiResponse,
   BayouDefinitionMetadata,
@@ -29,7 +30,10 @@ export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string
 function queryFailureMessage(cause: unknown): string {
   if (cause instanceof Error && cause.message) return cause.message;
   if (cause && typeof cause === "object") {
-    const response = cause as { message?: unknown; data?: { message?: unknown } };
+    const response = cause as { message?: unknown; data?: { message?: unknown; error?: { message?: unknown; fields?: Record<string, unknown> } } };
+    const details = Object.values(response.data?.error?.fields ?? {}).flatMap((value) => Array.isArray(value) ? value.filter((message): message is string => typeof message === "string") : []);
+    if (details.length) return details.slice(0, 4).join("; ");
+    if (typeof response.data?.error?.message === "string") return response.data.error.message;
     if (typeof response.data?.message === "string") return response.data.message;
     if (typeof response.message === "string") return response.message;
   }
@@ -66,6 +70,11 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     let frames: GrafanaFrame[][];
     try {
       frames = await Promise.all(valid.flatMap((target) => {
+        if (target.sourceKind === "inline_equation") {
+          const data = buildEquationApiRequest(target, from, to, this.excludeInProgress);
+          return [this.backend.datasourceRequest<ChartEquationResponse>({ url: `${queryProxyPath(this.uid)}/equation`, method: "POST", data })
+            .then((response) => equationResponseToFrames(response.data, target))];
+        }
         // One request for a derived target; one per selected function for a base
         // metric, because the API accepts exactly one aggregation per request.
         const bodies = isDerivedTarget(target)

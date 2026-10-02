@@ -162,3 +162,20 @@ test("session drops a catalog response from the namespace it left behind", async
   session.synchronizeQuery(propTarget);
   expect(session.query()).toBe(propTarget);
 });
+
+test("chart equations survive discovery and clear all metric pins on a namespace change", async () => {
+  let query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
+    expression: "A * 100", groupBy: ["region"], inputs: [{ slot: 0, definitionId: "original", version: 1, aggregation: { kind: "sum" }, filters: [] }],
+  } };
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: async (namespace) => [metric(namespace, "other")], getLabelValues: async () => [] },
+    query: () => query, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: (next) => { query = next; },
+  });
+  await session.start();
+  expect(query.equation!.inputs[0]!.definitionId).toBe("original");
+  session.selectNamespace(alternateNamespace.id);
+  await settle();
+  expect(query.sourceKind).toBe("inline_equation");
+  expect(query.equation).toEqual({ expression: "A * 100", name: undefined, inputs: [{ slot: 0, aggregation: { kind: "sum" }, filters: [] }] });
+  expect(query.definitionId).toBeUndefined();
+});

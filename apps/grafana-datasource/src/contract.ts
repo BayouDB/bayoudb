@@ -34,8 +34,8 @@ export function isDerivedTarget(target: Pick<BayouQuery, "sourceKind">): boolean
  * and a definition in it. Anything less is a placeholder the panel is still
  * being built out of, and it produces no backend call at all.
  */
-export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & { namespaceId: string; definitionId: string } {
-  return target.namespaceId !== undefined && target.definitionId !== undefined;
+export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & { namespaceId: string } {
+  return target.namespaceId !== undefined && (target.sourceKind === "inline_equation" ? target.equation !== undefined : target.definitionId !== undefined);
 }
 
 /**
@@ -49,7 +49,7 @@ export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & {
  * published version, so it is exactly one request and one value field.
  */
 export function targetAggregations(target: BayouQuery): BayouFunction[] {
-  if (isDerivedTarget(target)) return [];
+  if (isDerivedTarget(target) || target.sourceKind === "inline_equation") return [];
   return (target.aggregations ?? []).filter((aggregation) =>
     aggregation.kind === "percentiles" ? aggregation.values.length > 0 : SCALAR_KINDS.includes(aggregation.kind));
 }
