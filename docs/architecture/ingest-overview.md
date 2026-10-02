@@ -6,9 +6,15 @@ available in the catalog. Collection verification leads to the catalog or Grafan
 
 ## Shared rollups
 
-This is an observability workload: repeated tenant/version-scoped last-24-hour reads,
+This is an observability workload: repeated tenant/version-scoped last-hour or last-24-hour reads,
 minute resolution, eventual freshness, and 30-day retention. Namespaces remain in
 Postgres; the server resolves authorized metric-version UUIDs before analytical reads.
+
+The overview and metric details offer Hourly (last hour, the default) and Daily
+(last 24 hours) summaries. These are rolling windows, not calendar periods. Both
+merge the same minute aggregate states, including distinct-series states; no extra
+tables or backfill are needed. Windows include the current minute and refresh every
+30 seconds. Throughput divides counts by the selected window's duration.
 
 - `ingest_summary`: engine-authored minute counters, keyed by tenant, metric UUID,
   and minute. The nil metric UUID denotes organization traffic. Received counts parsed
@@ -44,7 +50,7 @@ The summaries are operational statistics, not an exactly-once ledger.
 
 Organization traffic requires `descriptors:read`; metric summaries require
 `definitions:read` for the owning namespace. Every query binds the authenticated tenant,
-uses a fixed time window and scan/memory/time limits. Unavailable storage is shown as
+uses one of these two bounded time windows and scan/memory/time limits. Unavailable storage is shown as
 unavailable, never as zero. The configuration overview renders without waiting on it.
 
 ## Design basis and verification

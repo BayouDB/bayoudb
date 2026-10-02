@@ -14,7 +14,10 @@ export async function GET(request: Request) {
   return tenantRoute(request, async () => {
     const response = await controlHandler(async () => {
       const principal = await authenticateControlRequest(request);
-      const requested = new URL(request.url).searchParams.get("metricId");
+      const params = new URL(request.url).searchParams;
+      const requested = params.get("metricId");
+      const window = params.get("window") ?? "hour";
+      if (window !== "hour" && window !== "day") throw new ApplicationError("validation", "window must be hour or day");
       const database = getDb();
       const scope = authorizedNamespaceIds(principal, "definitions:read");
       const traffic = !requested && hasPermission(principal, "descriptors:read");
@@ -37,7 +40,7 @@ export async function GET(request: Request) {
           .orderBy(asc(namespaces.name), asc(metricDefinitions.name)).limit(1001);
       }
       if (metrics.length > 1000) throw new ApplicationError("validation", "Overview supports up to 1,000 current metrics; open an individual metric for statistics");
-      const { summaries, ...overview } = await queryOverview(metrics.map(m => m.metricId), traffic);
+      const { summaries, ...overview } = await queryOverview(metrics.map(m => m.metricId), traffic, window);
       return { ...overview, metrics: metrics.map(metric => ({ ...metric, ...summaries.get(metric.metricId)! })) };
     });
     response.headers.set("Cache-Control", "private, no-store");

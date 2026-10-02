@@ -3,7 +3,7 @@ import { currentTenantId } from "@/lib/db/client";
 import { executeClickHouseQueryUsing, type ClickHouseConnection, type ClickHouseFetcher } from "./client";
 import { resolveStorageConnection } from "../storage/store";
 import { assertMetricUuid } from "./activity";
-import type { IngestCounters, MetricSummary } from "./overview-types";
+import { OVERVIEW_WINDOWS, type OverviewWindow, type IngestCounters, type MetricSummary } from "./overview-types";
 
 export const EMPTY_COUNTERS: IngestCounters = {
   received: 0, accepted: 0, rejected: 0, unmatched: 0, evaluated: 0,
@@ -21,22 +21,26 @@ function count(value: unknown): number {
   if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid overview count");
   return n;
 }
+function timeWindow(window: OverviewWindow, now: Date) {
+  const to = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + 60_000);
+  const from = new Date(to.getTime() - OVERVIEW_WINDOWS[window] * 1000);
+  return { window, from: from.toISOString(), to: to.toISOString() };
+}
 export async function queryOverviewUsing(
   fetcher: ClickHouseFetcher, connection: ClickHouseConnection, tenant: string,
-  metricIds: string[], includeTraffic: boolean, now = new Date(),
+  metricIds: string[], includeTraffic: boolean, window: OverviewWindow, now = new Date(),
 ) {
   metricIds.forEach(assertMetricUuid);
   if (metricIds.length > 1000) throw new Error("Overview metric limit exceeded");
-  const to = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + 60_000);
-  const from = new Date(to.getTime() - 86_400_000);
+  const range = timeWindow(window, now);
   const ids = [...new Set([...metricIds, ...(includeTraffic ? [NIL] : [])])];
   const summaries = new Map(metricIds.map(id => [id, { ...EMPTY_SUMMARY }]));
-  if (!ids.length) return { from: from.toISOString(), to: to.toISOString(), traffic: null, summaries };
+  if (!ids.length) return { ...range, traffic: null, summaries };
   const parameters = {
     tenant: { type: "String", value: tenant },
     ids: { type: "Array(UUID)", value: `[${ids.map(id => `'${id}'`).join(",")}]` },
-    start: { type: "UInt32", value: String(from.getTime() / 1000) },
-    end: { type: "UInt32", value: String(to.getTime() / 1000) },
+    start: { type: "UInt32", value: String(Date.parse(range.from) / 1000) },
+    end: { type: "UInt32", value: String(Date.parse(range.to) / 1000) },
   };
   const where = `WHERE tenant_id = {tenant:String} AND metric_id IN {ids:Array(UUID)}
     AND minute >= toDateTime({start:UInt32}, 'UTC') AND minute < toDateTime({end:UInt32}, 'UTC')`;
@@ -64,12 +68,11 @@ export async function queryOverviewUsing(
       observations: count(row.observations), series: count(row.series), lastSeen: row.lastSeen,
     });
   }
-  return { from: from.toISOString(), to: to.toISOString(), traffic, summaries };
+  return { ...range, traffic, summaries };
 }
-export async function queryOverview(metricIds: string[], includeTraffic: boolean) {
+export async function queryOverview(metricIds: string[], includeTraffic: boolean, window: OverviewWindow) {
   if (!metricIds.length && !includeTraffic) {
-    const now = new Date();
-    return { from: new Date(now.getTime() - 86400_000).toISOString(), to: now.toISOString(), traffic: null, summaries: new Map<string, MetricSummary>() };
+    return { ...timeWindow(window, new Date()), traffic: null, summaries: new Map<string, MetricSummary>() };
   }
-  return queryOverviewUsing(fetch, await resolveStorageConnection(), currentTenantId(), metricIds, includeTraffic);
+  return queryOverviewUsing(fetch, await resolveStorageConnection(), currentTenantId(), metricIds, includeTraffic, window);
 }

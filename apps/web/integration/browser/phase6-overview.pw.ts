@@ -51,6 +51,8 @@ test.afterAll(async () => { await fixture?.stop(); });
 
 test("overview shows traffic before extraction and each metric's collection statistics", async ({ page }, testInfo) => {
   const data = await overview();
+  expect(data.window).toBe("hour");
+  expect(Date.parse(data.to) - Date.parse(data.from)).toBe(3600_000);
   expect(data.traffic).toMatchObject({ received: 4, accepted: 3, rejected: 1, unmatched: 1 });
   expect(data.metrics[0]).toMatchObject({ metricId, evaluated: 2, observations: 2, series: 2, emitted: 2 });
   await page.goto(`${fixture.controlOrigin}/login`);
@@ -59,11 +61,24 @@ test("overview shows traffic before extraction and each metric's collection stat
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByLabel("Ingest overview")).toContainText("Incoming events");
   await expect(page.getByRole("link", { name: "Query", exact: true })).toHaveCount(0);
+  const panel = page.getByLabel("Ingest overview");
+  await expect(panel.getByRole("button", { name: "Hourly", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const dailyResponse = page.waitForResponse(response => response.url().includes("/api/control/overview?window=day") && response.status() === 200);
+  await panel.getByRole("button", { name: "Daily", exact: true }).click();
+  const daily = await (await dailyResponse).json() as IngestOverview;
+  expect(daily.window).toBe("day");
+  expect(Date.parse(daily.to) - Date.parse(daily.from)).toBe(86400_000);
+  expect(daily.metrics[0]).toMatchObject({ observations: 2, series: 2 });
+  await expect(panel).toContainText("24h average");
+  await panel.getByRole("button", { name: "Hourly", exact: true }).click();
+  await expect(panel).toContainText("1h average");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.screenshot({ path: testInfo.outputPath("ingest-overview.png"), fullPage: true });
   await page.getByRole("link", { name: "default/overview_amount", exact: true }).click();
   await expect(page.getByLabel("Metric ingest statistics")).toContainText("Active series");
   await expect(page.getByLabel("Metric ingest statistics")).toContainText("Events evaluated");
+  await page.getByLabel("Metric ingest statistics").getByRole("button", { name: "Daily", exact: true }).click();
+  await expect(page.getByLabel("Metric ingest statistics")).toContainText("24h average");
   await page.screenshot({ path: testInfo.outputPath("metric-overview.png"), fullPage: true });
   const response = await page.goto(`${fixture.controlOrigin}/query`);
   expect(response?.status()).toBe(404);
@@ -80,10 +95,17 @@ test("storage failure is explicit and leaves configuration visible", async ({ pa
   await page.goto(`${fixture.controlOrigin}/login`);
   await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
   await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
-  await page.route("**/api/control/overview", route => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":{"message":"unavailable"}}' }));
+  await page.route("**/api/control/overview*", route => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":{"message":"unavailable"}}' }));
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByText("Ingest statistics unavailable.")).toBeVisible();
+  await page.getByRole("button", { name: "Daily", exact: true }).click();
+  await expect(page.getByText("Ingest statistics unavailable.")).toBeVisible();
   await expect(page.getByText("Base metrics enabled", { exact: true })).toBeVisible();
+});
+
+test("overview rejects unsupported summary windows", async () => {
+  const response = await fetch(`${fixture.controlOrigin}/api/control/overview?window=month`, { headers: { cookie } });
+  expect(response.status).toBe(400);
 });
 
 test("namespace-only readers see permitted metrics without organization traffic", async () => {

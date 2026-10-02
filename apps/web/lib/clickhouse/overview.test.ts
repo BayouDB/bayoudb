@@ -10,7 +10,7 @@ test("overview binds tenant and permitted metric IDs and merges aggregate states
     return new Response(String(form.get("query")).includes("FROM ingest_summary")
       ? JSON.stringify({ metricId: id, ...EMPTY_COUNTERS, evaluated: "7", emitted: "10" })
       : JSON.stringify({ metricId: id, observations: "10", series: "2", lastSeen: "2026-10-02T12:00:00Z" }));
-  }, connection, "tenant-secret", [id], false, new Date("2026-10-02T12:00:30Z"));
+  }, connection, "tenant-secret", [id], false, "day", new Date("2026-10-02T12:00:30Z"));
   expect(result.traffic).toBeNull();
   expect(result.summaries.get(id)).toMatchObject({ evaluated: 7, emitted: 10, observations: 10, series: 2 });
   for (const form of forms) {
@@ -24,16 +24,32 @@ test("overview binds tenant and permitted metric IDs and merges aggregate states
 });
 
 test("empty storage differs from failed storage", async () => {
-  const result = await queryOverviewUsing(async () => new Response(""), connection, "one", [id], true);
+  const result = await queryOverviewUsing(async () => new Response(""), connection, "one", [id], true, "hour");
   expect(result.traffic?.received).toBe(0);
   expect(result.summaries.get(id)?.lastSeen).toBeNull();
-  await expect(queryOverviewUsing(async () => new Response("", { status: 503 }), connection, "one", [id], true)).rejects.toThrow();
+  await expect(queryOverviewUsing(async () => new Response("", { status: 503 }), connection, "one", [id], true, "hour")).rejects.toThrow();
 });
 
 test("invalid IDs cannot enter SQL and inaccessible scope causes no analytical reads", async () => {
   let calls = 0;
   const fetcher = async () => { calls++; return new Response(""); };
-  await expect(queryOverviewUsing(fetcher, connection, "one", ["' OR 1=1"], false)).rejects.toThrow();
-  await queryOverviewUsing(fetcher, connection, "one", [], false);
+  await expect(queryOverviewUsing(fetcher, connection, "one", ["' OR 1=1"], false, "hour")).rejects.toThrow();
+  await queryOverviewUsing(fetcher, connection, "one", [], false, "day");
   expect(calls).toBe(0);
 });
+
+for (const [window, from] of [["hour", "2026-10-02T11:01:00.000Z"], ["day", "2026-10-01T12:01:00.000Z"]] as const) {
+  test(`${window} overview binds the selected minute-aligned window to both rollups`, async () => {
+    const forms: FormData[] = [];
+    const result = await queryOverviewUsing(async (_url, init) => {
+      forms.push(init!.body as FormData);
+      return new Response("");
+    }, connection, "tenant", [id], true, window, new Date("2026-10-02T12:00:30Z"));
+    expect(result).toMatchObject({ window, from, to: "2026-10-02T12:01:00.000Z" });
+    expect(forms).toHaveLength(2);
+    for (const form of forms) {
+      expect(form.get("param_start")).toBe(String(Date.parse(from) / 1000));
+      expect(form.get("param_end")).toBe(String(Date.parse(result.to) / 1000));
+    }
+  });
+}

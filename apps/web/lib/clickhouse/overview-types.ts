@@ -11,5 +11,7 @@ export type OverviewMetric = MetricSummary & {
   namespaceName: string; name: string;
 };
 export type IngestOverview = {
-  from: string; to: string; traffic: IngestCounters | null; metrics: OverviewMetric[];
+  window: OverviewWindow; from: string; to: string; traffic: IngestCounters | null; metrics: OverviewMetric[];
 };
+export const OVERVIEW_WINDOWS = { hour: 3600, day: 86400 } as const;
+export type OverviewWindow = keyof typeof OVERVIEW_WINDOWS;
