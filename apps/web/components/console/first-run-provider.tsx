@@ -3,7 +3,6 @@
 import { createClientId } from "@/lib/ui/client-id";
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 
-import type { GrafanaExploreSource } from "@/lib/integrations/grafana";
 import type { TestEventResult } from "@/lib/ui/first-run";
 
 import { TestEventDrawer } from "./test-event-drawer";
@@ -21,7 +20,6 @@ export type TestEventSeed = {
 type FirstRunValue = {
   seed: TestEventSeed | null;
   receipt: TestEventResult | null;
-  lastSuccessfulQuery: GrafanaExploreSource | null;
   isOpen: boolean;
   availableExample: { id: string; json: string } | null;
   offerExample(json: string): void;
@@ -29,7 +27,6 @@ type FirstRunValue = {
   setSeed(seed: TestEventSeed): void;
   mergeRequiredSnapshotVersion(version: string): void;
   setReceipt(receipt: TestEventResult | null): void;
-  setLastSuccessfulQuery(source: GrafanaExploreSource | null): void;
   clearSeed(): void;
   openSender(patch?: Partial<TestEventSeed>): void;
   closeSender(): void;
@@ -49,7 +46,6 @@ const EMPTY_SEED: TestEventSeed = {
 export function FirstRunProvider({ children }: { children: React.ReactNode }) {
   const [seed, setSeedState] = useState<TestEventSeed | null>(null);
   const [receipt, setReceipt] = useState<TestEventResult | null>(null);
-  const [lastSuccessfulQuery, setLastSuccessfulQuery] = useState<GrafanaExploreSource | null>(null);
   const [isOpen, setOpen] = useState(false);
   const [availableExample, setAvailableExample] = useState<{ id: string; json: string } | null>(null);
   const offerExample = useCallback((json: string) => setAvailableExample({ id: createClientId(), json }), []);
@@ -84,7 +80,6 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<FirstRunValue>(() => ({
     seed,
     receipt,
-    lastSuccessfulQuery,
     isOpen,
     availableExample,
     offerExample,
@@ -92,11 +87,10 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
     setSeed,
     mergeRequiredSnapshotVersion,
     setReceipt,
-    setLastSuccessfulQuery,
     clearSeed: () => { setSeedState(null); setReceipt(null); setAvailableExample(null); },
     openSender,
     closeSender: () => setOpen(false),
-  }), [availableExample, dismissExample, isOpen, lastSuccessfulQuery, mergeRequiredSnapshotVersion, offerExample, openSender, receipt, seed, setSeed]);
+  }), [availableExample, dismissExample, isOpen, mergeRequiredSnapshotVersion, offerExample, openSender, receipt, seed, setSeed]);
   return <FirstRunContext.Provider value={value}>{children}<TestEventDrawer key={isOpen ? "open" : "closed"} /></FirstRunContext.Provider>;
 }
 

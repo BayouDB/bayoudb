@@ -79,6 +79,7 @@ mod error;
 mod group;
 mod partition;
 mod sample;
+mod summary;
 mod writer;
 
 pub use accuracy::{AccuracyDrift, QuantileAccuracy};
@@ -87,6 +88,7 @@ pub use error::WriteError;
 pub use group::{GroupId, RejectedRow, RowRejection};
 pub use partition::{BucketTimestampOutOfRange, Partition};
 pub use sample::{SampleRow, SampleScopeKind, SampleWriteError, SampleWriter};
+pub use summary::{SummaryRow, SummaryWriter};
 pub use writer::{
     AsyncInsertMode, Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome,
 };

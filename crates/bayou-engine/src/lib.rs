@@ -55,6 +55,7 @@ mod sample_queue;
 pub mod sampling;
 pub mod snapshot;
 pub mod storage;
+mod summary;
 pub mod telemetry;
 
 pub use app::{

@@ -8,7 +8,7 @@ The destination (host, port, TLS, database) becomes immutable at successful init
 
 All analytical services resolve a connection through the deployment storage scope instead of process-global environment variables. Snapshot schema v5 carries a required nullable storage connection with its identity, revision and schema version. This secret-bearing endpoint is service-authenticated, TLS-only outside loopback, no-store, and supports explicit ETag polling. Storage changes participate in the same repeatable-read snapshot and transactional version bump as definitions and keys.
 
-The engine installs metadata/key changes even while ClickHouse is unavailable. Each new storage revision owns clients and a readiness state; writes require successful verification from the engine. Verification retries even on 304 polls. Authentication pins the complete runtime snapshot, and queued samples retain the selected writer. Metadata-only changes reuse clients; all revisions share process write admission and a bounded sample queue. Control-plane outages retain the last known good snapshot. Liveness does not depend on storage.
+The engine installs metadata/key changes even while ClickHouse is unavailable. Each new storage revision owns clients and a readiness state; writes require successful verification from the engine. Verification retries even on 304 polls. Authentication pins the complete runtime snapshot, and queued samples and overview counters retain the selected writer. Metadata-only changes reuse clients; all revisions share process write admission and bounded sample/counter queues. Control-plane outages retain the last known good snapshot. Liveness does not depend on storage.
 
 Canonical schema assets are shared by provisioning and test tooling. Verification covers column types/order/defaults, keys, TTL/index definitions, materialized-view projections and quantile accuracy 0.01. Cloud's SharedMergeTree equivalents are accepted without weakening semantic checks. Label/hash encodings, aggregate semantics, batching, acknowledgement modes and query budgets are unchanged.
 
@@ -23,3 +23,7 @@ version together. A current schema is a no-op. The demo invokes this after seed-
 bootstrap and before starting either application process. Schema-v1 retained samples
 are copied into the tenant-scoped table under `default`; interrupted upgrades can
 resume without discarding the source table or duplicating copied sample IDs.
+
+Storage schema v3 adds the shared ingest overview tables and materialized views.
+Upgrading v2 creates these objects without rewriting metrics or samples; counters
+start at installation. The engine requires v3 and verifies summary read/write grants.

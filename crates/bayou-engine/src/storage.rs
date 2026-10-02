@@ -1,5 +1,5 @@
 //! Connection revisions belong to snapshots; readiness never blocks key distribution.
-use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SampleWriter};
+use bayou_clickhouse::{ClickHouseConfig, MetricWriter, SampleWriter, SummaryWriter};
 use serde::Deserialize;
 use std::sync::{
     Arc,
@@ -31,6 +31,7 @@ pub struct RuntimeStorage {
     pub connection: StorageConnection,
     pub writer: MetricWriter,
     pub sample_writer: SampleWriter,
+    pub summary_writer: SummaryWriter,
     ready: AtomicBool,
 }
 impl std::fmt::Debug for RuntimeStorage {
@@ -54,7 +55,7 @@ impl RuntimeStorage {
             || url.query().is_some()
             || url.fragment().is_some()
             || url.path() != "/"
-            || connection.schema_version != 2
+            || connection.schema_version != 3
             || connection.revision == 0
             || connection.database.is_empty()
         {
@@ -70,11 +71,13 @@ impl RuntimeStorage {
         let writer = MetricWriter::new_with_admission(config.clone(), admission)
             .map_err(|_| "could not build storage writer")?;
         let sample_writer =
-            SampleWriter::new(config).map_err(|_| "could not build sample writer")?;
+            SampleWriter::new(config.clone()).map_err(|_| "could not build sample writer")?;
         Ok(Self {
             connection,
             writer,
             sample_writer,
+            summary_writer: SummaryWriter::new(config)
+                .map_err(|_| "could not build summary writer")?,
             ready: AtomicBool::new(false),
         })
     }
@@ -84,7 +87,7 @@ impl RuntimeStorage {
         let connection = StorageConnection {
             connection_id: Uuid::new_v4(),
             revision: 1,
-            schema_version: 2,
+            schema_version: 3,
             url: c.url.clone(),
             database: c.database.clone(),
             username: c.user.clone(),
@@ -92,6 +95,7 @@ impl RuntimeStorage {
         };
         Self {
             sample_writer: SampleWriter::new(c.clone()).expect("valid writer configuration"),
+            summary_writer: SummaryWriter::new(c.clone()).expect("valid writer configuration"),
             connection,
             writer,
             ready: AtomicBool::new(true),

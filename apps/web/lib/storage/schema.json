@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "objects": [
     {
       "name": "metrics",
@@ -260,6 +260,135 @@
       "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings TO metrics\n(\n    tenant_id,\n    metric_id,\n    bucket_ts,\n    label_hash,\n    granularity_s,\n    labels,\n    str_uniq\n) AS\nSELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash;",
       "select": "SELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash",
       "target": "metrics"
+    },
+    {
+      "name": "ingest_summary",
+      "sql": "CREATE TABLE IF NOT EXISTS ingest_summary\n(\n    tenant_id LowCardinality(String),\n    metric_id UUID,\n    minute DateTime('UTC'),\n    received SimpleAggregateFunction(sum, UInt64),\n    accepted SimpleAggregateFunction(sum, UInt64),\n    rejected SimpleAggregateFunction(sum, UInt64),\n    unmatched SimpleAggregateFunction(sum, UInt64),\n    evaluated SimpleAggregateFunction(sum, UInt64),\n    filter_skipped SimpleAggregateFunction(sum, UInt64),\n    filter_failed SimpleAggregateFunction(sum, UInt64),\n    extraction_failed SimpleAggregateFunction(sum, UInt64),\n    value_missed SimpleAggregateFunction(sum, UInt64),\n    emitted SimpleAggregateFunction(sum, UInt64)\n)\nENGINE = AggregatingMergeTree\nPARTITION BY toYYYYMM(minute)\nORDER BY (tenant_id, metric_id, minute)\nTTL minute + toIntervalDay(30) DELETE\nSETTINGS index_granularity = 8192;",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "LowCardinality(String)",
+          "default": ""
+        },
+        {
+          "name": "metric_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "minute",
+          "type": "DateTime('UTC')",
+          "default": ""
+        },
+        {
+          "name": "received",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "accepted",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "rejected",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "unmatched",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "evaluated",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "filter_skipped",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "filter_failed",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "extraction_failed",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "value_missed",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        },
+        {
+          "name": "emitted",
+          "type": "SimpleAggregateFunction(sum, UInt64)",
+          "default": ""
+        }
+      ],
+      "engine": "AggregatingMergeTree",
+      "orderBy": "(tenant_id, metric_id, minute)",
+      "partitionBy": "toYYYYMM(minute)",
+      "ttl": "minute + toIntervalDay(30) DELETE",
+      "indexes": []
+    },
+    {
+      "name": "metric_summary",
+      "sql": "CREATE TABLE IF NOT EXISTS metric_summary\n(\n    tenant_id LowCardinality(String),\n    metric_id UUID,\n    minute DateTime('UTC'),\n    observations AggregateFunction(count),\n    series AggregateFunction(uniqCombined64(14), UInt128),\n    last_seen SimpleAggregateFunction(max, DateTime('UTC'))\n)\nENGINE = AggregatingMergeTree\nPARTITION BY toYYYYMM(minute)\nORDER BY (tenant_id, metric_id, minute)\nTTL minute + toIntervalDay(30) DELETE\nSETTINGS index_granularity = 8192;",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "LowCardinality(String)",
+          "default": ""
+        },
+        {
+          "name": "metric_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "minute",
+          "type": "DateTime('UTC')",
+          "default": ""
+        },
+        {
+          "name": "observations",
+          "type": "AggregateFunction(count)",
+          "default": ""
+        },
+        {
+          "name": "series",
+          "type": "AggregateFunction(uniqCombined64(14), UInt128)",
+          "default": ""
+        },
+        {
+          "name": "last_seen",
+          "type": "SimpleAggregateFunction(max, DateTime('UTC'))",
+          "default": ""
+        }
+      ],
+      "engine": "AggregatingMergeTree",
+      "orderBy": "(tenant_id, metric_id, minute)",
+      "partitionBy": "toYYYYMM(minute)",
+      "ttl": "minute + toIntervalDay(30) DELETE",
+      "indexes": []
+    },
+    {
+      "name": "mv_metrics_ingest_summary",
+      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_summary TO metric_summary AS\nSELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest\nGROUP BY tenant_id, metric_id, minute;",
+      "target": "metric_summary",
+      "select": "SELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest\nGROUP BY tenant_id, metric_id, minute"
+    },
+    {
+      "name": "mv_metrics_ingest_strings_summary",
+      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings_summary TO metric_summary AS\nSELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, minute;",
+      "target": "metric_summary",
+      "select": "SELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, minute"
     }
   ]
 }

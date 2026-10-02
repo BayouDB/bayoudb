@@ -44,3 +44,9 @@ export function formatChartTimestamp(value: string): string {
     minute: "2-digit",
   }).format(date);
 }
+
+/** Format a Date for a local datetime input. */
+export function localDateTime(date: Date): string {
+  const offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+}

@@ -39,7 +39,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryResponse } from "@/lib/query/types";
 import { grafanaExploreUrl, type GrafanaBridgeConfig, type GrafanaExploreSource } from "@/lib/integrations/grafana";
-import { formatMeasurementValue, queryBrowserUrl, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/query-browser";
+import { formatMeasurementValue, queryChartData, queryTableRows, sortBrowserSources, type BrowserTableRow } from "@/lib/ui/metric-preview";
 import { formatChartTimestamp } from "@/lib/ui/time";
 
 import {
@@ -54,6 +54,7 @@ import {
 } from "./api";
 import { useConfirmationDialog } from "./confirmation-dialog";
 import { DataTable } from "./data-table";
+import { IngestOverviewPanel } from "./ingest-overview";
 import { MoreActionsMenu } from "./more-actions-menu";
 import type { DerivedView } from "./derived-types";
 import { NamespaceCreateDialog } from "./namespace-manager";
@@ -559,9 +560,6 @@ export function MetricBrowser({
                       ? `${selected.name} published`
                       : `${selected.name} saved but disabled`}
                 </span>
-                {selected.kind === "metric" && selected.metric?.enabled ? (
-                  <Link className={buttonVariants({ size: "sm" })} href={queryBrowserUrl({ namespaceId, selection: { kind: "metric", definitionId: selected.definitionId } })}>Query it</Link>
-                ) : null}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -866,12 +864,7 @@ function MetricDetail({
           </h2>
           <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
           <span className="ml-auto flex items-center gap-1">
-            {canQuery ? (
-              <Link className={buttonVariants({ variant: "outline", size: "xs" })} href={queryBrowserUrl({ namespaceId, selection: { kind: row.kind, definitionId: row.definitionId } })}>
-                Query
-              </Link>
-            ) : null}
-            {grafanaConfig ? (
+            {canQuery && grafanaConfig ? (
               <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
                 Open in Grafana <span className="sr-only">(opens in a new tab)</span>
               </a>
@@ -911,6 +904,8 @@ function MetricDetail({
             ) : null}
           </span>
         </div>
+
+        {row.metric ? <IngestOverviewPanel metricId={row.metric.metricId} /> : null}
 
         {row.metric ? (
           <>

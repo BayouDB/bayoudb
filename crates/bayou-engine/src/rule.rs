@@ -33,6 +33,7 @@ pub struct EventResolution {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionStats {
+    pub metric_id: bayou_core::MetricId,
     pub definition_id: Uuid,
     pub evaluated: usize,
     pub filter_passed: usize,
@@ -49,8 +50,9 @@ pub struct DefinitionStats {
 }
 
 impl DefinitionStats {
-    fn new(definition_id: Uuid) -> Self {
+    fn new(definition_id: Uuid, metric_id: bayou_core::MetricId) -> Self {
         Self {
+            metric_id,
             definition_id,
             evaluated: 0,
             filter_passed: 0,
@@ -153,9 +155,10 @@ fn evaluate_definition(
         .entry(definition.definition_id())
         .or_insert_with(|| {
             let slot = extracted.definitions.len();
-            extracted
-                .definitions
-                .push(DefinitionStats::new(definition.definition_id()));
+            extracted.definitions.push(DefinitionStats::new(
+                definition.definition_id(),
+                definition.metric_id(),
+            ));
             slot
         });
     let stat = &mut extracted.definitions[stats_slot];

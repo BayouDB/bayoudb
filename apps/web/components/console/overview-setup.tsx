@@ -4,11 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
-import type { GrafanaBridgeConfig } from "@/lib/integrations/grafana";
-import { grafanaExploreUrl } from "@/lib/integrations/grafana";
-import { queryBrowserUrl } from "@/lib/ui/query-browser";
 
-import { api, type DefinitionActivity } from "./api";
+import { api, metricBrowserUrl, type DefinitionActivity } from "./api";
 import { useFirstRun } from "./first-run-provider";
 import { Pane, Split } from "./primitives";
 
@@ -16,13 +13,11 @@ export function OverviewSetup({
   descriptorCount,
   enabledMetricCount,
   latestEnabledMetric,
-  grafanaConfig,
   grafanaDashboardUrl,
 }: {
   descriptorCount: number;
   enabledMetricCount: number;
   latestEnabledMetric: { definitionId: string; metricId: string; name: string; namespaceId: string } | null;
-  grafanaConfig: GrafanaBridgeConfig | null;
   grafanaDashboardUrl: string | null;
 }) {
   const journey = useFirstRun();
@@ -36,17 +31,11 @@ export function OverviewSetup({
 
   let primary: React.ReactNode;
   let state: string;
-  if (journey.lastSuccessfulQuery && grafanaConfig) {
-    primary = <a className={buttonVariants()} href={grafanaExploreUrl(grafanaConfig, journey.lastSuccessfulQuery)} target="_blank" rel="noopener noreferrer">Open in Grafana Explore <span className="sr-only">(opens in a new tab)</span></a>;
-    state = "Query returned data. Continue to visualization in Grafana.";
-  } else if (journey.lastSuccessfulQuery) {
-    primary = <Link className={buttonVariants()} href="/query">Continue from successful Query</Link>;
-    state = "Query returned data. Configure the Grafana bridge to continue to visualization.";
-  } else if (journey.seed?.metric && targetCommitted) {
-    primary = <Link className={buttonVariants()} href={queryBrowserUrl({ namespaceId: journey.seed.metric.namespaceId, selection: { kind: "metric", definitionId: journey.seed.metric.definitionId } })}>Query it</Link>;
+  if (journey.seed?.metric && targetCommitted) {
+    primary = <Link className={buttonVariants()} href={metricBrowserUrl({ kind: "metrics", namespaceId: journey.seed.metric.namespaceId, selected: journey.seed.metric.definitionId })}>View metric</Link>;
     state = "Live collection is verified for the selected metric.";
   } else if (latestEnabledMetric && activity.data?.hasRows) {
-    primary = <Link className={buttonVariants()} href={queryBrowserUrl({ namespaceId: latestEnabledMetric.namespaceId, selection: { kind: "metric", definitionId: latestEnabledMetric.definitionId } })}>Query it</Link>;
+    primary = <Link className={buttonVariants()} href={metricBrowserUrl({ kind: "metrics", namespaceId: latestEnabledMetric.namespaceId, selected: latestEnabledMetric.definitionId })}>View metric</Link>;
     state = `Data received for ${latestEnabledMetric.name}.`;
   } else if (latestEnabledMetric && activity.isPending) {
     primary = <Button disabled>Checking collection…</Button>;

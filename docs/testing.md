@@ -712,7 +712,7 @@ per-row expiry; it intentionally does not wait for background merges.
   acceptance. Because ports and credentials match local defaults, test code
   needs no CI-specific branch. The integration job installs the Playwright-
   managed Chromium build, runs `bun run test:acceptance` so the pasted-JSON Phase 4, stored-sample Phase 5,
-  and query/chart Phase 6 modes execute independently. The web job also runs the
+  and ingest overview Phase 6 modes execute independently. The web job also runs the
   Grafana datasource typecheck, unit tests, and package build. CI uploads retained
   traces/screenshots only when acceptance fails.
 

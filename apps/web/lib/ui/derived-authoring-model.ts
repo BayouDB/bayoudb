@@ -19,7 +19,10 @@ import {
 } from "@/lib/derived/draft";
 import { minimumBucketSeconds, renderFormulaSummary, renderFormulaText } from "@/lib/derived/formula";
 
-import { localDateTime, type BrowserFilterDraft } from "./query-browser";
+import { localDateTime } from "./time";
+import type { LabelFilter } from "@/lib/query/contract";
+
+type BrowserFilterDraft = { label: string; op: LabelFilter["op"]; values: string };
 
 /**
  * The derived-metric wizard's pure state machine.

@@ -84,6 +84,7 @@ pub const DOGFOOD_HEADER: &str = "x-bayou-otel-dogfood";
 #[derive(Clone)]
 pub struct EngineState {
     sample_queue: SampleQueue,
+    summary_queue: crate::summary::SummaryQueue,
     sample_limiter: SamplingLimiter,
     sampled_catalog_version: Arc<Mutex<Option<SnapshotVersion>>>,
     sampling_enabled: bool,
@@ -108,6 +109,7 @@ impl EngineState {
         let sample_limiter = SamplingLimiter::default();
         Self {
             sample_queue: SampleQueue::new(sample_limiter.clone()),
+            summary_queue: crate::summary::SummaryQueue::new(),
             sample_limiter,
             sampled_catalog_version: Arc::new(Mutex::new(None)),
             sampling_enabled: true,
@@ -339,12 +341,27 @@ async fn ingest(
         if emit_telemetry {
             telemetry::record_batch(batch.accepted(), batch.rejected());
         }
+        let tenant = snapshot.tenant_id.as_deref().expect("authenticated tenant");
+        if batch.accepted() > 0 || !batch.rejected().is_empty() {
+            state.summary_queue.enqueue(
+                &storage.summary_writer,
+                crate::summary::traffic(
+                    tenant,
+                    request_millis,
+                    batch.accepted(),
+                    batch.rejected().len(),
+                ),
+            );
+        }
         let accepted = batch.accepted();
         let extracted =
             match evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000) {
                 Ok(extracted) => extracted,
                 Err(error) => return extracted_rows_rejection(error, emit_telemetry),
             };
+        for row in crate::summary::extraction(tenant, request_millis, &extracted) {
+            state.summary_queue.enqueue(&storage.summary_writer, row);
+        }
         let samples = plan_samples(
             &snapshot,
             &state.sample_limiter,

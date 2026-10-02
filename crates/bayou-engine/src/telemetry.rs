@@ -741,6 +741,7 @@ mod tests {
 
     fn definition_stats() -> DefinitionStats {
         DefinitionStats {
+            metric_id: crate::rule::METRIC_ID,
             definition_id: uuid::Uuid::from_u128(1),
             evaluated: 7,
             filter_passed: 3,

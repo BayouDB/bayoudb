@@ -59,6 +59,8 @@ Ordered by `(tenant_id, metric_id, bucket_ts, label_hash)` — so ClickHouse's a
 
 **Partitioned by `toYYYYMM(bucket_ts)`** — monthly, for two reasons pulling the same way. [Late arrival is unbounded](overview.md#non-goals), so events may land in arbitrarily old buckets; monthly keeps the partition count bounded rather than letting it grow with how far back producers reach. And coarser partitions stop a batch spanning a time range from shattering into many single-partition write groups, which is the unit the write path chunks by.
 
+Shared minute-level operational tables summarize pre-extraction traffic and stored metric observations; see [Ingest overview](ingest-overview.md).
+
 A second, much smaller table holds raw event samples for the authoring UI — see [Event Sampling](events.md#event-sampling).
 
 #### Required Query Shapes

@@ -248,3 +248,8 @@ bloom filter; `mapContains(labels, 'region')` is served by `idx_label_keys`.
 Partial-label rollup is the `mapFilter` in the `GROUP BY` — it happens at query
 time over the full stored map, because hashes do not compose and no
 precomputed digest can substitute for it.
+
+Migration `0020` adds shared ingest-time overview rollups with 30-day retention.
+For a configured local destination, stop ingestion and run `just storage-migrate`
+to install and validate the objects and publish storage schema v3. Existing data
+is retained; summaries begin with new inserts. See [overview semantics](../../docs/architecture/ingest-overview.md).

@@ -228,6 +228,10 @@ export async function inspectStorage(
     if (exists || initialize) {
       for (const [privilege, table] of [
         ["SELECT", "metrics"],
+        ["SELECT", "ingest_summary"],
+        ["SELECT", "metric_summary"],
+        ["INSERT", "ingest_summary"],
+        ["INSERT", "metric_summary"],
         ["SELECT", "event_key_samples"],
         ["INSERT", "metrics_ingest"],
         ["INSERT", "metrics_ingest_strings"],

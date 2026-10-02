@@ -62,11 +62,13 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         namespaceId,
         descriptor: descriptor.value.descriptorId,
         definition: definition.value.definitionId,
+        metricId: definition.value.metricId,
         producer,
         query,
       };
     }
     const a = await configure();
+    const cookieA = await fixture.login();
     const org = await fixture.mutate<{ id: string }>(
       cookie,
       "/api/control/organizations",
@@ -131,6 +133,14 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         )
       ).status,
     ).toBe(404);
+    for (const [auth, own, other] of [[cookieA, a, b], [cookie, b, a]] as const) {
+      const response = await fetch(`${fixture.controlOrigin}/api/control/overview`, { headers: { cookie: auth } });
+      const overview = await response.json();
+      expect(response.status, JSON.stringify(overview)).toBe(200);
+      expect(overview.metrics.map((m: { metricId: string }) => m.metricId)).toEqual([own.metricId]);
+      expect(overview.metrics[0].observations).toBe(1);
+      expect((await fetch(`${fixture.controlOrigin}/api/control/overview?metricId=${other.metricId}`, { headers: { cookie: auth } })).status).toBe(404);
+    }
     const physical = await fixture.clickhouse(
       "SELECT tenant_id, sumMerge(num_sum) AS value FROM metrics GROUP BY tenant_id ORDER BY value FORMAT JSONEachRow",
       fixture.clickhouseDatabase,

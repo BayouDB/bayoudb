@@ -8,6 +8,7 @@ import {
   View,
   ViewHeader,
 } from "@/components/console/primitives";
+import { IngestOverviewPanel } from "@/components/console/ingest-overview";
 import { OverviewSetup } from "@/components/console/overview-setup";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -36,9 +37,7 @@ const tileFoot = "text-muted-foreground flex items-center gap-1.5 text-[11px]";
 /**
  * Overview: the state of the deployment in one screen, no scrolling.
  *
- * Everything here is a Postgres read, so the view is instant and never depends
- * on ClickHouse being reachable — an operator opening the console because
- * something is wrong should not be met with a spinner.
+ * Configuration renders from Postgres; operational rollups load independently.
  */
 export default async function Overview() {
   return tenantPage(async () => {
@@ -83,7 +82,7 @@ export default async function Overview() {
       <View>
         <ViewHeader
           title="Overview"
-          caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · single-tenant deployment`}
+          caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · organization overview`}
           actions={
             <>
               {canWriteDescriptors ? (
@@ -167,6 +166,8 @@ export default async function Overview() {
               </Card>
             </div>
 
+            {canReadDescriptors || canReadDefinitions ? <IngestOverviewPanel /> : null}
+
             {unscheduled.length ? (
               <Alert variant="warn" role="alert">
                 <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
@@ -189,7 +190,6 @@ export default async function Overview() {
                 descriptorCount={descriptors.length}
                 enabledMetricCount={enabledMetricCount}
                 latestEnabledMetric={catalog.latestEnabledMetric}
-                grafanaConfig={grafanaConfig}
                 grafanaDashboardUrl={grafanaDashboard}
               />
             </div>

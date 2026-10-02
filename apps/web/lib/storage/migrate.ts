@@ -88,7 +88,7 @@ export async function migrateTenantStorage(
   await query(
     "ALTER TABLE metrics_ingest_strings ADD COLUMN IF NOT EXISTS tenant_id LowCardinality(String) FIRST",
   );
-  for (const object of STORAGE_SCHEMA.filter((object) => object.target))
+  for (const object of STORAGE_SCHEMA.filter((object) => object.name === "ingest_summary" || object.name === "metric_summary" || object.target))
     await query(object.sql);
   const checked = await inspectStorage(input, false, fetcher);
   if (checked.missingObjects.length)
@@ -124,12 +124,13 @@ export async function migrateStorage(database: Database = getSystemDb()) {
         );
       return { upgraded: false };
     }
-    if (current.schemaVersion !== 1 || STORAGE_SCHEMA_VERSION !== 2)
+    if (![1, 2].includes(current.schemaVersion))
       throw new ApplicationError(
         "conflict",
         "No supported upgrade exists for the saved storage schema version",
       );
-    await migrateTenantStorage(input);
+    if (current.schemaVersion === 1) await migrateTenantStorage(input);
+    else await inspectStorage(input, true);
     await tx
       .update(storageConnections)
       .set({

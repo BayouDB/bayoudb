@@ -33,7 +33,6 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     const canReadCatalog =
       hasPermission(session, "descriptor_samples:read") ||
       hasPermission(session, "unmatched_samples:read");
-    const canReadQueries = hasPermission(session, "queries:read");
     const canManageNamespaces = hasPermission(session, "namespaces:manage");
     const definitionNamespaceScope = canReadDefinitions
       ? authorizedNamespaceIds(session, "definitions:read")
@@ -59,7 +58,6 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         label: "Observe",
         items: [
           { href: "/", label: "Overview", icon: "activity" },
-          { href: "/query", label: "Query", icon: "table", disabled: !canReadQueries },
           { href: "/catalog", label: "Event catalog", icon: "listTree", disabled: !canReadCatalog },
         ],
       },

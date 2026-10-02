@@ -10,7 +10,7 @@ async function main() {
     const result = await migrateStorage(drizzle(client, { schema }));
     console.log(
       result.upgraded
-        ? "ClickHouse storage upgraded to tenant schema version 2"
+        ? "ClickHouse storage upgraded to summary schema version 3"
         : "ClickHouse storage schema is current and verified",
     );
   } catch (error) {

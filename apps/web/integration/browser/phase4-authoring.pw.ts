@@ -41,13 +41,7 @@ async function attachRetainedMetricExample(page: Page) {
   await expect(page.getByText(/retained example.*across matching key combinations/)).toBeVisible();
 }
 
-async function localInput(page: Page, iso: string): Promise<string> {
-  return page.evaluate((value) => {
-    const date = new Date(value);
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-    return local.toISOString().slice(0, 16);
-  }, iso);
-}
+
 
 test.beforeAll(async () => {
   fixture = await FullStackFixture.start();
@@ -422,28 +416,8 @@ test("an administrator authors a metric and visibly observes collection", async 
   arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_array_amount", { exact: true });
   await arrayMetricRow.click();
   await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("main").getByRole("link", { name: "Query", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Query", exact: true })).toBeVisible();
-  const query = page.getByRole("main");
-  await chooseSelectOption(page, query.getByLabel("Metric", { exact: true }), "browser_array_amount");
-  await query.getByLabel("From (local time)").fill(await localInput(page, "2027-01-15T08:00:00Z"));
-  await query.getByLabel("To (local time)").fill(await localInput(page, "2027-01-15T08:01:00Z"));
-  await query.getByRole("button", { name: "Run query", exact: true }).first().click();
-  await expect(query.getByText("2 points", { exact: true })).toBeVisible();
-  await expect(query.getByText("2 series", { exact: true })).toBeVisible();
-  const queryResults = query.getByRole("group", { name: "Result display" });
-  await queryResults.getByRole("button", { name: "Table", exact: true }).click();
-  const queryTable = query.getByRole("table", { name: "Aggregate query values" });
-  await expect(queryTable).toBeVisible();
-  await expect(queryTable.getByRole("row")).toHaveCount(3);
-  const queryRowA = queryTable.getByRole("row").filter({ hasText: "region=A" });
-  const queryRowB = queryTable.getByRole("row").filter({ hasText: "region=B" });
-  await expect(queryRowA).toHaveCount(1);
-  await expect(queryRowA).toContainText("appName=foo");
-  await expect(queryRowA).toContainText("5");
-  await expect(queryRowB).toHaveCount(1);
-  await expect(queryRowB).toContainText("appName=foo");
-  await expect(queryRowB).toContainText("12");
+  await expect(page.getByRole("link", { name: "Query", exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Metric ingest statistics")).toContainText("Stored observations");
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
   arrayMetricRow = page.locator('section[aria-label="Metrics"]').getByText("browser_array_amount", { exact: true });

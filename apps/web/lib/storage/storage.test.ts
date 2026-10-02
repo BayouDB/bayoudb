@@ -159,7 +159,7 @@ test("test is read-only; initialization creates only missing objects and retries
   const f = fixture({ exists: false });
   expect(
     (await inspectStorage(input, false, f.fetcher)).missingObjects,
-  ).toHaveLength(6);
+  ).toHaveLength(STORAGE_SCHEMA.length);
   expect(f.calls.some((q) => q.startsWith("CREATE"))).toBe(false);
   expect(
     (await inspectStorage(input, true, f.fetcher)).missingObjects,
