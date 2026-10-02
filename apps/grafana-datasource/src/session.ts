@@ -7,8 +7,8 @@ import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from 
  * its longest option *label* and ellipsizes each option's description on one
  * line, so a prose description is unreadable there however short the metadata
  * beside it is. The dropdown stays the fast path — it filters as you type — and
- * this drawer is the reading path, where a description has a full-width line of
- * its own.
+ * this drawer is the reading path, with a full-width description preview and
+ * the full text available on hover or focus.
  */
 export type ExplorerState = { open: boolean; search: string };
 

@@ -78,6 +78,7 @@ declare module "@grafana/ui" {
   export function FilterInput(props: FilterInputProps): unknown;
   export function IconButton(props: IconButtonProps): unknown;
   export function Icon(props: { name: "chart-line" | "calculator-alt"; title?: string; size?: "sm" | "md" }): unknown;
+  export function Tooltip(props: { content: string; placement?: "left"; interactive?: boolean }): unknown;
 }
 declare module "@grafana/data" {
   export class DataSourceApi<Q, O> { constructor(settings: unknown); }

@@ -37,6 +37,8 @@ mock.module("@grafana/ui", () => ({
     ({ type: "icon", props, children: [] } satisfies ElementNode),
   IconButton: (props: Record<string, unknown>): unknown =>
     ({ type: "iconbutton", props, children: [] } satisfies ElementNode),
+  Tooltip: ({ children, ...props }: Record<string, unknown>): unknown =>
+    ({ type: "tooltip", props, children: (children ?? []) as unknown[] } satisfies ElementNode),
 }));
 
 function elements(node: unknown, type?: string): ElementNode[] {
@@ -482,7 +484,7 @@ test("the metric dropdown keeps plain names with source icons and grouped option
   expect(dropdown(discovering.tree, "bayou-version").props.value).toBe(null);
 });
 
-test("the catalog drawer is the reading path for descriptions the menu truncates", async () => {
+test("the catalog previews descriptions while keeping the full text readable and searchable", async () => {
   // The dropdown is not the only way in: a button beside it opens the drawer,
   // and nothing is patched by opening one.
   const closed = await render({ query: baseQuery });
@@ -493,8 +495,10 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(closed.patches).toHaveLength(0);
   expect(elements(closed.tree, "drawer")).toHaveLength(0);
 
-  // Open, every description is a line of its own rather than a truncated tail.
-  const open = await render({ query: baseQuery, explorer: { open: true, search: "" } });
+  const longDescription = "Order totals per checkout. Includes purchases across all regions and platforms, excluding refunds, cancelled orders, and test traffic. Use this metric to compare conversion value during seasonal promotions.";
+  const catalogDefinitions = definitions.map((definition, index) => index === 1 ? { ...definition, description: longDescription } : definition);
+  // The preview and tooltip keep the original text; only CSS clips the preview.
+  const open = await render({ query: baseQuery, definitions: catalogDefinitions, explorer: { open: true, search: "" } });
   const drawer = elements(open.tree, "drawer")[0]!;
   expect(drawer.props.size).toBe("md");
   const openText = text(drawer);
@@ -502,12 +506,13 @@ test("the catalog drawer is the reading path for descriptions the menu truncates
   expect(openText).toContain("2 of 2 definitions in default");
   expect(openText).toContain("Observed login duration");
   expect(openText).toContain("Order totals per checkout");
-  expect(openText).toContain("login_latency v3 · numeric · 1m · region platform");
+  expect(openText).toContain("v3 · numeric · 1m · region platform");
   expect(elements(drawer, "icon")[0]!.props).toMatchObject({ name: "chart-line", title: "Metric" });
+  expect(elements(drawer, "tooltip").map((tooltip) => tooltip.props.content)).toContain(longDescription);
 
   // Search covers name and description, and the needle must arrive unescaped.
   expect(elements(open.tree, "filterinput")[0]!.props.escapeRegex).toBe(false);
-  const searched = await render({ query: baseQuery, explorer: { open: true, search: "order totals" } });
+  const searched = await render({ query: baseQuery, definitions: catalogDefinitions, explorer: { open: true, search: "seasonal promotions" } });
   const searchedText = text(elements(searched.tree, "drawer")[0]);
   expect(searchedText).toContain("1 of 2 definitions in default");
   expect(searchedText).not.toContain("Observed login duration");

@@ -25,13 +25,14 @@ try {
   const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
     name: "Equation fixture", selectors: [{ path: "fixture", expected: { type: "boolean", value: true } }], timestampSource: { kind: "wallClock" },
   });
-  const metric = (name: string, seconds: number) => fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
-    namespaceId, name, enabled: true, descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+  const metric = (name: string, seconds: number, description: string) => fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+    namespaceId, name, description, enabled: true, descriptors: [{ descriptorId: descriptor.value.descriptorId }],
     valueExpression: "value", filterExpression: null, valueType: "numeric", rowSource: { kind: "event" }, granularitySeconds: seconds,
     labels: [{ name: "region", path: "region", source: "event" }], timestampSource: { kind: "wallClock" },
   });
-  const errors = await metric("checkout_errors", 30);
-  const total = await metric("checkout_total", 60);
+  const errorDescription = "Failed checkout attempts across all regions and payment providers. Includes payment declines, validation failures, and unexpected service errors. Excludes abandoned carts and synthetic traffic. Use alongside total checkouts to monitor payment reliability.";
+  const errors = await metric("checkout_errors", 30, errorDescription);
+  const total = await metric("checkout_total", 60, "Total checkout attempts across all regions, including successful and failed payments.");
   const rows = [
     [errors.value.metricId, "00:00:00", 30, 1, "us", 2], [errors.value.metricId, "00:00:30", 30, 2, "us", 3],
     [errors.value.metricId, "00:00:00", 30, 3, "eu", 1], [errors.value.metricId, "00:00:00", 30, 4, "ap", 7],
@@ -95,6 +96,19 @@ try {
   const evidence = path.join(root, "target/benchmark-results");
   await mkdir(evidence, { recursive: true });
   // Exercise the catalog editor before switching to a panel-local equation.
+  await page.getByRole("button", { name: "Browse the catalog with full descriptions", exact: true }).click();
+  const descriptionPreview = page.getByText(errorDescription, { exact: true });
+  await expect(descriptionPreview).toBeVisible();
+  expect(await descriptionPreview.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  await descriptionPreview.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(errorDescription);
+  await page.screenshot({ path: path.join(evidence, "grafana-metric-catalog.png"), clip: { x: 260, y: 0, width: 1180, height: 470 } });
+  const catalogSearch = page.getByPlaceholder("Search definitions by name or description");
+  await catalogSearch.fill("payment reliability");
+  await expect(page.getByText("1 of 2 definitions in default", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /checkout_errors/ }).focus();
+  await expect(page.getByRole("tooltip")).toHaveText(errorDescription);
+  await page.getByRole("button", { name: /checkout_errors/ }).click();
   await expect(page.getByLabel("Version", { exact: true })).not.toBeVisible();
   const advancedMetric = page.getByTestId("bayou-metric-advanced").locator("summary");
   await advancedMetric.click();

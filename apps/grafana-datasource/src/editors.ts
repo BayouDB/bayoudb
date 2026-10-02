@@ -1,5 +1,5 @@
 import React from "react";
-import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField } from "@grafana/ui";
+import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
@@ -136,12 +136,11 @@ const STYLES: Record<string, Style> = {
   muted: { fontSize: 11, margin: 0, opacity: 0.55 },
   catalog: { display: "grid", gap: 10 },
   list: { display: "grid", gap: 3 },
-  // A description reads on a line of its own, wrapped rather than ellipsized:
-  // this is the surface the dropdown menu cannot be.
-  item: { background: "transparent", border: "1px solid transparent", borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "8px 10px", textAlign: "left", width: "100%" },
-  itemOn: { background: "rgba(255,120,73,.14)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, padding: "8px 10px", textAlign: "left", width: "100%" },
+  // CSS truncates the preview only; search and the tooltip retain the full text.
+  item: { background: "transparent", border: "1px solid transparent", borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, minWidth: 0, padding: "6px 10px", textAlign: "left", width: "100%" },
+  itemOn: { background: "rgba(255,120,73,.14)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", display: "grid", gap: 2, minWidth: 0, padding: "6px 10px", textAlign: "left", width: "100%" },
   itemName: { fontSize: 13, fontWeight: 600 },
-  itemDescription: { fontSize: 12, opacity: 0.75, whiteSpace: "normal" },
+  itemDescription: { fontSize: 12, minWidth: 0, opacity: 0.75, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   itemMeta: { fontFamily: "monospace", fontSize: 11, opacity: 0.55, whiteSpace: "normal" },
   input: { background: "var(--background-primary, rgba(17,18,24,.6))", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", fontSize: 13, height: 30, padding: "0 8px", width: "100%" },
   config: { display: "grid", gap: 16, maxWidth: 720 },
@@ -377,8 +376,8 @@ function FilterValues({ id, label, values, discovered, loading, error, disabled,
 
 /**
  * The reading path for the catalog: a Grafana drawer wide enough (50vw, at least
- * 568px) that a name, its full description, and its shape each get a line, over
- * the same name-and-description search the dropdown filters on. It names the
+ * 568px) that a name, its description preview, and its shape each get a line.
+ * The full description stays searchable and readable on hover or focus. It names the
  * namespace it is listing, because the same definition name may exist in
  * several and the drawer is where that ambiguity would otherwise read as a
  * duplicate.
@@ -422,7 +421,7 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
         : matches.length === 0 ? h("p", { style: STYLES.muted }, "No definition matches this search.") : null,
       ...shown.map((definition) => {
         const selected = definition.definitionId === selectedId;
-        return h("button", {
+        const row = h("button", {
           key: definition.definitionId,
           type: "button",
           style: selected ? STYLES.itemOn : STYLES.item,
@@ -434,12 +433,16 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
         },
           h("span", { style: { ...STYLES.itemName, display: "flex", alignItems: "center", gap: 8 } },
             h(Icon, { name: definitionIcon(definition), title: definitionKindLabel(definition), size: "sm" }), definition.name),
+          definition.description ? h("span", { style: STYLES.itemDescription }, definition.description) : null,
           h("span", { style: STYLES.itemMeta }, [
             `v${definition.currentVersion}`,
             ...definition.kind === "derived_metric" ? [DERIVED_STATUS[definition.status]] : [],
-            describeDefinition(definition),
+            definitionShape(definition),
           ].join(" · ")),
         );
+        return definition.description
+          ? h(Tooltip, { key: definition.definitionId, content: definition.description, placement: "left", interactive: true }, row)
+          : row;
       }),
       shown.length < matches.length
         ? h("p", { style: STYLES.muted }, `Showing the first ${shown.length} matches — search to narrow the remaining ${matches.length - shown.length}.`)
