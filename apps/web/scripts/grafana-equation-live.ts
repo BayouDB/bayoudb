@@ -117,7 +117,7 @@ try {
   const evidence = path.join(root, "target/benchmark-results");
   await mkdir(evidence, { recursive: true });
   await page.getByRole("button", { name: "Chart equation", exact: true }).scrollIntoViewIfNeeded();
-  await page.getByRole("group", { name: "Query mode", exact: true }).locator("..").screenshot({ path: path.join(evidence, "grafana-chart-equation-editor.png") });
+  await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-chart-equation-editor.png") });
   await page.screenshot({ path: path.join(evidence, "grafana-chart-equation.png"), fullPage: true });
   expect(pageErrors).toEqual([]);
   // Save the actual editor state through Grafana, then reload it.

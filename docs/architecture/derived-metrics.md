@@ -62,9 +62,11 @@ The response identifies the source as `inline_equation`, includes the effective
 inserts one null marker between discontinuous result buckets so its default
 rendering shows a gap without expanding all absent buckets.
 
-The editor offers a separate **Chart equation** mode beside the catalog mode:
-lettered input rows, a formula with percentage/ratio/difference/sum examples,
-shared-label split controls, a compatible interval, and an optional legend name.
+The editor offers a separate **Chart equation** mode beside the catalog mode,
+selected with underlined text controls. Compact lettered rows keep filters beside
+their inputs, and Apply sits beside the formula. Text examples offer percentage,
+ratio, difference, and sum formulas. Shared-label split controls, a compatible
+interval, and an optional legend name follow below.
 Input filters belong to their row. Versions are pinned on selection and visible;
 switching versions is explicit. Formula edits are saved immediately but run only
 on Apply or Enter, so typing does not produce repeated queries. Removing an input

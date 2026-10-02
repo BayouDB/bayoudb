@@ -104,6 +104,9 @@ const BORDER = "var(--border-weak, rgba(170,170,190,.24))";
 const SURFACE = "var(--background-secondary, rgba(170,170,190,.07))";
 const STYLES: Record<string, Style> = {
   root: { display: "grid", fontSize: 12, gap: 6 },
+  mode: { background: "transparent", border: 0, borderBottom: "2px solid transparent", color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "7px 0", whiteSpace: "nowrap" },
+  textAction: { background: "transparent", border: 0, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "3px 0", textAlign: "left" },
+  equationHint: { fontSize: 11, margin: 0, opacity: 0.65 },
   row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 },
   rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 62 },
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
@@ -494,9 +497,13 @@ export function QueryEditorForm({
       description: "This definition was deleted, or this credential cannot see it.",
     });
   }
-  const modePicker = h("div", { style: STYLES.row, role: "group", "aria-label": "Query mode" },
+  const modePicker = h("div", { style: { ...STYLES.row, gap: 20 }, role: "group", "aria-label": "Query mode" },
     ...[{ value: "catalog", label: "Metric / saved equation" }, { value: "inline_equation", label: "Chart equation" }].map((mode) => h("button", {
-      key: mode.value, type: "button", style: (query.sourceKind === "inline_equation") === (mode.value === "inline_equation") ? STYLES.chipOn : STYLES.chip,
+      key: mode.value, type: "button", style: {
+        ...STYLES.mode,
+        ...((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")
+          ? { borderBottomColor: ACCENT, fontWeight: 600 } : { opacity: 0.65 }),
+      },
       "aria-pressed": (query.sourceKind === "inline_equation") === (mode.value === "inline_equation"),
       onClick: () => {
         if ((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")) return;
@@ -511,12 +518,13 @@ export function QueryEditorForm({
       },
     }, mode.label)),
   );
-  if (query.sourceKind === "inline_equation") return h("div", { style: STYLES.root },
-    modePicker,
-    h("p", { style: STYLES.muted }, "Calculate with metrics in this chart. Saved with the Grafana panel; no BayouDB equation is created."),
-    h(Dropdown, { id: "bayou-namespace", label: "Namespace", options: namespaceOptions, value: namespaceValue,
-      loading: namespacesLoading, disabled: namespacesLoading || namespaces.length === 0, width: 30,
-      placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) }),
+  if (query.sourceKind === "inline_equation") return h("div", { style: { ...STYLES.root, gap: 12 }, "data-testid": "bayou-equation-editor" },
+    h("div", { style: { ...STYLES.row, justifyContent: "space-between", borderBottom: `1px solid ${BORDER}`, paddingBottom: 4 } },
+      modePicker,
+      h(Dropdown, { id: "bayou-namespace", label: "Namespace", inline: true, options: namespaceOptions, value: namespaceValue,
+        loading: namespacesLoading, disabled: namespacesLoading || namespaces.length === 0, width: 18,
+        placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) })),
+    h("p", { style: STYLES.equationHint }, "Combine metrics here. Saved with this panel."),
     namespacesError ? h("p", { role: "alert", style: STYLES.warning }, namespacesError,
       h("button", { type: "button", onClick: onRetryNamespaces }, "Retry namespaces")) : null,
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
@@ -953,13 +961,13 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         if (!functions.some((option) => option.value === selected)) functions.push({ value: selected, label: selected, description: "Selected aggregate" });
         const filters = input.filters;
         const changeFilter = (index: number, changes: Partial<BayouFilter>) => patchInput(input.slot, { filters: filters.map((filter, at) => at === index ? { ...filter, ...changes } : filter) });
-        return h("div", { key: input.slot, style: { ...STYLES.section, border: `1px solid ${BORDER}`, borderRadius: 4, padding: 10 }, role: "group", "aria-label": `Input ${letter}` },
+        return h("div", { key: input.slot, style: { ...STYLES.section, padding: "3px 0" }, role: "group", "aria-label": `Input ${letter}` },
           h("div", { style: STYLES.row },
-            h("strong", { style: { fontFamily: "monospace", fontSize: 15, width: 20 } }, letter),
+            h("strong", { style: { fontFamily: "monospace", fontSize: 13, color: ACCENT, width: 22, flexShrink: 0 } }, letter),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`,
               options: [...catalog.map((item) => ({ value: item.definitionId, label: item.name, description: describeDefinition(item) })),
                 ...input.definitionId && !definition ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
-              value: input.definitionId ?? null, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 34,
+              value: input.definitionId ?? null, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
               onChange: (option) => {
                 const next = catalog.find((item) => item.definitionId === option.value)!;
                 const version = next.versions.find((item) => item.version === next.currentVersion)!;
@@ -972,15 +980,18 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
                 ? { kind: "percentiles", values: [Number(option.value.slice(2))] } : { kind: option.value as Exclude<BayouFunction["kind"], "percentiles"> } }) }),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-version`, label: `${letter} version`,
               options: definition?.versions.map((version) => ({ value: String(version.version), label: `v${version.version}${version.version === definition.currentVersion ? " · latest" : ""}` })) ?? [],
-              value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 15,
+              value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 14, title: "Pinned version — later metric changes do not update this input",
               onChange: (option) => {
                 const version = definition!.versions.find((item) => item.version === Number(option.value))!;
                 patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" } });
               } }),
-            h("button", { type: "button", style: STYLES.remove, "aria-label": `Remove input ${letter}`, disabled: equation.inputs.length === 1,
+            h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled || !metadata?.labels.length ? 0.4 : 0.8, padding: "3px 6px" },
+              "aria-label": `+ Filter ${letter}`, title: `Filter input ${letter}`, disabled: disabled || !metadata?.labels.length,
+              onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, "+ Filter"),
+            h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
               onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
-          ...filters.map((filter, index) => h("div", { key: index, style: STYLES.row },
+          ...filters.map((filter, index) => h("div", { key: index, style: { ...STYLES.row, paddingLeft: 28 } },
             h(Dropdown, { id: `equation-${query.refId}-${letter}-filter-${index}`, label: `${letter} filter label`, width: 18,
               options: metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? [], value: filter.label,
               onChange: (option) => changeFilter(index, { label: option.value, values: [] }) }),
@@ -999,46 +1010,48 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
               onClick: () => patchInput(input.slot, { filters: filters.filter((_, at) => at !== index) }) }, "×"),
             filter.values.length === 0 ? h("span", { style: STYLES.muted }, "Add a value to apply this filter") : null,
           )),
-          h("button", { type: "button", style: { ...STYLES.chip, justifySelf: "start" }, disabled: disabled || !metadata?.labels.length,
-            onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, `+ Filter ${letter}`),
         );
       }),
-      h("button", { type: "button", style: { ...STYLES.chip, justifySelf: "start" }, disabled: equation.inputs.length >= 4 || disabled,
+      h("button", { type: "button", style: { ...STYLES.textAction, marginLeft: 28, justifySelf: "start", opacity: equation.inputs.length >= 4 || disabled ? 0.4 : 0.8 }, disabled: equation.inputs.length >= 4 || disabled,
         onClick: () => {
           const slot = [0, 1, 2, 3].find((slot) => !equation.inputs.some((input) => input.slot === slot))!;
           patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [] }] });
         } }, "+ Add input"),
     ),
-    h("label", { style: STYLES.field }, h("span", { style: STYLES.fieldLabel }, "Formula"),
-      h("input", { style: { ...STYLES.input, fontFamily: "monospace", maxWidth: 640 }, value: equation.expression,
-        placeholder: "A / B * 100", maxLength: 2048, "aria-invalid": !!compilation.error,
-        onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
-        onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === "Enter") { event.preventDefault(); apply(); } } })),
-    h("div", { style: STYLES.row }, h("span", { style: STYLES.muted }, "Try:"),
-      ...[{ name: "Percentage", text: "A / B * 100" }, { name: "Ratio", text: "A / B" }, { name: "Difference", text: "A - B" }, { name: "Sum", text: "A + B" }].map((example) =>
-        h("button", { key: example.name, type: "button", style: STYLES.chip, title: example.text, onClick: () => {
-          const inputs = [...equation.inputs];
-          for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [] });
-          patchEquation({ expression: example.text, inputs });
-        } }, `${example.name} · ${example.text}`))),
-    h("p", { style: STYLES.muted }, "A–D are inputs above. Use numbers, + − * / and parentheses. Each input is aggregated before calculation."),
+    h("div", { style: STYLES.section },
+      h("div", { style: { ...STYLES.row, alignItems: "flex-end" } },
+        h("label", { style: { ...STYLES.field, flex: "1 1 200px" } }, h("span", { style: STYLES.fieldLabel }, "Formula"),
+          h("input", { style: { ...STYLES.input, fontFamily: "monospace" }, value: equation.expression,
+            placeholder: "A / B * 100", maxLength: 2048, "aria-invalid": !!compilation.error,
+            onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
+            onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === "Enter") { event.preventDefault(); apply(); } } })),
+        h("button", { type: "button", "aria-label": "Apply equation", title: "Run equation (Enter)",
+          style: { ...STYLES.textAction, background: ACCENT, color: "#16171d", fontWeight: 600, height: 30, padding: "0 16px", opacity: disabled || problem ? 0.4 : 1 },
+          disabled: disabled || !!problem, onClick: apply }, "Apply")),
+      h("div", { style: { ...STYLES.row, gap: 12 } }, h("span", { style: STYLES.equationHint }, "Examples"),
+        ...[{ name: "Percentage", text: "A / B * 100" }, { name: "Ratio", text: "A / B" }, { name: "Difference", text: "A - B" }, { name: "Sum", text: "A + B" }].map((example) =>
+          h("button", { key: example.name, type: "button", style: { ...STYLES.textAction, fontSize: 11, textDecoration: "underline", textUnderlineOffset: 3, opacity: 0.85 }, title: example.text, onClick: () => {
+            const inputs = [...equation.inputs];
+            for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [] });
+            patchEquation({ expression: example.text, inputs });
+          } }, example.name))),
+      h("p", { style: STYLES.equationHint }, "Use the input letters with numbers, + − * / and parentheses.")),
     problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
     h("div", { style: STYLES.row }, h("span", { style: STYLES.rowLabel }, "Split by"),
       ...[...new Set([...shape.labels, ...equation.groupBy ?? []])].map((label) => {
         const selected = (equation.groupBy ?? []).includes(label);
-        return h("button", { key: label, type: "button", style: selected ? STYLES.chipOn : STYLES.chip, "aria-pressed": selected,
+        return h("button", { key: label, type: "button", style: { ...(selected ? STYLES.tagOn : STYLES.tagOff), borderRadius: 12, padding: "0 9px" }, "aria-pressed": selected,
           onClick: () => patchEquation({ groupBy: selected ? equation.groupBy!.filter((item) => item !== label) : [...equation.groupBy ?? [], label] }) }, label);
       }),
-      h("span", { style: STYLES.muted }, equation.groupBy?.length ? "Matches the same label values across every input" : "One line · only shared labels can split the result")),
+      h("span", { style: STYLES.equationHint, title: "Only labels shared by all inputs are offered; matching values are combined." }, equation.groupBy?.length ? "Shared labels only" : "None selected · one line")),
     h("div", { style: STYLES.row },
-      h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 28,
+      h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
         options: [{ value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
         value: equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
         onChange: (option) => patchEquation({ bucketSeconds: option.value ? Number(option.value) : undefined }) }),
-      h("label", { style: { ...STYLES.row, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
+      h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
-    h("p", { style: STYLES.muted }, "Versions stay pinned. Missing inputs or division by zero leave gaps. Apply to update the chart."),
-    h("button", { type: "button", style: { ...STYLES.chipOn, justifySelf: "start", height: 32 }, disabled: disabled || !!problem, onClick: apply }, "Apply equation"),
+    h("p", { style: STYLES.equationHint }, "Versions stay pinned. Missing inputs or division by zero leave gaps."),
   );
 }
 

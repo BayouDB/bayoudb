@@ -56,16 +56,17 @@ The harness builds the plugin for an isolated control-plane fixture, force-recre
 Choose **Chart equation** in a BayouDB query to calculate a value just for that
 panel. Pick metrics for **A** and **B**, choose an aggregate for each, then write
 `A / B * 100` or select a Percentage, Ratio, Difference, or Sum example. Press
-**Apply equation** or Enter in the formula. The optional **Legend** field names
-the result. Save the dashboard to keep the equation; it creates no BayouDB
+**Apply** beside the formula or Enter in the formula. The optional **Legend**
+field names the result. Save the dashboard to keep the equation; it creates no BayouDB
 catalog object and requires only the datasource's existing query credential.
 
 Up to four inputs are supported. Remove B to scale one metric (for example
 `A / 1000`), or add C/D for more arithmetic. Letters refer to inputs inside this
 equation, not Grafana query reference IDs. Each input pins the metric version
 shown beside it. An input accepts one aggregate, including a single percentile.
-**Filter A/B** narrows only that input: choose a label and `in`/`not in`, type an
-exact value and press Enter to add it to the set. Empty filter rows are ignored.
+**+ Filter** on an input row narrows only that input: choose a label and
+`in`/`not in`, type an exact value and press Enter to add it to the set. Empty
+filter rows are ignored.
 
 **Split by** offers labels declared by every input. Each input is aggregated at
 that split before the formula runs, so a ratio of sums stays a ratio of sums.
