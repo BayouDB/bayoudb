@@ -81,7 +81,7 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
       await page.getByLabel("Password", { exact: true }).fill(state.users[email].password);
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await expect(page.getByLabel("Organization", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Create organization", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Create organization", exact: true })).toHaveCount(0);
     }
     for (const [slug, name, other] of [
       ["demo-acme", "Acme Analytics", "Northstar Commerce"],

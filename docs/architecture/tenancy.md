@@ -94,17 +94,21 @@ be deployed together.
 Shared storage remains configured once by the deployment administrator.
 
 `auth:bootstrap` creates the default organization and its administrator membership
-idempotently. The organization selector lets the deployment administrator create
-additional organizations, each with a default namespace, Administrator role, and
-sampling settings. Authenticated users may create additional organizations; creation
-makes the creator that organization's Administrator and never grants platform access.
+idempotently. Organization creation is not available in the signed-in console.
+Customers create their initial organization at signup; existing customers cannot
+create additional organizations. The authenticated organization-creation API is
+restricted to the deployment administrator for provisioning, including demo setup.
+Creation provisions a default namespace, Administrator role, and sampling settings.
+The console shows the organization name directly for users with one membership;
+the switcher appears only when the user has multiple memberships. Invitations
+remain the explicit way for an existing customer to join another organization.
 Creation takes only an organization name. The server derives an internal URL-safe
 slug with the organization's UUID suffix, so duplicate names and non-Latin names
 work without asking users to choose an identifier.
 
 Public `/signup` creates a local identity, organization, Administrator membership,
 default namespace, sampling settings, and browser session atomically. Existing
-accounts sign in before creating another organization. Signup never attaches a
+accounts sign in to their existing organization. Signup never attaches a
 new password to an existing identity. `BAYOU_SIGNUP_ENABLED=false` disables public
 signup for private installs; invitations remain available. Signup and new-account
 invitation forms require matching password confirmation before submitting; existing

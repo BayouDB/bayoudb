@@ -2,18 +2,15 @@
 import { useState } from "react";
 import { Building2 } from "lucide-react";
 import { api } from "./api";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -31,10 +28,8 @@ export function OrganizationSwitcher({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  async function switchTo(organizationId: string, destination = "/") {
+  async function switchTo(organizationId: string) {
     setPending(true);
     setError(undefined);
     try {
@@ -43,7 +38,8 @@ export function OrganizationSwitcher({
         body: JSON.stringify({ organizationId }),
       });
       // Discard all tenant caches and editor state with a fresh document.
-      window.location.assign(destination);
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/");
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -88,18 +84,25 @@ export function OrganizationSwitcher({
             </SelectContent>
           </Select>
         </Field>
-        <Button
-          variant="ghost"
-          size="xs"
-          disabled={pending}
-          onClick={() => {
-            setSwitcherOpen(false);
-            setCreating(true);
-            setError(undefined);
-          }}
-        >
-          Create organization
-        </Button>
+      </div>
+    );
+  }
+  if (organizations.length === 1) {
+    const organization = organizations[0]!;
+    return (
+      <div
+        role="group"
+        aria-label="Organization"
+        title={organization.name}
+        className="min-w-0 px-2 py-1"
+      >
+        <span className="text-xs text-muted-foreground max-[900px]:hidden">
+          Organization
+        </span>
+        <p className="truncate text-sm font-medium max-[900px]:sr-only">
+          {organization.name}
+        </p>
+        <Building2 aria-hidden="true" className="size-4 min-[901px]:hidden" />
       </div>
     );
   }
@@ -128,81 +131,11 @@ export function OrganizationSwitcher({
           {switcherOpen && picker()}
         </DialogContent>
       </Dialog>
-      {error && !creating && (
+      {error && (
         <p role="alert" className="break-words px-2 text-xs text-destructive">
           {error}
         </p>
       )}
-      <Dialog
-        open={creating}
-        onOpenChange={(open) => {
-          if (!pending) setCreating(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Create organization</DialogTitle>
-            <DialogDescription>
-              You will be the administrator of a new, separate workspace.
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            className="grid gap-3"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              if (pending) return;
-              setPending(true);
-              setError(undefined);
-              try {
-                const org = await api<{ id: string }>(
-                  "/api/control/organizations",
-                  { method: "POST", body: JSON.stringify({ name }) },
-                );
-                await switchTo(org.id, "/users");
-              } catch (cause) {
-                setError(
-                  cause instanceof Error
-                    ? cause.message
-                    : "Could not create organization",
-                );
-                setPending(false);
-              }
-            }}
-          >
-            <Field>
-              <FieldLabel htmlFor="organization-name">
-                Organization name
-              </FieldLabel>
-              <Input
-                id="organization-name"
-                required
-                maxLength={80}
-                disabled={pending}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </Field>
-            {error && (
-              <Alert variant="danger" role="alert">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={pending}
-                onClick={() => setCreating(false)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={pending}>
-                {pending ? "Creating…" : "Create"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

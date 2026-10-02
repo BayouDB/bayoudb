@@ -8,9 +8,32 @@ test("signup, team invitations, organization switching, and platform administrat
   const fixture = await FullStackFixture.start({ configureStorage: false });
   const ownerContext = await browser.newContext();
   const memberContext = await browser.newContext();
+  const secondOwnerContext = await browser.newContext();
   const platformContext = await browser.newContext();
   const errors: string[] = [];
   try {
+    async function expectNoOrganizationCreation(page: Page) {
+      await expect(
+        page.getByRole("button", { name: "Create organization", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Choose organization" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("combobox", { name: "Organization", exact: true }),
+      ).toHaveCount(0);
+      const response = await page
+        .context()
+        .request.post(`${fixture.controlOrigin}/api/control/organizations`, {
+          headers: { origin: fixture.controlOrigin },
+          data: { name: "Unwanted organization" },
+        });
+      expect(response.status()).toBe(403);
+      const organizations = await page
+        .context()
+        .request.get(`${fixture.controlOrigin}/api/control/organizations`);
+      expect((await organizations.json()).organizations).toHaveLength(1);
+    }
     const owner = await ownerContext.newPage();
     let signupRequests = 0;
     owner.on("request", (request) => {
@@ -68,7 +91,9 @@ test("signup, team invitations, organization switching, and platform administrat
         () => document.documentElement.scrollWidth <= window.innerWidth,
       ),
     ).toBe(true);
+    await expectNoOrganizationCreation(owner);
     await owner.setViewportSize({ width: 1440, height: 900 });
+    await expectNoOrganizationCreation(owner);
     await expect(
       owner.getByLabel("Organization", { exact: true }),
     ).toContainText("Acme Analytics");
@@ -168,6 +193,7 @@ test("signup, team invitations, organization switching, and platform administrat
       .getByRole("button", { name: "Create account and join" })
       .click();
     await expect(member).toHaveURL(`${fixture.controlOrigin}/`);
+    await expectNoOrganizationCreation(member);
     await expect(
       member.getByLabel("Organization", { exact: true }),
     ).toContainText("Acme Analytics");
@@ -193,19 +219,31 @@ test("signup, team invitations, organization switching, and platform administrat
       path: testInfo.outputPath("organization-members.png"),
       fullPage: true,
     });
-    await owner
-      .getByRole("button", { name: "Create organization", exact: true })
-      .click();
-    await owner.getByLabel("Organization name").fill("Northstar");
-    await expect(owner.getByLabel("Organization slug")).toHaveCount(0);
-    await owner.getByRole("button", { name: "Create", exact: true }).click();
+    const secondSignup = await secondOwnerContext.request.post(
+      `${fixture.controlOrigin}/api/auth/signup`,
+      {
+        headers: { origin: fixture.controlOrigin },
+        data: {
+          name: "Northstar Owner",
+          email: "owner@northstar.test",
+          password: "northstar-password-123",
+          organizationName: "Northstar",
+        },
+      },
+    );
+    expect(secondSignup.status()).toBe(201);
+    const secondOwner = await secondOwnerContext.newPage();
+    await secondOwner.goto(`${fixture.controlOrigin}/users`);
+    await expect(
+      secondOwner.getByLabel("Organization", { exact: true }),
+    ).toContainText("Northstar");
+    await expect(
+      secondOwner.getByText("Team Reader", { exact: true }),
+    ).toHaveCount(0);
     await expect(
       owner.getByLabel("Organization", { exact: true }),
-    ).toContainText("Northstar");
-    await expect(owner.getByText("Team Reader", { exact: true })).toHaveCount(
-      0,
-    );
-    const secondLink = await invite(owner, "Administrator");
+    ).toContainText("Acme Analytics");
+    const secondLink = await invite(secondOwner, "Administrator");
     await member.goto(secondLink);
     await expect(member.getByLabel("Your name")).toHaveCount(0);
     await expect(
@@ -275,6 +313,7 @@ test("signup, team invitations, organization switching, and platform administrat
   } finally {
     await ownerContext.close();
     await memberContext.close();
+    await secondOwnerContext.close();
     await platformContext.close();
     await fixture.stop();
   }

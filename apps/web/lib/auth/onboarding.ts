@@ -114,7 +114,7 @@ export async function signupUsing(
       .limit(1);
     if (existing || email === DEPLOYMENT_ADMIN_EMAIL)
       throw conflict(
-        "An account with this email already exists. Sign in to create an organization.",
+        "An account with this email already exists. Sign in to your existing organization.",
       );
     const id = await createIdentity(tx, email, name, password);
     const org = await createOrganizationUsing(

@@ -14,8 +14,9 @@ snapshots; `tenancy-stack.live.ts` verifies two tenants with identical event
 selectors through actual ingestion and Query API results. `mcp.live.ts` checks
 organization switching and refresh-token tenant binding. Run
 `bunx playwright test integration/browser/tenancy.pw.ts` from `apps/web` to exercise
-login, organization creation/switching, catalog separation, and one-time query-key
-state clearing in Chromium. These suites use isolated databases on the shared stack.
+login, platform organization provisioning/switching, catalog separation, and
+one-time query-key state clearing in Chromium. These suites use isolated databases
+on the shared stack.
 
 `storage-migration.live.ts` reproduces the demo's schema-v1 snapshot rejection,
 then exercises fresh and interrupted upgrades, data preservation, idempotence, and
@@ -30,7 +31,8 @@ revocation, and concurrent single-use acceptance against isolated Postgres.
 It is included in `bun run test:integration`.
 
 `bunx playwright test integration/browser/onboarding.pw.ts` verifies mobile signup,
-organization member invitations for new and existing accounts, tenant-local role
+denied organization creation for customer admins and members, organization member
+invitations for new and existing accounts, tenant-local role
 changes across workspace switching, and the platform directory's global boundary.
 `tenancy.pw.ts` verifies cache clearing; `saas-demo.pw.ts` verifies idempotent demo
 provisioning through the same invitation APIs. `BAYOU_ACCEPTANCE_PHASE=rbac bunx
