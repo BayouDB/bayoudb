@@ -91,7 +91,7 @@ try {
   expect(login).toBe(200);
   const editUrl = `${origin}/d/${uid}/chart-equation-acceptance?orgId=1&editPanel=1`;
   await page.goto(editUrl);
-  await page.getByRole("button", { name: "Chart equation", exact: true }).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Formula", exact: true }).waitFor({ timeout: 30_000 });
   const evidence = path.join(root, "target/benchmark-results");
   await mkdir(evidence, { recursive: true });
   // Exercise the catalog editor before switching to a panel-local equation.
@@ -120,7 +120,7 @@ try {
   await page.getByTestId("bayou-metric-editor").screenshot({ path: path.join(evidence, "grafana-metric-editor.png") });
   await page.getByRole("button", { name: "Remove region filter", exact: true }).click();
   await page.getByRole("button", { name: "Remove max", exact: true }).click();
-  await page.getByRole("button", { name: "Chart equation", exact: true }).click();
+  await page.getByRole("button", { name: "Formula", exact: true }).click();
   await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("A / B * 100");
   await page.getByLabel("B metric", { exact: true }).click();
   await page.getByText("checkout_total", { exact: true }).click();
@@ -156,7 +156,7 @@ try {
   await page.getByLabel("Formula", { exact: true }).fill("A /");
   await expect(page.getByRole("button", { name: "Apply equation", exact: true })).toBeDisabled();
   await page.getByLabel("Formula", { exact: true }).fill("A / B * 100");
-  await page.getByRole("button", { name: "Chart equation", exact: true }).scrollIntoViewIfNeeded();
+  await page.getByRole("button", { name: "Formula", exact: true }).scrollIntoViewIfNeeded();
   await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-chart-equation-editor.png") });
   await page.screenshot({ path: path.join(evidence, "grafana-chart-equation.png"), fullPage: true });
   expect(pageErrors).toEqual([]);

@@ -522,7 +522,7 @@ export function QueryEditorForm({
     });
   }
   const modePicker = h("div", { style: { ...STYLES.row, gap: 20 }, role: "group", "aria-label": "Query mode" },
-    ...[{ value: "catalog", label: "Metric / saved equation" }, { value: "inline_equation", label: "Chart equation" }].map((mode) => h("button", {
+    ...[{ value: "catalog", label: "Metrics" }, { value: "inline_equation", label: "Formula" }].map((mode) => h("button", {
       key: mode.value, type: "button", style: {
         ...STYLES.mode,
         ...((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")

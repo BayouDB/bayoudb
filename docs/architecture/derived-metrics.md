@@ -62,8 +62,8 @@ The response identifies the source as `inline_equation`, includes the effective
 inserts one null marker between discontinuous result buckets so its default
 rendering shows a gap without expanding all absent buckets.
 
-The editor offers a separate **Chart equation** mode beside the catalog mode,
-selected with underlined text controls. Compact lettered rows keep filters beside
+The editor offers **Metrics** for catalog sources and **Formula** for a chart
+equation, selected with underlined text controls. Compact lettered rows keep filters beside
 their inputs, and Apply sits beside the formula. Text examples offer percentage,
 ratio, difference, and sum formulas. Shared-label split controls, a compatible
 interval, and an optional legend name follow below.

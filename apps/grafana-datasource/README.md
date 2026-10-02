@@ -53,8 +53,8 @@ The harness builds the plugin for an isolated control-plane fixture, force-recre
 
 ## Chart equations
 
-Choose **Chart equation** in a BayouDB query to calculate a value just for that
-panel. Pick metrics for **A** and **B**, choose an aggregate for each, then write
+Choose **Formula** in a BayouDB query to calculate a value just for that
+panel. **Metrics** browses existing metrics and saved equations. Pick metrics for **A** and **B**, choose an aggregate for each, then write
 `A / B * 100` or select a Percentage, Ratio, Difference, or Sum example. Press
 **Apply** beside the formula or Enter in the formula. The optional **Legend**
 field names the result. Save the dashboard to keep the equation; it creates no BayouDB
