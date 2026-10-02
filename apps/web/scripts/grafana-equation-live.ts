@@ -95,6 +95,19 @@ try {
   const evidence = path.join(root, "target/benchmark-results");
   await mkdir(evidence, { recursive: true });
   // Exercise the catalog editor before switching to a panel-local equation.
+  await expect(page.getByLabel("Version", { exact: true })).not.toBeVisible();
+  const advancedMetric = page.getByTestId("bayou-metric-advanced").locator("summary");
+  await advancedMetric.click();
+  await page.getByLabel("Version", { exact: true }).click();
+  await page.getByText("Version 1", { exact: true }).click();
+  await advancedMetric.click();
+  await expect(advancedMetric).toContainText("pinned to v1");
+  await expect(page.getByLabel("Version", { exact: true })).not.toBeVisible();
+  await advancedMetric.click();
+  await page.getByLabel("Version", { exact: true }).click();
+  await page.getByText("Current · v1", { exact: true }).click();
+  await advancedMetric.click();
+  await expect(advancedMetric).toHaveText("Advanced");
   await page.getByLabel("Add function", { exact: true }).click();
   await page.getByText("max()", { exact: true }).click();
   await page.getByRole("button", { name: "Edit sum", exact: true }).click();
@@ -111,6 +124,13 @@ try {
   await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("A / B * 100");
   await page.getByLabel("B metric", { exact: true }).click();
   await page.getByText("checkout_total", { exact: true }).click();
+  await expect(page.getByLabel("A version", { exact: true })).not.toBeVisible();
+  const advancedEquation = page.getByTestId("bayou-equation-advanced").locator("summary");
+  await advancedEquation.click();
+  await expect(page.getByLabel("A version", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("B version", { exact: true })).toBeVisible();
+  await advancedEquation.click();
+  await expect(page.getByLabel("A version", { exact: true })).not.toBeVisible();
   await page.getByRole("button", { name: "region", exact: true }).click();
   await page.getByRole("textbox", { name: "Legend", exact: true }).fill("Error rate");
   const applied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
@@ -154,7 +174,7 @@ try {
   await page.getByLabel("A filter value", { exact: true }).click();
   await expect(page.getByText("ap", { exact: true })).toBeVisible(); // Restored row discovers unselected values.
   await page.getByLabel("A filter value", { exact: true }).press("Escape");
-  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, checked: ["LCM 30s/60s", "ratio of sums", "shared labels", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "dashboard reload"] }, null, 2));
+  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, checked: ["LCM 30s/60s", "ratio of sums", "shared labels", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "collapsed advanced version controls", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "dashboard reload"] }, null, 2));
   console.log("Grafana chart equation acceptance passed; evidence in target/benchmark-results/grafana-chart-equation.{png,json}");
 } finally {
   await browser?.close();

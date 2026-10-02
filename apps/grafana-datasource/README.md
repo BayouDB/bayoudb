@@ -62,8 +62,9 @@ catalog object and requires only the datasource's existing query credential.
 
 Up to four inputs are supported. Remove B to scale one metric (for example
 `A / 1000`), or add C/D for more arithmetic. Letters refer to inputs inside this
-equation, not Grafana query reference IDs. Each input pins the metric version
-shown beside it. An input accepts one aggregate, including a single percentile.
+equation, not Grafana query reference IDs. Each input pins the current metric
+version when added. Rarely needed version changes are under **Advanced**; older
+pins are noted beside its collapsed label. An input accepts one aggregate, including a single percentile.
 **+ Filter** on an input row narrows only that input: choose a label and
 `in`/`not in`, then search and select values discovered for that metric version
 in the panel time range. Selected values are removable chips. Suggestions refresh

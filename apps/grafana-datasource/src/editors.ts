@@ -106,6 +106,7 @@ const STYLES: Record<string, Style> = {
   mode: { background: "transparent", border: 0, borderBottom: "2px solid transparent", color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "7px 0", whiteSpace: "nowrap" },
   textAction: { background: "transparent", border: 0, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "3px 0", textAlign: "left" },
   equationHint: { fontSize: 11, margin: 0, opacity: 0.65 },
+  advancedSummary: { cursor: "pointer", fontSize: 12, opacity: 0.7, padding: "3px 0", width: "fit-content" },
   row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0 },
   rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 72 },
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
@@ -510,7 +511,7 @@ export function QueryEditorForm({
   const namespaceValue = namespace || namespaceUnavailable ? query.namespaceId! : null;
   const definitionOptions: Option[] = catalog.map((item) => ({
     value: item.definitionId,
-    label: definitionLabel(item),
+    label: `${item.name} · ${item.kind === "metric" ? "metric" : "equation"}`,
     description: describeDefinition(item),
   }));
   if (query.definitionId && !definition && !loading && scoped) {
@@ -729,18 +730,6 @@ export function QueryEditorForm({
         onClick: () => onExplorer({ open: true, search: "" }),
       }),
       h(Dropdown, {
-        id: "bayou-version",
-        label: "Version",
-        stacked: true,
-        options: versionOptions,
-        value: versionValue,
-        disabled: !definition,
-        width: "auto",
-        minWidth: 16,
-        maxWidth: 28,
-        onChange: (option) => changeVersion(option.value),
-      }),
-      h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
         stacked: true,
@@ -898,6 +887,23 @@ export function QueryEditorForm({
         }, "×"),
       );
     }),
+    h("details", { key: "catalog-advanced", "data-testid": "bayou-metric-advanced" },
+      h("summary", { style: STYLES.advancedSummary, title: "Advanced query options" }, "Advanced",
+        version.mode === "number" ? ` · pinned to v${version.number}` : version.mode === "all" ? " · all versions" : ""),
+      h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
+        h(Dropdown, {
+          id: "bayou-version",
+          label: "Version",
+          inline: true,
+          options: versionOptions,
+          value: versionValue,
+          disabled: !definition,
+          width: "auto",
+          minWidth: 16,
+          maxWidth: 28,
+          onChange: (option) => changeVersion(option.value),
+        }),
+        h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition."))),
     h("p", { style: { ...STYLES.expression, background: "transparent", border: 0, borderTop: `1px solid ${BORDER}`, borderRadius: 0, padding: "12px 0 0", opacity: 0.65 }, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
       definitions: catalog,
@@ -965,13 +971,6 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
               value: selected, disabled: disabled || !metadata, width: 20,
               onChange: (option) => patchInput(input.slot, { aggregation: option.value.startsWith("p:")
                 ? { kind: "percentiles", values: [Number(option.value.slice(2))] } : { kind: option.value as Exclude<BayouFunction["kind"], "percentiles"> } }) }),
-            h(Dropdown, { id: `equation-${query.refId}-${letter}-version`, label: `${letter} version`,
-              options: definition?.versions.map((version) => ({ value: String(version.version), label: `v${version.version}${version.version === definition.currentVersion ? " · latest" : ""}` })) ?? [],
-              value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 14, title: "Pinned version — later metric changes do not update this input",
-              onChange: (option) => {
-                const version = definition!.versions.find((item) => item.version === Number(option.value))!;
-                patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" } });
-              } }),
             h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled || !metadata?.labels.length ? 0.4 : 0.8, padding: "3px 6px" },
               "aria-label": `+ Filter ${letter}`, title: `Filter input ${letter}`, disabled: disabled || !metadata?.labels.length,
               onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, "+ Filter"),
@@ -1035,7 +1034,26 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         onChange: (option) => patchEquation({ bucketSeconds: option.value ? Number(option.value) : undefined }) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
-    h("p", { style: STYLES.equationHint }, "Versions stay pinned. Missing inputs or division by zero leave gaps."),
+    h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },
+      h("summary", { style: STYLES.advancedSummary, title: "Advanced equation options" }, "Advanced",
+        ...equation.inputs.flatMap((input) => {
+          const definition = catalog.find((item) => item.definitionId === input.definitionId);
+          return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
+        })),
+      h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
+        h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
+        h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {
+          const letter = inputLetter(input.slot);
+          const definition = catalog.find((item) => item.definitionId === input.definitionId);
+          return h(Dropdown, { key: input.slot, id: `equation-${query.refId}-${letter}-version`, label: `${letter} version`, inline: true,
+            options: definition?.versions.map((version) => ({ value: String(version.version), label: `v${version.version}${version.version === definition.currentVersion ? " · latest" : ""}` })) ?? [],
+            value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 18, title: "Pinned version — later metric changes do not update this input",
+            onChange: (option) => {
+              const version = definition!.versions.find((item) => item.version === Number(option.value))!;
+              patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" } });
+            } });
+        })))),
+    h("p", { style: STYLES.equationHint }, "Missing inputs or division by zero leave gaps."),
   );
 }
 

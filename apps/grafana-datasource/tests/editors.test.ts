@@ -177,7 +177,7 @@ test("query builder exposes discovery-backed controls without manual query field
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup", "bayou-add-function"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "bayou-version"]);
   expect(rendered).toContain("sum(*)");
   expect(rendered).not.toContain("Group by none");
 });
@@ -429,8 +429,8 @@ test("the metric dropdown preserves names and places a compact kind badge in des
   // Name is the full, unprefixed value in the selected field. Its type remains
   // scannable as a compact marker on the muted description line.
   expect(metric.props.options).toEqual([
-    { value: definitions[1]!.definitionId, label: "checkout_revenue · metric · v1", description: "numeric · 1m · no labels — Order totals per checkout" },
-    { value: definitions[0]!.definitionId, label: "login_latency · metric · v3", description: "numeric · 1m · region platform — Observed login duration" },
+    { value: definitions[1]!.definitionId, label: "checkout_revenue · metric", description: "numeric · 1m · no labels — Order totals per checkout" },
+    { value: definitions[0]!.definitionId, label: "login_latency · metric", description: "numeric · 1m · region platform — Observed login duration" },
   ]);
   expect(metric.props.value).toBe(definitions[0]!.definitionId);
 
@@ -442,7 +442,7 @@ test("the metric dropdown preserves names and places a compact kind badge in des
   expect(renamedMetric.props.value).toBe(baseQuery.definitionId);
   expect(renamedMetric.props.options[1]).toMatchObject({
     value: baseQuery.definitionId,
-    label: "request_latency · metric · v3",
+    label: "request_latency · metric",
   });
   expect(renamed.patches).toEqual([]);
 
@@ -541,18 +541,18 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   const { tree } = await render({ definitions: mixedDefinitions, query: derivedQuery });
   const rendered = text(tree);
 
-  // The first line carries name/type/status/version; value shape and prose stay
+  // The picker keeps the name and kind prominent; shape and prose stay
   // together on the second line.
   expect(dropdown(tree, "bayou-metric").props.options.find((option) => option.value === derivedDefinition.definitionId)).toEqual({
     value: derivedDefinition.definitionId,
-    label: "checkout_error_share · equation · current · v2",
+    label: "checkout_error_share · equation",
     description: "1m · % · region platform — Share of checkouts that failed",
   });
 
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-version", "bayou-rollup"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-version"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");

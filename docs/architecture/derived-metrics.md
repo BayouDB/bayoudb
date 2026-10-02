@@ -73,8 +73,9 @@ equation itself need not be valid to discover values. Suggestions are scoped to
 the namespace, source version, label, other completed filters, and panel time
 range. Saved rows preload suggestions; stale responses cannot replace newer
 discovery, and a failed row offers an explicit retry.
-Versions are pinned on selection and visible;
-switching versions is explicit. Formula edits are saved immediately but run only
+Versions are pinned on selection. Manual version controls live in a collapsed
+**Advanced** section; an input pinned to an older version is named in its summary.
+Switching versions is explicit. Formula edits are saved immediately but run only
 on Apply or Enter, so typing does not produce repeated queries. Removing an input
 never renumbers its peers. Namespace changes clear the equation's inputs.
 
