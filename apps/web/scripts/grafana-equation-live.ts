@@ -92,6 +92,21 @@ try {
   const editUrl = `${origin}/d/${uid}/chart-equation-acceptance?orgId=1&editPanel=1`;
   await page.goto(editUrl);
   await page.getByRole("button", { name: "Chart equation", exact: true }).waitFor({ timeout: 30_000 });
+  const evidence = path.join(root, "target/benchmark-results");
+  await mkdir(evidence, { recursive: true });
+  // Exercise the catalog editor before switching to a panel-local equation.
+  await page.getByLabel("Add function", { exact: true }).click();
+  await page.getByText("max()", { exact: true }).click();
+  await page.getByRole("button", { name: "Edit sum", exact: true }).click();
+  await page.getByRole("button", { name: "Group sum by region", exact: true }).click();
+  await page.getByRole("button", { name: "Edit sum", exact: true }).click();
+  await page.getByRole("button", { name: "+ filter", exact: true }).click();
+  await expect(page.getByLabel("Add filter value", { exact: true })).toBeEnabled();
+  await page.getByLabel("Add filter value", { exact: true }).fill("u");
+  await page.getByText("us", { exact: true }).click();
+  await page.getByTestId("bayou-metric-editor").screenshot({ path: path.join(evidence, "grafana-metric-editor.png") });
+  await page.getByRole("button", { name: "Remove region filter", exact: true }).click();
+  await page.getByRole("button", { name: "Remove max", exact: true }).click();
   await page.getByRole("button", { name: "Chart equation", exact: true }).click();
   await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("A / B * 100");
   await page.getByLabel("B metric", { exact: true }).click();
@@ -105,17 +120,22 @@ try {
   expect((await appliedResponse.json()).series).toEqual(result.series);
   await page.getByText("Error rate region=us", { exact: true }).waitFor({ timeout: 30_000 });
   await page.getByRole("button", { name: "+ Filter A", exact: true }).click();
-  await page.getByLabel("A filter value", { exact: true }).fill("us");
-  await page.getByLabel("A filter value", { exact: true }).press("Enter");
+  await expect(page.getByLabel("A filter value", { exact: true })).toBeEnabled();
+  await page.getByLabel("A filter value", { exact: true }).fill("u");
+  await page.getByText("us", { exact: true }).click();
+  await page.getByRole("button", { name: "+ Filter B", exact: true }).click();
+  await expect(page.getByLabel("B filter value", { exact: true })).toBeEnabled();
+  await page.getByLabel("B filter value", { exact: true }).click();
+  await expect(page.getByText("eu", { exact: true })).toBeVisible();
+  await expect(page.getByText("ap", { exact: true })).toHaveCount(0); // A has ap; B does not.
+  await page.getByLabel("B filter value", { exact: true }).press("Escape");
+  await page.getByRole("button", { name: "Remove B filter 1", exact: true }).click();
   const filtered = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Apply equation", exact: true }).click();
   expect((await (await filtered).json()).series).toEqual(result.series);
-  await page.getByRole("button", { name: "Remove A filter 1", exact: true }).click();
   await page.getByLabel("Formula", { exact: true }).fill("A /");
   await expect(page.getByRole("button", { name: "Apply equation", exact: true })).toBeDisabled();
   await page.getByLabel("Formula", { exact: true }).fill("A / B * 100");
-  const evidence = path.join(root, "target/benchmark-results");
-  await mkdir(evidence, { recursive: true });
   await page.getByRole("button", { name: "Chart equation", exact: true }).scrollIntoViewIfNeeded();
   await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-chart-equation-editor.png") });
   await page.screenshot({ path: path.join(evidence, "grafana-chart-equation.png"), fullPage: true });
@@ -125,11 +145,16 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: /^Save(?: dashboard)?$/ }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const persisted = await (await grafana(`/api/dashboards/uid/${uid}`)).json() as { dashboard: { panels: Array<{ targets: BayouQuery[] }> } };
-  expect(persisted.dashboard.panels[0]!.targets[0]!.equation).toEqual(target.equation);
+  expect(persisted.dashboard.panels[0]!.targets[0]!.equation).toEqual({ ...target.equation!, inputs: target.equation!.inputs.map((input) =>
+    input.slot === 0 ? { ...input, filters: [{ label: "region", op: "in", values: ["us"] }] } : input) });
   await page.reload();
   await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("A / B * 100", { timeout: 30_000 });
   await page.getByText("Error rate region=us", { exact: true }).waitFor({ timeout: 30_000 });
-  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, checked: ["LCM 30s/60s", "ratio of sums", "shared labels", "missing input gaps", "division by zero gaps", "per-input filters", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "dashboard reload"] }, null, 2));
+  await expect(page.getByLabel("A filter value", { exact: true })).toBeEnabled();
+  await page.getByLabel("A filter value", { exact: true }).click();
+  await expect(page.getByText("ap", { exact: true })).toBeVisible(); // Restored row discovers unselected values.
+  await page.getByLabel("A filter value", { exact: true }).press("Escape");
+  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, checked: ["LCM 30s/60s", "ratio of sums", "shared labels", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "dashboard reload"] }, null, 2));
   console.log("Grafana chart equation acceptance passed; evidence in target/benchmark-results/grafana-chart-equation.{png,json}");
 } finally {
   await browser?.close();

@@ -28,8 +28,7 @@ export type EditorSessionState = {
   definitionsError: string | null;
   labelValues: Map<string, string[]>;
   loadingLabels: Set<string>;
-  /** Label discovery failures, which are not worth blocking the form over. */
-  error: string | null;
+  labelErrors: Map<string, string>;
   editing: string | null;
   explorer: ExplorerState;
 };
@@ -66,10 +65,33 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
   definitionsError: null,
   labelValues: new Map(),
   loadingLabels: new Set(),
-  error: null,
+  labelErrors: new Map(),
   editing: null,
   explorer: { open: false, search: "" },
 };
+
+/** Discover an equation input through the same bounded metric query as the catalog. */
+function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | undefined {
+  if (slot === undefined) return query.sourceKind === "inline_equation" ? undefined : query;
+  const input = query.equation?.inputs.find((item) => item.slot === slot);
+  if (!input?.definitionId || !input.version) return undefined;
+  return { refId: query.refId, namespaceId: query.namespaceId, sourceKind: "metric",
+    definitionId: input.definitionId, version: { mode: "number", number: input.version }, filters: input.filters };
+}
+
+/** A label shared by two inputs can still have entirely different values. */
+export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number): string {
+  const target = labelDiscoveryTarget(query, slot);
+  return JSON.stringify([target?.namespaceId, target?.sourceKind ?? "metric", target?.definitionId,
+    target?.version ?? { mode: "current" }, label,
+    (target?.filters ?? []).filter((filter) => filter.label !== label && filter.values.length > 0)]);
+}
+
+function labelRequests(query: BayouQuery): Array<{ label: string; slot?: number }> {
+  return query.sourceKind === "inline_equation"
+    ? (query.equation?.inputs ?? []).flatMap((input) => input.filters.map(({ label }) => ({ label, slot: input.slot })))
+    : (query.filters ?? []).map(({ label }) => ({ label }));
+}
 
 /**
  * Clear source-owned fields without dropping Grafana's untyped datasource
@@ -148,6 +170,8 @@ export class EditorSession {
   private readonly host: EditorSessionHost;
   private state: EditorSessionState = INITIAL_SESSION_STATE;
   private generation = 0;
+  private labelGeneration = 0;
+  private labelContext = "";
   private currentTarget: BayouQuery;
   /**
    * A namespace transition is atomic: no target naming the namespace just left
@@ -251,7 +275,8 @@ export class EditorSession {
     const query = this.query();
     if (query.namespaceId === namespaceId) return;
     const generation = ++this.generation;
-    this.set({ labelValues: new Map(), loadingLabels: new Set(), error: null, editing: null, explorer: { open: false, search: "" } });
+    this.clearSelectionState();
+    this.set({ explorer: { open: false, search: "" } });
     this.pendingNamespaceId = namespaceId;
     this.commit(clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
@@ -280,7 +305,9 @@ export class EditorSession {
 
   /** Choosing a definition or a version invalidates the values discovered under the old one. */
   clearSelectionState(): void {
-    this.set({ labelValues: new Map(), editing: null });
+    ++this.labelGeneration;
+    this.labelContext = "";
+    this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editing: null });
   }
 
   setEditing(kind: string | null): void {
@@ -291,9 +318,28 @@ export class EditorSession {
     this.set({ explorer: { ...this.state.explorer, ...changes } });
   }
 
-  loadLabelValues(label: string): void {
+  /** Restored rows load immediately; changing source, filters, or time invalidates discovery. */
+  refreshLabelValues(): void {
     const query = this.query();
-    if (!isConfiguredTarget(query) || this.state.loadingLabels.has(label)) return;
+    const requests = labelRequests(query);
+    const { from, to } = this.host.range();
+    const keys = [...new Set(requests.map(({ label, slot }) => labelDiscoveryKey(query, label, slot)))].sort();
+    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), keys]);
+    if (context !== this.labelContext) {
+      ++this.labelGeneration;
+      this.labelContext = context;
+      this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map() });
+    }
+    for (const { label, slot } of requests) {
+      const key = labelDiscoveryKey(query, label, slot);
+      if (!this.state.labelValues.has(key) && !this.state.labelErrors.has(key)) this.loadLabelValues(label, slot);
+    }
+  }
+
+  loadLabelValues(label: string, slot?: number): void {
+    const query = labelDiscoveryTarget(this.query(), slot);
+    const key = labelDiscoveryKey(this.query(), label, slot);
+    if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
     const definition = this.state.definitions.find((item) => item.definitionId === query.definitionId);
     if (!definition) return;
     // A derived source has no value type of its own; discovery runs the derived
@@ -310,22 +356,25 @@ export class EditorSession {
     if (!discovery) return;
 
     const generation = this.generation;
-    this.set({ loadingLabels: new Set(this.state.loadingLabels).add(label) });
+    const labelGeneration = this.labelGeneration;
+    const labelErrors = new Map(this.state.labelErrors);
+    labelErrors.delete(key);
+    this.set({ loadingLabels: new Set(this.state.loadingLabels).add(key), labelErrors });
     const { from, to } = this.host.range();
     void this.host.datasource.getLabelValues(query, label, discovery.valueType, discovery.granularitySeconds, from, to)
       .then((values) => {
         // Values discovered in the namespace the operator left behind describe
         // labels the current namespace may not even declare.
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || labelGeneration !== this.labelGeneration) return;
         this.set({
-          labelValues: new Map(this.state.labelValues).set(label, values),
-          error: null,
-          loadingLabels: this.without(label),
+          labelValues: new Map(this.state.labelValues).set(key, values),
+          loadingLabels: this.without(key),
         });
       })
       .catch((cause: unknown) => {
-        if (generation !== this.generation) return;
-        this.set({ error: reason(cause, `Could not discover values for ${label}.`), loadingLabels: this.without(label) });
+        if (generation !== this.generation || labelGeneration !== this.labelGeneration) return;
+        const error = reason(cause, `Could not discover values for ${label}.`);
+        this.set({ labelErrors: new Map(this.state.labelErrors).set(key, error), loadingLabels: this.without(key) });
       });
   }
 

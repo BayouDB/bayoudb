@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { EditorSession, type EditorSessionHost } from "../src/session";
+import { EditorSession, labelDiscoveryKey, type EditorSessionHost } from "../src/session";
 import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "../src/types";
 
 const defaultNamespace: BayouNamespaceSummary = { id: "namespace-default", name: "default", isDefault: true };
@@ -178,4 +178,95 @@ test("chart equations survive discovery and clear all metric pins on a namespace
   expect(query.sourceKind).toBe("inline_equation");
   expect(query.equation).toEqual({ expression: "A * 100", name: undefined, inputs: [{ slot: 0, aggregation: { kind: "sum" }, filters: [] }] });
   expect(query.definitionId).toBeUndefined();
+});
+
+test("equation value discovery pins each input and ignores stale source/range responses", async () => {
+  const a = metric(defaultNamespace.id, "errors");
+  const b = metric(defaultNamespace.id, "total");
+  if (a.kind !== "metric" || b.kind !== "metric") throw new Error("Expected metrics");
+  a.currentVersion = 2;
+  a.versions[0]!.granularitySeconds = 30;
+  a.versions.push({ ...a.versions[0]!, version: 2, sourceVersionId: "errors-v2", granularitySeconds: 60 });
+  b.versions[0]!.valueType = "string";
+  const requests: Array<{ args: Parameters<EditorSessionHost["datasource"]["getLabelValues"]>; resolve(values: string[]): void }> = [];
+  let range = { from: new Date(0), to: new Date(60_000) };
+  const initial: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
+    expression: "A / B", inputs: [
+      { slot: 0, definitionId: a.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: ["saved"] }] },
+      { slot: 1, definitionId: b.definitionId, version: 1, aggregation: { kind: "approx_distinct" }, filters: [{ label: "region", op: "in", values: [] }] },
+    ],
+  } };
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [a, b],
+      getLabelValues: (...args) => new Promise((resolve) => requests.push({ args, resolve })) },
+    query: () => initial, range: () => range, commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  session.refreshLabelValues(); // Saved filters require no focus/click.
+  session.refreshLabelValues(); // Re-renders deduplicate requests in flight.
+  expect(requests).toHaveLength(2);
+  expect(requests[0]!.args).toEqual([
+    { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "metric", definitionId: a.definitionId,
+      version: { mode: "number", number: 1 }, filters: initial.equation!.inputs[0]!.filters },
+    "region", "numeric", 30, range.from, range.to,
+  ]);
+  expect(requests[1]!.args.slice(1, 4)).toEqual(["region", "string", 60]);
+  requests[0]!.resolve(["errors-only"]);
+  requests[1]!.resolve(["total-only"]);
+  await settle();
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(initial, "region", 0))).toEqual(["errors-only"]);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(initial, "region", 1))).toEqual(["total-only"]);
+  session.refreshLabelValues();
+  expect(requests).toHaveLength(2);
+
+  range = { from: new Date(60_000), to: new Date(120_000) };
+  session.refreshLabelValues();
+  expect(requests).toHaveLength(4);
+  expect(session.snapshot().labelValues.size).toBe(0);
+  session.patchTarget({ equation: { ...initial.equation!, inputs: initial.equation!.inputs.map((input) => input.slot === 0 ? { ...input, version: 2 } : input) } }, false);
+  session.refreshLabelValues();
+  expect(requests).toHaveLength(6);
+  requests[2]!.resolve(["stale range/version"]);
+  requests[3]!.resolve(["stale total"]);
+  await settle();
+  expect(session.snapshot().labelValues.size).toBe(0);
+  expect(session.snapshot().loadingLabels.size).toBe(2);
+  expect(requests[4]!.args[0].version).toEqual({ mode: "number", number: 2 });
+  expect(requests[4]!.args.slice(2)).toEqual(["numeric", 60, range.from, range.to]);
+  requests[4]!.resolve(["current errors"]);
+  requests[5]!.resolve([]);
+  await settle();
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region", 0))).toEqual(["current errors"]);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region", 1))).toEqual([]);
+});
+
+test("discovery retries failures explicitly and updates when another filter narrows the input", async () => {
+  let calls = 0;
+  const initial: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "errors", filters: [{ label: "region", op: "in", values: [] }] };
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [metric(defaultNamespace.id, "errors")],
+      getLabelValues: async () => { if (++calls === 1) throw new Error("Discovery unavailable"); return ["us"]; } },
+    query: () => initial, range: () => ({ from: new Date(0), to: new Date(60_000) }), commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  session.refreshLabelValues();
+  await settle();
+  const key = labelDiscoveryKey(initial, "region");
+  expect(session.snapshot().labelErrors.get(key)).toBe("Discovery unavailable");
+  session.refreshLabelValues();
+  expect(calls).toBe(1); // Do not loop on a failed request.
+  session.loadLabelValues("region");
+  await settle();
+  expect(calls).toBe(2);
+  expect(session.snapshot().labelErrors.size).toBe(0);
+  expect(session.snapshot().labelValues.get(key)).toEqual(["us"]);
+  session.patchTarget({ filters: [{ label: "region", op: "in", values: ["us"] }] });
+  session.refreshLabelValues();
+  expect(calls).toBe(2); // Its own selection cannot hide other suggestions.
+  session.patchTarget({ filters: [...session.query().filters!, { label: "platform", op: "in", values: ["web"] }] });
+  session.refreshLabelValues();
+  await settle();
+  expect(calls).toBe(4);
+  expect(session.snapshot().labelValues.has(key)).toBe(false);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region"))).toEqual(["us"]);
 });

@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { labelDiscoveryKey } from "../src/session";
 
 import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuery } from "../src/types";
 
@@ -114,7 +115,7 @@ function choose(target: Dropdown, value: string): void {
 }
 
 // Bun must install the React element mock before the editor module is loaded.
-async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Promise<Harness> {
+async function render(overrides: Partial<FormProps> & { query: BayouQuery; discoveredValues?: Record<string, string[]> }): Promise<Harness> {
   const { QueryEditorForm } = await import("../src/editors");
   const patches: Array<Partial<BayouQuery>> = [];
   const requested: string[] = [];
@@ -127,9 +128,8 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
     definitions,
     loading: false,
     definitionsError: null,
-    error: null,
-    labelValues: new Map(),
     loadingLabels: new Set(),
+    labelErrors: new Map(),
     explorer: { open: false, search: "" },
     editing: null,
     onPatch: (patch) => patches.push(patch),
@@ -140,6 +140,8 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery }): Pr
     onEditing: (kind) => editing.push(kind),
     onExplorer: (changes) => explorer.push(changes),
     ...overrides,
+    labelValues: overrides.labelValues ?? new Map(Object.entries(overrides.discoveredValues ?? {}).map(([label, values]) =>
+      [labelDiscoveryKey(overrides.query, label), values])),
   });
   return { tree, patches, requested, explorer, editing };
 }
@@ -355,7 +357,7 @@ test("discovered filter values render as a removable set for the selected functi
       aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }],
       filters: [{ label: "platform", op: "in", values: ["web"] }],
     },
-    labelValues: new Map([["platform", ["android", "ios", "web"]]]),
+    discoveredValues: { platform: ["android", "ios", "web"] },
   });
 
   const rendered = text(tree);
@@ -385,7 +387,7 @@ test("discovered filter values render as a removable set for the selected functi
   // Switching the label starts a fresh value set and discovers its values.
   choose(dropdown(tree, "bayou-filter-0-label"), "region");
   expect(patches.at(-1)).toEqual({ filters: [{ label: "region", op: "in", values: [] }] });
-  expect(requested).toEqual(["region"]);
+  expect(requested).toEqual([]);
 });
 
 test("a filter row is disabled for a metric without labels and never charts an empty value set", async () => {
@@ -394,7 +396,7 @@ test("a filter row is disabled for a metric without labels and never charts an e
   expect(addWithLabels!.props.disabled).toBe(false);
   (addWithLabels!.props.onClick as () => void)();
   expect(withLabels.patches.at(-1)).toEqual({ filters: [{ label: "region", op: "in", values: [] }] });
-  expect(withLabels.requested).toEqual(["region"]);
+  expect(withLabels.requested).toEqual([]);
 
   const unlabelled = await render({ query: { ...baseQuery, definitionId: definitions[1]!.definitionId } });
   const addWithout = elements(unlabelled.tree, "button").find((element) => text(element) === "+ filter");
@@ -413,7 +415,7 @@ test("a filter row is disabled for a metric without labels and never charts an e
 
   const exhausted = await render({
     query: { ...baseQuery, filters: [{ label: "region", op: "in", values: ["eu", "us"] }] },
-    labelValues: new Map([["region", ["eu", "us"]]]),
+    discoveredValues: { region: ["eu", "us"] },
   });
   const exhaustedPicker = dropdown(exhausted.tree, "bayou-filter-0-value");
   expect(text(exhaustedPicker)).toContain("All values selected");
@@ -627,12 +629,12 @@ test("derived grouping and filtering are driven by canonical dimension names", a
   expect(add!.props.title).toBe("Filter on a canonical dimension");
   (add!.props.onClick as () => void)();
   expect(ungrouped.patches.at(-1)).toEqual({ filters: [{ label: "region", op: "in", values: [] }] });
-  expect(ungrouped.requested).toEqual(["region"]);
+  expect(ungrouped.requested).toEqual([]);
 
   const filtered = await render({
     definitions: mixedDefinitions,
     query: { ...derivedQuery, filters: [{ label: "platform", op: "in", values: ["web"] }] },
-    labelValues: new Map([["platform", ["android", "web"]]]),
+    discoveredValues: { platform: ["android", "web"] },
   });
   expect(dropdown(filtered.tree, "bayou-filter-0-label").props.options)
     .toEqual([{ value: "region", label: "region" }, { value: "platform", label: "platform" }]);
@@ -771,4 +773,35 @@ test("changing equation inputs never silently drops a split or accepts an incomp
   const unsplit = await render({ query: { ...query, equation: { ...query.equation!, groupBy: [] } } });
   expect(text(unsplit.tree)).toContain("Choose Auto or an interval compatible");
   expect(elements(unsplit.tree, "button").find((element) => element.props["aria-label"] === "Apply equation")!.props.disabled).toBe(true);
+});
+
+test("equation filters offer input-scoped autocomplete, selected chips, and discovery retries", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A / B", inputs: [
+    { slot: 0, definitionId: definitions[0]!.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: ["us"] }] },
+    { slot: 1, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: [] }] },
+  ] } };
+  const aKey = labelDiscoveryKey(query, "region", 0);
+  const bKey = labelDiscoveryKey(query, "region", 1);
+  const commits: Array<{ patch: Partial<BayouQuery>; run?: boolean }> = [];
+  const { tree } = await render({ query, labelValues: new Map([[aKey, ["eu", "us"]], [bKey, ["ap"]]]),
+    onPatch: (patch, run) => commits.push({ patch, run }) });
+  const a = dropdown(tree, "equation-A-A-value-0");
+  expect(a.props.options.map(({ value }) => value)).toEqual(["eu"]);
+  expect(dropdown(tree, "equation-A-B-value-0").props.options.map(({ value }) => value)).toEqual(["ap"]);
+  choose(a, "eu");
+  expect(commits.at(-1)!.run).toBe(false);
+  expect(commits.at(-1)!.patch.equation!.inputs[0]!.filters[0]!.values).toEqual(["eu", "us"]);
+  expect(commits.at(-1)!.patch.equation!.inputs[1]).toEqual(query.equation!.inputs[1]);
+  const remove = elements(tree, "button").find((item) => item.props["aria-label"] === "Remove A filter value us")!;
+  (remove.props.onClick as () => void)();
+  expect(commits.at(-1)!.patch.equation!.inputs[0]!.filters[0]!.values).toEqual([]);
+
+  const retry: unknown[] = [];
+  const failed = await render({ query, loadingLabels: new Set([aKey]), labelErrors: new Map([[bKey, "Discovery failed"]]),
+    onLoadLabelValues: (label, slot) => retry.push([label, slot]) });
+  expect(dropdown(failed.tree, "equation-A-A-value-0").props.loading).toBe(true);
+  expect(dropdown(failed.tree, "equation-A-B-value-0").props.disabled).toBe(true);
+  const retryButton = elements(failed.tree, "button").find((item) => item.props["aria-label"] === "Retry B filter value")!;
+  (retryButton.props.onClick as () => void)();
+  expect(retry).toEqual([["region", 1]]);
 });

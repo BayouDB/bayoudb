@@ -7,7 +7,7 @@ import { compileChartEquation, equationInputMetadata, equationShape, inputLetter
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { EditorSessionState, ExplorerState } from "./session";
-import { EditorSession, INITIAL_SESSION_STATE } from "./session";
+import { EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
   BayouChartEquation,
   BayouEquationInput,
@@ -41,17 +41,16 @@ type QueryEditorFormProps = {
   definitions: BayouDefinitionMetadata[];
   loading: boolean;
   definitionsError: string | null;
-  /** Label discovery trouble, which never blocks the rest of the form. */
-  error: string | null;
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
+  labelErrors: ReadonlyMap<string, string>;
   explorer: ExplorerState;
   editing: string | null;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
   onNamespace(namespaceId: string): void;
   onRetryNamespaces(): void;
   onRetryDefinitions(): void;
-  onLoadLabelValues(label: string): void;
+  onLoadLabelValues(label: string, slot?: number): void;
   onEditing(kind: string | null): void;
   onExplorer(changes: Partial<ExplorerState>): void;
 };
@@ -103,18 +102,18 @@ const ACCENT = "#ff7849";
 const BORDER = "var(--border-weak, rgba(170,170,190,.24))";
 const SURFACE = "var(--background-secondary, rgba(170,170,190,.07))";
 const STYLES: Record<string, Style> = {
-  root: { display: "grid", fontSize: 12, gap: 6 },
+  root: { display: "grid", fontSize: 12, gap: 14 },
   mode: { background: "transparent", border: 0, borderBottom: "2px solid transparent", color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "7px 0", whiteSpace: "nowrap" },
   textAction: { background: "transparent", border: 0, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: "3px 0", textAlign: "left" },
   equationHint: { fontSize: 11, margin: 0, opacity: 0.65 },
-  row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 },
-  rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 62 },
+  row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0 },
+  rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 72 },
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 26, opacity: 0.75, padding: "0 8px" },
-  smart: { alignItems: "stretch", background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, display: "inline-flex", position: "relative" },
-  smartLabel: { background: "transparent", border: "none", color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px", whiteSpace: "nowrap" },
-  smartRemove: { background: "transparent", border: "none", borderLeft: `1px solid ${ACCENT}`, color: "inherit", cursor: "pointer", fontSize: 12, height: 26, opacity: 0.75, padding: "0 6px" },
+  smart: { alignItems: "stretch", background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 5, display: "inline-flex", position: "relative" },
+  smartLabel: { background: "transparent", border: "none", color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 30, padding: "0 10px", whiteSpace: "nowrap" },
+  smartRemove: { background: "transparent", border: "none", borderLeft: `1px solid ${BORDER}`, color: "inherit", cursor: "pointer", fontSize: 12, height: 30, opacity: 0.75, padding: "0 6px" },
   backdrop: { inset: 0, position: "fixed", zIndex: 1035 },
   popover: {
     background: "var(--background-primary, #16171d)", border: `1px solid ${BORDER}`, borderRadius: 4, boxShadow: "0 10px 30px rgba(0,0,0,.45)",
@@ -127,7 +126,7 @@ const STYLES: Record<string, Style> = {
   tagOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, opacity: 0.75, padding: "0 6px" },
   // A continuation of the row above it, indented past the row label so its
   // contents line up under that row's first control: function chips, filter rows.
-  subRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, paddingLeft: 68 },
+  subRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0, paddingLeft: 82 },
   picker: { alignItems: "center", display: "inline-flex" },
   srOnly: { border: 0, clip: "rect(0 0 0 0)", height: 1, margin: -1, overflow: "hidden", padding: 0, position: "absolute", whiteSpace: "nowrap", width: 1 },
   remove: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", height: 26, lineHeight: "24px", opacity: 0.7, padding: 0, width: 26 },
@@ -285,7 +284,7 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
   return h("span", { style: STYLES.smart },
     h("button", {
       type: "button",
-      style: STYLES.smartLabel,
+      style: { ...STYLES.smartLabel, position: "relative", zIndex: open ? 1040 : undefined },
       "aria-label": `Edit ${charted.kind}`,
       "aria-expanded": open,
       title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
@@ -339,13 +338,37 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
  * keeps it screen-reader-only so the control reads as its own affordance
  * (`+ function`).
  */
-type DropdownProps = ComboboxProps<string> & { id: string; label: string; inline?: boolean; title?: string };
+type DropdownProps = ComboboxProps<string> & { id: string; label: string; inline?: boolean; stacked?: boolean; title?: string };
 
-function Dropdown({ label, inline, title, ...combobox }: DropdownProps) {
+function Dropdown({ label, inline, stacked, title, ...combobox }: DropdownProps) {
+  if (stacked) return h("div", { style: STYLES.field, title },
+    h("label", { htmlFor: combobox.id, style: STYLES.fieldLabel }, label), h(Combobox, combobox));
   if (inline) return h(InlineField, { label, tooltip: title, disabled: combobox.disabled }, h(Combobox, combobox));
   return h("span", { style: STYLES.picker, title },
     h("label", { htmlFor: combobox.id, style: STYLES.srOnly }, label),
     h(Combobox, combobox),
+  );
+}
+
+/** Identical value discovery and keyboard selection in both query modes. */
+function FilterValues({ id, label, values, discovered, loading, error, disabled, onChange, onRetry }: {
+  id: string; label: string; values: string[]; discovered: string[]; loading: boolean;
+  error?: string; disabled?: boolean; onChange(values: string[]): void; onRetry(): void;
+}) {
+  const available = discovered.filter((value) => !values.includes(value));
+  return h("div", { style: STYLES.row },
+    ...values.map((value) => h("button", { key: value, type: "button",
+      style: { ...STYLES.chipOn, borderRadius: 14 }, title: `Remove ${value}`,
+      "aria-label": `Remove ${label} ${value}`,
+      onClick: () => onChange(values.filter((item) => item !== value)) }, `${value} ×`)),
+    h(Dropdown, { key: `add-value-${values.length}`, id, label,
+      options: available.map((value) => ({ value, label: value })), value: null,
+      placeholder: loading ? "Discovering values…" : error ? "Values unavailable" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range",
+      loading, disabled: disabled || loading || available.length === 0, width: "auto", minWidth: 20, maxWidth: 28,
+      onChange: (option) => onChange([...new Set([...values, option.value])].sort((a, b) => a.localeCompare(b))) }),
+    error ? h("span", { style: STYLES.row, role: "status" },
+      h("span", { style: STYLES.muted }, error),
+      h("button", { type: "button", style: STYLES.textAction, onClick: onRetry, "aria-label": `Retry ${label}` }, "Retry")) : null,
   );
 }
 
@@ -425,9 +448,9 @@ export function QueryEditorForm({
   definitions,
   loading,
   definitionsError,
-  error,
   labelValues,
   loadingLabels,
+  labelErrors,
   explorer,
   editing,
   onPatch,
@@ -518,19 +541,20 @@ export function QueryEditorForm({
       },
     }, mode.label)),
   );
-  if (query.sourceKind === "inline_equation") return h("div", { style: { ...STYLES.root, gap: 12 }, "data-testid": "bayou-equation-editor" },
-    h("div", { style: { ...STYLES.row, justifyContent: "space-between", borderBottom: `1px solid ${BORDER}`, paddingBottom: 4 } },
-      modePicker,
-      h(Dropdown, { id: "bayou-namespace", label: "Namespace", inline: true, options: namespaceOptions, value: namespaceValue,
-        loading: namespacesLoading, disabled: namespacesLoading || namespaces.length === 0, width: 18,
-        placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) })),
+  const header = h("div", { style: { ...STYLES.row, justifyContent: "space-between", borderBottom: `1px solid ${BORDER}`, paddingBottom: 8 } },
+    modePicker,
+    h(Dropdown, { id: "bayou-namespace", label: "Namespace", inline: true, options: namespaceOptions, value: namespaceValue,
+      loading: namespacesLoading, disabled: namespacesLoading || !!namespacesError || namespaces.length === 0, width: 18,
+      placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) }));
+  if (query.sourceKind === "inline_equation") return h("div", { style: STYLES.root, "data-testid": "bayou-equation-editor" },
+    header,
     h("p", { style: STYLES.equationHint }, "Combine metrics here. Saved with this panel."),
     namespacesError ? h("p", { role: "alert", style: STYLES.warning }, namespacesError,
       h("button", { type: "button", onClick: onRetryNamespaces }, "Retry namespaces")) : null,
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
       h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
     namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
-    h(ChartEquationEditor, { query, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch }),
+    h(ChartEquationEditor, { query, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
   );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
@@ -653,9 +677,8 @@ export function QueryEditorForm({
     onPatch({ filters: filters.map((filter, itemIndex) => itemIndex === index ? { ...filter, ...changes } : filter) });
   }
 
-  return h("div", { style: STYLES.root },
-    modePicker,
-    error ? h("p", { style: STYLES.warning, role: "status" }, error) : null,
+  return h("div", { style: STYLES.root, "data-testid": "bayou-metric-editor" },
+    header,
     namespacesError ? h("p", { style: STYLES.warning, role: "alert" },
       namespacesError,
       " ",
@@ -680,25 +703,11 @@ export function QueryEditorForm({
       ? h("p", { style: STYLES.muted }, "No namespace is readable with this query credential.")
       : null,
     !metadataCompatible ? h("p", { style: STYLES.warning }, "The selected historical versions use incompatible value types or labels. Choose a specific version.") : null,
-    h("div", { style: STYLES.row },
-      h(Dropdown, {
-        id: "bayou-namespace",
-        label: "Namespace",
-        inline: true,
-        options: namespaceOptions,
-        value: namespaceValue,
-        placeholder: namespacesLoading ? "Discovering namespaces…" : namespaces.length ? "Choose a namespace" : "No namespaces available",
-        loading: namespacesLoading,
-        disabled: namespacesLoading || namespacesError !== null || namespaces.length === 0,
-        width: "auto",
-        minWidth: 18,
-        maxWidth: 40,
-        onChange: (option) => onNamespace(option.value),
-      }),
+    h("div", { style: { ...STYLES.row, alignItems: "flex-end", gap: 16, padding: "4px 0" } },
       h(Dropdown, {
         id: "bayou-metric",
         label: "Metric",
-        inline: true,
+        stacked: true,
         options: definitionOptions,
         value: definitionValue,
         placeholder: loading
@@ -707,8 +716,8 @@ export function QueryEditorForm({
         loading,
         disabled: !scoped || definitions.length === 0,
         width: "auto",
-        minWidth: 24,
-        maxWidth: 64,
+        minWidth: 30,
+        maxWidth: 48,
         onChange: (option) => changeDefinition(option.value),
       }),
       h(IconButton, {
@@ -722,7 +731,7 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-version",
         label: "Version",
-        inline: true,
+        stacked: true,
         options: versionOptions,
         value: versionValue,
         disabled: !definition,
@@ -734,7 +743,7 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
-        inline: true,
+        stacked: true,
         options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
@@ -787,7 +796,7 @@ export function QueryEditorForm({
         ? h("span", { style: STYLES.muted }, "Charts one line across every series")
         : null,
     ) : null,
-    derivedTarget ? null : h("div", { style: STYLES.row },
+    derivedTarget ? null : h("div", { style: { ...STYLES.row, borderTop: `1px solid ${BORDER}`, paddingTop: 16 } },
       h("span", { style: STYLES.rowLabel }, "Functions"),
       // The picker owns this row alone and the selection flows left to right on
       // the row beneath it, so neither the control that adds a function nor an
@@ -835,11 +844,11 @@ export function QueryEditorForm({
         },
       })),
     ) : null,
-    h("div", { style: STYLES.row },
+    h("div", { style: { ...STYLES.row, borderTop: `1px solid ${BORDER}`, paddingTop: 16 } },
       h("span", { style: STYLES.rowLabel }, "Filters"),
       h("button", {
         type: "button",
-        style: filtersUsable ? STYLES.chip : { ...STYLES.chip, cursor: "not-allowed", opacity: 0.45 },
+        style: { ...STYLES.textAction, opacity: filtersUsable ? 0.85 : 0.45 },
         disabled: !filtersUsable,
         title: filtersUsable
           ? derivedTarget ? "Filter on a canonical dimension" : "Filter on a declared label"
@@ -848,15 +857,12 @@ export function QueryEditorForm({
           const label = projection[0];
           if (!label) return;
           onPatch({ filters: [...filters, { label, op: "in", values: [] }] });
-          onLoadLabelValues(label);
         },
       }, "+ filter"),
       incompleteFilters ? h("span", { style: STYLES.muted }, `${incompleteFilters} filter${incompleteFilters === 1 ? "" : "s"} without a value ${incompleteFilters === 1 ? "is" : "are"} ignored`) : null,
     ),
     ...filters.map((filter, index) => {
-      const discovered = labelValues.get(filter.label) ?? [];
-      const available = discovered.filter((value) => !filter.values.includes(value));
-      const valuesLoading = loadingLabels.has(filter.label);
+      const key = labelDiscoveryKey(query, filter.label);
       return h("div", { key: `${index}:${filter.label}`, style: STYLES.subRow },
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
@@ -868,7 +874,6 @@ export function QueryEditorForm({
           maxWidth: 24,
           onChange: (option) => {
             changeFilter(index, { label: option.value, values: [] });
-            onLoadLabelValues(option.value);
           },
         }),
         h(Dropdown, {
@@ -881,29 +886,9 @@ export function QueryEditorForm({
           maxWidth: 14,
           onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }),
         }),
-        ...filter.values.map((value) => h("button", {
-          key: value,
-          type: "button",
-          style: STYLES.chipOn,
-          title: `Remove ${value}`,
-          onClick: () => changeFilter(index, { values: filter.values.filter((item) => item !== value) }),
-        }, `${value} ×`)),
-        h(Dropdown, {
-          key: `add-value-${filter.values.length}`,
-          id: `bayou-filter-${index}-value`,
-          label: "Add filter value",
-          options: available.map((value) => ({ value, label: value })),
-          value: null,
-          placeholder: valuesLoading ? "Discovering values…" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range",
-          loading: valuesLoading,
-          disabled: valuesLoading || available.length === 0,
-          width: "auto",
-          minWidth: 12,
-          maxWidth: 26,
-          onChange: (option) => changeFilter(index, {
-            values: [...filter.values, option.value].sort((left, right) => left.localeCompare(right)),
-          }),
-        }),
+        h(FilterValues, { id: `bayou-filter-${index}-value`, label: "Add filter value", values: filter.values,
+          discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key),
+          onChange: (values) => changeFilter(index, { values }), onRetry: () => onLoadLabelValues(filter.label) }),
         h("button", {
           type: "button",
           style: STYLES.remove,
@@ -913,7 +898,7 @@ export function QueryEditorForm({
         }, "×"),
       );
     }),
-    h("p", { style: STYLES.expression, "aria-label": "Visual query summary" }, expression),
+    h("p", { style: { ...STYLES.expression, background: "transparent", border: 0, borderTop: `1px solid ${BORDER}`, borderRadius: 0, padding: "12px 0 0", opacity: 0.65 }, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
       definitions: catalog,
       namespaceName: namespace?.name ?? "",
@@ -930,8 +915,10 @@ export function QueryEditorForm({
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
-export function ChartEquationEditor({ query, definitions, loading, disabled, onPatch }: {
+export function ChartEquationEditor({ query, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
   query: BayouQuery; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
+  labelValues: ReadonlyMap<string, string[]>; loadingLabels: ReadonlySet<string>; labelErrors: ReadonlyMap<string, string>;
+  onLoadLabelValues(label: string, slot?: number): void;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
 }) {
   const equation = query.equation ?? { expression: "", inputs: [] };
@@ -961,7 +948,7 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         if (!functions.some((option) => option.value === selected)) functions.push({ value: selected, label: selected, description: "Selected aggregate" });
         const filters = input.filters;
         const changeFilter = (index: number, changes: Partial<BayouFilter>) => patchInput(input.slot, { filters: filters.map((filter, at) => at === index ? { ...filter, ...changes } : filter) });
-        return h("div", { key: input.slot, style: { ...STYLES.section, padding: "3px 0" }, role: "group", "aria-label": `Input ${letter}` },
+        return h("div", { key: input.slot, style: { ...STYLES.section, gap: 12, padding: "8px 0" }, role: "group", "aria-label": `Input ${letter}` },
           h("div", { style: STYLES.row },
             h("strong", { style: { fontFamily: "monospace", fontSize: 13, color: ACCENT, width: 22, flexShrink: 0 } }, letter),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`,
@@ -991,25 +978,22 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
             h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
               onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
-          ...filters.map((filter, index) => h("div", { key: index, style: { ...STYLES.row, paddingLeft: 28 } },
-            h(Dropdown, { id: `equation-${query.refId}-${letter}-filter-${index}`, label: `${letter} filter label`, width: 18,
-              options: metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? [], value: filter.label,
-              onChange: (option) => changeFilter(index, { label: option.value, values: [] }) }),
-            h(Dropdown, { id: `equation-${query.refId}-${letter}-operator-${index}`, label: `${letter} filter operator`, options: FILTER_OPERATORS, value: filter.op, width: 12,
-              onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }) }),
-            ...filter.values.map((value) => h("button", { key: value, type: "button", style: STYLES.chipOn, "aria-label": `Remove ${letter} filter value ${value}`,
-              onClick: () => changeFilter(index, { values: filter.values.filter((item) => item !== value) }) }, `${value} ×`)),
-            h("input", { style: { ...STYLES.input, width: 190 }, "aria-label": `${letter} filter value`, placeholder: "Exact value, then Enter",
-              onKeyDown: (event: { key: string; target: { value: string }; preventDefault(): void }) => {
-                if (event.key !== "Enter" || !event.target.value) return;
-                event.preventDefault();
-                changeFilter(index, { values: [...new Set([...filter.values, event.target.value])] });
-                event.target.value = "";
-              } }),
-            h("button", { type: "button", style: STYLES.remove, "aria-label": `Remove ${letter} filter ${index + 1}`,
-              onClick: () => patchInput(input.slot, { filters: filters.filter((_, at) => at !== index) }) }, "×"),
-            filter.values.length === 0 ? h("span", { style: STYLES.muted }, "Add a value to apply this filter") : null,
-          )),
+          ...filters.map((filter, index) => {
+            const key = labelDiscoveryKey(query, filter.label, input.slot);
+            return h("div", { key: `${index}:${filter.label}`, style: { ...STYLES.row, marginLeft: 28, paddingLeft: 12, borderLeft: `2px solid ${BORDER}` } },
+              h(Dropdown, { id: `equation-${query.refId}-${letter}-filter-${index}`, label: `${letter} filter label`, width: 16,
+                options: metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? [], value: filter.label,
+                onChange: (option) => changeFilter(index, { label: option.value, values: [] }) }),
+              h(Dropdown, { id: `equation-${query.refId}-${letter}-operator-${index}`, label: `${letter} filter operator`, options: FILTER_OPERATORS, value: filter.op, width: 10,
+                onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }) }),
+              h(FilterValues, { id: `equation-${query.refId}-${letter}-value-${index}`, label: `${letter} filter value`, values: filter.values,
+                discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key), disabled: disabled || !metadata,
+                onChange: (values) => changeFilter(index, { values }), onRetry: () => onLoadLabelValues(filter.label, input.slot) }),
+              h("button", { type: "button", style: STYLES.textAction, "aria-label": `Remove ${letter} filter ${index + 1}`, title: "Remove filter",
+                onClick: () => patchInput(input.slot, { filters: filters.filter((_, at) => at !== index) }) }, "×"),
+              filter.values.length === 0 ? h("span", { style: STYLES.muted }, "Choose a value to apply") : null,
+            );
+          }),
         );
       }),
       h("button", { type: "button", style: { ...STYLES.textAction, marginLeft: 28, justifySelf: "start", opacity: equation.inputs.length >= 4 || disabled ? 0.4 : 0.8 }, disabled: equation.inputs.length >= 4 || disabled,
@@ -1081,14 +1065,12 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   React.useEffect(() => { void session.start(); }, [datasource]);
 
-  // A value dropdown must arrive populated: a filter row restored from a saved
-  // dashboard never receives the focus or click that used to trigger discovery.
-  const filterLabels = target.sourceKind === "inline_equation" ? [] : Array.from(new Set((target.filters ?? []).map((filter) => filter.label))).sort();
+  // Saved rows and time-range changes discover values without requiring focus.
+  const discoveryContext = JSON.stringify([target.namespaceId, target.sourceKind, target.definitionId, target.version,
+    target.filters, target.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
   React.useEffect(() => {
-    for (const label of filterLabels) {
-      if (!state.labelValues.has(label)) session.loadLabelValues(label);
-    }
-  }, [filterLabels.join("\u0000"), target.namespaceId, target.definitionId, JSON.stringify(target.version ?? {}), state.definitions.length]);
+    session.refreshLabelValues();
+  }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
 
   function patch(changes: Partial<BayouQuery>, run = true) {
     if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
@@ -1103,16 +1085,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     definitions: state.definitions,
     loading: state.definitionsLoading,
     definitionsError: state.definitionsError,
-    error: state.error,
     labelValues: state.labelValues,
     loadingLabels: state.loadingLabels,
+    labelErrors: state.labelErrors,
     explorer: state.explorer,
     editing: state.editing,
     onPatch: patch,
     onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
     onRetryNamespaces: () => session.retryNamespaces(),
     onRetryDefinitions: () => session.retryDefinitions(),
-    onLoadLabelValues: (label: string) => session.loadLabelValues(label),
+    onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
     onEditing: (kind: string | null) => session.setEditing(kind),
     onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
   });

@@ -65,8 +65,9 @@ Up to four inputs are supported. Remove B to scale one metric (for example
 equation, not Grafana query reference IDs. Each input pins the metric version
 shown beside it. An input accepts one aggregate, including a single percentile.
 **+ Filter** on an input row narrows only that input: choose a label and
-`in`/`not in`, type an exact value and press Enter to add it to the set. Empty
-filter rows are ignored.
+`in`/`not in`, then search and select values discovered for that metric version
+in the panel time range. Selected values are removable chips. Suggestions refresh
+when the source or time range changes; empty filter rows are ignored.
 
 **Split by** offers labels declared by every input. Each input is aggregated at
 that split before the formula runs, so a ratio of sums stays a ratio of sums.

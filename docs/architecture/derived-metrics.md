@@ -67,7 +67,13 @@ selected with underlined text controls. Compact lettered rows keep filters besid
 their inputs, and Apply sits beside the formula. Text examples offer percentage,
 ratio, difference, and sum formulas. Shared-label split controls, a compatible
 interval, and an optional legend name follow below.
-Input filters belong to their row. Versions are pinned on selection and visible;
+Input filters belong to their row and share the catalog editor's searchable value
+picker. Discovery queries each input as a base metric at its pinned version; the
+equation itself need not be valid to discover values. Suggestions are scoped to
+the namespace, source version, label, other completed filters, and panel time
+range. Saved rows preload suggestions; stale responses cannot replace newer
+discovery, and a failed row offers an explicit retry.
+Versions are pinned on selection and visible;
 switching versions is explicit. Formula edits are saved immediately but run only
 on Apply or Enter, so typing does not produce repeated queries. Removing an input
 never renumbers its peers. Namespace changes clear the equation's inputs.
