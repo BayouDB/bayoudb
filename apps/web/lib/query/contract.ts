@@ -9,6 +9,7 @@ export const MAX_FILTER_VALUES = 50;
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
 /** A derived metric has no `all`: arithmetic across versions has no meaning. */
 export type DerivedVersionSelection = { mode: "current" } | { mode: "number"; number: number };
+export type QueryTimeMode = "series" | "range";
 /**
  * `variance` and `stddev` are POPULATION statistics over the observations in
  * the output bucket, and `first`/`last` order by `(event_ts, value)` — so the
@@ -54,6 +55,8 @@ export type QueryRequest = {
   source: QuerySource;
   from: string;
   to: string;
+  /** Defaults to series. Range merges all selected stored buckets before finalizing. */
+  timeMode?: QueryTimeMode;
   bucketSeconds?: number;
   groupBy: string[];
   filters: LabelFilter[];
@@ -179,9 +182,12 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   if (Number.isFinite(fromMs) && Number.isFinite(toMs) && (toMs <= fromMs || toMs - fromMs > MAX_QUERY_RANGE_MS)) fields.range = ["must be non-empty and no longer than 31 days"];
 
   let bucketSeconds: number | undefined;
+  const timeMode = body.timeMode === undefined ? "series" : body.timeMode;
+  if (timeMode !== "series" && timeMode !== "range") fields.timeMode = ["must be series or range"];
   if (body.bucketSeconds !== undefined) {
     if (!Number.isSafeInteger(body.bucketSeconds) || Number(body.bucketSeconds) <= 0 || Number(body.bucketSeconds) > MAX_QUERY_RANGE_MS / 1000) fields.bucketSeconds = ["must be a positive whole number no larger than 31 days"];
     else bucketSeconds = Number(body.bucketSeconds);
+    if (timeMode === "range") fields.bucketSeconds = ["must be omitted for an entire-range query"];
   }
 
   const groupBy = stringArray(body.groupBy ?? []);
@@ -218,5 +224,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { namespaceId, source, from, to, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

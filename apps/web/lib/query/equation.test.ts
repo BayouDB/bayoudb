@@ -15,6 +15,20 @@ const body = () => ({
 });
 const metric: ResolvedMetricVersion = { definitionId, sourceVersionId, version: 2, valueType: "numeric", granularitySeconds: 30, labels: [{ name: "region", path: "region" }] };
 
+test("range equations pass the mode to each input and omit an output interval", async () => {
+  const request = parseChartEquationRequest({ ...body(), timeMode: "range" });
+  expect(() => parseChartEquationRequest({ ...body(), timeMode: "range", bucketSeconds: 30 })).toThrow();
+  const result = await executeChartEquationUsing(request, {
+    resolve: async () => [metric],
+    execute: async (sql) => {
+      expect(sql).not.toContain("toStartOfInterval");
+      return JSON.stringify({ bucket: request.from, labels: {}, value: 1 });
+    },
+  }, "default");
+  expect(result).not.toHaveProperty("bucketSeconds");
+  expect(result.series).toHaveLength(1);
+});
+
 test("chart equation transport pins inputs and rejects unsupported semantics before storage", () => {
   expect(parseChartEquationRequest(body()).inputs.map((input) => input.slot)).toEqual([0, 2]);
   for (const change of [

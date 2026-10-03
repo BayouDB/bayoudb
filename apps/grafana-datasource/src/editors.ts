@@ -588,7 +588,7 @@ export function QueryEditorForm({
   const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
-  const rollupValue = query.bucketSeconds === undefined ? rollupNeedsSelection ? null : "" : String(query.bucketSeconds);
+  const rollupValue = query.timeMode === "range" ? "range" : query.bucketSeconds === undefined ? rollupNeedsSelection ? null : "" : String(query.bucketSeconds);
   const filters = query.filters ?? [];
   const filtersUsable = projection.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
@@ -603,13 +603,13 @@ export function QueryEditorForm({
     `v${version.mode === "number" ? version.number : derived?.currentVersion ?? "?"}`,
     groupBy.length ? `by ${groupBy.join(", ")}` : "",
     filterText,
-    `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
+    query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
   ] : [
     aggregations.length ? aggregations.map(functionLabel).join(", ") : "«choose a function»",
     definition ? `"${definition.name}"` : "«choose a metric»",
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
     filterText,
-    `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
+    query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
   ]).filter(Boolean).join(" ");
 
   function changeDefinition(definitionId: string) {
@@ -749,12 +749,12 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
-        options: rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups],
+        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups])],
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
         disabled: !scoped || (derivedTarget ? !derived : !metadata || !metadataCompatible),
         width: 30,
-        onChange: (option) => onPatch({ bucketSeconds: option.value ? Number(option.value) : undefined }),
+        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", bucketSeconds: option.value && option.value !== "range" ? Number(option.value) : undefined }),
       }),
     ),
     // A derived source explains itself where a base metric offers functions:
@@ -796,7 +796,7 @@ export function QueryEditorForm({
           }, name);
         })),
       projection.length > 0 && groupBy.length === 0
-        ? h("span", { style: STYLES.muted }, "Charts one line across every series")
+        ? h("span", { style: STYLES.muted }, query.timeMode === "range" ? "One stat across every series" : "Charts one line across every series")
         : null,
     ) : null,
     derivedTarget ? null : h("div", { style: { ...STYLES.row, borderTop: `1px solid ${BORDER}`, paddingTop: 16 } },
@@ -952,12 +952,12 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
     return metadata ? input.groupBy.filter((label) => !metadata.labels.some(({ name }) => name === label))
       .map((label) => `${inputLetter(input.slot)}: split label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`) : [];
   })[0];
-  const invalidInterval = equation.bucketSeconds !== undefined && shape.minimum > 0
+  const invalidInterval = query.timeMode !== "range" && equation.bucketSeconds !== undefined && shape.minimum > 0
     && (equation.bucketSeconds < shape.minimum || equation.bucketSeconds % shape.minimum !== 0);
   const problem = compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
     || invalidSplit
     || (invalidInterval ? "Choose Auto or an interval compatible with every input." : undefined)
-    || (shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
+    || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
   const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
   const apply = () => { if (!problem && !disabled) onPatch({}, true); };
@@ -1011,7 +1011,7 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
                 onClick: () => patchInput(input.slot, { groupBy: selected ? input.groupBy.filter((name) => name !== label) : [...input.groupBy, label] }) }, label);
             }),
             h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
-              : input.groupBy.length === 0 ? "One total per bucket, shared across chart groups"
+              : input.groupBy.length === 0 ? query.timeMode === "range" ? "One range total, shared across chart groups" : "One total per bucket, shared across chart groups"
               : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
           ...filters.map((filter, index) => {
             const key = labelDiscoveryKey(query, filter.label, input.slot);
@@ -1058,9 +1058,9 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
     problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
-        options: [{ value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
-        value: equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
-        onChange: (option) => patchEquation({ bucketSeconds: option.value ? Number(option.value) : undefined }) }),
+        options: [{ value: "range", label: "Entire range (stat)" }, { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
+        value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
+        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: option.value && option.value !== "range" ? Number(option.value) : undefined } }, false) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
     h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },

@@ -57,7 +57,7 @@ export async function executeChartEquationUsing(request: ChartEquationRequest, d
   }, { resolve: async () => version, execute: dependencies.execute }, tenantId);
   return {
     apiVersion: "v1", source: { kind: "inline_equation", namespaceId: request.namespaceId },
-    bucketSeconds: request.bucketSeconds ?? version.minimumGranularitySeconds,
+    ...(request.timeMode === "range" ? {} : { bucketSeconds: request.bucketSeconds ?? version.minimumGranularitySeconds }),
     from: new Date(request.from).toISOString(), to: new Date(request.to).toISOString(), series: result.series,
   };
 }

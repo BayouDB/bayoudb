@@ -37,6 +37,21 @@ function dependencies(overrides: Partial<QueryDependencies>): QueryDependencies 
 }
 
 describe("aggregate query service", () => {
+  test("range history needs no shared interval and does not post-filter its synthetic point", async () => {
+    const second = { ...metric, sourceVersionId: "018f47a8-20cf-7af7-8f14-4fe57df0987c", version: 2, granularitySeconds: 7 };
+    const response = await executeQueryUsing(parseQueryRequest({
+      ...withSource({ version: { mode: "all" } }), timeMode: "range", bucketSeconds: undefined, excludeInProgress: true,
+    }), dependencies({
+      resolve: async () => [metric, second],
+      execute: async (sql) => {
+        expect(sql).toContain("INTERVAL 5 SECOND <= now64(3)");
+        expect(sql).toContain("INTERVAL 7 SECOND <= now64(3)");
+        return [metric, second].map((item) => JSON.stringify({ selected_metric_id: item.sourceVersionId, bucket: base.from, projected_labels: {}, value: item.version })).join("\n");
+      },
+    }), "default");
+    expect(response.series.map(({ version, points }) => [version, points[0]!.value])).toEqual([[1, 1], [2, 2]]);
+  });
+
   test("returns deterministic series and a metric envelope", async () => {
     let resolvedNamespace = "";
     const response = await executeQueryUsing(parseQueryRequest(base), dependencies({

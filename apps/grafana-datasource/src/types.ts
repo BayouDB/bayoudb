@@ -13,6 +13,7 @@ export type BayouFunction = BayouAggregation & { groupBy?: string[] };
 export type BayouFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
 
 export type BayouSourceKind = "metric" | "derived_metric";
+export type BayouTimeMode = "series" | "range";
 
 export type BayouQuery = {
   refId: string;
@@ -28,6 +29,7 @@ export type BayouQuery = {
   equation?: BayouChartEquation;
   definitionId?: string;
   version?: BayouVersion;
+  timeMode?: BayouTimeMode;
   bucketSeconds?: number;
   /**
    * Base metrics only. A derived metric's aggregates belong to its published
@@ -186,6 +188,7 @@ export type BayouApiRequest = {
   source: BayouMetricRequestSource | BayouDerivedRequestSource;
   from: string;
   to: string;
+  timeMode?: BayouTimeMode;
   bucketSeconds?: number;
   groupBy: string[];
   filters: BayouFilter[];

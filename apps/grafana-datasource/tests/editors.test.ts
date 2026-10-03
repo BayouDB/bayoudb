@@ -163,6 +163,31 @@ const baseQuery: BayouQuery = {
   filters: [],
 };
 
+test("catalog rollups switch between entire-range stats and time series", async () => {
+  for (const query of [baseQuery, derivedQuery]) {
+    const initial = await render({ query: { ...query, bucketSeconds: 300 }, definitions: mixedDefinitions });
+    choose(dropdown(initial.tree, "bayou-rollup"), "range");
+    expect(initial.patches.at(-1)).toEqual({ timeMode: "range", bucketSeconds: undefined });
+    const range = await render({ query: { ...query, timeMode: "range" }, definitions: mixedDefinitions });
+    expect(dropdown(range.tree, "bayou-rollup").props.value).toBe("range");
+    expect(text(range.tree)).toContain("over entire range");
+    choose(dropdown(range.tree, "bayou-rollup"), "300");
+    expect(range.patches.at(-1)).toEqual({ timeMode: "series", bucketSeconds: 300 });
+  }
+});
+
+test("formula interval offers range stats and removes incompatible bucket settings", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A * 2", bucketSeconds: 7, inputs: [{ slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] } };
+  const initial = await render({ query });
+  choose(dropdown(initial.tree, "equation-A-interval"), "range");
+  expect(initial.patches.at(-1)).toMatchObject({ timeMode: "range", equation: { bucketSeconds: undefined } });
+  const range = await render({ query: { ...query, ...initial.patches.at(-1) } });
+  expect(control(range.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(dropdown(range.tree, "equation-A-interval").props.value).toBe("range");
+  choose(dropdown(range.tree, "equation-A-interval"), "");
+  expect(range.patches.at(-1)).toMatchObject({ timeMode: "series", equation: { bucketSeconds: undefined } });
+});
+
 test("query builder exposes discovery-backed controls without manual query fields", async () => {
   const { tree } = await render({ query: baseQuery });
 

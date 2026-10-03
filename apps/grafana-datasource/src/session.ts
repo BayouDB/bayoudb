@@ -1,5 +1,5 @@
 import { isConfiguredTarget } from "./contract";
-import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
+import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "./types";
 
 /**
@@ -40,7 +40,6 @@ export type EditorSessionSources = {
     target: BayouQuery,
     label: string,
     valueType: "numeric" | "string",
-    compatibleGranularitySeconds: number,
     from: Date,
     to: Date,
   ): Promise<string[]>;
@@ -343,14 +342,14 @@ export class EditorSession {
     const definition = this.state.definitions.find((item) => item.definitionId === query.definitionId);
     if (!definition) return;
     // A derived source has no value type of its own; discovery runs the derived
-    // query itself grouped by the one dimension, at its minimum granularity.
+    // query itself grouped by the one dimension over the entire range.
     const discovery = definition.kind === "derived_metric"
-      ? { valueType: "numeric" as const, granularitySeconds: definition.minimumGranularitySeconds }
+      ? { valueType: "numeric" as const }
       : (() => {
         const versions = selectedVersions(definition, query.version ?? { mode: "current" });
         const metadata = versions[0];
         return metadata && versionsAreCompatible(versions)
-          ? { valueType: metadata.valueType, granularitySeconds: compatibleGranularity(versions) }
+          ? { valueType: metadata.valueType }
           : undefined;
       })();
     if (!discovery) return;
@@ -361,7 +360,7 @@ export class EditorSession {
     labelErrors.delete(key);
     this.set({ loadingLabels: new Set(this.state.loadingLabels).add(key), labelErrors });
     const { from, to } = this.host.range();
-    void this.host.datasource.getLabelValues(query, label, discovery.valueType, discovery.granularitySeconds, from, to)
+    void this.host.datasource.getLabelValues(query, label, discovery.valueType, from, to)
       .then((values) => {
         // Values discovered in the namespace the operator left behind describe
         // labels the current namespace may not even declare.

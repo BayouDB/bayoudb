@@ -14,6 +14,7 @@ function pairExpression(label: string, value: string): string {
 export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string): BuiltMetricQuery {
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
+  const range = request.timeMode === "range";
   const parameters: Record<string, ClickHouseParameter> = {
     tenant: { type: "String", value: tenantId },
     from: { type: "DateTime64(3, 'UTC')", value: request.from.replace("T", " ").replace(/Z$/, "") },
@@ -23,6 +24,10 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   metrics.forEach((metric, index) => { parameters[`metric_id_${index}`] = { type: "UUID", value: metric.sourceVersionId }; });
   const metricParameters = metrics.map((_, index) => `{metric_id_${index}:UUID}`).join(", ");
   const predicates: string[] = [];
+  if (range && request.excludeInProgress) {
+    // Filter states before merging; the synthetic range point has no interval.
+    predicates.push(`(${metrics.map((metric, index) => `(metric_id = {metric_id_${index}:UUID} AND bucket_ts + INTERVAL ${metric.granularitySeconds} SECOND <= now64(3))`).join(" OR ")})`);
+  }
   request.filters.forEach((filter, index) => {
     const label = `label_${index}`;
     const values = `values_${index}`;
@@ -75,10 +80,10 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   return {
     sql: `WITH
   mapFilter((k, v) -> has({group_by:Array(String)}, k), labels) AS projected_labels,
-  toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC') AS output_bucket
+  ${range ? "{from:DateTime64(3, 'UTC')}" : `toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC')`} AS output_bucket
 SELECT
   toString(metric_id) AS selected_metric_id,
-  formatDateTime(output_bucket, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS bucket,
+  formatDateTime(output_bucket, '${range ? "%Y-%m-%dT%H:%i:%S.%fZ" : "%Y-%m-%dT%H:%i:%SZ"}', 'UTC') AS bucket,
   projected_labels,
   ${aggregate}
 FROM metrics

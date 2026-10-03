@@ -40,6 +40,22 @@ A filter is set membership: pick `in` or `not in`, then build a value set from t
 
 Selecting several functions charts several lines from one target: the frozen Query API takes one aggregation per request, so the target issues one bounded request per function and the function leads each frame's pinned display name (`sum v3 region=us`, `p99 v3 region=us`). Each BayouDB series — and each requested percentile — becomes its own Grafana time-series frame with labels on the numeric field.
 
+## Stat panels
+
+Choose Grafana's **Stat** visualization, then **Rollup → Entire range (stat)**
+in a Metrics query. For a Formula query, choose **Interval → Entire range (stat)**
+and press **Apply**. Select `sum`, `avg`, `percentiles` (for example p99), or
+`approx_distinct` for unique users stored as a string metric. With no grouping,
+each selected function produces one stat; grouping produces one stat per group.
+
+BayouDB merges states over the dashboard range before computing the result.
+Averages are weighted by observations, unique users are deduplicated across
+buckets, and percentiles come from merged sketches. Equations evaluate their
+merged inputs once. Grafana receives one numeric value per field without a time
+field, so its normal Stat calculation needs no additional transformation.
+Empty ranges show no data. Range edges follow the metric's stored bucket
+resolution; individual observations cannot be recovered from a partial bucket.
+
 ## Runtime acceptance
 
 With the shared database stack running, exercise the plugin through pinned Grafana 12.4.6:
@@ -93,3 +109,7 @@ bun --env-file ../../.env scripts/grafana-equation-live.ts
 
 It creates and removes its own datasource, dashboard, and fixture databases.
 Evidence is written under `target/benchmark-results/grafana-chart-equation*`.
+It also selects entire-range mode in real metric and formula Stat panels and
+verifies save/reload, with screenshots in `grafana-range-stat.png` and
+`grafana-range-formula-stat.png`. Chromium loads the just-built local bundle;
+discovery and query requests pass through Grafana's real authenticated proxy.

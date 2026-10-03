@@ -106,6 +106,20 @@ function cteFor(sql: string, slot: number): string {
 }
 
 describe("buildDerivedQuery", () => {
+  test("range inputs merge before alignment, preserve empty inputs, and need no LCM", () => {
+    const definition = version();
+    definition.inputs[0]!.granularitySeconds = 2_000_000;
+    definition.inputs[1]!.granularitySeconds = 2_000_001;
+    const built = buildDerivedQuery(definition, request({ timeMode: "range", groupBy: [], excludeInProgress: true }), "result", "default");
+    expect(built.bucketSeconds).toBeUndefined();
+    expect(built.sql).not.toContain("toStartOfInterval");
+    expect(built.sql).not.toContain("driver.output_bucket + INTERVAL");
+    expect(built.sql.match(/HAVING count\(\) > 0/g)).toHaveLength(2);
+    for (const input of definition.inputs) expect(cteFor(built.sql, input.slot)).toContain(`bucket_ts + INTERVAL ${input.granularitySeconds} SECOND <= now64(3)`);
+    expect(built.sql).toContain("LEFT JOIN input_1 ON driver.output_bucket = input_1.output_bucket");
+    expect(built.sql).toContain("nullIf");
+  });
+
   test("emits byte-deterministic parameterized SQL for the reference definition", () => {
     const first = buildDerivedQuery(version(), request(), "result", "default");
     const second = buildDerivedQuery(version(), request(), "result", "default");

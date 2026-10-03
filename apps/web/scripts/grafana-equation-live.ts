@@ -74,9 +74,9 @@ try {
   expect((await query({ ...request, namespaceId: wrongNamespace.id })).status).toBe(404);
   expect((await query({ ...request, bucketSeconds: 45 })).status).toBe(400);
 
-  const dashboard = (savedTarget: BayouQuery) => ({ overwrite: true, dashboard: {
+  const dashboard = (savedTarget: BayouQuery, visualization = "timeseries") => ({ overwrite: true, dashboard: {
     id: null, uid, title: "Chart equation acceptance", schemaVersion: 42, time: { from: from.toISOString(), to: to.toISOString() },
-    panels: [{ id: 1, title: "Checkout error percentage", type: "timeseries", datasource: { type: "bayoudb-datasource", uid },
+    panels: [{ id: 1, title: "Checkout error percentage", type: visualization, datasource: { type: "bayoudb-datasource", uid },
       gridPos: { h: 9, w: 24, x: 0, y: 0 }, targets: [savedTarget] }],
   } });
   const initial: BayouQuery = { refId: "A", namespaceId, sourceKind: "metric", definitionId: errors.value.definitionId, version: { mode: "current" }, aggregations: [{ kind: "sum" }] };
@@ -85,6 +85,11 @@ try {
   createdDashboard = true;
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1900 } });
+  // Exercise the just-built bundle even when this long-running local Grafana
+  // has cached an older plugin version. All API calls still use its real proxy.
+  await page.route("**/public/plugins/bayoudb-datasource/module.js*", (route) => route.fulfill({
+    path: path.join(root, "apps/grafana-datasource/dist/module.js"), contentType: "application/javascript",
+  }));
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto(`${origin}/login`);
@@ -279,9 +284,44 @@ try {
   await expect(page.getByRole("button", { name: "B total", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
   await page.getByText("Population % region=US", { exact: true }).waitFor({ timeout: 30_000 });
   await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-population-share-editor.png") });
+
+  // Real Grafana Stat panels: select range mode, render the range population,
+  // then save/reload the target. Bucket populations are 10 and 2; the range is 12.
+  const statTarget: BayouQuery = { refId: "A", namespaceId, sourceKind: "metric", definitionId: users.value.definitionId,
+    aggregations: [{ kind: "approx_distinct" }] };
+  expect((await grafana("/api/dashboards/db", { method: "POST", body: JSON.stringify(dashboard(statTarget, "stat")) })).ok).toBe(true);
+  await page.reload();
+  await page.getByLabel("Rollup", { exact: true }).click();
+  const statApplied = page.waitForResponse((response) => response.url().endsWith("/api/query/v1") && response.request().method() === "POST" && response.request().postDataJSON().timeMode === "range");
+  await page.getByText("Entire range (stat)", { exact: true }).click();
+  expect((await (await statApplied).json()).series[0].points).toEqual([{ bucket: from.toISOString(), value: 12 }]);
+  await expect(page.getByText("12", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save dashboard", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Save(?: dashboard)?$/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const savedStat = await (await grafana(`/api/dashboards/uid/${uid}`)).json();
+  expect(savedStat.dashboard.panels[0].targets[0].timeMode).toBe("range");
+  expect(savedStat.dashboard.panels[0].targets[0].bucketSeconds).toBeUndefined();
+  await page.reload();
+  await expect(page.getByText("12", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.screenshot({ path: path.join(evidence, "grafana-range-stat.png"), fullPage: true });
+
+  const formulaStat: BayouQuery = { ...populationTarget, equation: { ...populationTarget.equation!,
+    inputs: populationTarget.equation!.inputs.map((input) => ({ ...input, groupBy: [] })) } };
+  expect((await grafana("/api/dashboards/db", { method: "POST", body: JSON.stringify(dashboard(formulaStat, "stat")) })).ok).toBe(true);
+  await page.reload();
+  await page.getByLabel("Interval", { exact: true }).click();
+  await page.getByText("Entire range (stat)", { exact: true }).click();
+  const formulaStatApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST" && response.request().postDataJSON().timeMode === "range");
+  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  const formulaStatResult = await (await formulaStatApplied).json();
+  expect(formulaStatResult.bucketSeconds).toBeUndefined();
+  expect(formulaStatResult.series[0].points).toEqual([{ bucket: from.toISOString(), value: 100 }]);
+  await expect(page.getByText("100", { exact: true })).toBeVisible();
+  await page.screenshot({ path: path.join(evidence, "grafana-range-formula-stat.png"), fullPage: true });
   expect(pageErrors).toEqual([]);
   await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, populationResult: populationResult.series,
-    checked: ["LCM 30s/60s", "ratio of sums", "per-input grouping", "global and partial distinct-user totals", "overlapping platform users", "bucket-local population", "input-local filters", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "collapsed advanced version controls", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "global/partial editor controls", "dashboard reload"] }, null, 2));
+    checked: ["LCM 30s/60s", "ratio of sums", "per-input grouping", "global and partial distinct-user totals", "overlapping platform users", "bucket-local population", "input-local filters", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "collapsed advanced version controls", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "global/partial editor controls", "dashboard reload", "metric and formula range Stat panels", "range mode save/reload"] }, null, 2));
   console.log("Grafana chart equation acceptance passed; evidence in target/benchmark-results/grafana-chart-equation.{png,json}");
 } finally {
   await browser?.close();

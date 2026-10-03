@@ -21,6 +21,15 @@ function metricSource(overrides: Record<string, unknown>) {
 }
 
 describe("query v1 contract", () => {
+  test("range mode excludes bucket width and rejects unknown modes for either source kind", () => {
+    for (const body of [valid, derived]) {
+      expect(parseQueryRequest(body).timeMode).toBe("series");
+      expect(parseQueryRequest({ ...body, timeMode: "range" }).timeMode).toBe("range");
+      expect(() => parseQueryRequest({ ...body, timeMode: "range", bucketSeconds: 60 })).toThrow(QueryValidationError);
+      for (const timeMode of [null, "stat", 0, {}]) expect(() => parseQueryRequest({ ...body, timeMode })).toThrow(QueryValidationError);
+    }
+  });
+
   test("normalizes defaults and percentile ordering", () => {
     const parsed = parseQueryRequest(valid);
     expect(parsed).toMatchObject({ seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false });

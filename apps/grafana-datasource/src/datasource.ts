@@ -86,7 +86,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
             method: "POST",
             data,
           });
-          return responseToFrames(response.data, target.refId);
+          return responseToFrames(response.data, target.refId, target.timeMode);
         });
       }));
     } catch (cause) {
@@ -121,22 +121,12 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     target: BayouQuery,
     label: string,
     valueType: "numeric" | "string",
-    compatibleGranularitySeconds: number,
     from: Date,
     to: Date,
   ): Promise<string[]> {
-    const rangeSeconds = Math.max(
-      compatibleGranularitySeconds,
-      Math.floor((to.getTime() - from.getTime()) / 1_000),
-    );
-    const bucketSeconds = Math.max(
-      compatibleGranularitySeconds,
-      Math.floor(rangeSeconds / compatibleGranularitySeconds) * compatibleGranularitySeconds,
-    );
-    // The one bucket covering the range is enough to enumerate a label's values,
-    // and the label being edited is excluded so its own filter cannot hide the
-    // rest of its values.
-    const narrowed = { ...target, bucketSeconds, filters: (target.filters ?? []).filter((filter) => filter.label !== label) };
+    // One range result per label value, independent of epoch bucket alignment.
+    // Exclude the edited label's own filter so it cannot hide its other values.
+    const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined, filters: (target.filters ?? []).filter((filter) => filter.label !== label) };
     const response = await this.backend.datasourceRequest<BayouApiResponse>({
       url: queryProxyPath(this.uid),
       method: "POST",

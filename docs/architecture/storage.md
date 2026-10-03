@@ -72,6 +72,24 @@ The query API is specified later, but the storage layout has to support these fr
 3. **Roll up to a coarser bucket** — 5s rows aggregated to 5min.
 4. **Filter by label criteria** — equals, not equals, not like, etc.
 5. **Scan multiple percentiles** — p50 and p99 from the same read.
+6. **Roll up the entire query range** — one scalar per version, measurement, and projected label group for Grafana stat panels.
+
+**Whole-range queries merge states before finalizing.** `timeMode: "range"` removes
+time bucketing while retaining the half-open `bucket_ts` filter, tenant/version
+predicates, label filters, and result budgets. It cannot be combined with
+`bucketSeconds`. Averages merge observation counts and sums, distinct counts merge
+sketches, and percentiles merge DDSketch states at accuracy `0.01`; none reduces
+already-finalized time-series points. Versions remain separate. Empty reads emit
+no series, including global queries. Range boundaries select stored buckets;
+aggregate states cannot be split to recover observations within a boundary bucket.
+
+The scalar uses one point anchored at the exact request `from` in the Query API's
+series envelope. Grafana renders it as a numeric-only frame. `excludeInProgress`
+filters unfinished **stored** buckets before the range merge, using each source's
+granularity and ClickHouse query time; it never drops the whole stat. Time-series
+mode retains its existing output-bucket behavior. Tenant/version/time predicates
+remain on the order-key prefix (`schema-pk-filter-on-orderby`), and label membership
+retains the correlated skip-index expression (`query-index-skipping-indices`).
 
 Two consequences worth locking in early, because they are expensive to retrofit:
 

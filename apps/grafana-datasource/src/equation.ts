@@ -47,16 +47,19 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
       groupBy: input.groupBy,
     })),
     formulaAst: compiled.ast, from: from.toISOString(), to: to.toISOString(),
-    bucketSeconds: target.equation.bucketSeconds,
+    timeMode: target.timeMode ?? "series",
+    ...(target.timeMode === "range" ? {} : { bucketSeconds: target.equation.bucketSeconds }),
     seriesLimit: 1000, pointLimit: 50_000, excludeInProgress,
   };
 }
 
 export function equationResponseToFrames(response: ChartEquationResponse, target: BayouQuery): GrafanaFrame[] {
   const title = target.equation?.name?.trim() || target.equation?.expression || "Equation";
-  const width = response.bucketSeconds * 1000;
-  if (!Number.isFinite(width) || width <= 0) throw new Error("BayouDB returned an invalid equation interval");
+  const range = target.timeMode === "range";
+  const width = (response.bucketSeconds ?? NaN) * 1000;
+  if (!range && (!Number.isFinite(width) || width <= 0)) throw new Error("BayouDB returned an invalid equation interval");
   return response.series.map((series) => {
+    if (range && series.points.length !== 1) throw new Error("BayouDB returned an invalid range stat");
     const times: number[] = [];
     const values: Array<number | null> = [];
     for (const point of series.points) {
@@ -65,7 +68,7 @@ export function equationResponseToFrames(response: ChartEquationResponse, target
       const previous = times.at(-1);
       // One null marker breaks a missing interval without expanding a sparse
       // month into millions of synthetic points. No arithmetic on input series.
-      if (previous !== undefined && time - previous > width) {
+      if (!range && previous !== undefined && time - previous > width) {
         times.push(previous + width);
         values.push(null);
       }
@@ -77,7 +80,7 @@ export function equationResponseToFrames(response: ChartEquationResponse, target
     return {
       name, refId: target.refId, length: times.length,
       fields: [
-        { name: "Time", type: "time", values: times, config: {} },
+        ...(range ? [] : [{ name: "Time", type: "time" as const, values: times, config: {} }]),
         { name: title, type: "number", values, labels: series.labels, config: { displayName: name } },
       ],
     };

@@ -208,9 +208,9 @@ test("equation value discovery pins each input and ignores stale source/range re
   expect(requests[0]!.args).toEqual([
     { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "metric", definitionId: a.definitionId,
       version: { mode: "number", number: 1 }, filters: initial.equation!.inputs[0]!.filters },
-    "region", "numeric", 30, range.from, range.to,
+    "region", "numeric", range.from, range.to,
   ]);
-  expect(requests[1]!.args.slice(1, 4)).toEqual(["region", "string", 60]);
+  expect(requests[1]!.args.slice(1, 3)).toEqual(["region", "string"]);
   requests[0]!.resolve(["errors-only"]);
   requests[1]!.resolve(["total-only"]);
   await settle();
@@ -232,7 +232,7 @@ test("equation value discovery pins each input and ignores stale source/range re
   expect(session.snapshot().labelValues.size).toBe(0);
   expect(session.snapshot().loadingLabels.size).toBe(2);
   expect(requests[4]!.args[0].version).toEqual({ mode: "number", number: 2 });
-  expect(requests[4]!.args.slice(2)).toEqual(["numeric", 60, range.from, range.to]);
+  expect(requests[4]!.args.slice(2)).toEqual(["numeric", range.from, range.to]);
   requests[4]!.resolve(["current errors"]);
   requests[5]!.resolve([]);
   await settle();

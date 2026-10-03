@@ -1284,6 +1284,8 @@ async function derivedShippingCapacity(): Promise<void> {
           excludeInProgress: false,
         };
         const built = buildDerivedQuery(version, request, "result", "default");
+        if (built.bucketSeconds === undefined) throw new Error("Shipping capacity measures time-series queries only");
+        const bucketSeconds = built.bucketSeconds;
 
         // Untimed: the same per-slot aggregate shape the measured statement
         // joins, so its group counts are the statement's intermediate rows.
@@ -1318,7 +1320,7 @@ async function derivedShippingCapacity(): Promise<void> {
                 sql: built.sql,
                 parameters: {},
                 arrayParameters: [],
-                bucketSeconds: built.bucketSeconds,
+                bucketSeconds,
                 physicalScans: built.physicalScans,
               },
               proofSettings(comment),
@@ -1364,7 +1366,7 @@ async function derivedShippingCapacity(): Promise<void> {
           cell: cell.name,
           inputCount,
           rangeHours: cell.rangeHours,
-          bucketSeconds: built.bucketSeconds,
+          bucketSeconds,
           wallMsP50: percentile(samplesMs, 0.5),
           wallMsP95: percentile(samplesMs, 0.95),
           wallMsWorst: Math.max(...samplesMs),

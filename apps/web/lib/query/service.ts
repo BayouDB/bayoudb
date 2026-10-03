@@ -33,6 +33,7 @@ function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedM
   for (const label of [...request.groupBy, ...request.filters.map((filter) => filter.label)]) {
     if (!declared.has(label)) throw validationError({ labels: [`${label} is not declared by the metric version`] });
   }
+  if (request.timeMode === "range") return;
   for (const metric of metrics) {
     const bucket = request.bucketSeconds ?? metric.granularitySeconds;
     if (bucket < metric.granularitySeconds || bucket % metric.granularitySeconds !== 0) {
@@ -104,7 +105,7 @@ async function executeBaseMetricQuery(
     // A bucket is "in progress" while its end boundary `[B, B+W)` lies in
     // the future; excludeInProgress drops those so a live dashboard does not
     // read a half-filled bucket as a misleading trough.
-    if (request.excludeInProgress) {
+    if (request.excludeInProgress && request.timeMode !== "range") {
       const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
       if (Date.now() < Date.parse(row.bucket) + widthSeconds * 1000) continue;
     }
@@ -165,6 +166,7 @@ export async function executeQueryUsing(
       version: request.source.version,
       from: request.from,
       to: request.to,
+      timeMode: request.timeMode,
       bucketSeconds: request.bucketSeconds,
       groupBy: request.groupBy,
       filters: request.filters,
@@ -194,4 +196,3 @@ export function executeQuery(request: QueryRequest): Promise<QueryResponse> {
     executeDerived: executeDerivedQuery,
   }, currentTenantId());
 }
-

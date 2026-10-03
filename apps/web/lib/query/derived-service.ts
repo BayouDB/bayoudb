@@ -33,7 +33,8 @@ export type DerivedQueryObservation = {
   sourceCount: number;
   from: string;
   to: string;
-  bucketSeconds: number;
+  timeMode: "series" | "range";
+  bucketSeconds?: number;
   outputRows: number;
   durationMs: number;
   /** Generic classification only — never the upstream message. */
@@ -89,6 +90,7 @@ export async function executeDerivedQueryUsing(
       sourceCount: version.inputs.length,
       from: request.from,
       to: request.to,
+      timeMode: request.timeMode ?? "series",
       bucketSeconds: built.bucketSeconds,
       outputRows,
       durationMs: now() - startedAt,

@@ -74,7 +74,7 @@ function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: 
   };
   return {
     ...shared,
-    ...(target.bucketSeconds !== undefined ? { bucketSeconds: target.bucketSeconds } : {}),
+    ...(target.timeMode === "range" ? { timeMode: "range" as const } : target.bucketSeconds !== undefined ? { bucketSeconds: target.bucketSeconds } : {}),
     ...(excludeInProgress ? { excludeInProgress: true } : {}),
   };
 }

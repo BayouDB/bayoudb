@@ -38,6 +38,17 @@ Consequences worth stating plainly: derived metrics cannot be inputs to other de
 
 ## Chart equations in Grafana
 
+Catalog and chart equations also accept `timeMode: "range"`. Each input merges
+all selected stored buckets to one value per mapped label group **before** joins
+and formula evaluation (`query-join-filter-before`). A range ratio is the ratio
+of merged inputs, not an average or sum of bucket ratios. No LCM interval is
+needed; `bucketSeconds` is forbidden. The driver still owns the row set, missing
+policies and safe division still apply, and empty input CTEs must not manufacture
+zero rows. With `excludeInProgress`, each CTE excludes its unfinished stored
+buckets before merging. The API anchors the single point at `from`, omits the
+chart equation's `bucketSeconds`, and Grafana emits a numeric-only stat frame.
+Time-series mode continues to use LCM alignment and gap markers.
+
 A **chart equation** is an ad-hoc, panel-owned calculation. It is stored in the
 Grafana target, never in the BayouDB catalog. `POST /api/query/v1/equation` accepts
 one through four base-metric inputs, each with a stable slot, an explicit metric

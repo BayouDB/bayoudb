@@ -277,6 +277,7 @@ describe("executeDerivedQueryUsing", () => {
     );
     expect(observations.length).toBe(1);
     expect(observations[0]).toEqual({
+      timeMode: "series",
       outcome: "completed",
       definitionId: DERIVED_DEFINITION,
       sourceVersionId: DERIVED_VERSION,

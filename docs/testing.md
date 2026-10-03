@@ -703,6 +703,12 @@ per-row expiry; it intentionally does not wait for background merges.
 
 ## CI
 
+`cd apps/web && bun test ./integration/query-range.live.ts` exercises whole-range
+stats with isolated databases and the real authenticated Query API. It verifies
+unequal-population averages, merged percentiles and distinct counts, non-aligned
+range bounds, grouping/filtering, empty reads, result limits, saved/ad-hoc
+equations, and unfinished-bucket exclusion. It is included in `test:integration`.
+
 `.github/workflows/ci.yml` mirrors the above exactly:
 
 - The **`rust`** job runs `cargo fmt --all -- --check`, `cargo clippy --workspace

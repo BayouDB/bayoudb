@@ -1,4 +1,4 @@
-import type { BayouApiResponse, BayouMeasurement } from "./types";
+import type { BayouApiResponse, BayouMeasurement, BayouTimeMode } from "./types";
 
 export type GrafanaField = {
   name: string;
@@ -33,10 +33,11 @@ function measurementName(measurement: BayouMeasurement): string {
  * a direct projection: no unpacking of percentile objects, and no branch on the
  * point's value type.
  */
-export function responseToFrames(response: BayouApiResponse, refId: string): GrafanaFrame[] {
+export function responseToFrames(response: BayouApiResponse, refId: string, timeMode: BayouTimeMode = "series"): GrafanaFrame[] {
   return response.series.map((series) => {
     const display = measurementName(series.measurement);
     const points = series.points.map((point) => ({ time: Date.parse(point.bucket), value: point.value }));
+    if (timeMode === "range" && points.length !== 1) throw new Error("BayouDB returned an invalid range stat");
     if (points.some(({ time, value }) => !Number.isFinite(time) || !Number.isFinite(value))) {
       throw new Error("BayouDB returned a non-finite point");
     }
@@ -46,7 +47,7 @@ export function responseToFrames(response: BayouApiResponse, refId: string): Gra
       refId,
       length: points.length,
       fields: [
-        { name: "Time", type: "time" as const, values: points.map(({ time }) => time), config: {} },
+        ...(timeMode === "range" ? [] : [{ name: "Time", type: "time" as const, values: points.map(({ time }) => time), config: {} }]),
         { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name }, labels: series.labels },
       ],
     };

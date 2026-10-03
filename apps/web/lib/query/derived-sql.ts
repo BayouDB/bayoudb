@@ -35,7 +35,7 @@ import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/d
 import type { DerivedAggregation, DerivedFormulaNode } from "../db/metadata-types";
 import { minimumBucketSeconds } from "../derived/formula";
 import { validationError } from "../errors/application-error";
-import type { LabelFilter } from "./contract";
+import type { LabelFilter, QueryTimeMode } from "./contract";
 import { MAX_QUERY_RANGE_MS } from "./contract";
 
 export type DerivedQueryExecutionRequest = {
@@ -45,6 +45,7 @@ export type DerivedQueryExecutionRequest = {
   version: { mode: "current" } | { mode: "number"; number: number };
   from: string;
   to: string;
+  timeMode?: QueryTimeMode;
   bucketSeconds?: number;
   groupBy: string[];
   filters: LabelFilter[];
@@ -56,7 +57,7 @@ export type DerivedQueryExecutionRequest = {
 export type BuiltDerivedQuery = {
   sql: string;
   parameters: Readonly<Record<string, ClickHouseParameter>>;
-  bucketSeconds: number;
+  bucketSeconds?: number;
   /** `FROM metrics` scans the statement performs: exactly one per pinned input. */
   physicalScans: number;
 };
@@ -218,7 +219,8 @@ export function buildDerivedQuery(
   const driver = bySlot.get(version.driverSlot);
   if (!driver) throw new Error(`equation version ${version.sourceVersionId} has no driver input`);
 
-  const bucketSeconds = resolveDerivedBucketSeconds(version, request.bucketSeconds);
+  const range = request.timeMode === "range";
+  const bucketSeconds = range ? undefined : resolveDerivedBucketSeconds(version, request.bucketSeconds);
   const bag = new ParameterBag();
   const tenant = bag.bind("String", tenantId);
   // ClickHouse's DateTime64 parameter parser rejects the ISO `T`/`Z` form.
@@ -227,7 +229,7 @@ export function buildDerivedQuery(
   const timeRange = `bucket_ts >= ${from} AND bucket_ts < ${to}`;
   // Every duration bucket shares the Unix epoch as its alignment origin, so no
   // query range can shift one input's windows relative to another's.
-  const outputBucket = `toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC')`;
+  const outputBucket = range ? from : `toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC')`;
 
   const requestedNames = new Set(request.groupBy);
   const active = version.outputDimensions.filter((dimension) => requestedNames.has(dimension.name));
@@ -263,6 +265,9 @@ export function buildDerivedQuery(
       return `labels[${label}] AS d_${position}`;
     });
     const predicates = input.filters.map((filter) => labelPredicate(bag, filter.label, filter));
+    if (range && request.excludeInProgress) {
+      predicates.push(`bucket_ts + INTERVAL ${input.granularitySeconds} SECOND <= now64(3)`);
+    }
     for (const dimension of version.outputDimensions) {
       // Only an owner filters: a broadcaster holds no key for this dimension,
       // so filtering it would silently drop its single value instead of
@@ -289,6 +294,9 @@ export function buildDerivedQuery(
       `  WHERE ${timeRange}` +
       (predicates.length ? `\n    AND ${predicates.join("\n    AND ")}` : "") +
       `\n  GROUP BY ${["output_bucket", ...positions.map((position) => `d_${position}`)].join(", ")}\n` +
+      // A constant-only grouping may be optimized to an empty-key aggregate.
+      // Missing inputs must remain absent, including global count/sum inputs.
+      (range ? `  HAVING count() > 0\n` : "") +
       `)`
     );
   });
@@ -318,7 +326,7 @@ export function buildDerivedQuery(
   // check their alignment before a formula exists, so touching the AST here
   // would defeat the whole projection.
   const value = () => compileFormula(version.formulaAst, bag, valueRef);
-  const inProgress = request.excludeInProgress
+  const inProgress = request.excludeInProgress && !range
     ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= ${to}`
     : "";
   const rawInputColumns = slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);
@@ -347,7 +355,7 @@ export function buildDerivedQuery(
   const sql =
     `WITH\n${ctes.join(",\n")}\n` +
     `SELECT\n` +
-    `  formatDateTime(driver.output_bucket, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS bucket,\n` +
+    `  formatDateTime(driver.output_bucket, '${range ? "%Y-%m-%dT%H:%i:%S.%fZ" : "%Y-%m-%dT%H:%i:%SZ"}', 'UTC') AS bucket,\n` +
     `  ${labelsColumn} AS labels,\n` +
     `${projectionColumns}\n` +
     `FROM input_${version.driverSlot} AS driver\n` +

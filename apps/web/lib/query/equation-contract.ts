@@ -18,7 +18,7 @@ export type ChartEquationResponse = {
   source: { kind: "inline_equation"; namespaceId: string };
   from: string;
   to: string;
-  bucketSeconds: number;
+  bucketSeconds?: number;
   series: { labels: Record<string, string>; points: { bucket: string; value: number }[] }[];
 };
 
@@ -26,7 +26,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new QueryValidationError({ body: ["must be an object"] });
   const body = value as Record<string, unknown>;
   if (body.source !== undefined || body.filters !== undefined) throw new QueryValidationError({ inputs: ["choose metrics and filters on each input"] });
-  const allowed = new Set(["namespaceId", "from", "to", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "inputs", "formulaAst"]);
+  const allowed = new Set(["namespaceId", "from", "to", "timeMode", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "inputs", "formulaAst"]);
   if (Object.keys(body).some((key) => !allowed.has(key))) throw new QueryValidationError({ body: ["contains unsupported chart equation fields"] });
   if (!Array.isArray(body.inputs) || body.inputs.length < 1 || body.inputs.length > MAX_CHART_INPUTS) {
     throw new QueryValidationError({ inputs: ["choose one through four metric inputs"] });
@@ -81,8 +81,8 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   } catch (error) {
     throw new QueryValidationError({ formulaAst: [error instanceof Error ? error.message : "invalid formula"] });
   }
-  const { namespaceId, from, to, bucketSeconds, seriesLimit, pointLimit, excludeInProgress } = shared!;
-  return { namespaceId, from, to, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
+  const { namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress } = shared!;
+  return { namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
 }
 
 /** Array order owns the output shape; stable slots only identify formula operands. */

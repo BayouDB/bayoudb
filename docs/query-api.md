@@ -72,6 +72,50 @@ Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `las
 
 `groupBy: []` requests a global rollup. A subset collapses full stored series by the exact projected Map. Output buckets must be no finer than every selected version and exact multiples of stored granularity.
 
+### Entire-range stats
+
+Set `timeMode: "range"` and omit `bucketSeconds` to return one value per
+measurement, version, and label group across the whole selected range. Omitted
+`timeMode` or `"series"` produces the normal time series. Other modes and a range
+mode combined with `bucketSeconds` are rejected.
+
+```json
+{
+  "namespaceId": "namespace-uuid",
+  "source": {
+    "kind": "metric",
+    "definitionId": "logical-definition-uuid",
+    "aggregation": { "kind": "percentiles", "values": [0.99] }
+  },
+  "from": "2027-01-15T08:12:00Z",
+  "to": "2027-01-15T09:12:00Z",
+  "timeMode": "range",
+  "groupBy": []
+}
+```
+
+All supported aggregates merge their stored states across the range. `avg` is
+weighted by observations; `approx_distinct` deduplicates across buckets and
+rolled-up labels; percentiles merge sketches before selecting a percentile.
+They are never reductions of finalized bucket values. Keep `groupBy: []` for one
+overall stat, or select labels for one stat per group. Multiple percentiles and
+versions remain separate series. Empty reads still return `series: []`.
+
+Each range series has exactly one point, anchored at the exact `from` timestamp.
+That timestamp identifies the range, not a stored or epoch-aligned bucket. Range
+boundaries still select stored `bucket_ts` values in `[from,to)`; BayouDB cannot
+split stored states to recover individual observations within boundary buckets.
+Normal range, authorization, and result limits apply. `excludeInProgress: true`
+excludes unfinished stored buckets using each source's stored granularity and
+query time **before** merging, so a live stat remains available.
+
+Saved and ad-hoc equations accept the same mode: merge each input across the
+range, align its groups, then evaluate the formula once. For example, `A / B`
+with sum inputs is a ratio of range sums. Range equations need no common time
+interval; ad-hoc responses omit `bucketSeconds` in this mode.
+
+### Filters and live buckets
+
 Filter semantics. Every filter is set membership over 1 through 50 unique `values`; an empty set is rejected.
 
 - `in`: the key must be present and its value must be in the set;
@@ -82,7 +126,7 @@ Positive membership renders `hasAny` over the correlated key/value bloom express
 
 All identifiers, timestamps, labels, values, and patterns are typed ClickHouse parameters. Only validated interval seconds, aggregation names, and percentile lists are rendered by trusted code.
 
-`excludeInProgress` (optional, boolean, default `false`) omits output buckets whose interval has not yet ended. A bucket `[B, B+W)` is dropped while `now < B + W`, so on a live dashboard the still-filling "current" bucket is held back rather than read as a misleading trough. Late-arriving data for already-complete buckets is unaffected; explicitly historical ranges (where `to` is in the past) see no change because no bucket is in progress. The Grafana datasource can enable this per datasource so live panels never show half-filled buckets while manual API queries keep the raw current value by default.
+In time-series mode, `excludeInProgress` (optional, boolean, default `false`) omits output buckets whose interval has not yet ended. A bucket `[B, B+W)` is dropped while `now < B + W`, so on a live dashboard the still-filling "current" bucket is held back rather than read as a misleading trough. Late-arriving data for already-complete buckets is unaffected; explicitly historical ranges (where `to` is in the past) see no change because no bucket is in progress. The Grafana datasource can enable this per datasource so live panels never show half-filled buckets while manual API queries keep the raw current value by default.
 
 ## Six supported shapes
 

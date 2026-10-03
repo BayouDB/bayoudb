@@ -21,6 +21,19 @@ test("visible expression compiles to the real Query API contract, keeping sparse
   }
 });
 
+test("range equations omit widths and render a single numeric field without gap markers", () => {
+  const target = { ...query, timeMode: "range" as const, equation: { ...query.equation!, bucketSeconds: 60 } };
+  const request = buildEquationApiRequest(target, new Date("2026-01-01"), new Date("2026-01-02"));
+  expect(request.timeMode).toBe("range");
+  expect(request).not.toHaveProperty("bucketSeconds");
+  expect(parseChartEquationRequest(request).timeMode).toBe("range");
+  const frames = equationResponseToFrames({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId: query.namespaceId! }, from: request.from, to: request.to,
+    series: [{ labels: { region: "us" }, points: [{ bucket: request.from, value: 25 }] }],
+  }, target);
+  expect(frames[0]!.length).toBe(1);
+  expect(frames[0]!.fields).toEqual([{ name: "Error %", type: "number", values: [25], labels: { region: "us" }, config: { displayName: "Error % region=us" } }]);
+});
+
 test("equation frames name the result and labels without inventing a version", () => {
   const frames = equationResponseToFrames({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId: query.namespaceId! }, from: "", to: "", bucketSeconds: 60, series: [{ labels: { region: "us" }, points: [{ bucket: "2026-01-01", value: 25 }] }] }, query);
   expect(frames[0]!.name).toBe("Error % region=us");

@@ -32,6 +32,15 @@ function request(overrides: Record<string, unknown> = {}, aggregation: unknown =
 }
 
 describe("pure aggregate SQL builder", () => {
+  test("range merging keeps raw bounds and grouping without epoch time windows", () => {
+    const built = buildMetricQuery(request({ timeMode: "range", bucketSeconds: undefined, excludeInProgress: true }, { kind: "avg" }), metric, "default");
+    expect(built.sql).not.toContain("toStartOfInterval");
+    expect(built.sql).toContain("{from:DateTime64(3, 'UTC')} AS output_bucket");
+    expect(built.sql).toContain("avgMerge(num_avg)");
+    expect(built.sql).toContain("bucket_ts + INTERVAL 5 SECOND <= now64(3)");
+    expect(built.sql).toContain("GROUP BY metric_id, output_bucket, projected_labels");
+  });
+
   test("uses PREWHERE, half-open bounds, exact Map projection and trusted coarse interval", () => {
     const built = buildMetricQuery(request(), metric, "default");
     expect(built.sql).toContain("PREWHERE tenant_id = {tenant:String} AND metric_id IN ({metric_id_0:UUID})");

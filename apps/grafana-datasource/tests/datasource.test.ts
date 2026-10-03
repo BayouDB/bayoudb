@@ -54,6 +54,22 @@ function recordingBackend(options: { namespaces?: BayouNamespaceSummary[]; names
 }
 
 describe("BayouDB Grafana datasource", () => {
+  test("range requests omit interval widths and produce numeric-only stat frames", async () => {
+    const target = { refId: "A", namespaceId: PLATFORM, definitionId: "definition", timeMode: "range" as const, bucketSeconds: 300 };
+    for (const request of [buildApiRequest(target, { kind: "avg", groupBy: ["region"] }, from, to), buildDerivedApiRequest(target, from, to)]) {
+      expect(request.timeMode).toBe("range");
+      expect(request).not.toHaveProperty("bucketSeconds");
+    }
+    const result = envelope([{ sourceVersionId: "version", version: 1, measurement: { kind: "aggregate", aggregation: "avg" }, labels: { region: "us" }, points: [{ bucket: from.toISOString(), value: 29.9 }] }]);
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, { datasourceRequest: async <T>(request: Recorded) => ({ data: (request.method === "GET" ? { namespaces } : result) as T }) });
+    const frames = await datasource.query({ targets: [{ ...target, aggregations: [{ kind: "avg" }] }], range: { from: { toDate: () => from }, to: { toDate: () => to } } });
+    expect(frames.data[0]!.length).toBe(1);
+    expect(frames.data[0]!.fields).toEqual([{ name: "avg", type: "number", values: [29.9], labels: { region: "us" }, config: { displayName: "avg v1 region=us" } }]);
+    expect(responseToFrames(envelope([]), "A", "range")).toEqual([]);
+    expect(() => responseToFrames(envelope([{ ...result.series[0]!, points: [...result.series[0]!.points, ...result.series[0]!.points] }]), "A", "range")).toThrow("invalid range stat");
+  });
+
   test("maps Grafana range and target controls onto the frozen Query API contract", () => {
     // The charted function owns the projection; the wire aggregation must not carry it.
     const request = buildApiRequest({
@@ -511,7 +527,6 @@ describe("BayouDB Grafana datasource", () => {
       { refId: "A", namespaceId: PLATFORM, definitionId: "definition", version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] },
       "region",
       "numeric",
-      30,
       from,
       to,
     )).toEqual(["eu-west", "us-west"]);
@@ -521,7 +536,7 @@ describe("BayouDB Grafana datasource", () => {
     expect(requests[2]!.data).toMatchObject({
       namespaceId: PLATFORM,
       source: { kind: "metric", definitionId: "definition", aggregation: { kind: "count" } },
-      bucketSeconds: 3600,
+      timeMode: "range",
       groupBy: ["region"],
       filters: [],
     });
@@ -533,7 +548,6 @@ describe("BayouDB Grafana datasource", () => {
       { refId: "D", namespaceId: TEAM_A, sourceKind: "derived_metric", definitionId: "derived-definition", groupBy: [], filters: [{ label: "region", op: "in", values: ["eu-west"] }] },
       "region",
       "numeric",
-      60,
       from,
       to,
     )).toEqual(["eu-west", "us-west"]);
@@ -542,7 +556,7 @@ describe("BayouDB Grafana datasource", () => {
       source: { kind: "derived_metric", definitionId: "derived-definition", version: { mode: "current" } },
       from: "2027-01-15T08:00:00.000Z",
       to: "2027-01-15T09:00:00.000Z",
-      bucketSeconds: 3600,
+      timeMode: "range",
       groupBy: ["region"],
       filters: [],
       seriesLimit: 1000,
