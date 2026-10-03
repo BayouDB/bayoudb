@@ -1,3 +1,4 @@
+import { hasTemplate } from "./templating";
 import { isConfiguredTarget } from "./contract";
 import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "./types";
@@ -34,6 +35,8 @@ export type EditorSessionState = {
 };
 
 export type EditorSessionSources = {
+  resolveTemplate?(value: string): string;
+  applyTemplateVariables?(target: BayouQuery): BayouQuery;
   getNamespaces(): Promise<BayouNamespaceSummary[]>;
   getQueryDefinitions(namespaceId: string): Promise<BayouDefinitionMetadata[]>;
   getLabelValues(
@@ -221,16 +224,24 @@ export class EditorSession {
     this.host.commit(next, run);
   }
 
+  private resolved(value: string): string {
+    try { return this.host.datasource.resolveTemplate?.(value) ?? value; } catch { return value; }
+  }
+
   /** Loads namespaces once, then settles the target against them. */
   async start(): Promise<void> {
+    const generation = ++this.generation;
+    this.clearSelectionState();
     this.set({ namespaces: [], namespacesLoading: true, namespacesError: null, definitions: [], definitionsLoading: false, definitionsError: null });
     let namespaces: BayouNamespaceSummary[];
     try {
       namespaces = await this.host.datasource.getNamespaces();
     } catch (cause) {
+      if (generation !== this.generation) return;
       this.set({ namespacesLoading: false, namespacesError: reason(cause, "Could not discover BayouDB namespaces.") });
       return;
     }
+    if (generation !== this.generation) return;
     this.set({ namespaces, namespacesLoading: false, namespacesError: null });
 
     const query = this.query();
@@ -242,17 +253,17 @@ export class EditorSession {
       const preferred = namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0];
       if (!preferred) return;
       this.commit({ ...query, namespaceId: preferred.id }, false);
-      await this.loadCatalog(preferred.id, ++this.generation);
+      await this.loadCatalog(preferred.id, generation);
       return;
     }
-    if (!namespaces.some(({ id }) => id === query.namespaceId)) {
+    if (!namespaces.some(({ id }) => id === this.resolved(query.namespaceId!))) {
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
       // target is reset in place and issues nothing until the operator picks.
-      if (carriesSource(query)) this.commit(clearedTarget(query, query.namespaceId), false);
+      if (!hasTemplate(query.namespaceId) && carriesSource(query)) this.commit(clearedTarget(query, query.namespaceId), false);
       return;
     }
-    await this.loadCatalog(query.namespaceId, ++this.generation);
+    await this.loadCatalog(query.namespaceId, generation);
   }
 
   retryNamespaces(): void {
@@ -277,7 +288,7 @@ export class EditorSession {
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
     this.pendingNamespaceId = namespaceId;
-    this.commit(clearedTarget(query, namespaceId), true);
+    this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
   }
 
@@ -285,7 +296,7 @@ export class EditorSession {
     this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
     let definitions: BayouDefinitionMetadata[];
     try {
-      definitions = await this.host.datasource.getQueryDefinitions(namespaceId);
+      definitions = await this.host.datasource.getQueryDefinitions(this.resolved(namespaceId));
     } catch (cause) {
       if (generation !== this.generation) return;
       this.set({ definitionsLoading: false, definitionsError: reason(cause, "Could not discover BayouDB definitions.") });
@@ -323,7 +334,9 @@ export class EditorSession {
     const requests = labelRequests(query);
     const { from, to } = this.host.range();
     const keys = [...new Set(requests.map(({ label, slot }) => labelDiscoveryKey(query, label, slot)))].sort();
-    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), keys]);
+    let resolved = query;
+    try { resolved = this.host.datasource.applyTemplateVariables?.(query) ?? query; } catch { /* Discovery reports the failure. */ }
+    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), keys, requests.map(({ label, slot }) => labelDiscoveryKey(resolved, this.resolved(label), slot))]);
     if (context !== this.labelContext) {
       ++this.labelGeneration;
       this.labelContext = context;
@@ -339,7 +352,7 @@ export class EditorSession {
     const query = labelDiscoveryTarget(this.query(), slot);
     const key = labelDiscoveryKey(this.query(), label, slot);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
-    const definition = this.state.definitions.find((item) => item.definitionId === query.definitionId);
+    const definition = this.state.definitions.find((item) => item.definitionId === this.resolved(query.definitionId ?? ""));
     if (!definition) return;
     // A derived source has no value type of its own; discovery runs the derived
     // query itself grouped by the one dimension over the entire range.

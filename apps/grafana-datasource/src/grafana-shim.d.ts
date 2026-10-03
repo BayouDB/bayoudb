@@ -32,6 +32,7 @@ declare module "@grafana/ui" {
     placeholder?: string;
     disabled?: boolean;
     loading?: boolean;
+    createCustomValue?: boolean;
     invalid?: boolean;
     width?: number | "auto";
     minWidth?: number;
@@ -81,7 +82,11 @@ declare module "@grafana/ui" {
   export function Tooltip(props: { content: string; placement?: "left"; interactive?: boolean }): unknown;
 }
 declare module "@grafana/data" {
+  export type ScopedVars = Record<string, { text?: unknown; value: any }>;
+  export type MetricFindValue = { text: string; value?: string; expandable?: boolean };
   export class DataSourceApi<Q, O> { constructor(settings: unknown); }
+  export class CustomVariableSupport<D, Q> { getType(): string; }
+
   export class DataSourcePlugin<T> {
     constructor(source: T);
     setConfigEditor(editor: unknown): this;
@@ -93,4 +98,9 @@ declare module "@grafana/runtime" {
     datasourceRequest<T = unknown>(request: { url: string; method: string; data?: unknown }): Promise<{ data: T }>;
   };
   export function getBackendSrv(): BackendSrv;
+  export type TemplateSrv = {
+    replace(value: string, scopedVars?: import("@grafana/data").ScopedVars, format?: string | ((value: string | string[] | number) => string)): string;
+    getVariables(): Array<{ name: string; label?: string; type: string }>;
+  };
+  export function getTemplateSrv(): TemplateSrv;
 }

@@ -4,6 +4,7 @@ import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
 import { compileChartEquation, equationInputMetadata, equationShape, inputLetter } from "./equation";
+import { hasTemplate } from "./templating";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { EditorSessionState, ExplorerState } from "./session";
@@ -28,12 +29,15 @@ export type { ExplorerState } from "./session";
 
 type QueryEditorProps = {
   query: BayouQuery;
-  datasource: Pick<BayouDataSource, "getNamespaces" | "getQueryDefinitions" | "getLabelValues">;
+  datasource: Pick<BayouDataSource, "getNamespaces" | "getQueryDefinitions" | "getLabelValues" | "resolveTemplate" | "templateOptions" | "applyTemplateVariables">;
   range?: { from: { toDate(): Date }; to: { toDate(): Date } };
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
 type QueryEditorFormProps = {
+  templateOptions?: Option[];
+  resolveTemplate?: (value: string) => string;
+  resolvedQuery?: BayouQuery;
   query: BayouQuery;
   namespaces: BayouNamespaceSummary[];
   namespacesLoading: boolean;
@@ -264,9 +268,10 @@ function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: st
  * one — an empty selection charts nothing, which is a state the editor names
  * rather than a click it refuses.
  */
-function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: {
+function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, onChange, onRemove }: {
   charted: BayouFunction;
   labels: string[];
+  templateOptions?: Option[];
   open: boolean;
   onToggle(): void;
   onChange(next: BayouFunction): void;
@@ -321,9 +326,12 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
             return tag(label, selected, `${selected ? "Ungroup" : "Group"} ${charted.kind} by ${label}`, false, () => onChange(chartedFunction(
               charted.kind,
               values,
-              labels.filter((name) => name === label ? !selected : keys.includes(name)),
+              [...labels.filter((name) => name === label ? !selected : keys.includes(name)), ...keys.filter(hasTemplate)],
             )));
           })),
+        templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
+          values: keys.filter(hasTemplate), discovered: [], loading: false, templateOptions,
+          onChange: (variables) => onChange(chartedFunction(charted.kind, values, [...keys.filter((key) => !hasTemplate(key)), ...variables])), onRetry: () => {} }) : null,
         labels.length > 0 && keys.length === 0
           ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
           : null,
@@ -342,7 +350,7 @@ function SmartFunction({ charted, labels, open, onToggle, onChange, onRemove }: 
  */
 type DropdownProps = ComboboxProps<string> & { id: string; label: string; inline?: boolean; stacked?: boolean; title?: string };
 
-function Dropdown({ label, inline, stacked, title, ...combobox }: DropdownProps) {
+export function Dropdown({ label, inline, stacked, title, ...combobox }: DropdownProps) {
   if (stacked) return h("div", { style: STYLES.field, title },
     h("label", { htmlFor: combobox.id, style: STYLES.fieldLabel }, label), h(Combobox, combobox));
   if (inline) return h(InlineField, { label, tooltip: title, disabled: combobox.disabled }, h(Combobox, combobox));
@@ -353,9 +361,9 @@ function Dropdown({ label, inline, stacked, title, ...combobox }: DropdownProps)
 }
 
 /** Identical value discovery and keyboard selection in both query modes. */
-function FilterValues({ id, label, values, discovered, loading, error, disabled, onChange, onRetry }: {
+export function FilterValues({ id, label, values, discovered, loading, error, disabled, onChange, onRetry, templateOptions = [] }: {
   id: string; label: string; values: string[]; discovered: string[]; loading: boolean;
-  error?: string; disabled?: boolean; onChange(values: string[]): void; onRetry(): void;
+  error?: string; disabled?: boolean; templateOptions?: Option[]; onChange(values: string[]): void; onRetry(): void;
 }) {
   const available = discovered.filter((value) => !values.includes(value));
   return h("div", { style: STYLES.row },
@@ -364,9 +372,9 @@ function FilterValues({ id, label, values, discovered, loading, error, disabled,
       "aria-label": `Remove ${label} ${value}`,
       onClick: () => onChange(values.filter((item) => item !== value)) }, `${value} ×`)),
     h(Dropdown, { key: `add-value-${values.length}`, id, label,
-      options: available.map((value) => ({ value, label: value })), value: null,
-      placeholder: loading ? "Discovering values…" : error ? "Values unavailable" : available.length ? "+ value" : discovered.length ? "All values selected" : "No values in range",
-      loading, disabled: disabled || loading || available.length === 0, width: "auto", minWidth: 20, maxWidth: 28,
+      options: [...available.map((value) => ({ value, label: value })), ...templateOptions.filter((option) => !values.includes(option.value))], value: null, createCustomValue: true,
+      placeholder: "Value or $variable",
+      loading, disabled: !!disabled, width: "auto", minWidth: 20, maxWidth: 28,
       onChange: (option) => onChange([...new Set([...values, option.value])].sort((a, b) => a.localeCompare(b))) }),
     error ? h("span", { style: STYLES.row, role: "status" },
       h("span", { style: STYLES.muted }, error),
@@ -453,6 +461,9 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
 
 export function QueryEditorForm({
   query,
+  templateOptions = [],
+  resolveTemplate = (value) => value,
+  resolvedQuery = query,
   namespaces,
   namespacesLoading,
   namespacesError,
@@ -472,7 +483,7 @@ export function QueryEditorForm({
   onEditing,
   onExplorer,
 }: QueryEditorFormProps) {
-  const namespace = namespaces.find((item) => item.id === query.namespaceId);
+  const namespace = namespaces.find((item) => item.id === resolveTemplate(query.namespaceId ?? ""));
   // Three ways a target can hold no usable namespace, and each reads
   // differently: discovery has not answered yet, the target predates any
   // namespace at all, or the namespace it names is gone. None of them infers
@@ -481,7 +492,7 @@ export function QueryEditorForm({
   const namespaceUnavailable = !namespaceUnset && !namespace && !namespacesLoading && namespacesError === null;
   const scoped = namespace !== undefined;
   const catalog = catalogOrder(definitions);
-  const definition = catalog.find((item) => item.definitionId === query.definitionId);
+  const definition = catalog.find((item) => item.definitionId === resolveTemplate(query.definitionId ?? ""));
   const derived = definition?.kind === "derived_metric" ? definition : undefined;
   const base = definition?.kind === "metric" ? definition : undefined;
   // A saved derived target whose definition has not arrived yet still hides the
@@ -501,24 +512,24 @@ export function QueryEditorForm({
   const aggregations = targetAggregations(query);
   // A derived target groups once for the whole request; only a base metric's
   // grouping is per function.
-  const groupBy = derivedTarget ? (query.groupBy ?? []).filter((name) => projection.includes(name)) : [];
+  const groupBy = derivedTarget ? (query.groupBy ?? []).filter((name) => projection.includes(name) || hasTemplate(name)) : [];
   // A dropdown's value is always a plain id resolved against its own options, so
   // discovery in flight reads as its placeholder rather than as a raw UUID, and a
   // deleted namespace or definition names itself through an option of its own
   // rather than a value the menu cannot explain.
-  const namespaceOptions: Option[] = namespaces.map((item) => ({
+  const namespaceOptions: Option[] = [...templateOptions, ...namespaces.map((item) => ({
     value: item.id,
     label: item.name,
     ...item.isDefault ? { description: "Default namespace" } : {},
-  }));
-  if (namespaceUnavailable) {
+  }))];
+  if (namespaceUnavailable && !hasTemplate(query.namespaceId!)) {
     namespaceOptions.push({
       value: query.namespaceId!,
       label: "Saved namespace is unavailable",
       description: "This namespace was deleted, or this credential cannot see it.",
     });
   }
-  const namespaceValue = namespace || namespaceUnavailable ? query.namespaceId! : null;
+  const namespaceValue = namespace || namespaceUnavailable || hasTemplate(query.namespaceId ?? "") ? query.namespaceId! : null;
   const definitionOptions: Option[] = ["metric", "derived_metric"].flatMap((kind) =>
     catalog.filter((item) => item.kind === kind).map((item) => ({
       value: item.definitionId,
@@ -526,7 +537,8 @@ export function QueryEditorForm({
       group: item.kind === "metric" ? "Metrics" : "Saved equations",
       description: describeDefinition(item),
     })));
-  if (query.definitionId && !definition && !loading && scoped) {
+  definitionOptions.push(...templateOptions);
+  if (query.definitionId && !definition && !loading && scoped && !hasTemplate(query.definitionId)) {
     definitionOptions.push({
       value: query.definitionId,
       label: "Saved definition is unavailable",
@@ -557,7 +569,7 @@ export function QueryEditorForm({
   const header = h("div", { style: { ...STYLES.row, justifyContent: "space-between", borderBottom: `1px solid ${BORDER}`, paddingBottom: 8 } },
     modePicker,
     h(Dropdown, { id: "bayou-namespace", label: "Namespace", inline: true, options: namespaceOptions, value: namespaceValue,
-      loading: namespacesLoading, disabled: namespacesLoading || !!namespacesError || namespaces.length === 0, width: 18,
+      loading: namespacesLoading, createCustomValue: true, width: 24,
       placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) }));
   if (query.sourceKind === "inline_equation") return h("div", { style: STYLES.root, "data-testid": "bayou-equation-editor" },
     header,
@@ -567,7 +579,7 @@ export function QueryEditorForm({
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
       h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
     namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
-    h(ChartEquationEditor, { query, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
+    h(ChartEquationEditor, { query, resolvedQuery, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
   );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
@@ -613,11 +625,16 @@ export function QueryEditorForm({
   ]).filter(Boolean).join(" ");
 
   function changeDefinition(definitionId: string) {
-    const nextDefinition = catalog.find((item) => item.definitionId === definitionId);
+    const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
+    if (hasTemplate(definitionId)) {
+      onPatch({ definitionId, sourceKind: nextDefinition?.kind ?? query.sourceKind ?? "metric",
+        aggregations: query.aggregations ?? (nextDefinition?.kind === "derived_metric" ? undefined : [{ kind: "sum" }]) });
+      return;
+    }
     if (!nextDefinition) return;
     if (nextDefinition.kind === "derived_metric") {
       const dimensions = nextDefinition.dimensions.map(({ name }) => name);
-      const keptGroupBy = dimensions.filter((name) => groupBy.includes(name));
+      const keptGroupBy = groupBy.filter((name) => dimensions.includes(name) || hasTemplate(name));
       onPatch({
         definitionId,
         sourceKind: "derived_metric",
@@ -629,7 +646,7 @@ export function QueryEditorForm({
         // names; anything it dropped cannot be requested at all.
         groupBy: keptGroupBy.length ? keptGroupBy : undefined,
         bucketSeconds: undefined,
-        filters: filters.filter((filter) => dimensions.includes(filter.label)),
+        filters: filters.filter((filter) => dimensions.includes(filter.label) || hasTemplate(filter.label)),
       });
       return;
     }
@@ -674,9 +691,9 @@ export function QueryEditorForm({
       // A dropped function is not resurrected: the selection is whatever the
       // new version still supports, empty included. A function's grouping only
       // survives while the new version still declares those labels.
-      aggregations: kept.map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label)) } : charted),
+      aggregations: kept.map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label) || hasTemplate(label)) } : charted),
       bucketSeconds: nextVersion.mode === "all" && differentGranularities ? compatibleGranularity(nextVersions) : undefined,
-      filters: filters.filter((filter) => nextLabels.has(filter.label)),
+      filters: filters.filter((filter) => nextLabels.has(filter.label) || hasTemplate(filter.label)),
     });
   }
 
@@ -729,7 +746,8 @@ export function QueryEditorForm({
           ? "Discovering definitions…"
           : !scoped ? "Select a namespace" : definitions.length === 0 ? "This namespace holds no definitions" : "Choose a metric definition",
         loading,
-        disabled: !scoped || definitions.length === 0,
+        disabled: !scoped,
+        createCustomValue: true,
         width: "auto",
         minWidth: 30,
         maxWidth: 48,
@@ -790,11 +808,13 @@ export function QueryEditorForm({
             "aria-pressed": selected,
             onClick: () => {
               // Dimension order, not click order, keeps legends stable.
-              const next = projection.filter((item) => item === name ? !selected : groupBy.includes(item));
+              const next = [...projection.filter((item) => item === name ? !selected : groupBy.includes(item)), ...groupBy.filter(hasTemplate)];
               onPatch({ groupBy: next.length ? next : undefined });
             },
           }, name);
         })),
+      templateOptions.length || groupBy.some(hasTemplate) ? h(FilterValues, { id: "bayou-derived-group-variable", label: "Grouping variable", values: groupBy.filter(hasTemplate),
+        discovered: [], loading: false, templateOptions, onChange: (variables) => onPatch({ groupBy: [...groupBy.filter((key) => !hasTemplate(key)), ...variables] }), onRetry: () => {} }) : null,
       projection.length > 0 && groupBy.length === 0
         ? h("span", { style: STYLES.muted }, query.timeMode === "range" ? "One stat across every series" : "Charts one line across every series")
         : null,
@@ -835,7 +855,7 @@ export function QueryEditorForm({
       ...aggregations.map((charted) => h(SmartFunction, {
         key: charted.kind,
         charted,
-        labels: labels.map(({ name }) => name),
+        labels: labels.map(({ name }) => name), templateOptions,
         open: editing === charted.kind,
         onToggle: () => onEditing(editing === charted.kind ? null : charted.kind),
         onChange: (next: BayouFunction) => onPatch({
@@ -870,7 +890,8 @@ export function QueryEditorForm({
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
           label: "Filter label",
-          options: projection.map((name) => ({ value: name, label: name })),
+          options: [...projection.map((name) => ({ value: name, label: name })), ...templateOptions],
+          createCustomValue: true,
           value: filter.label,
           width: "auto",
           minWidth: 12,
@@ -890,7 +911,7 @@ export function QueryEditorForm({
           onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }),
         }),
         h(FilterValues, { id: `bayou-filter-${index}-value`, label: "Add filter value", values: filter.values,
-          discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key),
+          templateOptions, discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key),
           onChange: (values) => changeFilter(index, { values }), onRetry: () => onLoadLabelValues(filter.label) }),
         h("button", {
           type: "button",
@@ -935,20 +956,20 @@ export function QueryEditorForm({
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
-export function ChartEquationEditor({ query, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
-  query: BayouQuery; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
+export function ChartEquationEditor({ query, resolvedQuery = query, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
+  query: BayouQuery; resolvedQuery?: BayouQuery; templateOptions?: Option[]; resolveTemplate?: (value: string) => string; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
   labelValues: ReadonlyMap<string, string[]>; loadingLabels: ReadonlySet<string>; labelErrors: ReadonlyMap<string, string>;
   onLoadLabelValues(label: string, slot?: number): void;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
 }) {
   const equation = query.equation ?? { expression: "", inputs: [] };
   const catalog = definitions.filter((item): item is BayouMetricDefinitionMetadata => item.kind === "metric");
-  const shape = equationShape(equation.inputs, catalog);
-  const compilation = compileChartEquation(equation);
-  const unavailable = !loading && equation.inputs.find((input) => input.definitionId && !equationInputMetadata(input, catalog));
+  const shape = equationShape((resolvedQuery.equation ?? equation).inputs, catalog);
+  const compilation = compileChartEquation(resolvedQuery.equation ?? equation);
+  const unavailable = !loading && equation.inputs.find((input) => input.definitionId && !equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog));
   const baseInput = equation.inputs[0];
-  const invalidSplit = equation.inputs.flatMap((input) => {
-    const metadata = equationInputMetadata(input, catalog);
+  const invalidSplit = (resolvedQuery.equation ?? equation).inputs.flatMap((input) => {
+    const metadata = equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog);
     return metadata ? input.groupBy.filter((label) => !metadata.labels.some(({ name }) => name === label))
       .map((label) => `${inputLetter(input.slot)}: split label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`) : [];
   })[0];
@@ -965,8 +986,8 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
     h("div", { style: STYLES.section },
       ...equation.inputs.map((input) => {
         const letter = inputLetter(input.slot);
-        const definition = catalog.find((item) => item.definitionId === input.definitionId);
-        const metadata = equationInputMetadata(input, catalog);
+        const definition = catalog.find((item) => item.definitionId === resolveTemplate(input.definitionId ?? ""));
+        const metadata = equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog);
         const options = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS.filter((option) => option.value !== "percentiles");
         const functions = [...options, ...(metadata?.valueType === "string" ? [] : PERCENTILES.map((value) => ({ value: `p:${value}`, label: `p${value * 100}`, description: "One percentile value per bucket" })))];
         const selected = input.aggregation.kind === "percentiles" ? `p:${input.aggregation.values[0]}` : input.aggregation.kind;
@@ -981,10 +1002,16 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
             h("strong", { style: { fontFamily: "monospace", fontSize: 13, color: ACCENT, width: 22, flexShrink: 0 } }, letter),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-metric`, label: `${letter} metric`, prefixIcon: definition ? "chart-line" : undefined, title: "Metric",
               options: [...catalog.map((item) => ({ value: item.definitionId, label: item.name, description: describeDefinition(item) })),
-                ...input.definitionId && !definition ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
-              value: input.definitionId ?? null, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
+                ...templateOptions,
+                ...input.definitionId && !definition && !hasTemplate(input.definitionId) ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
+              value: input.definitionId ?? null, createCustomValue: true, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
               onChange: (option) => {
-                const next = catalog.find((item) => item.definitionId === option.value)!;
+                const next = catalog.find((item) => item.definitionId === resolveTemplate(option.value));
+                if (hasTemplate(option.value)) {
+                  patchInput(input.slot, { definitionId: option.value, version: input.version ?? next?.currentVersion ?? 1 });
+                  return;
+                }
+                if (!next) return;
                 const version = next.versions.find((item) => item.version === next.currentVersion)!;
                 patchInput(input.slot, { definitionId: next.definitionId, version: version.version,
                   aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" }, filters: [] });
@@ -1010,6 +1037,9 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
                 "aria-label": `${selected ? "Ungroup" : "Group"} ${letter} by ${label}`, "aria-pressed": selected, disabled,
                 onClick: () => patchInput(input.slot, { groupBy: selected ? input.groupBy.filter((name) => name !== label) : [...input.groupBy, label] }) }, label);
             }),
+            templateOptions.length || input.groupBy.some(hasTemplate) ? h(FilterValues, { id: `equation-${query.refId}-${letter}-group-variable`, label: `${letter} grouping variable`,
+              values: input.groupBy.filter(hasTemplate), discovered: [], loading: false, templateOptions,
+              onChange: (variables) => patchInput(input.slot, { groupBy: [...input.groupBy.filter((key) => !hasTemplate(key)), ...variables] }), onRetry: () => {} }) : null,
             h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
               : input.groupBy.length === 0 ? query.timeMode === "range" ? "One range total, shared across chart groups" : "One total per bucket, shared across chart groups"
               : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
@@ -1017,12 +1047,12 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
             const key = labelDiscoveryKey(query, filter.label, input.slot);
             return h("div", { key: `${index}:${filter.label}`, style: { ...STYLES.row, marginLeft: 28, paddingLeft: 12, borderLeft: `2px solid ${BORDER}` } },
               h(Dropdown, { id: `equation-${query.refId}-${letter}-filter-${index}`, label: `${letter} filter label`, width: 16,
-                options: metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? [], value: filter.label,
+                options: [...(metadata?.labels.map(({ name }) => ({ value: name, label: name })) ?? []), ...templateOptions], value: filter.label, createCustomValue: true,
                 onChange: (option) => changeFilter(index, { label: option.value, values: [] }) }),
               h(Dropdown, { id: `equation-${query.refId}-${letter}-operator-${index}`, label: `${letter} filter operator`, options: FILTER_OPERATORS, value: filter.op, width: 10,
                 onChange: (option) => changeFilter(index, { op: option.value as BayouFilter["op"] }) }),
               h(FilterValues, { id: `equation-${query.refId}-${letter}-value-${index}`, label: `${letter} filter value`, values: filter.values,
-                discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key), disabled: disabled || !metadata,
+                templateOptions, discovered: labelValues.get(key) ?? [], loading: loadingLabels.has(key), error: labelErrors.get(key), disabled: disabled || !metadata,
                 onChange: (values) => changeFilter(index, { values }), onRetry: () => onLoadLabelValues(filter.label, input.slot) }),
               h("button", { type: "button", style: STYLES.textAction, "aria-label": `Remove ${letter} filter ${index + 1}`, title: "Remove filter",
                 onClick: () => patchInput(input.slot, { filters: filters.filter((_, at) => at !== index) }) }, "×"),
@@ -1054,7 +1084,7 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
             for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] });
             patchEquation({ expression: example.text, inputs });
           } }, example.name))),
-      h("p", { style: STYLES.equationHint }, "Use the input letters with numbers, + − * / and parentheses.")),
+      h("p", { style: STYLES.equationHint }, "Use input letters, numbers, numeric $variables, + − * / and parentheses.")),
     problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
@@ -1066,14 +1096,14 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
     h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },
       h("summary", { style: STYLES.advancedSummary, title: "Advanced equation options" }, "Advanced",
         ...equation.inputs.flatMap((input) => {
-          const definition = catalog.find((item) => item.definitionId === input.definitionId);
+          const definition = catalog.find((item) => item.definitionId === resolveTemplate(input.definitionId ?? ""));
           return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
         })),
       h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
         h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
         h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {
           const letter = inputLetter(input.slot);
-          const definition = catalog.find((item) => item.definitionId === input.definitionId);
+          const definition = catalog.find((item) => item.definitionId === resolveTemplate(input.definitionId ?? ""));
           return h(Dropdown, { key: input.slot, id: `equation-${query.refId}-${letter}-version`, label: `${letter} version`, inline: true,
             options: definition?.versions.map((version) => ({ value: String(version.version), label: `v${version.version}${version.version === definition.currentVersion ? " · latest" : ""}` })) ?? [],
             value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 18, title: "Pinned version — later metric changes do not update this input",
@@ -1110,11 +1140,20 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   session.synchronizeQuery(query);
   const target = session.query();
 
-  React.useEffect(() => { void session.start(); }, [datasource]);
+  const templateOptions = datasource.templateOptions();
+  const resolveTemplate = (value: string) => {
+    try { return datasource.resolveTemplate(value); } catch { return value; }
+  };
+  let resolvedQuery = target;
+  let templateError = "";
+  try { resolvedQuery = datasource.applyTemplateVariables(target); }
+  catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
+  const scopeContext = resolveTemplate(target.namespaceId ?? "");
+  React.useEffect(() => { void session.start(); }, [datasource, scopeContext]);
 
   // Saved rows and time-range changes discover values without requiring focus.
-  const discoveryContext = JSON.stringify([target.namespaceId, target.sourceKind, target.definitionId, target.version,
-    target.filters, target.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
+  const discoveryContext = JSON.stringify([resolvedQuery.namespaceId, resolvedQuery.sourceKind, resolvedQuery.definitionId, resolvedQuery.version,
+    resolvedQuery.filters, resolvedQuery.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
   React.useEffect(() => {
     session.refreshLabelValues();
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
@@ -1124,8 +1163,9 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     session.patchTarget(changes, run);
   }
 
-  return h(QueryEditorForm, {
+  return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(QueryEditorForm, {
     query: target,
+    templateOptions, resolveTemplate, resolvedQuery,
     namespaces: state.namespaces,
     namespacesLoading: state.namespacesLoading,
     namespacesError: state.namespacesError,
@@ -1144,7 +1184,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
     onEditing: (kind: string | null) => session.setEditing(kind),
     onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
-  });
+  }));
 }
 
 export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {

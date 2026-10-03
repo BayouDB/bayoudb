@@ -15,6 +15,7 @@ This directory is the durable source for the system's design decisions and contr
 | Events, descriptors, samples, and startup policy | [Events](events.md) |
 | Metric extraction and indexing | [Metrics](metrics.md) |
 | Derived metrics: driver-shaped alignment and query-time evaluation | [Derived metrics](derived-metrics.md) |
+| Grafana variables and typed substitutions | [Grafana templating](grafana-templating.md) |
 | Performance, observability, and open risks | [Operations](operations.md) |
 
 Verify structure with `test ! -e plan.md && test -f docs/architecture/README.md`.

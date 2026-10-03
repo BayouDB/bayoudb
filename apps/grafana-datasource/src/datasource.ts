@@ -1,6 +1,6 @@
-import { DataSourceApi } from "@grafana/data";
-import type { BackendSrv } from "@grafana/runtime";
-import { getBackendSrv } from "@grafana/runtime";
+import { DataSourceApi, type ScopedVars, type MetricFindValue } from "@grafana/data";
+import type { BackendSrv, TemplateSrv } from "@grafana/runtime";
+import { getBackendSrv, getTemplateSrv } from "@grafana/runtime";
 
 import {
   buildApiRequest,
@@ -22,7 +22,16 @@ import type {
   BayouNamespaceSummary,
   BayouOptions,
   BayouQuery,
+  BayouVariableQuery,
 } from "./types";
+
+import { BayouTemplating, hasTemplate } from "./templating";
+import { BayouVariableSupport } from "./variables";
+
+export type BayouVariableOptions = {
+  scopedVars?: ScopedVars;
+  range?: { from: { toDate(): Date }; to: { toDate(): Date } };
+};
 
 /** Grafana renders `error` beside whatever frames the batch did produce. */
 export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string } };
@@ -41,21 +50,79 @@ function queryFailureMessage(cause: unknown): string {
 }
 
 export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
+  readonly variables = new BayouVariableSupport(this);
   private readonly uid: string;
   private readonly backend: BackendSrv;
   private readonly excludeInProgress: boolean;
 
-  constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendSrv = getBackendSrv()) {
+  constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendSrv = getBackendSrv(), private readonly templateSrv: TemplateSrv = getTemplateSrv()) {
     super(instanceSettings);
     this.uid = instanceSettings.uid;
     this.backend = backend;
     this.excludeInProgress = instanceSettings.jsonData.excludeInProgress ?? false;
   }
 
-  async query(request: { targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<BayouQueryResult> {
+  resolveTemplate(value: string, scopedVars: ScopedVars = {}): string {
+    return new BayouTemplating(this.templateSrv, scopedVars).scalar(value);
+  }
+
+  templateOptions(): Array<{ value: string; label: string; group: string }> {
+    return this.templateSrv.getVariables().filter((variable) => variable.type !== "adhoc" && variable.type !== "datasource")
+      .map((variable) => ({ value: `$${variable.name}`, label: `$${variable.name}`, group: "Dashboard variables" }));
+  }
+
+  applyTemplateVariables(target: BayouQuery, scopedVars: ScopedVars = {}): BayouQuery {
+    return new BayouTemplating(this.templateSrv, scopedVars).query(target);
+  }
+
+  interpolateVariablesInQueries(queries: BayouQuery[], scopedVars: ScopedVars = {}): BayouQuery[] {
+    return queries.map((query) => this.applyTemplateVariables(query, scopedVars));
+  }
+
+  targetContainsTemplate(target: BayouQuery): boolean { return hasTemplate(JSON.stringify(target)); }
+
+  async metricFindQuery(query: BayouVariableQuery, options: BayouVariableOptions = {}): Promise<MetricFindValue[]> {
+    if (!query) return [];
+    const template = new BayouTemplating(this.templateSrv, options.scopedVars);
+    if (query.queryType === "namespaces") {
+      return (await this.getNamespaces()).map(({ id, name }) => ({ text: name, value: id }));
+    }
+    if (!query.namespaceId) return [];
+    const namespaceId = template.scalar(query.namespaceId);
+    const definitions = await this.getQueryDefinitions(namespaceId);
+    if (query.queryType === "metrics" || query.queryType === "derived_metrics") {
+      const kind = query.queryType === "metrics" ? "metric" : "derived_metric";
+      return definitions.filter((definition) => definition.kind === kind)
+        .map(({ name, definitionId }) => ({ text: name, value: definitionId }));
+    }
+    if (!query.definitionId) return [];
+    const definitionId = template.scalar(query.definitionId);
+    const definition = definitions.find((item) => item.definitionId === definitionId && item.kind === (query.sourceKind ?? "metric"));
+    if (!definition) throw new Error("Variable query definition is unavailable in the selected namespace");
+    const metadata = definition.kind === "metric" ? definition.versions.find((version) => version.version === definition.currentVersion) : undefined;
+    const labels = definition.kind === "derived_metric" ? definition.dimensions : metadata?.labels ?? [];
+    if (query.queryType === "labels") return labels.map(({ name }) => ({ text: name, value: name }));
+    if (query.queryType !== "label_values") throw new Error("Unknown BayouDB variable query type");
+    if (!query.label) return [];
+    const label = template.scalar(query.label);
+    if (!labels.some(({ name }) => name === label)) throw new Error(`Variable query label ${label} is not declared by the selected definition`);
+    if (!options.range) throw new Error("Label-value variables require a dashboard time range");
+    const values = await this.fetchLabelValues({ refId: query.refId, namespaceId, definitionId, sourceKind: definition.kind,
+      version: { mode: "current" }, filters: template.filters(query.filters) }, label, metadata?.valueType ?? "numeric",
+      options.range.from.toDate(), options.range.to.toDate());
+    return values.map((value) => ({ text: value, value }));
+  }
+
+  async query(request: { scopedVars?: ScopedVars; targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<BayouQueryResult> {
     const from = request.range.from.toDate();
     const to = request.range.to.toDate();
-    const active = request.targets.filter((target) => !target.hide && isConfiguredTarget(target));
+    let active: BayouQuery[];
+    try {
+      active = request.targets.filter((target) => !target.hide && isConfiguredTarget(target))
+        .map((target) => this.applyTemplateVariables(target, request.scopedVars));
+    } catch (cause) {
+      return { data: [], error: { message: queryFailureMessage(cause) } };
+    }
     // A panel of placeholders is not a failed query, it is a panel still being
     // built: it costs the backend nothing, not even namespace discovery.
     if (active.length === 0) return { data: [] };
@@ -123,10 +190,20 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     valueType: "numeric" | "string",
     from: Date,
     to: Date,
+    scopedVars: ScopedVars = {},
   ): Promise<string[]> {
+    label = this.resolveTemplate(label, scopedVars);
+    // Editor suggestions exclude their own predicate before interpolation so an
+    // empty selection can still discover candidates. Query variables instead
+    // retain all explicitly authored predicates in fetchLabelValues.
+    const narrowed = { ...target, aggregations: undefined, groupBy: undefined,
+      filters: (target.filters ?? []).filter((filter) => this.resolveTemplate(filter.label, scopedVars) !== label) };
+    return this.fetchLabelValues(this.applyTemplateVariables(narrowed, scopedVars), label, valueType, from, to);
+  }
+
+  private async fetchLabelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
     // One range result per label value, independent of epoch bucket alignment.
-    // Exclude the edited label's own filter so it cannot hide its other values.
-    const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined, filters: (target.filters ?? []).filter((filter) => filter.label !== label) };
+    const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined };
     const response = await this.backend.datasourceRequest<BayouApiResponse>({
       url: queryProxyPath(this.uid),
       method: "POST",

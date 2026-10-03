@@ -270,3 +270,70 @@ test("discovery retries failures explicitly and updates when another filter narr
   expect(session.snapshot().labelValues.has(key)).toBe(false);
   expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region"))).toEqual(["us"]);
 });
+
+test("templated namespaces and definitions survive discovery and unavailable selections", async () => {
+  let namespace = defaultNamespace.id;
+  const query: BayouQuery = { refId: "A", namespaceId: "$namespace", definitionId: "$metric", aggregations: [{ kind: "sum" }], filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const commits: BayouQuery[] = [];
+  const requested: string[] = [];
+  const session = new EditorSession({
+    datasource: {
+      resolveTemplate: (value) => value === "$namespace" ? namespace : value === "$metric" ? "metric" : value,
+      getNamespaces: async () => [defaultNamespace, alternateNamespace],
+      getQueryDefinitions: async (id) => { requested.push(id); return [metric(id, "metric")]; },
+      getLabelValues: async () => [],
+    }, query: () => query, range: () => ({ from: new Date(0), to: new Date(1) }), commit: (target) => commits.push(target), changed: () => {},
+  });
+  await session.start();
+  namespace = alternateNamespace.id;
+  await session.start();
+  namespace = "unavailable";
+  await session.start();
+  expect(commits).toEqual([]);
+  expect(session.query()).toEqual(query);
+  expect(requested).toEqual([defaultNamespace.id, alternateNamespace.id]);
+});
+
+test("changing a parent variable invalidates label suggestions even when saved target text is unchanged", async () => {
+  let region = "us";
+  let requests = 0;
+  const definition = metric(defaultNamespace.id, "metric");
+  if (definition.kind !== "metric") throw new Error("Expected metric");
+  definition.versions[0]!.labels = [{ name: "region", path: "region" }, { name: "host", path: "host" }];
+  const query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "metric", filters: [
+    { label: "region", op: "in", values: ["$region"] }, { label: "host", op: "in", values: [] },
+  ] };
+  const session = new EditorSession({
+    datasource: {
+      getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition],
+      getLabelValues: async () => { requests++; return [region]; },
+      applyTemplateVariables: (target) => ({ ...target, filters: target.filters?.map((filter) => ({ ...filter, values: filter.values.map((value) => value === "$region" ? region : value) })) }),
+    }, query: () => query, range: () => ({ from: new Date(0), to: new Date(1) }), commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  session.refreshLabelValues(); await settle();
+  expect(requests).toBe(2);
+  region = "eu";
+  session.refreshLabelValues(); await settle();
+  expect(requests).toBe(4);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "host"))).toEqual(["eu"]);
+});
+
+test("an unavailable variable selection invalidates catalog requests already in flight", async () => {
+  let namespace = defaultNamespace.id;
+  const query: BayouQuery = { refId: "A", namespaceId: "$namespace", definitionId: "$metric" };
+  const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const session = new EditorSession({
+    datasource: { resolveTemplate: () => namespace, getNamespaces: async () => [defaultNamespace],
+      getQueryDefinitions: () => pending.promise, getLabelValues: async () => [] },
+    query: () => query, range: () => ({ from: new Date(0), to: new Date(1) }), commit: () => {}, changed: () => {},
+  });
+  const initial = session.start();
+  await settle();
+  namespace = "unavailable";
+  await session.start();
+  pending.resolve([metric(defaultNamespace.id, "stale")]);
+  await initial;
+  expect(session.snapshot().definitions).toEqual([]);
+  expect(session.query()).toEqual(query);
+});

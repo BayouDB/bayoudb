@@ -98,6 +98,7 @@ Three layers, three homes, three commands.
 | Query endpoint capacity (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-query-capacity` |
 | Derived shipping capacity diagnostic (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-derived-query-shipping-capacity` |
 | Grafana chart equations, including UI save/reload (operator-run) | `apps/web/scripts/grafana-equation-live.ts` | Yes + running Grafana | `just test-grafana-equations-live` |
+| Grafana dashboard templating and variable editor | `apps/grafana-datasource/scripts/templating-live.mjs` | Yes + running Grafana | From `apps/web`: `bun --env-file ../../.env ../grafana-datasource/scripts/templating-live.mjs` |
 | Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
 Chart-equation acceptance covers grouped unique users against global and

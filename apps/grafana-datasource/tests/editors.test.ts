@@ -443,16 +443,16 @@ test("a filter row is disabled for a metric without labels and never charts an e
   expect(rendered).toContain("1 filter without a value is ignored");
   expect(rendered).not.toContain("region in ()");
   const valuePicker = dropdown(unfinished.tree, "bayou-filter-0-value");
-  expect(text(valuePicker)).toContain("No values in range");
-  expect(valuePicker.props.disabled).toBe(true);
+  expect(text(valuePicker)).toContain("Value or $variable");
+  expect(valuePicker.props.disabled).toBe(false);
 
   const exhausted = await render({
     query: { ...baseQuery, filters: [{ label: "region", op: "in", values: ["eu", "us"] }] },
     discoveredValues: { region: ["eu", "us"] },
   });
   const exhaustedPicker = dropdown(exhausted.tree, "bayou-filter-0-value");
-  expect(text(exhaustedPicker)).toContain("All values selected");
-  expect(exhaustedPicker.props.disabled).toBe(true);
+  expect(text(exhaustedPicker)).toContain("Value or $variable");
+  expect(exhaustedPicker.props.disabled).toBe(false);
 });
 
 test("the metric dropdown keeps plain names with source icons and grouped options", async () => {
@@ -839,7 +839,7 @@ test("equation filters offer input-scoped autocomplete, selected chips, and disc
   const failed = await render({ query, loadingLabels: new Set([aKey]), labelErrors: new Map([[bKey, "Discovery failed"]]),
     onLoadLabelValues: (label, slot) => retry.push([label, slot]) });
   expect(dropdown(failed.tree, "equation-A-A-value-0").props.loading).toBe(true);
-  expect(dropdown(failed.tree, "equation-A-B-value-0").props.disabled).toBe(true);
+  expect(dropdown(failed.tree, "equation-A-B-value-0").props.disabled).toBe(false);
   const retryButton = elements(failed.tree, "button").find((item) => item.props["aria-label"] === "Retry B filter value")!;
   (retryButton.props.onClick as () => void)();
   expect(retry).toEqual([["region", 1]]);
@@ -892,4 +892,22 @@ test("changing the base grouping or removing the base preserves invalid selectio
   const afterRemoval = await render({ query: { ...query, equation: { ...removed, expression: "B + C" } } });
   expect(text(afterRemoval.tree)).toContain("must also be selected on B");
   expect(control(afterRemoval.tree, "Apply equation")!.props.disabled).toBe(true);
+});
+
+test("templates stay editable in namespace, metric, and filter choices without being replaced by resolved IDs", async () => {
+  const templateOptions = ["namespace", "metric", "region"].map((name) => ({ value: `$${name}`, label: `$${name}`, group: "Dashboard variables" }));
+  const query: BayouQuery = { ...baseQuery, namespaceId: "$namespace", definitionId: "$metric", filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const resolveTemplate = (value: string) => value === "$namespace" ? baseQuery.namespaceId! : value === "$metric" ? baseQuery.definitionId! : value;
+  const result = await render({ query, templateOptions, resolveTemplate });
+  expect(dropdown(result.tree, "bayou-namespace").props.value).toBe("$namespace");
+  expect(dropdown(result.tree, "bayou-metric").props.value).toBe("$metric");
+  expect(text(result.tree)).not.toContain("Saved namespace is unavailable");
+  expect(text(result.tree)).not.toContain("Saved definition is unavailable");
+  const filter = dropdown(result.tree, "bayou-filter-0-value");
+  expect(filter.props.createCustomValue).toBe(true);
+  choose(filter, "prefix-${region}");
+  expect(result.patches.at(-1)!.filters![0]!.values).toEqual(["$region", "prefix-${region}"]);
+  choose(dropdown(result.tree, "bayou-metric"), "$metric");
+  expect(result.patches.at(-1)!.definitionId).toBe("$metric");
+  expect(result.patches.at(-1)).not.toHaveProperty("filters");
 });

@@ -1,0 +1,85 @@
+import type { ScopedVars } from "@grafana/data";
+import type { TemplateSrv } from "@grafana/runtime";
+import type { BayouFilter, BayouQuery } from "./types";
+
+// Recognize Grafana's three reference forms; Grafana owns lookup and formatting.
+const references = () => /\$(\w+)|\$\{([^}]+)\}|\[\[([^\]]+)\]\]/g;
+export const hasTemplate = (value: string): boolean => references().test(value);
+export const MAX_TEMPLATE_VALUES = 50;
+
+export class BayouTemplating {
+  constructor(private readonly service: TemplateSrv, private readonly scopedVars: ScopedVars = {}) {}
+
+  values(text: string, limit = MAX_TEMPLATE_VALUES): string[] {
+    let choices: Array<Record<string, string>> = [{}];
+    for (const token of new Set(Array.from(text.matchAll(references()), (match) => match[0]))) {
+      let captured: string[] | undefined;
+      const formatted = this.service.replace(token, this.scopedVars, (value: string | string[] | number) => {
+        captured = (Array.isArray(value) ? value : [value]).map(String);
+        return "";
+      });
+      // An explicit format or custom All value bypasses the default formatter.
+      const replacements = [...new Set(captured ?? (formatted === token ? [] : [formatted]))];
+      if (!captured && formatted === token) throw new Error(`Unresolved dashboard variable ${token}`);
+      if (!replacements.length) throw new Error(`Dashboard variable ${token} has no selected values`);
+      const next: Array<Record<string, string>> = [];
+      for (const choice of choices) for (const replacement of replacements) {
+        next.push({ ...choice, [token]: replacement });
+        if (next.length > limit) throw new Error(`Template expands to more than ${limit} values`);
+      }
+      choices = next;
+    }
+    // Substitute once into the original text, never into a selected label value.
+    return [...new Set(choices.map((choice) => text.replace(references(), (token) => choice[token]!)))];
+  }
+
+  scalar(value: string): string {
+    const values = this.values(value, 1);
+    if (values.length !== 1) throw new Error("Choose one value for this field");
+    return values[0]!;
+  }
+
+  list(values: string[], limit = MAX_TEMPLATE_VALUES): string[] {
+    const result = [...new Set(values.flatMap((value) => this.values(value, limit)))];
+    if (result.length > limit) throw new Error(`Template expands to more than ${limit} values`);
+    return result;
+  }
+
+  filters(filters: BayouFilter[] = []): BayouFilter[] {
+    return filters.map((filter) => filter.values.length ? { ...filter, label: this.scalar(filter.label), values: this.list(filter.values) } : { ...filter, values: [] });
+  }
+
+  expression(expression: string): string {
+    return expression.replace(references(), (token) => {
+      const value = this.scalar(token).trim();
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(Number(value))) {
+        throw new Error(`${token}: formula variables must contain one finite number`);
+      }
+      return `(${value})`;
+    });
+  }
+
+  query(target: BayouQuery): BayouQuery {
+    const scoped = { ...target, namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
+    // Switching editor modes retains the other mode's draft. Only the active
+    // query may resolve variables or fail validation.
+    if (target.sourceKind === "inline_equation") {
+      return { ...scoped, equation: target.equation && {
+        ...target.equation,
+        expression: this.expression(target.equation.expression),
+        name: target.equation.name === undefined ? undefined : this.service.replace(target.equation.name, this.scopedVars, "text"),
+        inputs: target.equation.inputs.map((input) => ({ ...input,
+          definitionId: input.definitionId === undefined ? undefined : this.scalar(input.definitionId),
+          filters: this.filters(input.filters), groupBy: this.list(input.groupBy) })),
+      } };
+    }
+    return {
+      ...scoped,
+      definitionId: target.definitionId === undefined ? undefined : this.scalar(target.definitionId),
+      filters: target.filters && this.filters(target.filters),
+      groupBy: target.sourceKind === "derived_metric" && target.groupBy ? this.list(target.groupBy) : target.groupBy,
+      aggregations: target.sourceKind === "derived_metric" ? target.aggregations : target.aggregations?.map((aggregation) => ({ ...aggregation,
+        groupBy: aggregation.groupBy && this.list(aggregation.groupBy) })),
+    };
+  }
+}

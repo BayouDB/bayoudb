@@ -1,0 +1,35 @@
+# Grafana dashboard templating
+
+The datasource resolves dashboard variables through Grafana's `TemplateSrv`,
+using each request's scoped variables (including repeated panels). Interpolation
+produces a new target before namespace validation and Query API serialization;
+the dashboard keeps its expressions. No template text is evaluated as SQL.
+
+Namespace and definition selectors accept a single UUID-valued variable. Query
+variables return display names as `text` and UUIDs as `value`. Discovery supports
+namespaces, metrics, saved equations, labels/dimensions, and label values.
+Label-value queries use the dashboard range and other label filters, enabling
+chained variables without an additional backend endpoint. Discovery remains
+subject to the existing credential and Query API budgets.
+
+Filter values and grouping accept multi-value substitutions. Unformatted
+variables expand into individual literal values, including embedded references;
+commas, quotes, percent signs, and backslashes remain literal characters. Grafana
+format suffixes explicitly request a formatted scalar. Default Include All
+expands the variable's options; custom All values remain literal (there is no
+implicit wildcard). Empty selections and expansions exceeding the API's 50-value
+filter bound fail visibly rather than silently dropping a predicate. Scalar
+selectors reject multiple selections. Unknown variables fail before a query is
+sent. Formula expressions may substitute numeric constants and are then compiled
+by the existing bounded arithmetic parser; legend text supports Grafana formats.
+
+Editors offer dashboard variables alongside discovered choices, allow typed
+template references in value pickers, and use resolved values only to discover
+metadata and validate the current query. Changes in variable selection refresh
+discovery without replacing the saved template or discarding its filters.
+Versions, aggregation kinds, percentiles, and bucket widths remain explicit
+typed controls. Ad hoc filters are outside this contract.
+
+Grafana integration follows the pinned 12.4 runtime's `CustomVariableSupport`
+and `TemplateSrv` APIs. Variable refresh, Regex, sorting, multi-selection, All,
+URL synchronization, and panel repetition remain Grafana-owned behavior.

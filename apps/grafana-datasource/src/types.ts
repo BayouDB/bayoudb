@@ -196,3 +196,14 @@ export type BayouApiRequest = {
   pointLimit: number;
   excludeInProgress?: boolean;
 };
+
+/** Query variables carry names for display and stable IDs for selectors. */
+export type BayouVariableQuery = {
+  refId: string;
+  queryType: "namespaces" | "metrics" | "derived_metrics" | "labels" | "label_values";
+  namespaceId?: string;
+  definitionId?: string;
+  sourceKind?: BayouSourceKind;
+  label?: string;
+  filters?: BayouFilter[];
+};

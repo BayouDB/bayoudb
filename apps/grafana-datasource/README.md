@@ -12,7 +12,7 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-The reproducible build writes `dist/module.js`, `dist/plugin.json`, the logo, source map, and this README. Grafana supplies `react`, `@grafana/data`, `@grafana/runtime`, and `@grafana/ui` at runtime through its SystemJS import map, so they remain external rather than being bundled — the editor's dropdowns are Grafana's own `Combobox` and cost the bundle nothing. `plugin.json` therefore pins `grafanaDependency: ">=12.4.0"`, the version whose `Combobox` API this editor targets.
+The reproducible build writes `dist/module.js`, `dist/plugin.json`, the logo, source map, and this README. Grafana supplies `react`, `@grafana/data`, `@grafana/runtime`, `@grafana/ui`, and `rxjs` at runtime through its SystemJS import map, so they remain external rather than being bundled — the editor's dropdowns are Grafana's own `Combobox` and cost the bundle nothing. `plugin.json` therefore pins `grafanaDependency: ">=12.4.0"`, the version whose `Combobox` API this editor targets.
 
 The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version` as semver build metadata (`0.1.0+9565fd7471ec`). Grafana busts its plugin-module cache with `module.js?_cache=<info.version>` and serves that asset with `Cache-Control: max-age=3600`, so a fixed version keeps loading a stale editor after a rebuild. The digest makes the URL change exactly when the bundle changes, and identical input still yields an identical version.
 
@@ -39,6 +39,61 @@ Choosing a metric seeds a default function — `sum`, or `approx_distinct` for a
 A filter is set membership: pick `in` or `not in`, then build a value set from the values discovered in the panel time range. Chosen values are removable chips and the picker offers only the ones not yet chosen; a row with no values is ignored rather than sent. The editor does not offer `not_like`, because a discovered literal containing `%` or `_` would silently widen into a wildcard — author pattern filters through the Query API or the control-plane console.
 
 Selecting several functions charts several lines from one target: the frozen Query API takes one aggregation per request, so the target issues one bounded request per function and the function leads each frame's pinned display name (`sum v3 region=us`, `p99 v3 region=us`). Each BayouDB series — and each requested percentile — becomes its own Grafana time-series frame with labels on the numeric field.
+
+## Dashboard variables
+
+In **Dashboard settings → Variables**, add a **Query** variable and choose the
+BayouDB datasource. The query editor offers:
+
+| Query type | Variable values |
+| --- | --- |
+| Namespaces | Namespace IDs, displayed by name |
+| Metrics | Metric definition IDs in a namespace, displayed by name |
+| Saved equations | Saved-equation IDs in a namespace, displayed by name |
+| Label names | Current metric labels or saved-equation dimensions |
+| Label values | Values observed in the dashboard time range, optionally filtered |
+
+For a reusable dashboard, create `namespace` with **Namespaces**, then `metric`
+with **Metrics** and namespace `$namespace`. Create `region` with **Label values**,
+namespace `$namespace`, metric `$metric`, and label `region`. Enable **Multi-value**
+and **Include All** for `region`, leaving **Custom all value** blank. Use **On time
+range change** refresh for label values. To chain a `host` variable, use the same
+metric, label `host`, and a filter `region in $region`. Grafana manages dependency
+refresh, Regex, sorting, URL selections, and repeated panels.
+
+Panel selectors offer dashboard variables alongside discovered names. Choose
+`$namespace` and `$metric`, then add `$region` as a filter value. Formula inputs
+and saved equations support the same filters. Grouping controls accept label-name
+variables; formula expressions accept numeric variables (`A * $scale`), and
+formula legends accept text substitutions (`Rate for ${region:text}`). The saved
+query retains its references when selections change or the dashboard reloads.
+
+`$name`, `${name}`, and `[[name]]` work, including embedded references such as
+`service-${region}`. Unformatted multi-value variables expand into separate exact
+values. Commas, quotes, backslashes, `%`, and `_` stay literal; there is no SQL
+interpolation or implicit regex matching. Explicit Grafana formats such as
+`${region:csv}` deliberately produce **one** formatted string, so use the plain
+variable for set membership. Default All expands the available options; custom
+All values (including `.*`) remain literals. Repeated panels use their own scoped
+selection rather than the whole dashboard selection.
+
+Namespace and metric selectors require one value. Empty variable selections,
+unknown references, and filter expansions above 50 unique values produce a clear
+error. The existing query budgets also apply to variable discovery. Versions,
+aggregation kinds, percentiles, and intervals remain explicit controls; ad hoc
+filters are not supported.
+
+The isolated runtime test covers real Grafana 12.4.6, authenticated Query API
+requests, chained variables, All, comma-containing labels, repeated panels,
+formulas, custom editing, and save/reload:
+
+```sh
+(cd apps/grafana-datasource && bun run build)
+(cd apps/web && bun --env-file ../../.env ../grafana-datasource/scripts/templating-live.mjs)
+```
+
+It requires the shared database stack and Grafana already running, creates and
+removes its fixture resources, and writes `target/benchmark-results/grafana-templating*`.
 
 ## Stat panels
 
