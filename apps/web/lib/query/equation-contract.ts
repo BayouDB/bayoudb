@@ -7,8 +7,9 @@ export type ChartEquationInput = Omit<MetricQuerySource, "kind" | "version"> & {
   slot: number;
   version: { mode: "number"; number: number };
   filters: LabelFilter[];
+  groupBy: string[];
 };
-export type ChartEquationRequest = Omit<QueryRequest, "source" | "filters"> & {
+export type ChartEquationRequest = Omit<QueryRequest, "source" | "filters" | "groupBy"> & {
   inputs: ChartEquationInput[];
   formulaAst: DerivedFormulaNode;
 };
@@ -25,7 +26,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new QueryValidationError({ body: ["must be an object"] });
   const body = value as Record<string, unknown>;
   if (body.source !== undefined || body.filters !== undefined) throw new QueryValidationError({ inputs: ["choose metrics and filters on each input"] });
-  const allowed = new Set(["namespaceId", "from", "to", "bucketSeconds", "groupBy", "seriesLimit", "pointLimit", "excludeInProgress", "inputs", "formulaAst"]);
+  const allowed = new Set(["namespaceId", "from", "to", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "inputs", "formulaAst"]);
   if (Object.keys(body).some((key) => !allowed.has(key))) throw new QueryValidationError({ body: ["contains unsupported chart equation fields"] });
   if (!Array.isArray(body.inputs) || body.inputs.length < 1 || body.inputs.length > MAX_CHART_INPUTS) {
     throw new QueryValidationError({ inputs: ["choose one through four metric inputs"] });
@@ -35,15 +36,16 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   const inputs = body.inputs.map((candidate): ChartEquationInput => {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new QueryValidationError({ inputs: ["each input must be an object"] });
     const input = candidate as Record<string, unknown>;
-    if (Object.keys(input).some((key) => !["slot", "definitionId", "version", "aggregation", "filters"].includes(key))) {
-      throw new QueryValidationError({ inputs: ["chart inputs support only slot, definitionId, version, aggregation, and filters"] });
+    if (Object.keys(input).some((key) => !["slot", "definitionId", "version", "aggregation", "filters", "groupBy"].includes(key))) {
+      throw new QueryValidationError({ inputs: ["chart inputs support only slot, definitionId, version, aggregation, filters, and groupBy"] });
     }
     const slot = input.slot as number;
     if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_CHART_INPUTS || slots.has(slot)) {
       throw new QueryValidationError({ inputs: ["input slots must be unique numbers from 0 through 3"] });
     }
     slots.add(slot);
-    const parsed = parseQueryRequest({ ...body, source: { kind: "metric", definitionId: input.definitionId, version: input.version, aggregation: input.aggregation }, filters: input.filters ?? [] });
+    if (!Array.isArray(input.groupBy)) throw new QueryValidationError({ inputs: ["choose groupBy explicitly for each input; [] means a total per bucket"] });
+    const parsed = parseQueryRequest({ ...body, source: { kind: "metric", definitionId: input.definitionId, version: input.version, aggregation: input.aggregation }, filters: input.filters ?? [], groupBy: input.groupBy });
     if (parsed.source.kind !== "metric" || parsed.source.version.mode !== "number") {
       throw new QueryValidationError({ inputs: ["pin a specific metric version for every input"] });
     }
@@ -51,8 +53,10 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
       throw new QueryValidationError({ inputs: ["choose exactly one percentile per input"] });
     }
     shared = parsed;
-    return { slot, definitionId: parsed.source.definitionId, version: parsed.source.version, aggregation: parsed.source.aggregation, filters: parsed.filters };
+    return { slot, definitionId: parsed.source.definitionId, version: parsed.source.version, aggregation: parsed.source.aggregation, filters: parsed.filters, groupBy: parsed.groupBy };
   });
+  const groupingError = chartEquationGroupingError(inputs);
+  if (groupingError) throw new QueryValidationError({ inputs: [groupingError] });
   if (inputs.reduce((total, input) => total + input.filters.length, 0) > MAX_LABEL_FILTERS) throw new QueryValidationError({ inputs: [`use at most ${MAX_LABEL_FILTERS} filters across all inputs`] });
   const used = new Set<number>();
   try {
@@ -77,6 +81,19 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   } catch (error) {
     throw new QueryValidationError({ formulaAst: [error instanceof Error ? error.message : "invalid formula"] });
   }
-  const { namespaceId, from, to, bucketSeconds, groupBy, seriesLimit, pointLimit, excludeInProgress } = shared!;
-  return { namespaceId, from, to, bucketSeconds, groupBy, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
+  const { namespaceId, from, to, bucketSeconds, seriesLimit, pointLimit, excludeInProgress } = shared!;
+  return { namespaceId, from, to, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
+}
+
+/** Array order owns the output shape; stable slots only identify formula operands. */
+export function chartEquationGroupingError(inputs: Pick<ChartEquationInput, "slot" | "groupBy">[]): string | undefined {
+  const base = inputs[0];
+  if (!base) return;
+  for (const input of inputs) {
+    if (!Array.isArray(input.groupBy)) return `${String.fromCharCode(65 + input.slot)}: choose Split by explicitly.`;
+  }
+  for (const input of inputs.slice(1)) {
+    const extra = input.groupBy.find((label) => !base.groupBy.includes(label));
+    if (extra) return `${String.fromCharCode(65 + input.slot)}: split label ${extra} must also be selected on ${String.fromCharCode(65 + base.slot)}, which defines the chart groups.`;
+  }
 }

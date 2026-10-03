@@ -100,6 +100,12 @@ Three layers, three homes, three commands.
 | Grafana chart equations, including UI save/reload (operator-run) | `apps/web/scripts/grafana-equation-live.ts` | Yes + running Grafana | `just test-grafana-equations-live` |
 | Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
+Chart-equation acceptance covers grouped unique users against global and
+per-region totals, overlapping platform users, independent time-bucket totals,
+input-local filters, invalid grouping rejection, missing/zero denominators, and
+the per-input grouping controls through Grafana save/reload. It creates isolated
+databases and temporary Grafana resources and cleans them up after the run.
+
 **Rust unit tests** are pure: no network, no clock dependence, no filesystem
 beyond `tempfile`. Bucket-boundary math, `label_hash` computation, descriptor
 index lookups, Zen rule compilation — all of it belongs here, and none of it

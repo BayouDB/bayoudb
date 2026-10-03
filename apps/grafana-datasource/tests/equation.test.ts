@@ -5,7 +5,7 @@ import type { BayouQuery } from "../src/types";
 
 const query: BayouQuery = {
   refId: "C", namespaceId: "11111111-1111-4111-8111-111111111111", sourceKind: "inline_equation",
-  equation: { groupBy: ["region"], expression: "A / C * 100", name: "Error %", inputs: [0, 2].map((slot) => ({ slot, definitionId: "22222222-2222-4222-8222-222222222222", version: 2, aggregation: { kind: "sum" }, filters: [] })) },
+  equation: { expression: "A / C * 100", name: "Error %", inputs: [0, 2].map((slot) => ({ slot, definitionId: "22222222-2222-4222-8222-222222222222", version: 2, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] })) },
 };
 
 test("visible expression compiles to the real Query API contract, keeping sparse slots and pinned versions", () => {
@@ -35,4 +35,23 @@ test("sparse equation buckets produce a null gap without expanding every absent 
     series: [{ labels: {}, points: [{ bucket: "2026-01-01T00:00:00Z", value: 1 }, { bucket: "2026-01-31T00:00:00Z", value: 2 }] }] }, query);
   expect(frames[0]!.fields[1]!.values).toEqual([1, null, 2]);
   expect(frames[0]!.length).toBe(3);
+});
+
+test("saved full and partial totals preserve each input's grouping on the wire", () => {
+  for (const groupBy of [[], ["region"]]) {
+    const target: BayouQuery = { ...query, equation: { ...query.equation!, inputs: [
+      { ...query.equation!.inputs[0]!, groupBy: ["region", "platform"] },
+      { ...query.equation!.inputs[1]!, groupBy },
+    ] } };
+    const restored = JSON.parse(JSON.stringify(target)) as BayouQuery;
+    const request = buildEquationApiRequest(restored, new Date("2026-01-01"), new Date("2026-01-02"));
+    expect(parseChartEquationRequest(request).inputs.map((input) => input.groupBy)).toEqual([["region", "platform"], groupBy]);
+    expect(request).not.toHaveProperty("groupBy");
+  }
+  const invalid = { ...query.equation!, inputs: [
+    { ...query.equation!.inputs[0]!, groupBy: ["region"] },
+    { ...query.equation!.inputs[1]!, groupBy: ["platform"] },
+  ] };
+  expect(compileChartEquation(invalid).error).toContain("must also be selected on A");
+  expect(() => buildEquationApiRequest({ ...query, equation: invalid }, new Date(), new Date())).toThrow();
 });

@@ -47,10 +47,11 @@ export type BayouEquationInput = {
   version?: number;
   aggregation: BayouAggregation;
   filters: BayouFilter[];
+  /** First input defines the result groups; later inputs choose subsets. [] is a total. */
+  groupBy: string[];
 };
 export type BayouChartEquation = {
   expression: string;
-  groupBy?: string[];
   bucketSeconds?: number;
   name?: string;
   inputs: BayouEquationInput[];

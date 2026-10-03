@@ -6,14 +6,17 @@ import { minimumBucketSeconds } from "../derived/formula";
 import { notFound, validationError } from "../errors/application-error";
 import { executeDerivedQueryUsing } from "./derived-service";
 import { resolveMetricVersions } from "./metadata";
-import type { ChartEquationRequest, ChartEquationResponse } from "./equation-contract";
+import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "./equation-contract";
 
 type Dependencies = { resolve: typeof resolveMetricVersions; execute: typeof executeClickHouseQuery };
 // Internal unpersisted identity, as in draft preview; never emitted on the wire.
 const UNPERSISTED = "00000000-0000-0000-0000-000000000000";
 
 export async function executeChartEquationUsing(request: ChartEquationRequest, dependencies: Dependencies, tenantId: string): Promise<ChartEquationResponse> {
-  const dimensions = request.groupBy.map((name, index) => ({ id: `dimension_${index}`, name, driverSourceLabelName: name }));
+  const groupingError = chartEquationGroupingError(request.inputs);
+  if (groupingError) throw validationError({ inputs: [groupingError] });
+  const groupBy = request.inputs[0]!.groupBy;
+  const dimensions = groupBy.map((name, index) => ({ id: `dimension_${index}`, name, driverSourceLabelName: name }));
   const inputs: ResolvedDerivedMetricVersion["inputs"] = [];
   for (const input of request.inputs) {
     // This resolver enforces namespace ownership and runs under tenant RLS.
@@ -28,7 +31,7 @@ export async function executeChartEquationUsing(request: ChartEquationRequest, d
       throw validationError({ inputs: [`${alias}: the selected metric has no usable stored granularity`] });
     }
     const labels = new Set(metric.labels.map(({ name }) => name));
-    for (const label of [...request.groupBy, ...input.filters.map(({ label }) => label)]) {
+    for (const label of [...input.groupBy, ...input.filters.map(({ label }) => label)]) {
       if (!labels.has(label)) throw validationError({ inputs: [`${alias}: ${label} is not declared by the selected metric version`] });
     }
     inputs.push({
@@ -38,7 +41,7 @@ export async function executeChartEquationUsing(request: ChartEquationRequest, d
       aggregation: input.aggregation.kind === "percentiles" ? "percentile" : input.aggregation.kind,
       percentileLevel: input.aggregation.kind === "percentiles" ? input.aggregation.values[0]! : null,
       filters: input.filters,
-      labelMappings: dimensions.map(({ id, name }) => ({ outputDimensionId: id, sourceLabelName: name })),
+      labelMappings: dimensions.filter(({ name }) => input.groupBy.includes(name)).map(({ id, name }) => ({ outputDimensionId: id, sourceLabelName: name })),
       missingPolicy: "omit", valueType: metric.valueType,
       granularitySeconds: metric.granularitySeconds, sourceLabels: metric.labels,
     });
@@ -50,7 +53,7 @@ export async function executeChartEquationUsing(request: ChartEquationRequest, d
     dependencyStatus: { status: "current", issues: [] },
   };
   const result = await executeDerivedQueryUsing({
-    ...request, definitionId: UNPERSISTED, version: { mode: "current" }, filters: [],
+    ...request, groupBy, definitionId: UNPERSISTED, version: { mode: "current" }, filters: [],
   }, { resolve: async () => version, execute: dependencies.execute }, tenantId);
   return {
     apiVersion: "v1", source: { kind: "inline_equation", namespaceId: request.namespaceId },

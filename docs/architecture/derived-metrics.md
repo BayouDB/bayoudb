@@ -47,13 +47,31 @@ The editor compiles visible arithmetic text using the shared expression compiler
 Invalid text cannot execute an older AST. A query credential with `queries:read`
 can execute it without definition-authoring permissions.
 
-All inputs must resolve in the request's tenant and namespace. Each requested
-split label must exist on **every** selected version and matches by exact name
-and value. Inputs roll up to those labels before arithmetic. There is no broadcast,
+All inputs must resolve in the request's tenant and namespace. Each input carries
+an explicit `groupBy` array; there is no equation-level grouping field. The first
+input in array order is the base metric and defines the output dimensions and row
+set, independent of its stable letter/slot. Each later input groups by a subset
+of those dimensions, matching by exact label name and value. Omitted dimensions
+are rolled up before alignment and broadcast over the base metric's rows;
+`groupBy: []` explicitly means one total per time bucket. Each input's selected
+labels and filters must exist on its own pinned version. Filters remain local to
+their input, including filters on labels rolled up by that input. No grouping or
+filter is implicitly copied from another input.
+
+This reuses the stored-equation planner's match-or-broadcast mappings and keeps
+each joined input unique at its join key. There is no Cartesian alignment,
 label renaming, nested equation input, all-version read, or missing-as-zero option.
-Every input must appear in the formula. Consequently the result is the intersection
-of populated input buckets and label combinations; the first input can serve as
-the planner's driver without exposing a base-metric choice to the operator.
+Every input must appear in the formula. Missing matched or broadcast values omit
+the corresponding base-metric point. Changing or removing an input never silently
+rewrites another input's grouping: invalid subsets stay visible and block Apply.
+The editor offers only the base input's selected labels that a later input owns,
+plus any invalid saved selections so the operator can remove them.
+
+For population shares, A can group unique users by region and platform while B
+groups the same metric by region (share within region) or by nothing (global
+share). Distinct-count states merge independently at each input's grain; totals
+are never sums of already-finalized group counts. Overlapping populations and
+approximation mean percentages need not sum to 100%.
 Division by zero leaves gaps. The shared LCM bucket and existing request, execution,
 and response budgets apply. Execution reuses the stored-equation planner and
 result validation; no client or Node joins, arithmetic, or catalog writes occur.
@@ -65,8 +83,9 @@ rendering shows a gap without expanding all absent buckets.
 The editor offers **Metrics** for catalog sources and **Formula** for a chart
 equation, selected with underlined text controls. Compact lettered rows keep filters beside
 their inputs, and Apply sits beside the formula. Text examples offer percentage,
-ratio, difference, and sum formulas. Shared-label split controls, a compatible
-interval, and an optional legend name follow below.
+ratio, difference, and sum formulas. Per-input split controls include an explicit
+total choice and explain which input defines the chart groups. A compatible
+interval and an optional legend name follow below.
 Input filters belong to their row and share the catalog editor's searchable value
 picker. Discovery queries each input as a base metric at its pinned version; the
 equation itself need not be valid to discover values. Suggestions are scoped to

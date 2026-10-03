@@ -55,9 +55,9 @@ try {
   const from = new Date("2026-01-01T00:00:00Z");
   const to = new Date("2026-01-01T00:02:00Z");
   const target: BayouQuery = { refId: "A", namespaceId, sourceKind: "inline_equation", equation: {
-    expression: "A / B * 100", name: "Error rate", groupBy: ["region"], inputs: [
-      { slot: 0, definitionId: errors.value.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [] },
-      { slot: 1, definitionId: total.value.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [] },
+    expression: "A / B * 100", name: "Error rate", inputs: [
+      { slot: 0, definitionId: errors.value.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] },
+      { slot: 1, definitionId: total.value.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] },
     ],
   } };
   const request = buildEquationApiRequest(target, from, to);
@@ -145,7 +145,7 @@ try {
   await expect(page.getByLabel("B version", { exact: true })).toBeVisible();
   await advancedEquation.click();
   await expect(page.getByLabel("A version", { exact: true })).not.toBeVisible();
-  await page.getByRole("button", { name: "region", exact: true }).click();
+  await page.getByRole("button", { name: "Group B by region", exact: true }).click();
   await page.getByRole("textbox", { name: "Legend", exact: true }).fill("Error rate");
   const applied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Apply equation", exact: true }).click();
@@ -188,7 +188,100 @@ try {
   await page.getByLabel("A filter value", { exact: true }).click();
   await expect(page.getByText("ap", { exact: true })).toBeVisible(); // Restored row discovers unselected values.
   await page.getByLabel("A filter value", { exact: true }).press("Escape");
-  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, checked: ["LCM 30s/60s", "ratio of sums", "shared labels", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "collapsed advanced version controls", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "dashboard reload"] }, null, 2));
+  // A zero broadcast denominator leaves gaps for every base group.
+  const zeroTotal = await query({ ...request, inputs: request.inputs.map((input) => input.slot === 1
+    ? { ...input, groupBy: [], filters: [{ label: "region", op: "in", values: ["eu"] }] } : input) });
+  expect(zeroTotal.status).toBe(200);
+  expect((await zeroTotal.json()).series).toEqual([]);
+
+  const users = await fixture.mutate<{ value: { definitionId: string; metricId: string } }>(cookie, "/api/control/definitions", {
+    namespaceId, name: "unique_users", description: "Users may use multiple platforms", enabled: true,
+    descriptors: [{ descriptorId: descriptor.value.descriptorId }], valueExpression: "user", filterExpression: null,
+    valueType: "string", rowSource: { kind: "event" }, granularitySeconds: 60,
+    labels: ["region", "platform"].map((name) => ({ name, path: name, source: "event" })), timestampSource: { kind: "wallClock" },
+  });
+  const populations = [
+    { region: "US", ids: [1, 2, 3], mobile: [1] },
+    { region: "CA", ids: [4, 5], mobile: [4] },
+    { region: "EU", ids: [6, 7, 8, 9, 10], mobile: [6, 7] },
+  ];
+  const userRows = populations.flatMap(({ region, ids, mobile }, index) => [
+    ...ids.map((id) => ["00:00:00", index * 2 + 1, region, "web", id]),
+    ...mobile.map((id) => ["00:00:00", index * 2 + 2, region, "ios", id]),
+  ]);
+  userRows.push(["00:00:00", 1, "US", "web", 1], ["00:01:00", 1, "US", "web", 11], ["00:01:00", 6, "EU", "ios", 12]);
+  await fixture.clickhouse(`INSERT INTO metrics_ingest_strings (tenant_id, metric_id, bucket_ts, granularity_s, label_hash, labels, value) VALUES ${userRows.map(([time, hash, region, platform, id]) =>
+    `('default','${users.value.metricId}','2026-01-01 ${time}',60,${hash},map('region','${region}','platform','${platform}'),'user-${id}')`).join(",")}`, fixture.clickhouseDatabase);
+  const populationTarget: BayouQuery = { refId: "A", namespaceId, sourceKind: "inline_equation", equation: {
+    expression: "A / B * 100", name: "Population %", inputs: [0, 1].map((slot) => ({ slot,
+      definitionId: users.value.definitionId, version: 1, aggregation: { kind: "approx_distinct" }, filters: [], groupBy: slot === 0 ? ["region"] : [] })),
+  } };
+  const populationRequest = buildEquationApiRequest(populationTarget, from, to);
+  const populationResponse = await query(populationRequest);
+  expect(populationResponse.status).toBe(200);
+  const populationResult = await populationResponse.json();
+  const at = (series: Array<{ labels: Record<string, string>; points: Array<{ bucket: string; value: number }> }>, labels: Record<string, string>, minute = "00") =>
+    series.find((item) => Object.entries(labels).every(([key, value]) => item.labels[key] === value))?.points.find((point) => point.bucket === `2026-01-01T00:${minute}:00.000Z`)?.value;
+  expect(populationResult.series).toHaveLength(3);
+  expect(at(populationResult.series, { region: "US" })).toBe(30);
+  expect(at(populationResult.series, { region: "CA" })).toBe(20);
+  expect(at(populationResult.series, { region: "EU" })).toBe(50);
+  expect(at(populationResult.series, { region: "US" }, "01")).toBe(50);
+  expect(at(populationResult.series, { region: "EU" }, "01")).toBe(50);
+  expect(at(populationResult.series, { region: "CA" }, "01")).toBeUndefined();
+
+  const withinRegion = { ...populationRequest, inputs: populationRequest.inputs.map((input) => ({ ...input,
+    groupBy: input.slot === 0 ? ["region", "platform"] : ["region"] })) };
+  const partialResponse = await query(withinRegion);
+  expect(partialResponse.status).toBe(200);
+  const partialResult = await partialResponse.json();
+  expect(partialResult.series).toHaveLength(6);
+  expect(at(partialResult.series, { region: "US", platform: "ios" })).toBeCloseTo(100 / 3);
+  expect(at(partialResult.series, { region: "US", platform: "web" })).toBe(100);
+  expect(at(partialResult.series, { region: "CA", platform: "ios" })).toBe(50);
+  expect(at(partialResult.series, { region: "EU", platform: "ios" })).toBe(40);
+
+  const onlyUs = await query({ ...populationRequest, inputs: populationRequest.inputs.map((input) => input.slot === 0
+    ? { ...input, filters: [{ label: "region", op: "in", values: ["US"] }] } : input) });
+  expect(onlyUs.status).toBe(200);
+  const onlyUsResult = await onlyUs.json();
+  expect(onlyUsResult.series).toHaveLength(1);
+  expect(at(onlyUsResult.series, { region: "US" })).toBe(30); // B still counts the entire population.
+  const missingTotal = await query({ ...populationRequest, inputs: populationRequest.inputs.map((input) => input.slot === 1
+    ? { ...input, filters: [{ label: "region", op: "in", values: ["missing"] }] } : input) });
+  expect(missingTotal.status).toBe(200);
+  expect((await missingTotal.json()).series).toEqual([]);
+  expect((await query({ ...populationRequest, inputs: populationRequest.inputs.map((input) => input.slot === 1
+    ? { ...input, groupBy: ["platform"] } : input) })).status).toBe(400);
+
+  // Exercise global -> partial -> global in the real editor, then save/reload the total.
+  const savedPopulation = await grafana("/api/dashboards/db", { method: "POST", body: JSON.stringify(dashboard(populationTarget)) });
+  expect(savedPopulation.ok).toBe(true);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "B total", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+  await page.getByText("Population % region=US", { exact: true }).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Group A by platform", exact: true }).click();
+  await page.getByRole("button", { name: "Group B by region", exact: true }).click();
+  const partialApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  expect((await (await partialApplied).json()).series).toEqual(partialResult.series);
+  await page.getByRole("button", { name: "B total", exact: true }).click();
+  await page.getByRole("button", { name: "Ungroup A by platform", exact: true }).click();
+  const totalApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  expect((await (await totalApplied).json()).series).toEqual(populationResult.series);
+  await page.getByRole("button", { name: "Save dashboard", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Save(?: dashboard)?$/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const restoredPopulation = await (await grafana(`/api/dashboards/uid/${uid}`)).json();
+  expect(restoredPopulation.dashboard.panels[0].targets[0].equation).toEqual(populationTarget.equation);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "B total", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+  await page.getByText("Population % region=US", { exact: true }).waitFor({ timeout: 30_000 });
+  await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-population-share-editor.png") });
+  expect(pageErrors).toEqual([]);
+  await writeFile(path.join(evidence, "grafana-chart-equation.json"), JSON.stringify({ passed: true, numericResult: result.series, populationResult: populationResult.series,
+    checked: ["LCM 30s/60s", "ratio of sums", "per-input grouping", "global and partial distinct-user totals", "overlapping platform users", "bucket-local population", "input-local filters", "missing input gaps", "division by zero gaps", "per-input filter autocomplete", "restored filter discovery", "metric editor functions and filters", "collapsed advanced version controls", "namespace isolation", "incompatible interval", "editor authoring", "invalid formula", "global/partial editor controls", "dashboard reload"] }, null, 2));
   console.log("Grafana chart equation acceptance passed; evidence in target/benchmark-results/grafana-chart-equation.{png,json}");
 } finally {
   await browser?.close();

@@ -7,9 +7,9 @@ import type { ResolvedMetricVersion } from "./types";
 const namespaceId = "11111111-1111-4111-8111-111111111111";
 const definitionId = "22222222-2222-4222-8222-222222222222";
 const sourceVersionId = "33333333-3333-4333-8333-333333333333";
-const input = (slot: number) => ({ slot, definitionId, version: { mode: "number", number: 2 }, aggregation: { kind: "sum" }, filters: [] });
+const input = (slot: number) => ({ slot, definitionId, version: { mode: "number", number: 2 }, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] });
 const body = () => ({
-  namespaceId, from: "2026-01-01T00:00:00Z", to: "2026-01-01T01:00:00Z", groupBy: ["region"],
+  namespaceId, from: "2026-01-01T00:00:00Z", to: "2026-01-01T01:00:00Z",
   inputs: [input(0), input(2)],
   formulaAst: { kind: "binary", op: "/", left: { kind: "input", slot: 0 }, right: { kind: "input", slot: 2 } },
 });
@@ -68,7 +68,7 @@ test("chart equations use namespace-scoped pinned resolution and one bounded sta
   expect(result.series).toEqual([{ labels: { region: "us" }, points: [{ bucket: "2026-01-01T00:00:00.000Z", value: 0.25 }] }]);
 });
 
-test("missing sources, nonshared splits, unsupported aggregates and incompatible intervals never execute", async () => {
+test("missing sources, undeclared splits, unsupported aggregates and incompatible intervals never execute", async () => {
   let executions = 0;
   const execute = async () => { executions++; return ""; };
   for (const resolved of [[], [{ ...metric, labels: [] }], [{ ...metric, valueType: "string" as const }], [{ ...metric, version: 3 }], [{ ...metric, granularitySeconds: 0 }]]) {
@@ -76,6 +76,59 @@ test("missing sources, nonshared splits, unsupported aggregates and incompatible
   }
   await expect(executeChartEquationUsing(parseChartEquationRequest({ ...body(), bucketSeconds: 31 }), { resolve: async () => [metric], execute }, "default")).rejects.toThrow();
   expect(executions).toBe(0);
+});
+
+test("grouping is explicit per input and later inputs cannot introduce dimensions", () => {
+  for (const groupBy of [undefined, null, "region", [1], [""], ["region", "region"], Array.from({ length: 33 }, (_, i) => `label_${i}`)]) {
+    expect(() => parseChartEquationRequest({ ...body(), inputs: [{ ...input(0), groupBy }, input(2)] })).toThrow();
+  }
+  expect(() => parseChartEquationRequest({ ...body(), groupBy: ["region"] })).toThrow();
+  expect(() => parseChartEquationRequest({ ...body(), inputs: [input(0), { ...input(2), groupBy: ["platform"] }] })).toThrow();
+  expect(() => parseChartEquationRequest({ ...body(), inputs: [{ ...input(0), groupBy: [] }, input(2)] })).toThrow();
+  expect(parseChartEquationRequest({ ...body(), inputs: [input(0), { ...input(2), groupBy: [] }] }).inputs[1]!.groupBy).toEqual([]);
+});
+
+test("global totals need no base labels and join the first array input by bucket, regardless of slot", async () => {
+  const request = parseChartEquationRequest({ ...body(), inputs: [input(2), { ...input(0), groupBy: [] }] });
+  let resolutions = 0;
+  let executions = 0;
+  await executeChartEquationUsing(request, {
+    resolve: async () => [{ ...metric, labels: resolutions++ === 0 ? metric.labels : [] }],
+    execute: async (sql) => {
+      executions++;
+      expect(sql).toContain("FROM input_2 AS driver");
+      expect(sql).toContain("LEFT JOIN input_0 ON driver.output_bucket = input_0.output_bucket\n");
+      expect(sql).toContain("GROUP BY output_bucket\n");
+      expect(sql).toContain("GROUP BY output_bucket, d_0\n");
+      return "";
+    },
+  }, "default");
+  expect(executions).toBe(1);
+});
+
+test("partial totals merge distinct states at their own grain and keep filters local", async () => {
+  const request = parseChartEquationRequest({ ...body(), inputs: [
+    { ...input(0), groupBy: ["region", "platform"], aggregation: { kind: "approx_distinct" } },
+    { ...input(2), groupBy: ["region"], aggregation: { kind: "approx_distinct" }, filters: [{ label: "platform", op: "in", values: ["web"] }] },
+  ] });
+  await executeChartEquationUsing(request, {
+    resolve: async () => [{ ...metric, valueType: "string", labels: [...metric.labels, { name: "platform", path: "platform" }] }],
+    execute: async (sql) => {
+      const [numerator, denominator] = sql.split("input_2 AS (");
+      expect(numerator).toContain("uniqCombinedMerge(14)(str_uniq)");
+      expect(numerator).toContain("GROUP BY output_bucket, d_0, d_1");
+      expect(numerator).not.toContain("mapContains");
+      expect(denominator).toContain("uniqCombinedMerge(14)(str_uniq)");
+      expect(denominator).toContain("GROUP BY output_bucket, d_0\n");
+      expect(denominator).toContain("mapContains");
+      expect(sql).toContain("LEFT JOIN input_2 ON driver.output_bucket = input_2.output_bucket AND driver.d_0 = input_2.d_0\n");
+      return "";
+    },
+  }, "default");
+  // Even a total's filters must exist on that input's own version.
+  await expect(executeChartEquationUsing({ ...request, inputs: request.inputs.map((input) => ({ ...input, groupBy: [] })) }, {
+    resolve: async () => [{ ...metric, valueType: "string", labels: [] }], execute: async () => { throw new Error("must not execute"); },
+  }, "default")).rejects.toThrow("validation");
 });
 
 test("one-input equations, empty results and limits reuse stored-equation result validation", async () => {

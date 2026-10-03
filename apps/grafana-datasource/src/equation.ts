@@ -1,6 +1,6 @@
 import { compileFormulaExpression } from "../../web/lib/derived/expression";
 import { minimumBucketSeconds } from "../../web/lib/derived/formula";
-import type { ChartEquationRequest, ChartEquationResponse } from "../../web/lib/query/equation-contract";
+import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
 import type { GrafanaFrame } from "./mapping";
 
@@ -15,6 +15,8 @@ export function compileChartEquation(equation: BayouChartEquation) {
   const incomplete = equation.inputs.find((input) => !input.definitionId || !input.version);
   if (incomplete) return { error: `Choose a metric for ${inputLetter(incomplete.slot)}.` };
   if (!equation.inputs.length || equation.inputs.length > 4) return { error: "Choose one through four inputs." };
+  const groupingError = chartEquationGroupingError(equation.inputs);
+  if (groupingError) return { error: groupingError };
   return { ast: compiled.ast };
 }
 
@@ -27,7 +29,7 @@ export function equationShape(inputs: BayouEquationInput[], definitions: BayouDe
   const versions = inputs.map((input) => equationInputMetadata(input, definitions));
   if (!versions.length || versions.some((version) => !version)) return { labels: [], minimum: 0 };
   return {
-    labels: versions[0]!.labels.map(({ name }) => name).filter((name) => versions.every((version) => version!.labels.some((label) => label.name === name))),
+    labels: versions[0]!.labels.map(({ name }) => name),
     minimum: minimumBucketSeconds(versions.map((version) => version!.granularitySeconds)),
   };
 }
@@ -42,9 +44,10 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
       slot: input.slot, definitionId: input.definitionId!, version: { mode: "number", number: input.version! },
       aggregation: input.aggregation,
       filters: input.filters.filter((filter) => filter.label && filter.values.length > 0),
+      groupBy: input.groupBy,
     })),
     formulaAst: compiled.ast, from: from.toISOString(), to: to.toISOString(),
-    groupBy: target.equation.groupBy ?? [], bucketSeconds: target.equation.bucketSeconds,
+    bucketSeconds: target.equation.bucketSeconds,
     seriesLimit: 1000, pointLimit: 50_000, excludeInProgress,
   };
 }

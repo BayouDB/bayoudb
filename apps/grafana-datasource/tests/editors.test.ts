@@ -118,6 +118,10 @@ function choose(target: Dropdown, value: string): void {
   target.props.onChange({ value });
 }
 
+function control(node: unknown, label: string): ElementNode | undefined {
+  return elements(node, "button").find((element) => element.props["aria-label"] === label);
+}
+
 // Bun must install the React element mock before the editor module is loaded.
 async function render(overrides: Partial<FormProps> & { query: BayouQuery; discoveredValues?: Record<string, string[]> }): Promise<Harness> {
   const { QueryEditorForm } = await import("../src/editors");
@@ -749,9 +753,9 @@ test("datasource settings expose an editable API origin without disturbing crede
   }]);
 });
 
-test("chart equations use lettered metric inputs, shared splits, and explicit Apply", async () => {
+test("chart equations use lettered metric inputs, per-input splits, and explicit Apply", async () => {
   const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
-    expression: "A / B * 100", inputs: [0, 1].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [] })),
+    expression: "A / B * 100", inputs: [0, 1].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] })),
   } };
   const commits: Array<{ patch: Partial<BayouQuery>; run: boolean | undefined }> = [];
   const { tree } = await render({ query, definitions: mixedDefinitions, onPatch: (patch, run) => commits.push({ patch, run }) });
@@ -774,21 +778,21 @@ test("chart equations use lettered metric inputs, shared splits, and explicit Ap
 
 test("changing equation inputs never silently drops a split or accepts an incompatible interval", async () => {
   const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
-    expression: "A + B", groupBy: ["region"], bucketSeconds: 31,
-    inputs: definitions.map((definition, slot) => ({ slot, definitionId: definition.definitionId, version: definition.currentVersion, aggregation: { kind: "sum" }, filters: [] })),
+    expression: "A + B", bucketSeconds: 31,
+    inputs: definitions.map((definition, slot) => ({ slot, definitionId: definition.definitionId, version: definition.currentVersion, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] })),
   } };
   const { tree } = await render({ query });
-  expect(text(tree)).toContain("Split label region is not shared");
+  expect(text(tree)).toContain("B: split label region is not declared");
   expect(elements(tree, "button").find((element) => text(element) === "region")!.props["aria-pressed"]).toBe(true);
-  const unsplit = await render({ query: { ...query, equation: { ...query.equation!, groupBy: [] } } });
+  const unsplit = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, groupBy: [] })) } } });
   expect(text(unsplit.tree)).toContain("Choose Auto or an interval compatible");
   expect(elements(unsplit.tree, "button").find((element) => element.props["aria-label"] === "Apply equation")!.props.disabled).toBe(true);
 });
 
 test("equation filters offer input-scoped autocomplete, selected chips, and discovery retries", async () => {
   const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A / B", inputs: [
-    { slot: 0, definitionId: definitions[0]!.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: ["us"] }] },
-    { slot: 1, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: [] }] },
+    { slot: 0, definitionId: definitions[0]!.definitionId, version: 1, aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "region", op: "in", values: ["us"] }] },
+    { slot: 1, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "region", op: "in", values: [] }] },
   ] } };
   const aKey = labelDiscoveryKey(query, "region", 0);
   const bKey = labelDiscoveryKey(query, "region", 1);
@@ -814,4 +818,53 @@ test("equation filters offer input-scoped autocomplete, selected chips, and disc
   const retryButton = elements(failed.tree, "button").find((item) => item.props["aria-label"] === "Retry B filter value")!;
   (retryButton.props.onClick as () => void)();
   expect(retry).toEqual([["region", 1]]);
+});
+
+test("equation grouping offers per-input totals and only dimensions selected on the base", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
+    expression: "A / B * 100", inputs: [0, 1].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId,
+      version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: slot === 0 ? ["region", "platform"] : ["region"] })),
+  } };
+  const partial = await render({ query });
+  expect(text(partial.tree)).toContain("Shared across platform within each region");
+  expect(control(partial.tree, "Apply equation")!.props.disabled).toBe(false);
+  (control(partial.tree, "B total")!.props.onClick as () => void)();
+  const total = partial.patches.at(-1)!.equation!;
+  expect(total.inputs[0]).toEqual(query.equation!.inputs[0]);
+  expect(total.inputs[1]!.groupBy).toEqual([]);
+  const global = await render({ query: { ...query, equation: total } });
+  expect(text(global.tree)).toContain("One total per bucket, shared across chart groups");
+  expect(control(global.tree, "B total")!.props["aria-pressed"]).toBe(true);
+
+  const narrowed = await render({ query: { ...query, equation: { ...total, inputs: total.inputs.map((input) =>
+    input.slot === 0 ? { ...input, groupBy: ["region"] } : input) } } });
+  expect(control(narrowed.tree, "Group A by platform")).toBeDefined();
+  expect(control(narrowed.tree, "Group B by platform")).toBeUndefined();
+  // A label-less source is a valid global denominator.
+  choose(dropdown(global.tree, "equation-A-B-metric"), definitions[1]!.definitionId);
+  const labelLess = await render({ query: { ...query, equation: global.patches.at(-1)!.equation! } });
+  expect(control(labelLess.tree, "Apply equation")!.props.disabled).toBe(false);
+});
+
+test("changing the base grouping or removing the base preserves invalid selections for repair", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
+    expression: "A + B + C", inputs: [0, 1, 2].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId,
+      version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: slot === 1 ? [] : ["region"] })),
+  } };
+  const before = await render({ query });
+  (control(before.tree, "A total")!.props.onClick as () => void)();
+  const changed = before.patches.at(-1)!.equation!;
+  expect(changed.inputs[2]!.groupBy).toEqual(["region"]);
+  const invalid = await render({ query: { ...query, equation: changed } });
+  expect(text(invalid.tree)).toContain("must also be selected on A");
+  expect(control(invalid.tree, "Apply equation")!.props.disabled).toBe(true);
+  (control(invalid.tree, "Ungroup C by region")!.props.onClick as () => void)();
+  const repaired = await render({ query: { ...query, equation: invalid.patches.at(-1)!.equation! } });
+  expect(control(repaired.tree, "Apply equation")!.props.disabled).toBe(false);
+
+  (control(before.tree, "Remove input A")!.props.onClick as () => void)();
+  const removed = before.patches.at(-1)!.equation!;
+  const afterRemoval = await render({ query: { ...query, equation: { ...removed, expression: "B + C" } } });
+  expect(text(afterRemoval.tree)).toContain("must also be selected on B");
+  expect(control(afterRemoval.tree, "Apply equation")!.props.disabled).toBe(true);
 });

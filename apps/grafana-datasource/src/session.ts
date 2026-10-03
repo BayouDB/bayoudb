@@ -110,7 +110,7 @@ function clearedTarget(query: BayouQuery, namespaceId: string): BayouQuery {
   if (query.sourceKind === "inline_equation" && query.equation) {
     target.sourceKind = "inline_equation";
     target.equation = { expression: query.equation.expression, name: query.equation.name,
-      inputs: query.equation.inputs.map(({ slot }) => ({ slot, aggregation: { kind: "sum" }, filters: [] })) };
+      inputs: query.equation.inputs.map(({ slot }) => ({ slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] })) };
   }
   return target;
 }

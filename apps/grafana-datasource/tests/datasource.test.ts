@@ -576,7 +576,7 @@ test("an inline equation makes one proxy call and invalid text never executes a 
   const { backend, requests } = recordingBackend();
   const datasource = new BayouDataSource({ uid: "test", jsonData: { excludeInProgress: true } }, backend);
   const target = { refId: "A", namespaceId: PLATFORM, sourceKind: "inline_equation" as const, equation: {
-    expression: "A * 100", inputs: [{ slot: 0, definitionId: "definition", version: 1, aggregation: { kind: "sum" as const }, filters: [] }],
+    expression: "A * 100", inputs: [{ slot: 0, definitionId: "definition", version: 1, aggregation: { kind: "sum" as const }, filters: [], groupBy: [] }],
   } };
   const range = { from: { toDate: () => from }, to: { toDate: () => to } };
   expect((await datasource.query({ targets: [target], range })).error).toBeUndefined();

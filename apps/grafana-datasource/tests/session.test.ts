@@ -165,7 +165,7 @@ test("session drops a catalog response from the namespace it left behind", async
 
 test("chart equations survive discovery and clear all metric pins on a namespace change", async () => {
   let query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
-    expression: "A * 100", groupBy: ["region"], inputs: [{ slot: 0, definitionId: "original", version: 1, aggregation: { kind: "sum" }, filters: [] }],
+    expression: "A * 100", inputs: [{ slot: 0, definitionId: "original", version: 1, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] }],
   } };
   const session = new EditorSession({
     datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: async (namespace) => [metric(namespace, "other")], getLabelValues: async () => [] },
@@ -176,7 +176,7 @@ test("chart equations survive discovery and clear all metric pins on a namespace
   session.selectNamespace(alternateNamespace.id);
   await settle();
   expect(query.sourceKind).toBe("inline_equation");
-  expect(query.equation).toEqual({ expression: "A * 100", name: undefined, inputs: [{ slot: 0, aggregation: { kind: "sum" }, filters: [] }] });
+  expect(query.equation).toEqual({ expression: "A * 100", name: undefined, inputs: [{ slot: 0, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] });
   expect(query.definitionId).toBeUndefined();
 });
 
@@ -192,8 +192,8 @@ test("equation value discovery pins each input and ignores stale source/range re
   let range = { from: new Date(0), to: new Date(60_000) };
   const initial: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
     expression: "A / B", inputs: [
-      { slot: 0, definitionId: a.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [{ label: "region", op: "in", values: ["saved"] }] },
-      { slot: 1, definitionId: b.definitionId, version: 1, aggregation: { kind: "approx_distinct" }, filters: [{ label: "region", op: "in", values: [] }] },
+      { slot: 0, definitionId: a.definitionId, version: 1, aggregation: { kind: "sum" }, groupBy: [], filters: [{ label: "region", op: "in", values: ["saved"] }] },
+      { slot: 1, definitionId: b.definitionId, version: 1, aggregation: { kind: "approx_distinct" }, groupBy: [], filters: [{ label: "region", op: "in", values: [] }] },
     ],
   } };
   const session = new EditorSession({

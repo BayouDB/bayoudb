@@ -156,36 +156,41 @@ Discovery never returns formula ASTs, pinned source UUIDs, stored filter labels 
 `POST /api/query/v1/equation` executes a panel-owned equation without writing a
 catalog definition. It uses the same authentication, tenant/namespace checks,
 64 KiB body limit, 31-day range, result limits, and bounded ClickHouse executor
-as the catalog query surface. It accepts the common time, bucket, grouping,
-limit, and `excludeInProgress` fields; input selection replaces `source`, and
-filters belong to individual inputs.
+as the catalog query surface. It accepts the common time, bucket, limit, and
+`excludeInProgress` fields; input selection replaces `source`. Grouping and
+filters belong to individual inputs; a top-level `groupBy` is rejected.
 
 ```json
 {
   "namespaceId": "11111111-1111-4111-8111-111111111111",
   "from": "2026-01-01T00:00:00Z",
   "to": "2026-01-01T01:00:00Z",
-  "groupBy": ["region"],
   "inputs": [
     {
       "slot": 0,
       "definitionId": "22222222-2222-4222-8222-222222222222",
       "version": { "mode": "number", "number": 1 },
-      "aggregation": { "kind": "sum" },
+      "aggregation": { "kind": "approx_distinct" },
+      "groupBy": ["region"],
       "filters": []
     },
     {
       "slot": 1,
-      "definitionId": "33333333-3333-4333-8333-333333333333",
-      "version": { "mode": "number", "number": 2 },
-      "aggregation": { "kind": "sum" },
+      "definitionId": "22222222-2222-4222-8222-222222222222",
+      "version": { "mode": "number", "number": 1 },
+      "aggregation": { "kind": "approx_distinct" },
+      "groupBy": [],
       "filters": []
     }
   ],
   "formulaAst": {
-    "kind": "binary", "op": "/",
-    "left": { "kind": "input", "slot": 0 },
-    "right": { "kind": "input", "slot": 1 }
+    "kind": "binary", "op": "*",
+    "left": {
+      "kind": "binary", "op": "/",
+      "left": { "kind": "input", "slot": 0 },
+      "right": { "kind": "input", "slot": 1 }
+    },
+    "right": { "kind": "constant", "value": 100 }
   }
 }
 ```
@@ -197,11 +202,32 @@ operators `+`, `-`, `*`, `/`, at most 64 nodes, and every configured input used.
 Formula text, unknown fields, saved-equation inputs, current/all version modes,
 label mappings, and missing-value overrides are rejected.
 
-Every grouped label must exist on every input; same-name labels match by exact
-value. Inputs aggregate before alignment and arithmetic. With no grouping, each
-input is rolled up globally first. Missing inputs and zero denominators omit the
-point. The default bucket is the least common multiple of the selected stored
-resolutions; explicit widths must be multiples of it.
+Every input must explicitly supply `groupBy` (at most 32 unique, non-empty label
+names). The **first input in array order** defines the output groups, even when
+slots are sparse or reordered. Later inputs group by a subset of those labels;
+selected labels match by exact name and value. Each label and filter must exist
+on that input's own version. A total input does not need to declare the base
+input's labels.
+
+Inputs aggregate before alignment and arithmetic. Unselected labels roll up;
+`groupBy: []` produces one total per time bucket, reused for every base group.
+Filters apply only to their own input, including when the filtered label is
+rolled up. Missing inputs and zero denominators omit the point. The default
+bucket is the least common multiple of the selected stored resolutions;
+explicit widths must be multiples of it.
+
+The example computes `A / B * 100`: unique users by region as a percentage of
+the same metric's global unique population in each bucket. In Grafana, choose
+**Split by → region** on A and **None · total** on B. To calculate platform
+shares within each region, split A by `region, platform` and B by `region`.
+The first input defines the chart groups; later inputs can match some or all of
+them. Removing a base split or changing a metric preserves incompatible
+selections so they can be corrected before Apply.
+
+Unique-user totals merge distinct-count states rather than summing group
+counts. Users present in multiple regions or platforms can contribute to more
+than one numerator while appearing once in the denominator, so these approximate
+percentages need not add up to 100%.
 
 Responses have `apiVersion: "v1"`, `source: { kind: "inline_equation",
 namespaceId }`, `from`, `to`, the effective `bucketSeconds`, and `series` containing

@@ -547,8 +547,8 @@ export function QueryEditorForm({
         const first = aggregations[0];
         const initial: BayouChartEquation = { expression: "A / B * 100", inputs: [
           { slot: 0, definitionId: base?.definitionId, version: query.version?.mode === "number" ? metadata?.version : base?.currentVersion,
-            aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? "sum" }, filters: base ? query.filters ?? [] : [] },
-          { slot: 1, aggregation: { kind: "sum" }, filters: [] },
+            aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? "sum" }, filters: base ? query.filters ?? [] : [], groupBy: first?.groupBy ?? [] },
+          { slot: 1, aggregation: { kind: "sum" }, filters: [], groupBy: [] },
         ] };
         onPatch({ sourceKind: "inline_equation", equation: query.equation ?? initial }, false);
       },
@@ -946,11 +946,16 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
   const shape = equationShape(equation.inputs, catalog);
   const compilation = compileChartEquation(equation);
   const unavailable = !loading && equation.inputs.find((input) => input.definitionId && !equationInputMetadata(input, catalog));
-  const invalidSplit = (equation.groupBy ?? []).find((label) => !shape.labels.includes(label));
+  const baseInput = equation.inputs[0];
+  const invalidSplit = equation.inputs.flatMap((input) => {
+    const metadata = equationInputMetadata(input, catalog);
+    return metadata ? input.groupBy.filter((label) => !metadata.labels.some(({ name }) => name === label))
+      .map((label) => `${inputLetter(input.slot)}: split label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`) : [];
+  })[0];
   const invalidInterval = equation.bucketSeconds !== undefined && shape.minimum > 0
     && (equation.bucketSeconds < shape.minimum || equation.bucketSeconds % shape.minimum !== 0);
   const problem = compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
-    || (invalidSplit ? `Split label ${invalidSplit} is not shared by every input. Remove it or choose matching metrics.` : undefined)
+    || invalidSplit
     || (invalidInterval ? "Choose Auto or an interval compatible with every input." : undefined)
     || (shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
   const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
@@ -967,6 +972,9 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         const selected = input.aggregation.kind === "percentiles" ? `p:${input.aggregation.values[0]}` : input.aggregation.kind;
         if (!functions.some((option) => option.value === selected)) functions.push({ value: selected, label: selected, description: "Selected aggregate" });
         const filters = input.filters;
+        const isBase = input === baseInput;
+        const splitLabels = metadata?.labels.map(({ name }) => name).filter((name) => isBase || baseInput!.groupBy.includes(name)) ?? [];
+        const rolledUp = baseInput!.groupBy.filter((name) => !input.groupBy.includes(name));
         const changeFilter = (index: number, changes: Partial<BayouFilter>) => patchInput(input.slot, { filters: filters.map((filter, at) => at === index ? { ...filter, ...changes } : filter) });
         return h("div", { key: input.slot, style: { ...STYLES.section, gap: 12, padding: "8px 0" }, role: "group", "aria-label": `Input ${letter}` },
           h("div", { style: STYLES.row },
@@ -991,6 +999,20 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
             h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
               onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
+          h("div", { style: { ...STYLES.row, marginLeft: 32, gap: 6 }, role: "group", "aria-label": `${letter} split by` },
+            h("span", { style: STYLES.equationHint }, "Split by"),
+            h("button", { type: "button", style: input.groupBy.length ? STYLES.tagOff : STYLES.tagOn,
+              "aria-label": `${letter} total`, "aria-pressed": input.groupBy.length === 0, disabled,
+              onClick: () => patchInput(input.slot, { groupBy: [] }) }, "None · total"),
+            ...[...new Set([...splitLabels, ...input.groupBy])].map((label) => {
+              const selected = input.groupBy.includes(label);
+              return h("button", { key: label, type: "button", style: selected ? STYLES.tagOn : STYLES.tagOff,
+                "aria-label": `${selected ? "Ungroup" : "Group"} ${letter} by ${label}`, "aria-pressed": selected, disabled,
+                onClick: () => patchInput(input.slot, { groupBy: selected ? input.groupBy.filter((name) => name !== label) : [...input.groupBy, label] }) }, label);
+            }),
+            h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
+              : input.groupBy.length === 0 ? "One total per bucket, shared across chart groups"
+              : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
           ...filters.map((filter, index) => {
             const key = labelDiscoveryKey(query, filter.label, input.slot);
             return h("div", { key: `${index}:${filter.label}`, style: { ...STYLES.row, marginLeft: 28, paddingLeft: 12, borderLeft: `2px solid ${BORDER}` } },
@@ -1012,7 +1034,7 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
       h("button", { type: "button", style: { ...STYLES.textAction, marginLeft: 28, justifySelf: "start", opacity: equation.inputs.length >= 4 || disabled ? 0.4 : 0.8 }, disabled: equation.inputs.length >= 4 || disabled,
         onClick: () => {
           const slot = [0, 1, 2, 3].find((slot) => !equation.inputs.some((input) => input.slot === slot))!;
-          patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [] }] });
+          patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] });
         } }, "+ Add input"),
     ),
     h("div", { style: STYLES.section },
@@ -1029,18 +1051,11 @@ export function ChartEquationEditor({ query, definitions, loading, disabled, onP
         ...[{ name: "Percentage", text: "A / B * 100" }, { name: "Ratio", text: "A / B" }, { name: "Difference", text: "A - B" }, { name: "Sum", text: "A + B" }].map((example) =>
           h("button", { key: example.name, type: "button", style: { ...STYLES.textAction, fontSize: 11, textDecoration: "underline", textUnderlineOffset: 3, opacity: 0.85 }, title: example.text, onClick: () => {
             const inputs = [...equation.inputs];
-            for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [] });
+            for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] });
             patchEquation({ expression: example.text, inputs });
           } }, example.name))),
       h("p", { style: STYLES.equationHint }, "Use the input letters with numbers, + − * / and parentheses.")),
     problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
-    h("div", { style: STYLES.row }, h("span", { style: STYLES.rowLabel }, "Split by"),
-      ...[...new Set([...shape.labels, ...equation.groupBy ?? []])].map((label) => {
-        const selected = (equation.groupBy ?? []).includes(label);
-        return h("button", { key: label, type: "button", style: { ...(selected ? STYLES.tagOn : STYLES.tagOff), borderRadius: 12, padding: "0 9px" }, "aria-pressed": selected,
-          onClick: () => patchEquation({ groupBy: selected ? equation.groupBy!.filter((item) => item !== label) : [...equation.groupBy ?? [], label] }) }, label);
-      }),
-      h("span", { style: STYLES.equationHint, title: "Only labels shared by all inputs are offered; matching values are combined." }, equation.groupBy?.length ? "Shared labels only" : "None selected · one line")),
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
         options: [{ value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
