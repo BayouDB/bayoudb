@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
 zen-expression = { version = "=0.55.1", features = ["arbitrary_precision"] }
 zen-types = { version = "=0.55.1", features = ["arbitrary_precision"] }
+# Candidate for the reproducible bayou-bench comparison; no production consumer.
+cel = { version = "=0.14.5", features = ["json"] }
 rust_decimal = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 anyhow = "1"

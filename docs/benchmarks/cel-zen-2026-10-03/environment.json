@@ -1,0 +1,64 @@
+{
+  "date": "2026-10-03",
+  "base_commit": "a051d7a98a8f4e50990c585fbe1446c53b9ec0dc",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "kernel": "7.2.5-3-omarchy",
+  "cpu": "Intel Core i7-8700K",
+  "logical_cpus": 12,
+  "affinity": "taskset -c 2",
+  "profile": "release: thin LTO, codegen-units=1",
+  "packages": {
+    "cel": {
+      "version": "0.14.5",
+      "features": [
+        "chrono",
+        "default",
+        "json",
+        "regex"
+      ]
+    },
+    "rust_decimal": {
+      "version": "1.42.1",
+      "features": [
+        "default",
+        "maths",
+        "maths-nopanic",
+        "serde",
+        "std"
+      ]
+    },
+    "serde_json": {
+      "version": "1.0.151",
+      "features": [
+        "arbitrary_precision",
+        "default",
+        "raw_value",
+        "std"
+      ]
+    },
+    "zen-expression": {
+      "version": "0.55.1",
+      "features": [
+        "arbitrary_precision",
+        "default",
+        "regex-deprecated"
+      ]
+    },
+    "zen-types": {
+      "version": "0.55.1",
+      "features": [
+        "arbitrary_precision",
+        "default"
+      ]
+    }
+  },
+  "timing": "9 alternating samples per engine per case; calibrated approximately 50ms each; single thread; no timing assertions",
+  "memory": "System allocator wrapper, requested byte counts; tracking disabled for timing; excludes allocator headers, stack, RSS; setup outside evaluation cases",
+  "harness_sha256": "9bfdbf696d0f988f9817a445b55b41d87b15ab5d506fd46e2be5cec9a0bae4ce",
+  "validation": {
+    "clippy": "cargo clippy --locked -p bayou-bench --example cel_comparison -- -D warnings: passed",
+    "semantics": "56 cases, 3 shared fixtures, 8 critical assertions; inspected outputs",
+    "concurrency": "CEL shared program, 8 threads x 10,000 iterations: passed",
+    "benchmarks": "31 paired cases, two process runs; output assertions passed; allocation metrics identical between runs"
+  }
+}

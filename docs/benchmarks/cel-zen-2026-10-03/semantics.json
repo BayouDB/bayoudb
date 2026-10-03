@@ -1,0 +1,498 @@
+{
+  "cases": [
+    {
+      "cel": "int:43",
+      "cel_expression": "v + 1",
+      "input": "{\"v\":42}",
+      "name": "json integer token",
+      "zen": "number:43",
+      "zen_expression": "v + 1"
+    },
+    {
+      "cel": "eval_error:Unsupported binary operator 'add': Float(42.0), Int(1)",
+      "cel_expression": "v + 1",
+      "input": "{\"v\":42.0}",
+      "name": "json float token",
+      "zen": "number:43.0",
+      "zen_expression": "v + 1"
+    },
+    {
+      "cel": "eval_error:Unsupported binary operator 'add': Float(42.0), Int(1)",
+      "cel_expression": "v + 1",
+      "input": "{\"v\":42e0}",
+      "name": "json exponent token",
+      "zen": "number:43",
+      "zen_expression": "v + 1"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "has(payload.x)",
+      "input": "{\"payload\":{\"x\":null}}",
+      "name": "has null member",
+      "zen": "bool:false",
+      "zen_expression": "payload.x != null"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'payload'",
+      "cel_expression": "has(payload.x)",
+      "input": "{}",
+      "name": "has missing parent",
+      "zen": "bool:false",
+      "zen_expression": "payload.x != null"
+    },
+    {
+      "cel": "int:0",
+      "cel_expression": "has(payload.x) && payload.x != null ? payload.x : 0",
+      "input": "{\"payload\":{\"x\":null}}",
+      "name": "null and missing fallback",
+      "zen": "number:0",
+      "zen_expression": "payload.x ?? 0"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'upper'",
+      "cel_expression": "upper('us')",
+      "input": "{}",
+      "name": "uppercase",
+      "zen": "string:US",
+      "zen_expression": "upper('us')"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'round'",
+      "cel_expression": "round(36.646, 2)",
+      "input": "{}",
+      "name": "round decimal",
+      "zen": "number:36.65",
+      "zen_expression": "round(36.646, 2)"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'avg'",
+      "cel_expression": "avg([1,2,3])",
+      "input": "{}",
+      "name": "average",
+      "zen": "number:2",
+      "zen_expression": "avg([1,2,3])"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "[1,2,3].all(x, x > 0)",
+      "input": "{}",
+      "name": "all macro",
+      "zen": "bool:true",
+      "zen_expression": "all([1,2,3], # > 0)"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "[1,2,3].exists(x, x > 2)",
+      "input": "{}",
+      "name": "some macro",
+      "zen": "bool:true",
+      "zen_expression": "some([1,2,3], # > 2)"
+    },
+    {
+      "cel": "compile_error:ERROR: <input>:1:3: Syntax error: token recognition error at: '^'\n| 2 ^ 3\n| ..^\nERROR: <input>:1:5: Syntax error: extraneous input '3' expecting <EOF>\n| 2 ^ 3\n| ....^",
+      "cel_expression": "2 ^ 3",
+      "input": "{}",
+      "name": "power",
+      "zen": "number:8",
+      "zen_expression": "2 ^ 3"
+    },
+    {
+      "cel": "int:2026",
+      "cel_expression": "timestamp('2026-09-05T12:30:00Z').getFullYear()",
+      "input": "{}",
+      "name": "timestamp year",
+      "zen": "number:2026",
+      "zen_expression": "d('2026-09-05T12:30:00Z').year()"
+    },
+    {
+      "cel": "double:42.5",
+      "cel_expression": "payload.amount",
+      "input": "{\"payload\":{\"amount\":42.5}}",
+      "name": "decimal path",
+      "zen": "number:42.5",
+      "zen_expression": "payload.amount"
+    },
+    {
+      "cel": "eval_error:No such key: missing",
+      "cel_expression": "payload.missing",
+      "input": "{\"payload\":{}}",
+      "name": "missing leaf",
+      "zen": "null",
+      "zen_expression": "payload.missing"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'missing'",
+      "cel_expression": "missing.value",
+      "input": "{}",
+      "name": "missing root",
+      "zen": "null",
+      "zen_expression": "missing.value"
+    },
+    {
+      "cel": "null",
+      "cel_expression": "payload.amount",
+      "input": "{\"payload\":{\"amount\":null}}",
+      "name": "explicit null",
+      "zen": "null",
+      "zen_expression": "payload.amount"
+    },
+    {
+      "cel": "eval_error:No such overload",
+      "cel_expression": "payload.amount",
+      "input": "{\"payload\":null}",
+      "name": "null parent",
+      "zen": "null",
+      "zen_expression": "payload.amount"
+    },
+    {
+      "cel": "int:0",
+      "cel_expression": "has(payload.missing) ? payload.missing : 0",
+      "input": "{\"payload\":{}}",
+      "name": "fallback",
+      "zen": "number:0",
+      "zen_expression": "payload.missing ?? 0"
+    },
+    {
+      "cel": "null",
+      "cel_expression": "has(payload.amount) ? payload.amount : 0",
+      "input": "{\"payload\":{\"amount\":null}}",
+      "name": "null fallback",
+      "zen": "number:0",
+      "zen_expression": "payload.amount ?? 0"
+    },
+    {
+      "cel": "int:7",
+      "cel_expression": "payload['a.b']",
+      "input": "{\"payload\":{\"a.b\":7}}",
+      "name": "bracket key",
+      "zen": "number:7",
+      "zen_expression": "payload['a.b']"
+    },
+    {
+      "cel": "int:5",
+      "cel_expression": "items[0].value",
+      "input": "{\"items\":[{\"value\":5}]}",
+      "name": "array index",
+      "zen": "number:5",
+      "zen_expression": "items[0].value"
+    },
+    {
+      "cel": "eval_error:Index out of bounds: Int(5)",
+      "cel_expression": "items[5]",
+      "input": "{\"items\":[1]}",
+      "name": "out of bounds",
+      "zen": "null",
+      "zen_expression": "items[5]"
+    },
+    {
+      "cel": "eval_error:Index out of bounds: Int(-1)",
+      "cel_expression": "items[-1]",
+      "input": "{\"items\":[1,2]}",
+      "name": "negative index",
+      "zen": "eval_error:VM error: Opcode Fetch: Failed to convert to usize",
+      "zen_expression": "items[-1]"
+    },
+    {
+      "cel": "int:2",
+      "cel_expression": "5 / 2",
+      "input": "{}",
+      "name": "integer division",
+      "zen": "number:2.50",
+      "zen_expression": "5 / 2"
+    },
+    {
+      "cel": "eval_error:No such overload",
+      "cel_expression": "payload.amount + 0.5",
+      "input": "{\"payload\":{\"amount\":42}}",
+      "name": "mixed numeric arithmetic",
+      "zen": "number:42.5",
+      "zen_expression": "payload.amount + 0.5"
+    },
+    {
+      "cel": "double:42.5",
+      "cel_expression": "double(payload.amount) + 0.5",
+      "input": "{\"payload\":{\"amount\":42}}",
+      "name": "explicit numeric cast",
+      "zen": "number:42.5",
+      "zen_expression": "payload.amount + 0.5"
+    },
+    {
+      "cel": "bool:false",
+      "cel_expression": "0.1 + 0.2 == 0.3",
+      "input": "{}",
+      "name": "decimal equality",
+      "zen": "bool:true",
+      "zen_expression": "0.1 + 0.2 == 0.3"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "1 == 1.0",
+      "input": "{}",
+      "name": "int double equality",
+      "zen": "bool:true",
+      "zen_expression": "1 == 1.0"
+    },
+    {
+      "cel": "bool:false",
+      "cel_expression": "'1' == 1",
+      "input": "{}",
+      "name": "string number equality",
+      "zen": "bool:false",
+      "zen_expression": "'1' == 1"
+    },
+    {
+      "cel": "eval_error:Unsupported binary operator 'rem': Float(5.5), Int(2)",
+      "cel_expression": "5.5 % 2",
+      "input": "{}",
+      "name": "decimal remainder",
+      "zen": "number:1.5",
+      "zen_expression": "5.5 % 2"
+    },
+    {
+      "cel": "eval_error:Unsupported binary operator 'add': String(\"value=\"), Int(1)",
+      "cel_expression": "'value=' + 1",
+      "input": "{}",
+      "name": "numeric string addition",
+      "zen": "eval_error:VM error: Opcode Add: Unsupported type",
+      "zen_expression": "'value=' + 1"
+    },
+    {
+      "cel": "eval_error:Division by zero of Int(1)",
+      "cel_expression": "1 / 0",
+      "input": "{}",
+      "name": "division by zero",
+      "zen": "null",
+      "zen_expression": "1 / 0"
+    },
+    {
+      "cel": "double:inf",
+      "cel_expression": "1.0 / 0.0",
+      "input": "{}",
+      "name": "double division by zero",
+      "zen": "null",
+      "zen_expression": "1.0 / 0.0"
+    },
+    {
+      "cel": "eval_error:Overflow from binary operator 'add': Int(9223372036854775807), Int(1)",
+      "cel_expression": "9223372036854775807 + 1",
+      "input": "{}",
+      "name": "integer overflow",
+      "zen": "number:9223372036854775808",
+      "zen_expression": "9223372036854775807 + 1"
+    },
+    {
+      "cel": "int:9007199254740993",
+      "cel_expression": "v",
+      "input": "{\"v\":9007199254740993}",
+      "name": "large exact integer",
+      "zen": "number:9007199254740993",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "uint:18446744073709551615",
+      "cel_expression": "v",
+      "input": "{\"v\":18446744073709551615}",
+      "name": "unsigned maximum",
+      "zen": "number:18446744073709551615",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "double:1.8446744073709552e19",
+      "cel_expression": "v",
+      "input": "{\"v\":18446744073709551617}",
+      "name": "beyond u64",
+      "zen": "number:18446744073709551617",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "double:0.12345678901234568",
+      "cel_expression": "v",
+      "input": "{\"v\":0.1234567890123456789012345678}",
+      "name": "precision sensitive decimal",
+      "zen": "number:0.1234567890123456789012345678",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "input_error:not a finite CEL number: 1e+400",
+      "cel_expression": "v",
+      "input": "{\"v\":1e400}",
+      "name": "input overflow",
+      "zen": "input_error:invalid number at line 1 column 10",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "double:0.0",
+      "cel_expression": "v",
+      "input": "{\"v\":1e-400}",
+      "name": "input underflow",
+      "zen": "input_error:invalid number at line 1 column 11",
+      "zen_expression": "v"
+    },
+    {
+      "cel": "bool:false",
+      "cel_expression": "false && missing.x > 0",
+      "input": "{}",
+      "name": "logical short circuit",
+      "zen": "bool:false",
+      "zen_expression": "false and missing.x > 0"
+    },
+    {
+      "cel": "bool:false",
+      "cel_expression": "missing.x > 0 && false",
+      "input": "{}",
+      "name": "error then false",
+      "zen": "eval_error:VM error: Opcode Compare: Unsupported type",
+      "zen_expression": "missing.x > 0 and false"
+    },
+    {
+      "cel": "eval_error:No such overload",
+      "cel_expression": "1 && true",
+      "input": "{}",
+      "name": "nonboolean logical input",
+      "zen": "eval_error:VM error: Opcode JumpIfFalse: Unsupported type",
+      "zen_expression": "1 and true"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "'us' in regions",
+      "input": "{\"regions\":[\"us\",\"eu\"]}",
+      "name": "membership",
+      "zen": "bool:true",
+      "zen_expression": "'us' in regions"
+    },
+    {
+      "cel": "List([Int(4), Int(6)])",
+      "cel_expression": "items.map(x, x.value * 2)",
+      "input": "{\"items\":[{\"value\":2},{\"value\":3}]}",
+      "name": "map",
+      "zen": "[4,6]",
+      "zen_expression": "map(items, #.value * 2)"
+    },
+    {
+      "cel": "List([Map(Map { map: {String(\"value\"): Int(3)} })])",
+      "cel_expression": "items.filter(x, x.value > 2)",
+      "input": "{\"items\":[{\"value\":2},{\"value\":3}]}",
+      "name": "filter",
+      "zen": "[{\"value\":3}]",
+      "zen_expression": "filter(items, #.value > 2)"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'sum'",
+      "cel_expression": "items.sum()",
+      "input": "{\"items\":[1,2,3]}",
+      "name": "sum",
+      "zen": "number:6",
+      "zen_expression": "sum(items)"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "name.contains('pay')",
+      "input": "{\"name\":\"payments-api\"}",
+      "name": "string contains",
+      "zen": "bool:true",
+      "zen_expression": "contains(name, 'pay')"
+    },
+    {
+      "cel": "int:6",
+      "cel_expression": "size(name)",
+      "input": "{\"name\":\"é🙂\"}",
+      "name": "unicode length",
+      "zen": "number:6",
+      "zen_expression": "len(name)"
+    },
+    {
+      "cel": "bool:true",
+      "cel_expression": "name.matches('^pay')",
+      "input": "{\"name\":\"payments-api\"}",
+      "name": "regex",
+      "zen": "bool:true",
+      "zen_expression": "matches(name, '^pay')"
+    },
+    {
+      "cel": "double:42.5",
+      "cel_expression": "accepted ? amount : 0",
+      "input": "{\"accepted\":true,\"amount\":42.5}",
+      "name": "conditional",
+      "zen": "number:42.5",
+      "zen_expression": "accepted ? amount : 0"
+    },
+    {
+      "cel": "int:4",
+      "cel_expression": "item.value + event.offset",
+      "input": "{\"event\":{\"offset\":1},\"item\":{\"value\":3}}",
+      "name": "array item scope",
+      "zen": "number:4",
+      "zen_expression": "item.value + event.offset"
+    },
+    {
+      "cel": "compile_error:ERROR: <input>:1:8: unsupported syntax '.?'\n| payload.?missing.orValue(0)\n| .......^",
+      "cel_expression": "payload.?missing.orValue(0)",
+      "input": "{\"payload\":{}}",
+      "name": "optional syntax",
+      "zen": "compile_error:Parser error: Incomplete parser output",
+      "zen_expression": "payload?.missing"
+    },
+    {
+      "cel": "eval_error:Undeclared reference to 'madeUp'",
+      "cel_expression": "madeUp(1)",
+      "input": "{}",
+      "name": "unknown function",
+      "zen": "compile_error:Parser error: Incomplete parser output",
+      "zen_expression": "madeUp(1)"
+    },
+    {
+      "cel": "compile_error:ERROR: <input>:1:4: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n| 1 +\n| ...^",
+      "cel_expression": "1 +",
+      "input": "{}",
+      "name": "bad syntax",
+      "zen": "compile_error:Parser error: Unexpected end of unary expression at (3, 3)",
+      "zen_expression": "1 +"
+    }
+  ],
+  "concurrency": "8 threads x 10,000 passed",
+  "serde_adapter": [
+    {
+      "explicit_adapter": "Ok(Int(42))",
+      "generic_to_value": "Ok(Map(Map { map: {String(\"$serde_json::private::Number\"): String(\"42\")} }))",
+      "json": "42"
+    },
+    {
+      "explicit_adapter": "Ok(Float(42.5))",
+      "generic_to_value": "Ok(Map(Map { map: {String(\"$serde_json::private::Number\"): String(\"42.5\")} }))",
+      "json": "42.5"
+    },
+    {
+      "explicit_adapter": "Ok(Int(9007199254740993))",
+      "generic_to_value": "Ok(Map(Map { map: {String(\"$serde_json::private::Number\"): String(\"9007199254740993\")} }))",
+      "json": "9007199254740993"
+    },
+    {
+      "explicit_adapter": "Ok(Float(0.0))",
+      "generic_to_value": "Ok(Map(Map { map: {String(\"$serde_json::private::Number\"): String(\"1e-400\")} }))",
+      "json": "1e-400"
+    }
+  ],
+  "shared_fixtures": [
+    {
+      "cel_filter": "bool:true",
+      "cel_value": "eval_error:No such overload",
+      "name": "decimal filter pass",
+      "zen_filter": "bool:true",
+      "zen_value": "number:42.5"
+    },
+    {
+      "cel_filter": "bool:false",
+      "cel_value": "double:42.5",
+      "name": "filter skip",
+      "zen_filter": "bool:false",
+      "zen_value": "number:42.5"
+    },
+    {
+      "cel_filter": null,
+      "cel_value": "string:us",
+      "name": "string value",
+      "zen_filter": null,
+      "zen_value": "string:us"
+    }
+  ]
+}

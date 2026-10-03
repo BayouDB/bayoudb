@@ -1,0 +1,19 @@
+{
+  "checked_on": "2026-10-03",
+  "source": "https://crates.io/api/v1/crates/cel",
+  "crate": {
+    "name": "cel",
+    "max_version": "0.14.5",
+    "newest_version": "0.14.5",
+    "updated_at": "2026-09-07T15:58:25.246745Z",
+    "repository": "https://github.com/cel-rust/cel-rust"
+  },
+  "version": {
+    "num": "0.14.5",
+    "created_at": "2026-09-07T15:58:25.246745Z",
+    "yanked": false,
+    "license": "MIT",
+    "rust_version": "1.86.0"
+  },
+  "source_commit": "db149ec394af3e47e79cea151cdd87c9b92e6396"
+}
