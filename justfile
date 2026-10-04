@@ -149,7 +149,7 @@ status:
 # ---------------------------------------------------------------------------
 
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
-# Pass --local for loopback URLs, --saas for customer organizations, or --release for optimized builds.
+# Pass --https for LAN TLS, --local for loopback URLs, --saas for tenants, or --release for optimized builds.
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -159,6 +159,7 @@ demo *args: check-tools
     web_command="dev"
     demo_saas=false
     demo_local=false
+    demo_https=false
     for option in {{args}}; do
       case "$option" in
         --release)
@@ -172,12 +173,20 @@ demo *args: check-tools
         --local)
             demo_local=true
             ;;
+        --https)
+            demo_https=true
+            ;;
         *)
-            echo "usage: just demo [--local] [--saas] [--release]" >&2
+            echo "usage: just demo [--https] [--local] [--saas] [--release]" >&2
             exit 2
             ;;
       esac
     done
+    if $demo_https; then
+        for tool in mkcert caddy; do
+            command -v "$tool" >/dev/null || { echo "HTTPS demo requires $tool; see docs/demo.md" >&2; exit 1; }
+        done
+    fi
 
     # .env is written before anything reads it, and sourced here rather than
     # relying on just's dotenv-load: that runs at parse time, which is before
@@ -201,6 +210,33 @@ demo *args: check-tools
     export BAYOU_DEMO_HOST="$demo_host"
     export BAYOU_CONTROL_PLANE_URL="http://127.0.0.1:${control_port}"
     export BAYOU_PUBLIC_URL="http://${demo_host}:${control_port}"
+    if $demo_https; then
+        https_port="${BAYOU_DEMO_HTTPS_PORT:-3443}"
+        if ! [[ "$https_port" =~ ^[1-9][0-9]{0,4}$ ]] || (( https_port > 65535 )) || [[ "$https_port" = "$control_port" || "$https_port" = "$engine_port" || "$https_port" = "$grafana_port" ]]; then
+            echo "BAYOU_DEMO_HTTPS_PORT must be a free port from 1 to 65535 distinct from the control-plane, engine, and Grafana ports" >&2
+            exit 1
+        fi
+        if (exec 3<>"/dev/tcp/127.0.0.1/${https_port}") 2>/dev/null; then
+            echo "HTTPS port ${https_port} is already in use. Stop that listener or change BAYOU_DEMO_HTTPS_PORT." >&2
+            exit 1
+        fi
+        export BAYOU_PUBLIC_URL="https://${demo_host}:${https_port}"
+        mkdir -p .demo/tls
+        chmod 700 .demo/tls
+        export BAYOU_DEMO_TLS_CERT="$PWD/.demo/tls/cert.pem"
+        export BAYOU_DEMO_TLS_KEY="$PWD/.demo/tls/key.pem"
+        mkcert -cert-file "$BAYOU_DEMO_TLS_CERT" -key-file "$BAYOU_DEMO_TLS_KEY" "$demo_host" localhost 127.0.0.1 ::1
+        chmod 600 "$BAYOU_DEMO_TLS_KEY"
+        cp "$(mkcert -CAROOT)/rootCA.pem" .demo/tls/rootCA.pem
+        # Node fetches the canonical HTTPS JWKS. Extend trust without disabling
+        # verification or dropping an operator's existing extra CA bundle.
+        cat .demo/tls/rootCA.pem > .demo/tls/node-ca.pem
+        if [[ -n "${NODE_EXTRA_CA_CERTS:-}" && "$NODE_EXTRA_CA_CERTS" != "$PWD/.demo/tls/node-ca.pem" ]]; then
+            cat "$NODE_EXTRA_CA_CERTS" >> .demo/tls/node-ca.pem
+        fi
+        export NODE_EXTRA_CA_CERTS="$PWD/.demo/tls/node-ca.pem"
+        caddy validate --config scripts/demo.Caddyfile --adapter caddyfile
+    fi
     export BAYOU_ENGINE_ADDR="0.0.0.0:${engine_port}"
     local_engine_origin="http://127.0.0.1:${engine_port}"
     export BAYOU_VALIDATION_INGEST_URL="${local_engine_origin}/ingest/validation"
@@ -233,6 +269,24 @@ demo *args: check-tools
     # reporting 130 as a failed recipe. Cleanup runs either way.
     trap cleanup EXIT
     trap 'exit 0' INT TERM
+
+    if $demo_https; then
+        caddy run --config scripts/demo.Caddyfile --adapter caddyfile >.demo/logs/https.log 2>&1 &
+        https_pid=$!
+        pids+=("$https_pid")
+        # Check TLS and the bind before doing expensive builds. A 502 is
+        # expected while the HTTP control plane has not started yet.
+        https_ready=false
+        for attempt in {1..50}; do
+            kill -0 "$https_pid" 2>/dev/null || { echo "HTTPS proxy exited; see .demo/logs/https.log" >&2; exit 1; }
+            if curl -s --connect-timeout 1 --max-time 2 --cacert .demo/tls/rootCA.pem "$BAYOU_PUBLIC_URL/login" -o /dev/null; then
+                https_ready=true
+                break
+            fi
+            sleep 0.1
+        done
+        $https_ready || { echo "HTTPS proxy did not start; see .demo/logs/https.log" >&2; exit 1; }
+    fi
 
     echo "==> Starting ClickHouse + Postgres"
     {{compose}} up -d --wait --wait-timeout 180 postgres clickhouse
@@ -302,6 +356,10 @@ demo *args: check-tools
         [ $SECONDS -lt $deadline ] || { echo "control plane did not start; see .demo/logs/web.log"; exit 1; }
         sleep 1
     done
+    if $demo_https; then
+        kill -0 "$https_pid" 2>/dev/null || { echo "HTTPS proxy exited; see .demo/logs/https.log" >&2; exit 1; }
+        curl -fsS --cacert .demo/tls/rootCA.pem "$BAYOU_PUBLIC_URL/.well-known/oauth-authorization-server/api/auth" >/dev/null
+    fi
     until curl -sf "${local_engine_origin}/health" >/dev/null 2>&1; do
         [ $SECONDS -lt $deadline ] || { echo "engine did not start; see .demo/logs/engine.log"; exit 1; }
         sleep 2
@@ -323,19 +381,29 @@ demo *args: check-tools
     echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
+    if $demo_https; then
+        echo "  Pi setup        pi mcp add bayoudb --url ${BAYOU_PUBLIC_URL}/api/mcp"
+        echo "  Pi login        NODE_EXTRA_CA_CERTS=\"$PWD/.demo/tls/rootCA.pem\" pi mcp login bayoudb"
+        echo "  Pi sessions also need NODE_EXTRA_CA_CERTS for tool calls and token refresh."
+        echo "  Trust the mkcert root on each browser machine; see docs/demo.md."
+    fi
     if $demo_saas; then
         node scripts/demo-saas.mjs traffic >.demo/logs/saas-traffic.log 2>&1 &
         pids+=($!)
         node scripts/demo-saas.mjs accounts
     fi
     echo ""
-    echo "  WARNING: Trusted-LAN demo: HTTP credentials and API keys are plaintext on ports"
-    echo "           ${control_port}, ${grafana_port}, and ${engine_port}."
+    echo "  WARNING: Trusted-LAN demo: internal control-plane, Grafana, and ingest HTTP"
+    echo "           remain plaintext on ports ${control_port}, ${grafana_port}, and ${engine_port}."
     echo ""
     echo "  An hour of history is loaded and fresh events keep arriving every 5s."
-    echo "  Logs: .demo/logs/{web,engine,traffic}.log      Ctrl-C stops the host processes."
+    echo "  Logs: .demo/logs/{web,engine,traffic,https}.log      Ctrl-C stops the host processes."
     echo ""
     wait
+
+# Verify HTTPS OAuth/MCP through Caddy with a temporary CA and isolated database.
+test-demo-https:
+    cd {{web_dir}} && bun test ./integration/mcp-https.live.ts
 
 # Stop demo containers, including Grafana. Pass --volumes (or -v) to also
 # delete Postgres/ClickHouse storage under docker/data.

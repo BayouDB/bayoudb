@@ -69,8 +69,19 @@ PKCE, consent, and registered redirect matching retain their existing checks.
 Pi 1.0.2 rejects token exchange over non-loopback HTTP even when registration
 succeeds. `just demo --local` advertises `127.0.0.1` consistently for the console,
 OAuth issuer, MCP resource, and Grafana browser URLs so a client on the demo
-machine can finish authorization. The default demo still advertises its LAN
-host; clients requiring HTTPS need a TLS origin for access from another machine.
+machine can finish authorization. `just demo --https` instead advertises one
+HTTPS LAN origin (port 3443 by default) for the console, issuer, resource, and
+JWKS. A host-local Caddy process terminates TLS with a mkcert certificate and
+proxies to the existing HTTP control plane, preserving Host, Origin, streaming,
+and WebSocket upgrades. Its lifecycle belongs to the demo launcher. The engine,
+seed scripts, and Grafana datasource keep using their existing internal HTTP
+URLs; Grafana and ingestion are still trusted-LAN HTTP demo services.
+
+The generated leaf key and certificates live under ignored `.demo/tls/`; the
+mkcert CA private key remains in mkcert's own store. Trust is explicit: install
+the public root in each browser machine's trust store and pass it through
+`NODE_EXTRA_CA_CERTS` to Pi and the web process (which fetches its HTTPS JWKS).
+The launcher does not install a root certificate or disable TLS verification.
 Changing only the client's URL cannot change the server's canonical origin.
 
 Better Auth correctly emits RFC 9207 `iss` in authorization callbacks. Codex CLI 0.143.0 through at least 0.146.1 discards that callback parameter while requiring it when discovery advertises `authorization_response_iss_parameter_supported`; [openai/codex#31573](https://github.com/openai/codex/issues/31573) tracks the client defect. `just demo` suppresses only that metadata flag, preserving the callback parameter and production RFC 9207 metadata while allowing the affected local client to complete authorization.

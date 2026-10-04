@@ -20,6 +20,12 @@ on the shared stack.
 
 ## Demo acceptance
 
+`just test-demo-https` requires mkcert, Caddy, and the shared database stack. It
+starts isolated Next.js and Caddy processes with a temporary CA (never installed
+in the system trust store), rejects an untrusted TLS connection, and verifies
+HTTPS discovery, Secure session cookies, CLI registration, consent, PKCE token
+exchange, authenticated MCP/JWKS fetching, Origin rejection, and token refresh.
+
 `bun test scripts/demo.test.mjs` checks the deterministic game workload with the
 real Zen evaluator, saved-equation publish validation, generated panel contracts,
 scoped labels, correlated incidents, and bounded checkpointed delivery. The game

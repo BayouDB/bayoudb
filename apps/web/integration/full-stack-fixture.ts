@@ -71,6 +71,7 @@ export class FullStackFixture {
   readonly databaseName: string;
   readonly clickhouseDatabase: string;
   readonly controlOrigin: string;
+  readonly publicOrigin: string;
   readonly engineOrigin: string;
 
   private readonly maintenanceUrl: string;
@@ -85,10 +86,11 @@ export class FullStackFixture {
   private engine?: ProcessRecord;
   private processEnvironment?: NodeJS.ProcessEnv;
 
-  private constructor(token: string, controlPort: number, enginePort: number) {
+  private constructor(token: string, controlPort: number, enginePort: number, publicOrigin?: string) {
     this.databaseName = `bayou_test_p4_${token}`;
     this.clickhouseDatabase = `${this.databaseName}_ch`;
     this.controlOrigin = `http://127.0.0.1:${controlPort}`;
+    this.publicOrigin = publicOrigin ?? this.controlOrigin;
     this.engineOrigin = `http://127.0.0.1:${enginePort}`;
     this.maintenanceUrl = process.env.BAYOU_TEST_POSTGRES_URL ?? "postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres";
     this.databaseUrl = new URL(this.maintenanceUrl);
@@ -99,9 +101,9 @@ export class FullStackFixture {
     this.nextDistDir = `.next-test-${token}`;
   }
 
-  static async start(options: { configureStorage?: boolean } = {}): Promise<FullStackFixture> {
+  static async start(options: { configureStorage?: boolean; publicOrigin?: string } = {}): Promise<FullStackFixture> {
     const [controlPort, enginePort] = await Promise.all([ephemeralPort(), ephemeralPort()]);
-    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort);
+    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, options.publicOrigin);
     try {
       await fixture.initializeDatabases();
       fixture.configureProcessEnvironment();
@@ -151,7 +153,7 @@ export class FullStackFixture {
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
       BAYOU_AUTH_SECRET: authSecret,
       BAYOU_STORAGE_ENCRYPTION_KEY: Buffer.alloc(32, 42).toString("base64"),
-      BAYOU_PUBLIC_URL: this.controlOrigin,
+      BAYOU_PUBLIC_URL: this.publicOrigin,
       // Snapshot readiness waits on the engine's info-level replacement event.
       // Do not inherit a developer's narrower RUST_LOG and turn that proof off.
       RUST_LOG: "info,bayou::metrics=off",
@@ -240,7 +242,7 @@ export class FullStackFixture {
   async login(): Promise<string> {
     const response = await fetch(`${this.controlOrigin}/api/auth/login`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: this.controlOrigin },
+      headers: { "content-type": "application/json", origin: this.publicOrigin },
       body: JSON.stringify({ identifier: PHASE4_ADMIN.username, password: PHASE4_ADMIN.password }),
     });
     if (!response.ok) throw new Error(`Acceptance login failed (${response.status}): ${await response.text()}`);

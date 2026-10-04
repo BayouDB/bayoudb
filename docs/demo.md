@@ -5,20 +5,64 @@ home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
 **Economy** and **Live Ops**. The console contains **Starfall Arena events**, 16
 base metrics, and three saved equations in the default namespace.
 
-For Pi 1.0.2 on the demo machine, stop the running demo and start it with
-`just demo --local` (combine with `--saas` or `--release` as needed), then run:
+## Connecting Pi over HTTPS
+
+Pi 1.0.2 permits HTTP token exchange only on loopback. To use the LAN address,
+install [mkcert](https://github.com/FiloSottile/mkcert#installation) and
+[Caddy](https://caddyserver.com/docs/install), then trust mkcert's local CA once:
+
+```sh
+# Arch Linux: sudo pacman -S --needed mkcert caddy
+# macOS: brew install mkcert caddy
+mkcert -install
+```
+
+Stop the running demo and launch `just demo --https`. Combine with `--saas`,
+`--release`, or `--local` as needed. The console, OAuth endpoints, and MCP now
+use the printed HTTPS origin, by default port 3443. For the current LAN address:
+
+```sh
+export NODE_EXTRA_CA_CERTS="$PWD/.demo/tls/rootCA.pem"
+pi mcp add bayoudb --url https://192.168.0.232:3443/api/mcp
+pi mcp login bayoudb
+pi
+```
+
+Use the **printed** host and port if they differ. Keep `NODE_EXTRA_CA_CERTS` set
+when starting Pi, including later sessions, so tool calls and token refresh
+continue to trust the local CA. Restart an already-running Pi after changing
+the URL or trust configuration. The HTTPS launcher also passes the CA to the
+web process for its own JWKS fetches. It never disables certificate validation
+and does not install certificates into system trust stores automatically.
+
+On another client machine, securely copy **only** `.demo/tls/rootCA.pem`, import
+it into that machine's system/browser trust store, and point Pi's
+`NODE_EXTRA_CA_CERTS` at the copied file. Never copy mkcert's `rootCA-key.pem` or
+the demo's `.demo/tls/key.pem`. The login browser must trust the same root; restart
+it after installing the CA if needed. The OAuth callback itself remains HTTP
+loopback on the machine running Pi, as required for this native client flow.
+
+Set `BAYOU_DEMO_HTTPS_PORT` in `.env` to change the public TLS port; it must differ
+from the control-plane, engine, and Grafana ports. Allow that port through the
+demo host's firewall. Caddy runs as a child of `just demo` and stops with Ctrl-C;
+its output is in `.demo/logs/https.log`. Leaf certificates are regenerated for
+the selected host on startup; the mkcert root persists in mkcert's own store.
+Grafana, ingestion, and the internal control-plane listener still use the
+existing trusted-LAN HTTP ports. This option adds TLS to the console and MCP.
+
+For a same-machine demo without certificate setup, use `just demo --local`:
 
 ```sh
 pi mcp add bayoudb --url http://127.0.0.1:3100/api/mcp
 pi mcp login bayoudb
 ```
 
-Use the printed MCP port if you changed the default. `--local` advertises
-loopback URLs throughout the demo; open its console and Grafana on the same
-machine. Pi requires HTTPS for non-loopback OAuth token endpoints, so the
-default HTTP LAN URL cannot complete its login. Demo registration infers the
-native client type for public clients that omit it and use only HTTP loopback
-callbacks. No Pi installation patch is needed.
+`--local` advertises loopback URLs throughout the demo; open its console and
+Grafana on the same machine. Demo registration infers the native client type for
+public clients that omit it and use only HTTP loopback callbacks. No Pi
+installation patch is needed.
+
+## Workload
 
 Everything is synthetic. Three regions (`us-east`, `eu-west`, `ap-south`) and
 three platforms (`pc`, `console`, `mobile`) share a deterministic five-second

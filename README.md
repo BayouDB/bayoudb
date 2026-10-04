@@ -115,9 +115,10 @@ preconfigured client ID. All advertised issuer, resource, JWKS, redirect, and
 registration URLs use the same detected host.
 
 For MCP clients such as Pi that require HTTPS for non-loopback token endpoints,
-run `just demo --local` on the same machine as the client. This advertises
-`127.0.0.1` for every browser and OAuth URL. See the [Pi setup](docs/demo.md)
-for connection commands; remote clients requiring HTTPS need a TLS origin.
+run `just demo --https` with mkcert and Caddy installed. This serves the console,
+OAuth, and MCP on the printed HTTPS origin (port 3443 by default). See the
+[Pi setup and certificate trust instructions](docs/demo.md#connecting-pi-over-https).
+For same-machine HTTP use, `just demo --local` advertises `127.0.0.1` throughout.
 
 **Trusted-LAN boundary:** the zero-configuration demo intentionally uses
 plaintext HTTP. Passwords, session and OAuth credentials, query keys, and

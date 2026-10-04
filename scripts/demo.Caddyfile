@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https disable_redirects
+	persist_config off
+}
+
+{$BAYOU_PUBLIC_URL} {
+	tls "{$BAYOU_DEMO_TLS_CERT}" "{$BAYOU_DEMO_TLS_KEY}"
+	# Preserve the public Host and Origin for MCP and CSRF validation. Caddy
+	# sets forwarding headers, streams SSE, and handles Next.js HMR upgrades.
+	reverse_proxy {$BAYOU_CONTROL_PLANE_URL}
+}
