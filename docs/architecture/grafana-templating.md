@@ -33,3 +33,11 @@ typed controls. Ad hoc filters are outside this contract.
 Grafana integration follows the pinned 12.4 runtime's `CustomVariableSupport`
 and `TemplateSrv` APIs. Variable refresh, Regex, sorting, multi-selection, All,
 URL synchronization, and panel repetition remain Grafana-owned behavior.
+
+The generated default demo dashboard fixes its seeded namespace and metric in
+hidden constant variables. Its visible Region → Platform query-variable chain
+uses current-range label discovery, multi-selection, and default All expansion.
+A label-name variable controls per-function grouping, and regional panels repeat
+with scoped filters. Every metric panel shares both filters, including stats
+computed over the entire range. `scripts/demo.mjs` exports the dashboard factory
+used by provisioning and the real Grafana acceptance test.

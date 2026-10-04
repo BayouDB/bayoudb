@@ -484,26 +484,72 @@ export function liveEvents(scale = 1) {
 // Grafana provisioning
 // ---------------------------------------------------------------------------
 
-function panel({ id, title, gridPos, namespaceId, definitionId, aggregations, groupBy, unit }) {
+function panel({ id, title, description, gridPos, datasourceUid, aggregations, groupBy = [], unit, timeMode = "series", repeat }) {
   return {
-    id,
-    title,
-    type: "timeseries",
+    id, title, description,
+    type: timeMode === "range" ? "stat" : "timeseries",
     gridPos,
-    datasource: { type: "bayoudb-datasource", uid: DATASOURCE_UID },
-    fieldConfig: { defaults: { unit, custom: { lineWidth: 2, fillOpacity: 8, showPoints: "never" } }, overrides: [] },
-    options: { legend: { displayMode: "table", placement: "bottom", calcs: ["mean", "max"] }, tooltip: { mode: "multi", sort: "desc" } },
-    // Grouping belongs to each charted function, so a panel's projection is applied to all of them.
+    datasource: { type: "bayoudb-datasource", uid: datasourceUid },
+    ...(repeat ? { repeat, repeatDirection: "h", maxPerRow: 2 } : {}),
+    fieldConfig: { defaults: { unit, ...(timeMode === "series" ? { custom: { lineWidth: 2, fillOpacity: 8, showPoints: "never" } } : { decimals: unit === "ms" ? 1 : 0 }) }, overrides: [] },
+    options: timeMode === "range"
+      ? { reduceOptions: { calcs: ["lastNotNull"], fields: "", values: false }, colorMode: "none", graphMode: "none" }
+      : { legend: { displayMode: "list", placement: "bottom", calcs: [] }, tooltip: { mode: "multi", sort: "desc" } },
     targets: [{
       refId: "A",
-      namespaceId,
+      namespaceId: "$namespace",
       sourceKind: "metric",
-      definitionId,
+      definitionId: "$metric",
       version: { mode: "current" },
       aggregations: aggregations.map((aggregation) => groupBy.length ? { ...aggregation, groupBy } : aggregation),
-      filters: [],
-      bucketSeconds: 60,
+      filters: [
+        { label: "region", op: "in", values: ["$region"] },
+        { label: "platform", op: "in", values: ["$platform"] },
+      ],
+      ...(timeMode === "range" ? { timeMode } : { bucketSeconds: 60 }),
     }],
+  };
+}
+
+/** The same dashboard is provisioned locally and exercised by Grafana acceptance. */
+export function buildDemoDashboard(namespaceId, definitionId, datasourceUid = DATASOURCE_UID) {
+  const datasource = { type: "bayoudb-datasource", uid: datasourceUid };
+  const binding = (name, value) => ({ name, type: "constant", hide: 2, query: value,
+    current: { text: value, value }, options: [{ text: value, value, selected: true }] });
+  const variable = (name, label, query, description, multi = true) => ({
+    name, label, description, type: "query", datasource, refresh: 2, sort: 1,
+    query: { refId: name, namespaceId: "$namespace", definitionId: "$metric", ...query },
+    multi, includeAll: multi, allValue: null,
+    current: multi ? { text: ["All"], value: ["$__all"] } : { text: "region", value: "region" },
+    options: [],
+  });
+  return {
+    uid: "bayoudb-demo-dashboard",
+    title: "BayouDB demo — login duration",
+    description: "Explore reusable dashboards: chained Region and Platform filters, dynamic grouping, and a chart repeated for each selected region.",
+    tags: ["bayoudb", "templating"],
+    timezone: "browser",
+    schemaVersion: 39,
+    refresh: "10s",
+    time: { from: "now-1h", to: "now" },
+    templating: { list: [
+      // Keep the fixture's identity stable; every visible choice is valid for this metric.
+      binding("namespace", namespaceId), binding("metric", definitionId),
+      variable("region", "Region", { queryType: "label_values", label: "region" }, "Choose one or more regions. All includes every region in the selected time range."),
+      variable("platform", "Platform", { queryType: "label_values", label: "platform", filters: [{ label: "region", op: "in", values: ["$region"] }] }, "Platforms are discovered within the selected regions and time range."),
+      variable("split", "Split by", { queryType: "labels" }, "Change how the duration chart groups its lines.", false),
+    ] },
+    panels: [
+      { id: 10, title: "Explore the dashboard", type: "text", gridPos: { h: 4, w: 24, x: 0, y: 0 },
+        options: { mode: "markdown", content: "Choose **Region**, then **Platform** to narrow every panel. Platform choices follow the selected regions. Use **Split by** to regroup the duration chart.\n\n**Try it:** start with **All**, choose one region, then select a platform. The regional charts below repeat automatically for each selected region. Stats summarize the entire time range." } },
+      panel({ id: 4, title: "Selected logins", description: "Total observations across the selected regions, platforms, and entire time range.", gridPos: { h: 4, w: 8, x: 0, y: 4 }, datasourceUid, aggregations: [{ kind: "count" }], unit: "none", timeMode: "range" }),
+      panel({ id: 5, title: "Average duration", description: "Observation-weighted mean over the selected time range.", gridPos: { h: 4, w: 8, x: 8, y: 4 }, datasourceUid, aggregations: [{ kind: "avg" }], unit: "ms", timeMode: "range" }),
+      panel({ id: 6, title: "p99 duration", description: "99th percentile across the selected regions, platforms, and entire time range.", gridPos: { h: 4, w: 8, x: 16, y: 4 }, datasourceUid, aggregations: [{ kind: "percentiles", values: [0.99] }], unit: "ms", timeMode: "range" }),
+      panel({ id: 1, title: "Duration by ${split:text}", description: "Average and maximum duration. Change Split by to regroup both functions without editing this query.", gridPos: { h: 9, w: 12, x: 0, y: 8 }, datasourceUid, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["$split"], unit: "ms" }),
+      panel({ id: 2, title: "p50 / p99 · ${region:text}", description: "Percentiles across the selected regions and platforms, computed for each minute.", gridPos: { h: 9, w: 12, x: 12, y: 8 }, datasourceUid, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], unit: "ms" }),
+      panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 8, w: 24, x: 0, y: 17 }, datasourceUid, aggregations: [{ kind: "count" }], groupBy: ["platform", "region"], unit: "short" }),
+      panel({ id: 7, title: "Duration · ${region:text}", description: "One copy per selected region. Each copy queries only its region while respecting the Platform selection.", gridPos: { h: 9, w: 12, x: 0, y: 25 }, datasourceUid, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["platform"], unit: "ms", repeat: "region" }),
+    ],
   };
 }
 
@@ -548,20 +594,7 @@ providers:
       foldersFromFilesStructure: false
 `);
 
-  await writeFile(path.join(targetRoot, "dashboards", "bayoudb-demo.json"), `${JSON.stringify({
-    uid: "bayoudb-demo-dashboard",
-    title: "BayouDB demo — login duration",
-    tags: ["bayoudb"],
-    timezone: "browser",
-    schemaVersion: 39,
-    refresh: "10s",
-    time: { from: "now-1h", to: "now" },
-    panels: [
-      panel({ id: 1, title: "Duration by region", gridPos: { h: 9, w: 12, x: 0, y: 0 }, namespaceId, definitionId, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["region"], unit: "ms" }),
-      panel({ id: 2, title: "p50 / p99 duration", gridPos: { h: 9, w: 12, x: 12, y: 0 }, namespaceId, definitionId, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], groupBy: [], unit: "ms" }),
-      panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 9, w: 24, x: 0, y: 9 }, namespaceId, definitionId, aggregations: [{ kind: "count" }], groupBy: ["platform", "region"], unit: "short" }),
-    ],
-  }, null, 2)}\n`);
+  await writeFile(path.join(targetRoot, "dashboards", "bayoudb-demo.json"), `${JSON.stringify(buildDemoDashboard(namespaceId, definitionId), null, 2)}\n`);
 }
 
 // ---------------------------------------------------------------------------
