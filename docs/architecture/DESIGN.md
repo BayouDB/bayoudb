@@ -59,6 +59,12 @@ Each authoring surface has exactly one primary action for the current stage: Con
 
 Catalog type filters are inclusive pressed chips with counts calculated after text search and before type filtering. Timestamps present a readable local date/time and short zone; technical detail exposes canonical UTC ISO and epoch seconds. Semantic status uses the named status foreground/background/border tokens. Routine actions remain direct; destructive Disable/Delete actions live under a labelled `More actions` menu with the existing confirmation dialogs.
 
+## Reading a saved metric
+
+The metric detail opens on **Definition**. Its name, description, value type, bucket duration, scheduling state, and compact collection signal establish what it measures before operational statistics. The definition follows the extraction order: **Match events → Extract a value → Group observations**. Source bindings show their AND/OR semantics; array row sources and event/item label scopes remain explicit. Expressions are shown verbatim in inset code surfaces. Timing policy is available in a local disclosure.
+
+**Activity** holds the one-hour chart/table preview and hourly/daily ingest diagnostics. These do not compete with the definition on initial selection. Selecting another catalog entry returns to Definition. Both tabs use keyboard-accessible local UI primitives and preserve the existing pane scroll ownership, query permissions, and lifecycle actions.
+
 
 ## Review checklist
 

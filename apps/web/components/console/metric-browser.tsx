@@ -35,6 +35,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
 import type { QueryResponse } from "@/lib/query/types";
@@ -56,6 +57,7 @@ import { useConfirmationDialog } from "./confirmation-dialog";
 import { DataTable } from "./data-table";
 import { IngestOverviewPanel } from "./ingest-overview";
 import { MoreActionsMenu } from "./more-actions-menu";
+import { MetricDefinition } from "./metric-definition";
 import type { DerivedView } from "./derived-types";
 import { NamespaceCreateDialog } from "./namespace-manager";
 import { Pane, StatusDot, Surface, Toolbar, type Tone, View, ViewHeader } from "./primitives";
@@ -857,202 +859,148 @@ function MetricDetail({
       }
       pad
     >
-      <div className="grid gap-3">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">
-            {row.name}
-          </h2>
-          <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
-          <span className="ml-auto flex items-center gap-1">
-            {canQuery && grafanaConfig ? (
-              <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
-                Open in Grafana <span className="sr-only">(opens in a new tab)</span>
-              </a>
-            ) : null}
-            {editHref ? (
-              <Link
-                className={buttonVariants({ variant: "outline", size: "xs" })}
-                href={editHref}
-                aria-label={`Edit ${row.name}`}
-              >
-                Edit
-              </Link>
-            ) : null}
-            {canWrite ? (
-              <>
-                {!enabled ? (
-                  <Button
-                    variant="outline"
+      <div className="grid gap-4">
+        <div className="grid gap-2">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 ref={headingRef} tabIndex={-1} className="min-w-0 font-mono text-sm font-semibold outline-none [overflow-wrap:anywhere]">
+              {row.name}
+            </h2>
+            <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
+            <span className="ml-auto flex items-center gap-1">
+              {canQuery && grafanaConfig ? (
+                <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
+                  Open in Grafana <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              ) : null}
+              {editHref ? (
+                <Link
+                  className={buttonVariants({ variant: "outline", size: "xs" })}
+                  href={editHref}
+                  aria-label={`Edit ${row.name}`}
+                >
+                  Edit
+                </Link>
+              ) : null}
+              {canWrite ? (
+                <>
+                  {!enabled ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      type="button"
+                      disabled={pending}
+                      aria-label={`Enable ${row.name}`}
+                      onClick={onToggle}
+                    >
+                      Enable
+                    </Button>
+                  ) : null}
+                  <MoreActionsMenu
                     size="xs"
-                    type="button"
                     disabled={pending}
-                    aria-label={`Enable ${row.name}`}
-                    onClick={onToggle}
-                  >
-                    Enable
-                  </Button>
-                ) : null}
-                <MoreActionsMenu
-                  size="xs"
-                  disabled={pending}
-                  actions={[
-                    ...(enabled ? [{ label: "Disable…", destructive: true, onSelect: onToggle }] : []),
-                    { label: "Delete…", destructive: true, onSelect: onRemove },
-                  ]}
-                />
-              </>
-            ) : null}
-          </span>
+                    actions={[
+                      ...(enabled ? [{ label: "Disable…", destructive: true, onSelect: onToggle }] : []),
+                      { label: "Delete…", destructive: true, onSelect: onRemove },
+                    ]}
+                  />
+                </>
+              ) : null}
+            </span>
+          </div>
+
+          {row.description ? <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{row.description}</p> : null}
+          {row.metric ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+            <Badge variant={row.metric.schedulingStatus === "scheduled" ? "ok" : row.metric.schedulingStatus === "unscheduled" ? "warn" : "off"}>{metricStatusText(row.metric.schedulingStatus)}</Badge>
+            <span>{row.metric.valueType === "string" ? "String values" : "Numeric values"}</span>
+            <span>{row.metric.granularitySeconds}-second buckets</span>
+            <span aria-label="Collection activity"><CollectionActivity metricId={row.metric.metricId} /></span>
+          </div> : null}
         </div>
 
-        {row.metric ? <IngestOverviewPanel metricId={row.metric.metricId} /> : null}
+        <Tabs key={row.definitionId} defaultValue="definition">
+          <TabsList aria-label="Metric detail">
+            <TabsTrigger value="definition">Definition</TabsTrigger>
+            <TabsTrigger value="activity">Activity</TabsTrigger>
+          </TabsList>
+          <TabsContent value="definition" className="grid gap-4">
+            {row.metric ? <MetricDefinition metric={row.metric} /> : null}
 
-        {row.metric ? (
-          <>
-            {row.metric.description ? <p className="text-muted-foreground text-xs">{row.metric.description}</p> : null}
-            <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3 text-xs">
-              <Fact label="Value type">
-                <code>{row.metric.valueType}</code>
-              </Fact>
-              <Fact label="Native bucket">{row.metric.granularitySeconds} seconds</Fact>
-              <Fact label="Status">{metricStatusText(row.metric.schedulingStatus)}</Fact>
-              <Fact label="Value">
-                <code className="break-all">{row.metric.valueExpression}</code>
-              </Fact>
-              {row.metric.filterExpression ? (
-                <Fact label="Filter">
-                  <code className="break-all">{row.metric.filterExpression}</code>
-                </Fact>
-              ) : null}
-            </dl>
-            <section aria-label="Labels" className="grid gap-1 text-xs">
-              <h3 className="font-medium">Labels</h3>
-              {row.metric.labels.length ? (
-                <ul>
-                  {row.metric.labels.map((label) => (
-                    <li key={label.name}>
-                      <strong>{label.name}</strong> <code className="text-muted-foreground">{label.path}</code>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-muted-foreground">None declared.</p>
-              )}
-            </section>
-            <section aria-label="Descriptor associations" className="grid gap-1 text-xs">
-              <h3 className="font-medium">Descriptors</h3>
-              {row.metric.descriptors.length ? (
-                <ul className="grid gap-2">
-                  {row.metric.descriptors.map((association) => (
-                    <li key={association.id} className="rounded-md border border-border bg-muted/30 px-2 py-1.5">
-                      <code className="break-all font-medium">{`${row.metric!.namespaceName}/${association.name}`}</code>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span className="text-muted-foreground">Matches</span>
-                        {association.keyBinding?.length ? (
-                          association.keyBinding.map(({ path, values }) => (
-                            <span key={path} className="inline-flex items-center gap-1">
-                              <code className="rounded-sm bg-background px-1 py-0.5">{path}</code>
-                              <span className="text-muted-foreground">=</span>
-                              <span className="flex flex-wrap gap-1">
-                                {values.map((scalar, index) => (
-                                  <Badge
-                                    key={`${scalar.type}:${scalar.type === "null" ? "" : scalar.value}:${index}`}
-                                    variant="outline"
-                                    className="font-mono font-normal"
-                                  >
-                                    {scalar.type === "null" ? "null" : String(scalar.value)}
-                                  </Badge>
-                                ))}
-                              </span>
-                            </span>
-                          ))
-                        ) : (
-                          <Badge variant="outline" className="font-normal">Every indexed event</Badge>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-muted-foreground">No active descriptor.</p>
-              )}
-            </section>
-            <section aria-label="Collection activity" className="grid gap-1 text-xs">
-              <h3 className="font-medium">Collection</h3>
-              <CollectionActivity metricId={row.metric.metricId} />
-            </section>
-          </>
-        ) : null}
-
-        {row.derived ? (
-          <>
-            {row.derived.description ? <p className="text-muted-foreground text-xs">{row.derived.description}</p> : null}
-            <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3 text-xs">
-              <Fact label="Status">
-                <Badge variant={STATUS_TONE[row.derived.status]}>{row.derived.status.replace("_", " ")}</Badge>
-              </Fact>
-              <Fact label="Minimum bucket">{row.derived.currentVersion.minimumGranularitySeconds} seconds</Fact>
-              <Fact label="Formula">
-                <code className="break-all">{row.derived.currentVersion.formulaSummary}</code>
-              </Fact>
-              {row.derived.currentVersion.outputUnit ? (
-                <Fact label="Unit">{row.derived.currentVersion.outputUnit}</Fact>
-              ) : null}
-            </dl>
-            <section aria-label="Output dimensions" className="grid gap-1 text-xs">
-              <h3 className="font-medium">Output dimensions</h3>
-              {row.derived.currentVersion.outputDimensions.length ? (
-                <ul>
-                  {row.derived.currentVersion.outputDimensions.map((dimension) => (
-                    <li key={dimension.id}>{dimension.name}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-muted-foreground">Ungrouped.</p>
-              )}
-            </section>
-            <section aria-label="Input dependencies" className="grid gap-1 text-xs">
-              <h3 className="font-medium">Inputs</h3>
-              <ul className="grid gap-1.5">
-                {row.derived.currentVersion.inputs.map((input) => {
-                  const sourceName = input.sourceDefinitionName ?? `Unavailable metric ${input.sourceDefinitionId.slice(0, 8)}`;
-                  const sourceVersion = input.sourceMetricVersion === null ? "pinned version unavailable" : `v${input.sourceMetricVersion}`;
-                  const formula = input.aggregation === "percentile"
-                    ? `percentile(${input.percentileLevel ?? "?"}, ${sourceName} · ${sourceVersion})`
-                    : `${input.aggregation}(${sourceName} · ${sourceVersion})`;
-                  return (
-                    <li key={input.slot} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-xs">
-                      <code className="break-words">{input.alias} = {formula}</code>
-                      {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">Base metric</Badge> : null}
-                      {input.filters.length ? <span className="text-muted-foreground">{input.filters.length} {input.filters.length === 1 ? "filter" : "filters"}</span> : null}
-                      {input.slot !== row.derived!.currentVersion.driverSlot ? <span className="text-muted-foreground">missing → {input.missingPolicy}</span> : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-            {row.derived.dependencyIssues.length ? (
-              <section aria-label="Dependency issues" className="grid gap-1 text-xs">
-                <h3 className="font-medium">Issues</h3>
-                <ul>
-                  {row.derived.dependencyIssues.map((issue) => (
-                    <li key={issue.slot}>
-                      <strong>{issue.alias}</strong>{" "}
-                      {issue.unavailableReason
-                        ? DEPENDENCY_TEXT[issue.unavailableReason] ?? issue.unavailableReason
-                        : issue.issue}
-                    </li>
-                  ))}
-                </ul>
-              </section>
+            {row.derived ? (
+              <>
+                <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3 text-xs">
+                  <Fact label="Status">
+                    <Badge variant={STATUS_TONE[row.derived.status]}>{row.derived.status.replace("_", " ")}</Badge>
+                  </Fact>
+                  <Fact label="Minimum bucket">{row.derived.currentVersion.minimumGranularitySeconds} seconds</Fact>
+                  <Fact label="Formula">
+                    <code className="break-all">{row.derived.currentVersion.formulaSummary}</code>
+                  </Fact>
+                  {row.derived.currentVersion.outputUnit ? (
+                    <Fact label="Unit">{row.derived.currentVersion.outputUnit}</Fact>
+                  ) : null}
+                </dl>
+                <section aria-label="Output dimensions" className="grid gap-1 text-xs">
+                  <h3 className="font-medium">Output dimensions</h3>
+                  {row.derived.currentVersion.outputDimensions.length ? (
+                    <ul>
+                      {row.derived.currentVersion.outputDimensions.map((dimension) => (
+                        <li key={dimension.id}>{dimension.name}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">Ungrouped.</p>
+                  )}
+                </section>
+                <section aria-label="Input dependencies" className="grid gap-1 text-xs">
+                  <h3 className="font-medium">Inputs</h3>
+                  <ul className="grid gap-1.5">
+                    {row.derived.currentVersion.inputs.map((input) => {
+                      const sourceName = input.sourceDefinitionName ?? `Unavailable metric ${input.sourceDefinitionId.slice(0, 8)}`;
+                      const sourceVersion = input.sourceMetricVersion === null ? "pinned version unavailable" : `v${input.sourceMetricVersion}`;
+                      const formula = input.aggregation === "percentile"
+                        ? `percentile(${input.percentileLevel ?? "?"}, ${sourceName} · ${sourceVersion})`
+                        : `${input.aggregation}(${sourceName} · ${sourceVersion})`;
+                      return (
+                        <li key={input.slot} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-xs">
+                          <code className="break-words">{input.alias} = {formula}</code>
+                          {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">Base metric</Badge> : null}
+                          {input.filters.length ? <span className="text-muted-foreground">{input.filters.length} {input.filters.length === 1 ? "filter" : "filters"}</span> : null}
+                          {input.slot !== row.derived!.currentVersion.driverSlot ? <span className="text-muted-foreground">missing → {input.missingPolicy}</span> : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+                {row.derived.dependencyIssues.length ? (
+                  <section aria-label="Dependency issues" className="grid gap-1 text-xs">
+                    <h3 className="font-medium">Issues</h3>
+                    <ul>
+                      {row.derived.dependencyIssues.map((issue) => (
+                        <li key={issue.slot}>
+                          <strong>{issue.alias}</strong>{" "}
+                          {issue.unavailableReason
+                            ? DEPENDENCY_TEXT[issue.unavailableReason] ?? issue.unavailableReason
+                            : issue.issue}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
+              </>
             ) : null}
-          </>
-        ) : null}
 
-        <section aria-label="Preview" className="grid gap-1 text-xs">
-          <h3 className="font-medium">Last hour</h3>
-          <MetricPreview preview={{ ...preview, enabled: preview.enabled && canQuery }} />
-        </section>
+          </TabsContent>
+          <TabsContent value="activity" className="grid gap-5">
+            <section aria-label="Preview" className="grid gap-2 text-xs">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h3 className="font-semibold">Last hour</h3>
+                <span className="text-muted-foreground">{row.metric ? row.metric.valueType === "string" ? "Approximate distinct values · all labels combined" : "Sum · all labels combined" : "Equation result"}</span>
+              </div>
+              <MetricPreview preview={{ ...preview, enabled: preview.enabled && canQuery }} />
+            </section>
+            {row.metric ? <div className="border-t pt-4"><IngestOverviewPanel metricId={row.metric.metricId} /></div> : null}
+          </TabsContent>
+        </Tabs>
       </div>
     </Pane>
   );

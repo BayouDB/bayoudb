@@ -417,6 +417,10 @@ test("an administrator authors a metric and visibly observes collection", async 
   await arrayMetricRow.click();
   await expect(page.getByText("Data received", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("link", { name: "Query", exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Extract each item")).toContainText("data");
+  await expect(page.getByLabel("Extract each item")).toContainText("item.value");
+  await expect(page.getByRole("table", { name: "Label sources" })).toContainText("Itemregion");
+  await page.getByRole("tab", { name: "Activity", exact: true }).click();
   await expect(page.getByLabel("Metric ingest statistics")).toContainText("Stored observations");
 
   await page.getByRole("link", { name: /^Metrics\b/ }).click();
