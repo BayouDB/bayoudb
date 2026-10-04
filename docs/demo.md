@@ -97,8 +97,13 @@ not labels, to avoid manufacturing huge series cardinality.
 ## Reading the numbers correctly
 
 - **Active players** means distinct IDs on completed-session events within the
-  chosen range. IDs overlap across platforms; grouped distinct totals cannot be
-  summed. Approximate population shares need not sum to 100%.
+  chosen range, not concurrent users (CCU). Each region has 240 players: PC sees
+  120, console 100, and mobile 80, including 30 shared across all three platforms.
+  Over a complete simulated hour, all regions therefore contain 720 distinct
+  players, versus 360 on PC, 300 on console, and 240 on mobile, before approximate
+  counting error. Platform filtering must reduce the population; grouped distinct
+  totals still cannot be summed because the shared players would be counted twice.
+  Approximate population shares need not sum to 100%.
 - Purchasers are drawn from a fixed subset of session players in the same tick
   (48 of 240 IDs per region), keeping whole-range conversion meaningful. Revenue is USD,
   after discount and a 30% fee, and excludes declined purchases. The gross and
@@ -131,6 +136,9 @@ before sending; failed/uncertain live ticks leave a gap and are not retried.
 Recreated or changed individual metrics collect subsequent traffic (including
 newly simulated downtime); already-sent history is not replayed to fill them.
 Deleting the entire demo database and its state starts a fresh history window.
+Simulator changes affect subsequent events; restarting does not rewrite already
+recorded populations. After updating an older simulator, use a time range wholly
+after the restart to inspect the new population model.
 
 A data POST is never automatically retried. A partial write, lost response, or
 interrupted checkpoint may have already committed some rows. An unfinished

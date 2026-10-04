@@ -14,7 +14,7 @@ import {
 
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { GAME, METRICS, EQUATIONS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
+import { GAME, METRICS, EQUATIONS, PLATFORMS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
 import { buildDemoDashboards } from "./demo-dashboards.mjs";
 import { parseDerivedMetricDraft, validateDerivedDraftShape } from "../apps/web/lib/derived/draft.ts";
 import { compileChartEquation } from "../apps/grafana-datasource/src/equation.ts";
@@ -241,6 +241,25 @@ describe("Starfall Arena workload", () => {
       for (const event of events) {
         if (event.eventName === "purchase_attempted") expect(players.has(event.player.id)).toBe(true);
         for (const row of event.results ?? []) expect(players.has(row.player_id)).toBe(true);
+      }
+    }
+  });
+
+  test("platform filters select smaller, partly overlapping active populations across all regions", () => {
+    const active = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
+    const payers = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
+    for (let at = start; at < start + HISTORY_MS; at += TICK_MS) for (const event of gameEvents(at)) {
+      if (event.eventName === "session_ended") active[event.platform].add(event.player.id);
+      if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") payers[event.platform].add(event.player.id);
+    }
+    const union = new Set(Object.values(active).flatMap(players => [...players]));
+    expect(union.size).toBe(720);
+    expect(Object.fromEntries(PLATFORMS.map(platform => [platform, active[platform].size]))).toEqual({ pc: 360, console: 300, mobile: 240 });
+    for (const [index, platform] of PLATFORMS.entries()) {
+      expect(payers[platform].size).toBe(active[platform].size * 0.2);
+      expect([...payers[platform]].every(id => active[platform].has(id))).toBe(true);
+      for (const other of PLATFORMS.slice(index + 1)) {
+        expect([...active[platform]].filter(id => active[other].has(id)).length).toBe(90);
       }
     }
   });

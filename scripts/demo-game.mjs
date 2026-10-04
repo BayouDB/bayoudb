@@ -21,6 +21,24 @@ function random(seed) {
 }
 const pick = (rng, values) => values[Math.floor(rng() * values.length)];
 
+// Each region has 240 IDs, with 20% payers in every population. The 30 shared
+// players demonstrate distinct-state merging without making every platform's
+// entire population identical. Remaining IDs belong to just one platform.
+const PLATFORM_POPULATIONS = [
+  { payers: { start: 6, size: 18 }, others: { start: 72, size: 72 } }, // PC: 120 total
+  { payers: { start: 24, size: 14 }, others: { start: 144, size: 56 } }, // console: 100
+  { payers: { start: 38, size: 10 }, others: { start: 200, size: 40 } }, // mobile: 80
+];
+function playerId(region, platform, tick, index) {
+  const shared = tick % 4 === 0;
+  const payer = index === 0;
+  const pool = shared
+    ? { start: payer ? 0 : 48, size: payer ? 6 : 24 }
+    : PLATFORM_POPULATIONS[platform][payer ? "payers" : "others"];
+  const sequence = shared ? Math.floor(tick / 4) : Math.floor(tick * 3 / 4);
+  return `player-${region}-${pool.start + (sequence + platform * 7 + index * 17) % pool.size}`;
+}
+
 /** A complete tick is also the replay unit. History and live use this same model. */
 export function gameEvents(timestamp = Date.now(), scale = 1) {
   const at = Math.floor(timestamp / TICK_MS) * TICK_MS;
@@ -35,9 +53,7 @@ export function gameEvents(timestamp = Date.now(), scale = 1) {
     const context = { game: GAME, timestamp: at, region, platform, build: "1.8.2", season: "eclipse", live_event: festival ? "double_xp" : "standard" };
     const base = (eventName) => ({ ...context, eventName });
     const players = Array.from({ length: festival ? 5 : 3 }, (_, i) => ({
-      // Same regional pool spans platforms. A stable 48/240-player payer
-      // population keeps range conversion meaningful instead of tending to 100%.
-      id: `player-${r}-${i === 0 ? (tick + p * 7) % 48 : 48 + (tick * 3 + p * 17 + i) % 192}`,
+      id: playerId(r, p, tick, i),
       level: 1 + Math.floor(rng() * 60), cohort: pick(rng, ["new", "returning", "veteran"]),
       acquisition: pick(rng, ["organic", "creator", "paid_social"]), battle_pass: rng() < 0.4,
     }));
