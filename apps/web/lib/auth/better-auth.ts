@@ -164,6 +164,17 @@ function passwordMatchesEnvironment(password: string, expectedPassword: string):
   const expected = createHash("sha256").update(expectedPassword).digest();
   return timingSafeEqual(actual, expected);
 }
+
+function isHttpLoopbackRedirect(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function validateSignedOAuthQuery(
   value: unknown,
   secret: string,
@@ -301,6 +312,19 @@ function createBayouAuthOptions(
       },
     hooks: {
       before: createAuthMiddleware(async (context) => {
+        if (
+          allowDemoClientRegistration &&
+          context.path === "/oauth2/register" &&
+          context.body?.application_type === undefined &&
+          context.body?.token_endpoint_auth_method === "none" &&
+          Array.isArray(context.body?.redirect_uris) &&
+          context.body.redirect_uris.length > 0 &&
+          context.body.redirect_uris.every(isHttpLoopbackRedirect)
+        ) {
+          // CLI clients may omit their native type. Keep Better Auth's full
+          // metadata/redirect validation, including raw host spelling checks.
+          return { context: { body: { ...context.body, application_type: "native" } } };
+        }
         if (context.path !== "/oauth2/authorize") return;
         if (context.query?.resource !== config.resource) {
           throw new APIError("BAD_REQUEST", {

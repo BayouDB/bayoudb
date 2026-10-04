@@ -706,7 +706,7 @@ describe("hosted MCP auth foundation", () => {
     }
   });
 
-  test("demo mode advertises and accepts Dynamic Client Registration", async () => {
+  test("demo mode registers a CLI with omitted application_type and completes PKCE", async () => {
     process.env.BAYOU_DEMO_MODE = "1";
     try {
       const demoAuth = createBayouAuth({ database });
@@ -726,9 +726,10 @@ describe("hosted MCP auth foundation", () => {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            client_name: "Demo MCP client",
-            redirect_uris: ["http://localhost:3000/callback"],
-            application_type: "native",
+            client_name: "pi",
+            redirect_uris: ["http://127.0.0.1:39679/callback"],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
             token_endpoint_auth_method: "none",
           }),
         },
@@ -737,8 +738,10 @@ describe("hosted MCP auth foundation", () => {
       const client = z.object({
         client_id: z.string(),
         redirect_uris: z.array(z.string()),
+        application_type: z.literal("native"),
+        token_endpoint_auth_method: z.literal("none"),
       }).parse(await registration.json());
-      expect(client.redirect_uris).toEqual(["http://localhost:3000/callback"]);
+      expect(client.redirect_uris).toEqual(["http://127.0.0.1:39679/callback"]);
 
       const signIn = await demoAuth.api.signInEmail({
         body: {
@@ -755,7 +758,7 @@ describe("hosted MCP auth foundation", () => {
       authorization.search = new URLSearchParams({
         response_type: "code",
         client_id: client.client_id,
-        redirect_uri: "http://localhost:3000/callback",
+        redirect_uri: client.redirect_uris[0]!,
         code_challenge: createHash("sha256").update(verifier).digest("base64url"),
         code_challenge_method: "S256",
         scope: "queries:read",
@@ -785,6 +788,93 @@ describe("hosted MCP auth foundation", () => {
       expect(callback.searchParams.get("iss")).toBe(
         `${endpointOrigin}/api/auth`,
       );
+      expect(`${callback.origin}${callback.pathname}`).toBe(client.redirect_uris[0]!);
+      expect(callback.searchParams.get("state")).toBe("demo-mcp-state");
+      const code = callback.searchParams.get("code");
+      expect(code).toBeTruthy();
+      const token = await formRequest(demoAuth, "/oauth2/token", {
+        grant_type: "authorization_code",
+        client_id: client.client_id,
+        code: code!,
+        code_verifier: verifier,
+        redirect_uri: client.redirect_uris[0]!,
+        resource: `${endpointOrigin}/api/mcp`,
+      });
+      expect(token.status).toBe(200);
+      expect(await token.json()).toMatchObject({
+        token_type: "Bearer",
+        access_token: expect.any(String),
+      });
+    } finally {
+      delete process.env.BAYOU_DEMO_MODE;
+    }
+  });
+
+  test.each([
+    { name: "localhost", redirect_uris: ["http://localhost:39679/callback"], type: "native" },
+    { name: "IPv6 loopback", redirect_uris: ["http://[::1]:39679/callback"], type: "native" },
+    { name: "multiple loopbacks", redirect_uris: ["http://127.0.0.1:39679/callback", "http://localhost:39679/callback"], type: "native" },
+    { name: "explicit native", redirect_uris: ["http://127.0.0.1:39679/callback"], application_type: "native", type: "native" },
+    { name: "remote HTTPS", redirect_uris: ["https://client.example/callback"], type: "web" },
+  ])("demo registration accepts $name", async ({ name, redirect_uris, application_type, type }) => {
+    process.env.BAYOU_DEMO_MODE = "1";
+    try {
+      const auth = createBayouAuth({ database });
+      const response = await auth.handler(new Request(`${endpointOrigin}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: name, redirect_uris, application_type, token_endpoint_auth_method: "none" }),
+      }));
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ application_type: type, redirect_uris });
+    } finally {
+      delete process.env.BAYOU_DEMO_MODE;
+    }
+  });
+
+  test.each([
+    { name: "explicit web loopback", redirect_uris: ["http://127.0.0.1:39679/callback"], application_type: "web" },
+    { name: "remote HTTP", redirect_uris: ["http://client.example/callback"] },
+    { name: "LAN HTTP", redirect_uris: ["http://192.168.1.10:39679/callback"] },
+    { name: "mixed local and remote", redirect_uris: ["http://127.0.0.1:39679/callback", "https://client.example/callback"] },
+    { name: "lookalike host", redirect_uris: ["http://localhost.example/callback"] },
+    { name: "HTTPS loopback", redirect_uris: ["https://127.0.0.1:39679/callback"] },
+    { name: "abbreviated IP", redirect_uris: ["http://127.1:39679/callback"] },
+    { name: "credentials", redirect_uris: ["http://user@127.0.0.1:39679/callback"] },
+    { name: "fragment", redirect_uris: ["http://127.0.0.1:39679/callback#fragment"] },
+    { name: "empty redirects", redirect_uris: [] },
+    { name: "malformed URI", redirect_uris: ["not-a-url"] },
+    { name: "confidential client", redirect_uris: ["http://127.0.0.1:39679/callback"], token_endpoint_auth_method: "client_secret_basic" },
+  ])("demo registration still rejects $name", async ({ name, ...metadata }) => {
+    process.env.BAYOU_DEMO_MODE = "1";
+    try {
+      const auth = createBayouAuth({ database });
+      const response = await auth.handler(new Request(`${endpointOrigin}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: name, token_endpoint_auth_method: "none", ...metadata }),
+      }));
+      expect(response.status).toBe(400);
+    } finally {
+      delete process.env.BAYOU_DEMO_MODE;
+    }
+  });
+
+  test.each([undefined, "0", "true"])("CLI registration is disabled with demo mode %s", async (mode) => {
+    if (mode === undefined) delete process.env.BAYOU_DEMO_MODE;
+    else process.env.BAYOU_DEMO_MODE = mode;
+    try {
+      const auth = createBayouAuth({ database });
+      const response = await auth.handler(new Request(`${endpointOrigin}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "pi",
+          redirect_uris: ["http://127.0.0.1:39679/callback"],
+          token_endpoint_auth_method: "none",
+        }),
+      }));
+      expect(response.status).toBe(403);
     } finally {
       delete process.env.BAYOU_DEMO_MODE;
     }

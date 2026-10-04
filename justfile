@@ -149,7 +149,7 @@ status:
 # ---------------------------------------------------------------------------
 
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
-# Pass --saas for customer organizations; --release builds the engine and UI for production.
+# Pass --local for loopback URLs, --saas for customer organizations, or --release for optimized builds.
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -158,6 +158,7 @@ demo *args: check-tools
     engine_build="debug"
     web_command="dev"
     demo_saas=false
+    demo_local=false
     for option in {{args}}; do
       case "$option" in
         --release)
@@ -168,8 +169,11 @@ demo *args: check-tools
         --saas)
             demo_saas=true
             ;;
+        --local)
+            demo_local=true
+            ;;
         *)
-            echo "usage: just demo [--saas] [--release]" >&2
+            echo "usage: just demo [--local] [--saas] [--release]" >&2
             exit 2
             ;;
       esac
@@ -187,7 +191,11 @@ demo *args: check-tools
     control_port="$(node -e 'process.stdout.write(new URL(process.argv[1]).port || "3100")' "$configured_control_url")"
     engine_port="$(node -e 'process.stdout.write(new URL(`http://${process.argv[1]}`).port || "8080")' "$configured_engine_addr")"
     grafana_port="${GRAFANA_PORT:-3001}"
-    demo_host="$(node scripts/demo.mjs host)"
+    if $demo_local; then
+        demo_host="127.0.0.1"
+    else
+        demo_host="$(node scripts/demo.mjs host)"
+    fi
 
     export BAYOU_DEMO_MODE=1
     export BAYOU_DEMO_HOST="$demo_host"
@@ -309,7 +317,7 @@ demo *args: check-tools
     pids+=($!)
 
     echo ""
-    echo "  Detected host   ${demo_host}"
+    echo "  Demo host       ${demo_host}"
     echo "  Control plane   ${BAYOU_PUBLIC_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "  Grafana         ${BAYOU_GRAFANA_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"

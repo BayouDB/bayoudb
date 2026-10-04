@@ -114,6 +114,11 @@ client can register and begin the administrator consent flow without a
 preconfigured client ID. All advertised issuer, resource, JWKS, redirect, and
 registration URLs use the same detected host.
 
+For MCP clients such as Pi that require HTTPS for non-loopback token endpoints,
+run `just demo --local` on the same machine as the client. This advertises
+`127.0.0.1` for every browser and OAuth URL. See the [Pi setup](docs/demo.md)
+for connection commands; remote clients requiring HTTPS need a TLS origin.
+
 **Trusted-LAN boundary:** the zero-configuration demo intentionally uses
 plaintext HTTP. Passwords, session and OAuth credentials, query keys, and
 ingestion keys are observable on ports 3100, 3001, and 8080. Run it only on a

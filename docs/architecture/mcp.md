@@ -57,6 +57,22 @@ The authorization server implements OAuth 2.1 with:
 
 Dynamic Client Registration is disabled in deployments. Exact `BAYOU_DEMO_MODE=1` alone enables unauthenticated Dynamic Client Registration on the trusted-LAN demo origin so a generic MCP client can obtain its client ID; it still requires the administrator's explicit consent and is never enabled by the application outside demo mode. DPoP is not required in the first release. Client metadata fetching must retain public-address DNS validation, address pinning, TLS hostname preservation, redirect rejection, and timeout/body limits; application code must not replace the CIMD transport with unrestricted `fetch`.
 
+Demo registration supplies `application_type: "native"` when a public client
+(`token_endpoint_auth_method: "none"`) omits it and every registered redirect is
+HTTP on `localhost`, `127.0.0.1`, or `[::1]`. This accommodates CLI clients that
+otherwise fall under Better Auth's default `web` classification, which rejects
+loopback callbacks. Explicit application types remain authoritative, and Better
+Auth still validates the complete metadata and each redirect URI before storing
+the client. This inference applies only to demo Dynamic Client Registration;
+PKCE, consent, and registered redirect matching retain their existing checks.
+
+Pi 1.0.2 rejects token exchange over non-loopback HTTP even when registration
+succeeds. `just demo --local` advertises `127.0.0.1` consistently for the console,
+OAuth issuer, MCP resource, and Grafana browser URLs so a client on the demo
+machine can finish authorization. The default demo still advertises its LAN
+host; clients requiring HTTPS need a TLS origin for access from another machine.
+Changing only the client's URL cannot change the server's canonical origin.
+
 Better Auth correctly emits RFC 9207 `iss` in authorization callbacks. Codex CLI 0.143.0 through at least 0.146.1 discards that callback parameter while requiring it when discovery advertises `authorization_response_iss_parameter_supported`; [openai/codex#31573](https://github.com/openai/codex/issues/31573) tracks the client defect. `just demo` suppresses only that metadata flag, preserving the callback parameter and production RFC 9207 metadata while allowing the affected local client to complete authorization.
 
 Codex CLI 0.146.1 initializes MCP servers with protocol version `2025-06-18`. `just demo` therefore enables the SDK's stateless legacy transport only while `BAYOU_DEMO_MODE=1`; it has no sessions, applies the same bearer and exact-scope checks, and never ships in a deployment.

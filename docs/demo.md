@@ -5,6 +5,21 @@ home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
 **Economy** and **Live Ops**. The console contains **Starfall Arena events**, 16
 base metrics, and three saved equations in the default namespace.
 
+For Pi 1.0.2 on the demo machine, stop the running demo and start it with
+`just demo --local` (combine with `--saas` or `--release` as needed), then run:
+
+```sh
+pi mcp add bayoudb --url http://127.0.0.1:3100/api/mcp
+pi mcp login bayoudb
+```
+
+Use the printed MCP port if you changed the default. `--local` advertises
+loopback URLs throughout the demo; open its console and Grafana on the same
+machine. Pi requires HTTPS for non-loopback OAuth token endpoints, so the
+default HTTP LAN URL cannot complete its login. Demo registration infers the
+native client type for public clients that omit it and use only HTTP loopback
+callbacks. No Pi installation patch is needed.
+
 Everything is synthetic. Three regions (`us-east`, `eu-west`, `ap-south`) and
 three platforms (`pc`, `console`, `mobile`) share a deterministic five-second
 simulation. Startup loads one hour using exactly the same cadence as live traffic.
