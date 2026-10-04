@@ -1,6 +1,7 @@
 import type { ScopedVars } from "@grafana/data";
 import type { TemplateSrv } from "@grafana/runtime";
 import type { BayouFilter, BayouQuery } from "./types";
+import { bucketSeconds } from "./interval";
 
 // Recognize Grafana's three reference forms; Grafana owns lookup and formatting.
 const references = () => /\$(\w+)|\$\{([^}]+)\}|\[\[([^\]]+)\]\]/g;
@@ -61,11 +62,14 @@ export class BayouTemplating {
 
   query(target: BayouQuery): BayouQuery {
     const scoped = { ...target, namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
+    const interval = (value: number | string | undefined) => target.timeMode === "range" ? undefined
+      : bucketSeconds(typeof value === "string" ? this.scalar(value) : value);
     // Switching editor modes retains the other mode's draft. Only the active
     // query may resolve variables or fail validation.
     if (target.sourceKind === "inline_equation") {
       return { ...scoped, equation: target.equation && {
         ...target.equation,
+        bucketSeconds: interval(target.equation.bucketSeconds),
         expression: this.expression(target.equation.expression),
         name: target.equation.name === undefined ? undefined : this.service.replace(target.equation.name, this.scopedVars, "text"),
         inputs: target.equation.inputs.map((input) => ({ ...input,
@@ -75,6 +79,7 @@ export class BayouTemplating {
     }
     return {
       ...scoped,
+      bucketSeconds: interval(target.bucketSeconds),
       definitionId: target.definitionId === undefined ? undefined : this.scalar(target.definitionId),
       filters: target.filters && this.filters(target.filters),
       groupBy: target.sourceKind === "derived_metric" && target.groupBy ? this.list(target.groupBy) : target.groupBy,

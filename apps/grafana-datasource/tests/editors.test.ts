@@ -911,3 +911,32 @@ test("templates stay editable in namespace, metric, and filter choices without b
   expect(result.patches.at(-1)!.definitionId).toBe("$metric");
   expect(result.patches.at(-1)).not.toHaveProperty("filters");
 });
+
+test("metric and saved-equation rollups preserve selected variables and duration text", async () => {
+  for (const query of [baseQuery, derivedQuery]) {
+    const view = await render({ query: { ...query, bucketSeconds: "$granularity" }, definitions: mixedDefinitions,
+      templateOptions: [{ value: "$granularity", label: "$granularity", group: "Dashboard variables" }] });
+    const rollup = dropdown(view.tree, "bayou-rollup");
+    expect(rollup.props.value).toBe("$granularity");
+    expect(rollup.props.options.some((option) => option.value === "$granularity")).toBe(true);
+    expect(text(view.tree)).toContain("every $granularity");
+    choose(rollup, "${granularity}");
+    expect(view.patches.at(-1)).toEqual({ timeMode: "series", bucketSeconds: "${granularity}" });
+    choose(rollup, "5m");
+    expect(view.patches.at(-1)).toEqual({ timeMode: "series", bucketSeconds: "5m" });
+  }
+});
+
+test("formula intervals validate the resolved width while preserving the saved variable", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", bucketSeconds: "$granularity",
+    inputs: [{ slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } };
+  const view = await render({ query, resolvedQuery: { ...query, equation: { ...query.equation!, bucketSeconds: 300 } },
+    templateOptions: [{ value: "$granularity", label: "$granularity", group: "Dashboard variables" }] });
+  const interval = dropdown(view.tree, "equation-A-interval");
+  expect(interval.props.value).toBe("$granularity");
+  expect(control(view.tree, "Apply equation")?.props.disabled).toBe(false);
+  choose(interval, "${granularity}");
+  expect(view.patches.at(-1)?.equation?.bucketSeconds).toBe("${granularity}");
+  const incompatible = await render({ query, resolvedQuery: { ...query, equation: { ...query.equation!, bucketSeconds: 90 } } });
+  expect(control(incompatible.tree, "Apply equation")?.props.disabled).toBe(true);
+});

@@ -82,8 +82,10 @@ repeated duration chart per selected region. Platform choices are discovered
 within the selected regions and time range. Every chart and the entire-range
 login count, average, and p99 stats follow those filters. Start with All, narrow
 to a region, then choose a platform or change the grouping; panel titles update
-with the selections. Hidden namespace and metric bindings keep the dashboard
-pointed at the seeded demo metric.
+with the selections. **Granularity** sets chart bucket widths from 30 seconds
+to one hour; stats still cover the entire range. The dashboard refreshes every
+30 seconds, independently of granularity. Hidden namespace and metric bindings
+keep the dashboard pointed at the seeded demo metric.
 
 The default runs the Rust engine with Cargo's debug profile and the Next.js
 control plane in dev mode with hot reload. `just demo --release` uses Cargo's

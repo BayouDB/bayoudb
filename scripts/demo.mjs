@@ -506,7 +506,7 @@ function panel({ id, title, description, gridPos, datasourceUid, aggregations, g
         { label: "region", op: "in", values: ["$region"] },
         { label: "platform", op: "in", values: ["$platform"] },
       ],
-      ...(timeMode === "range" ? { timeMode } : { bucketSeconds: 60 }),
+      ...(timeMode === "range" ? { timeMode } : { bucketSeconds: "$granularity" }),
     }],
   };
 }
@@ -530,7 +530,7 @@ export function buildDemoDashboard(namespaceId, definitionId, datasourceUid = DA
     tags: ["bayoudb", "templating"],
     timezone: "browser",
     schemaVersion: 39,
-    refresh: "10s",
+    refresh: "30s",
     time: { from: "now-1h", to: "now" },
     templating: { list: [
       // Keep the fixture's identity stable; every visible choice is valid for this metric.
@@ -538,15 +538,18 @@ export function buildDemoDashboard(namespaceId, definitionId, datasourceUid = DA
       variable("region", "Region", { queryType: "label_values", label: "region" }, "Choose one or more regions. All includes every region in the selected time range."),
       variable("platform", "Platform", { queryType: "label_values", label: "platform", filters: [{ label: "region", op: "in", values: ["$region"] }] }, "Platforms are discovered within the selected regions and time range."),
       variable("split", "Split by", { queryType: "labels" }, "Change how the duration chart groups its lines.", false),
+      { name: "granularity", label: "Granularity", type: "interval", query: "30s,1m,5m,15m,1h", auto: false,
+        description: "Time per chart point. Stats still summarize the entire range; refresh frequency is set separately.",
+        current: { text: "1m", value: "1m" }, options: ["30s", "1m", "5m", "15m", "1h"].map((value) => ({ text: value, value, selected: value === "1m" })) },
     ] },
     panels: [
       { id: 10, title: "Explore the dashboard", type: "text", gridPos: { h: 4, w: 24, x: 0, y: 0 },
-        options: { mode: "markdown", content: "Choose **Region**, then **Platform** to narrow every panel. Platform choices follow the selected regions. Use **Split by** to regroup the duration chart.\n\n**Try it:** start with **All**, choose one region, then select a platform. The regional charts below repeat automatically for each selected region. Stats summarize the entire time range." } },
+        options: { mode: "markdown", content: "Choose **Region** and **Platform** to filter every panel. Platform choices follow Region. **Split by** changes grouping; **Granularity** sets the time per chart point.\n\nRegional charts repeat for each selected region. Stats always summarize the entire time range. Auto-refresh runs every **30 seconds**; change it beside Refresh." } },
       panel({ id: 4, title: "Selected logins", description: "Total observations across the selected regions, platforms, and entire time range.", gridPos: { h: 4, w: 8, x: 0, y: 4 }, datasourceUid, aggregations: [{ kind: "count" }], unit: "none", timeMode: "range" }),
       panel({ id: 5, title: "Average duration", description: "Observation-weighted mean over the selected time range.", gridPos: { h: 4, w: 8, x: 8, y: 4 }, datasourceUid, aggregations: [{ kind: "avg" }], unit: "ms", timeMode: "range" }),
       panel({ id: 6, title: "p99 duration", description: "99th percentile across the selected regions, platforms, and entire time range.", gridPos: { h: 4, w: 8, x: 16, y: 4 }, datasourceUid, aggregations: [{ kind: "percentiles", values: [0.99] }], unit: "ms", timeMode: "range" }),
       panel({ id: 1, title: "Duration by ${split:text}", description: "Average and maximum duration. Change Split by to regroup both functions without editing this query.", gridPos: { h: 9, w: 12, x: 0, y: 8 }, datasourceUid, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["$split"], unit: "ms" }),
-      panel({ id: 2, title: "p50 / p99 · ${region:text}", description: "Percentiles across the selected regions and platforms, computed for each minute.", gridPos: { h: 9, w: 12, x: 12, y: 8 }, datasourceUid, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], unit: "ms" }),
+      panel({ id: 2, title: "p50 / p99 · ${region:text}", description: "Percentiles across the selected regions and platforms, computed at the selected granularity.", gridPos: { h: 9, w: 12, x: 12, y: 8 }, datasourceUid, aggregations: [{ kind: "percentiles", values: [0.5, 0.99] }], unit: "ms" }),
       panel({ id: 3, title: "Logins by platform and region", gridPos: { h: 8, w: 24, x: 0, y: 17 }, datasourceUid, aggregations: [{ kind: "count" }], groupBy: ["platform", "region"], unit: "short" }),
       panel({ id: 7, title: "Duration · ${region:text}", description: "One copy per selected region. Each copy queries only its region while respecting the Platform selection.", gridPos: { h: 9, w: 12, x: 0, y: 25 }, datasourceUid, aggregations: [{ kind: "avg" }, { kind: "max" }], groupBy: ["platform"], unit: "ms", repeat: "region" }),
     ],

@@ -116,23 +116,30 @@ try {
   await expect.poll(() => results.some(({ request, body }) => filtered(request) && request.timeMode === "range"
     && request.source?.aggregation?.kind === "avg" && body.series[0]?.points[0]?.value === 15), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => requests.some((request) => filtered(request) && request.source?.aggregation?.kind === "avg"
-    && request.groupBy?.[0] === "region" && !request.timeMode), { timeout: 30_000 }).toBe(true);
+    && request.groupBy?.[0] === "region" && request.bucketSeconds === 60 && !request.timeMode), { timeout: 30_000 }).toBe(true);
   await page.getByRole("heading", { name: "Logins by platform and region", exact: true }).scrollIntoViewIfNeeded();
   for (const region of regions) await expect.poll(() => requests.some((request) => filtered(request)
     && request.source?.aggregation?.kind === "avg" && request.groupBy?.[0] === "platform"
     && JSON.stringify(request.filters.find((filter) => filter.label === "region")?.values) === JSON.stringify([region])), { timeout: 30_000 }).toBe(true);
   await page.screenshot({ path: path.join(evidence, "grafana-demo-templating-all.png"), fullPage: true });
   requests.length = 0; results.length = 0;
-  await page.goto(`${origin}/d/${uid}?var-region=${encodeURIComponent(regions[0])}&var-split=platform`);
+  await page.goto(`${origin}/d/${uid}?var-region=${encodeURIComponent(regions[0])}&var-split=platform&var-granularity=5m`);
   await expect.poll(() => results.some(({ request, body }) => request.timeMode === "range" && request.source?.aggregation?.kind === "count"
     && request.filters?.some((filter) => filter.label === "platform" && JSON.stringify(filter.values) === '["web"]')
-    && body.series[0]?.points[0]?.value === 1), { timeout: 30_000 }).toBe(true);
+    && request.bucketSeconds === undefined && body.series[0]?.points[0]?.value === 1), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => requests.some((request) => request.source?.aggregation?.kind === "avg" && !request.timeMode
-    && JSON.stringify(request.groupBy) === '["platform"]' && request.filters?.some((filter) => filter.label === "region" && filter.values[0] === regions[0])), { timeout: 30_000 }).toBe(true);
+    && request.bucketSeconds === 300 && JSON.stringify(request.groupBy) === '["platform"]' && request.filters?.some((filter) => filter.label === "region" && filter.values[0] === regions[0])), { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("heading", { name: "Duration by platform", exact: true })).toBeVisible();
   expect(errors).toEqual([]); expect(failures).toEqual([]);
   await page.screenshot({ path: path.join(evidence, "grafana-demo-templating-filtered.png"), fullPage: true });
-  await writeFile(path.join(evidence, "grafana-templating.json"), JSON.stringify({ passed: true, grafana: "12.4.6", checks: ["chained queries", "default All", "comma literals", "repeated-panel scopes", "numeric formula", "URL selection", "template-preserving panel editor", "custom variable editor", "save and reload", "default dashboard stats", "default dashboard chained filters", "default dashboard grouping and repeats"], errors, failures }, null, 2));
+  await page.goto(`${origin}/d/${uid}?editPanel=1&var-granularity=5m`);
+  await expect(page.getByTestId("bayou-metric-editor")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByLabel("Rollup", { exact: true })).toHaveValue("$granularity");
+  const savedDemo = await (await grafana(`/api/dashboards/uid/${uid}`)).json();
+  expect(savedDemo.dashboard.panels.find((panel) => panel.id === 1).targets[0].bucketSeconds).toBe("$granularity");
+  expect(savedDemo.dashboard.refresh).toBe("30s");
+  expect(errors).toEqual([]); expect(failures).toEqual([]);
+  await writeFile(path.join(evidence, "grafana-templating.json"), JSON.stringify({ passed: true, grafana: "12.4.6", checks: ["chained queries", "default All", "comma literals", "repeated-panel scopes", "numeric formula", "URL selection", "template-preserving panel editor", "custom variable editor", "save and reload", "default dashboard stats", "default dashboard chained filters", "default dashboard grouping and repeats", "granularity selection and editor", "range stats independent of granularity"], errors, failures }, null, 2));
   console.log("Grafana templating acceptance passed");
 } catch (error) {
   console.error(error);

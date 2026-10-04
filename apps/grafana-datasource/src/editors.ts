@@ -5,6 +5,7 @@ import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 import type { BayouDataSource } from "./datasource";
 import { compileChartEquation, equationInputMetadata, equationShape, inputLetter } from "./equation";
 import { hasTemplate } from "./templating";
+import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { EditorSessionState, ExplorerState } from "./session";
@@ -99,7 +100,6 @@ const FILTER_OPERATORS: Option[] = [
   { value: "not_in", label: "not in" },
 ];
 const COMMON_ROLLUPS = [10, 30, 60, 300, 900, 3_600, 21_600, 86_400, 604_800, 2_678_400];
-const MAX_ROLLUP_SECONDS = 31 * 24 * 60 * 60;
 const CATALOG_ROW_LIMIT = 200;
 
 const ACCENT = "#ff7849";
@@ -152,11 +152,16 @@ const STYLES: Record<string, Style> = {
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
 };
 
-function formatDuration(seconds: number): string {
+function formatDuration(seconds: number | string): string {
+  if (typeof seconds === "string") return seconds;
   if (seconds % 86_400 === 0) return `${seconds / 86_400}d`;
   if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
   if (seconds % 60 === 0) return `${seconds / 60}m`;
   return `${seconds}s`;
+}
+
+function selectedInterval(value: string): number | string | undefined {
+  return !value || value === "range" ? undefined : /^\d+$/.test(value) ? Number(value) : value;
 }
 
 /** Source kinds stay recognizable without becoming part of the metric name. */
@@ -767,12 +772,14 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
-        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups])],
+        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups]), ...templateOptions],
+        createCustomValue: true,
+        title: "Choose a rollup or a variable containing seconds or a duration such as 5m.",
         value: rollupValue,
         placeholder: "Choose a compatible rollup",
         disabled: !scoped || (derivedTarget ? !derived : !metadata || !metadataCompatible),
         width: 30,
-        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", bucketSeconds: option.value && option.value !== "range" ? Number(option.value) : undefined }),
+        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", bucketSeconds: selectedInterval(option.value) }),
       }),
     ),
     // A derived source explains itself where a base metric offers functions:
@@ -973,11 +980,18 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
     return metadata ? input.groupBy.filter((label) => !metadata.labels.some(({ name }) => name === label))
       .map((label) => `${inputLetter(input.slot)}: split label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`) : [];
   })[0];
-  const invalidInterval = query.timeMode !== "range" && equation.bucketSeconds !== undefined && shape.minimum > 0
-    && (equation.bucketSeconds < shape.minimum || equation.bucketSeconds % shape.minimum !== 0);
+  let intervalError: string | undefined;
+  if (query.timeMode !== "range") {
+    try {
+      const interval = bucketSeconds(resolvedQuery.equation?.bucketSeconds);
+      if (interval !== undefined && shape.minimum > 0 && (interval < shape.minimum || interval % shape.minimum !== 0)) {
+        intervalError = "Choose Auto or an interval compatible with every input.";
+      }
+    } catch (cause) { intervalError = cause instanceof Error ? cause.message : "Invalid interval"; }
+  }
   const problem = compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
     || invalidSplit
-    || (invalidInterval ? "Choose Auto or an interval compatible with every input." : undefined)
+    || intervalError
     || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
   const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
@@ -1088,9 +1102,10 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
     problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
-        options: [{ value: "range", label: "Entire range (stat)" }, { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...shape.minimum ? rollupOptions(shape.minimum) : []],
+        options: [{ value: "range", label: "Entire range (stat)" }, { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...(shape.minimum ? rollupOptions(shape.minimum) : []), ...templateOptions],
+        createCustomValue: true, title: "Choose an interval or a variable containing seconds or a duration such as 5m.",
         value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
-        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: option.value && option.value !== "range" ? Number(option.value) : undefined } }, false) }),
+        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
     h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },

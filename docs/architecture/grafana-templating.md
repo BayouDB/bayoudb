@@ -27,8 +27,14 @@ Editors offer dashboard variables alongside discovered choices, allow typed
 template references in value pickers, and use resolved values only to discover
 metadata and validate the current query. Changes in variable selection refresh
 discovery without replacing the saved template or discarding its filters.
-Versions, aggregation kinds, percentiles, and bucket widths remain explicit
-typed controls. Ad hoc filters are outside this contract.
+Bucket widths accept a single variable in metric rollups and formula intervals.
+The resolved value is a positive whole number of seconds, or a duration with an
+`s`, `m`, `h`, `d`, or `w` suffix, capped at the API's 31-day limit. The Query API
+still receives numeric seconds and enforces compatibility with stored metric
+resolutions. Entire-range queries ignore bucket widths, including unresolved
+variables left in an inactive series draft. Versions, aggregation kinds, and
+percentiles remain explicit typed controls. Ad hoc filters are outside this
+contract.
 
 Grafana integration follows the pinned 12.4 runtime's `CustomVariableSupport`
 and `TemplateSrv` APIs. Variable refresh, Regex, sorting, multi-selection, All,
@@ -38,6 +44,8 @@ The generated default demo dashboard fixes its seeded namespace and metric in
 hidden constant variables. Its visible Region → Platform query-variable chain
 uses current-range label discovery, multi-selection, and default All expansion.
 A label-name variable controls per-function grouping, and regional panels repeat
-with scoped filters. Every metric panel shares both filters, including stats
-computed over the entire range. `scripts/demo.mjs` exports the dashboard factory
-used by provisioning and the real Grafana acceptance test.
+with scoped filters. A Granularity selector controls all time-series bucket
+widths; stats still cover the entire range. The demo refreshes every 30 seconds,
+independently of granularity. Every metric panel shares both filters.
+`scripts/demo.mjs` exports the dashboard factory used by provisioning and the
+real Grafana acceptance test.

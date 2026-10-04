@@ -3,6 +3,7 @@ import { minimumBucketSeconds } from "../../web/lib/derived/formula";
 import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
 import type { GrafanaFrame } from "./mapping";
+import { bucketSeconds } from "./interval";
 
 export type { ChartEquationResponse };
 export const inputLetter = (slot: number): string => String.fromCharCode(65 + slot);
@@ -48,7 +49,7 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
     })),
     formulaAst: compiled.ast, from: from.toISOString(), to: to.toISOString(),
     timeMode: target.timeMode ?? "series",
-    ...(target.timeMode === "range" ? {} : { bucketSeconds: target.equation.bucketSeconds }),
+    ...(target.timeMode === "range" ? {} : { bucketSeconds: bucketSeconds(target.equation.bucketSeconds) }),
     seriesLimit: 1000, pointLimit: 50_000, excludeInProgress,
   };
 }

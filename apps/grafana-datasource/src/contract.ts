@@ -1,4 +1,5 @@
 import type { BayouApiRequest, BayouDerivedVersion, BayouFilter, BayouFunction, BayouQuery, BayouSourceKind } from "./types";
+import { bucketSeconds } from "./interval";
 
 export const DEFAULT_PERCENTILES = [0.5, 0.99];
 /** Every non-percentile aggregation the Query API accepts for a base metric. */
@@ -74,7 +75,7 @@ function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: 
   };
   return {
     ...shared,
-    ...(target.timeMode === "range" ? { timeMode: "range" as const } : target.bucketSeconds !== undefined ? { bucketSeconds: target.bucketSeconds } : {}),
+    ...(target.timeMode === "range" ? { timeMode: "range" as const } : target.bucketSeconds !== undefined ? { bucketSeconds: bucketSeconds(target.bucketSeconds) } : {}),
     ...(excludeInProgress ? { excludeInProgress: true } : {}),
   };
 }

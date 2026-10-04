@@ -76,3 +76,37 @@ test("inactive editor drafts and unfinished filter rows cannot break the active 
   expect(() => template.query(target)).not.toThrow();
   expect(() => template.query({ ...target, sourceKind: "inline_equation", definitionId: "$unknown", equation: { expression: "A", inputs: [] } })).not.toThrow();
 });
+
+test("granularity variables resolve to numeric seconds for metric, derived, and formula requests", async () => {
+  const { buildApiRequest, buildDerivedApiRequest } = await import("../src/contract");
+  const { buildEquationApiRequest } = await import("../src/equation");
+  const from = new Date("2026-01-01T00:00:00Z"), to = new Date("2026-01-01T01:00:00Z");
+  const template = new BayouTemplating(templateService({ granularity: "1m" }), { granularity: { value: "5m" } });
+  const target: BayouQuery = { refId: "A", namespaceId: "ns", definitionId: "id", bucketSeconds: "$granularity",
+    equation: { expression: "A", bucketSeconds: "${granularity}", inputs: [{ slot: 0, definitionId: "id", version: 1, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } };
+  expect(buildApiRequest(template.query(target), { kind: "avg" }, from, to).bucketSeconds).toBe(300);
+  expect(buildDerivedApiRequest(template.query({ ...target, sourceKind: "derived_metric" }), from, to).bucketSeconds).toBe(300);
+  expect(buildEquationApiRequest(template.query({ ...target, sourceKind: "inline_equation" }), from, to).bucketSeconds).toBe(300);
+  expect(target.bucketSeconds).toBe("$granularity");
+  expect(target.equation!.bucketSeconds).toBe("${granularity}");
+});
+
+test("granularity validates seconds and durations, rejecting ambiguous or invalid variable values", () => {
+  const target: BayouQuery = { refId: "A", bucketSeconds: "$interval" };
+  for (const [value, seconds] of [[30, 30], ["300", 300], ["30s", 30], ["1m", 60], ["0.5h", 1800], ["1d", 86400], ["1w", 604800], ["31d", 2678400]] as const) {
+    expect(new BayouTemplating(templateService({ interval: value })).query(target).bucketSeconds).toBe(seconds);
+  }
+  for (const value of ["", "0", "-1", "NaN", "Infinity", "0.5s", "32d", "1m + 1m", "1ms", "1M", "$other", ["1m", "5m"]]) {
+    expect(() => new BayouTemplating(templateService({ interval: value })).query(target)).toThrow();
+  }
+  expect(() => new BayouTemplating(templateService({})).query(target)).toThrow("Unresolved");
+});
+
+test("range stats and inactive query drafts ignore granularity variables", () => {
+  const template = new BayouTemplating(templateService({}));
+  const target: BayouQuery = { refId: "A", timeMode: "range", bucketSeconds: "$missing", equation: { expression: "1", bucketSeconds: "$missing", inputs: [] } };
+  expect(template.query(target).bucketSeconds).toBeUndefined();
+  expect(template.query({ ...target, sourceKind: "inline_equation" }).equation!.bucketSeconds).toBeUndefined();
+  expect(() => template.query({ ...target, timeMode: "series", bucketSeconds: 60 })).not.toThrow();
+  expect(() => template.query({ ...target, timeMode: "series", sourceKind: "inline_equation", equation: { ...target.equation!, bucketSeconds: 60 } })).not.toThrow();
+});

@@ -670,3 +670,17 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   await datasource.getLabelValues({ refId: "A", namespaceId: PLATFORM, definitionId: "metric-id", filters: [{ label: "host", op: "in", values: ["$host"] }] }, "host", "numeric", from, to);
   expect(requests.at(-1)!.data).toMatchObject({ filters: [] });
 });
+
+test("invalid granularity stops panel requests while label suggestions remain available", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const { templateService } = await import("./template-service");
+  const recorded = recordingBackend();
+  const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, recorded.backend, templateService({ granularity: "0s" }));
+  const target = { refId: "A", namespaceId: PLATFORM, definitionId: "definition", bucketSeconds: "$granularity", aggregations: [{ kind: "avg" as const }] };
+  const result = await datasource.query({ targets: [target], range: { from: { toDate: () => from }, to: { toDate: () => to } } });
+  expect(result.error?.message).toContain("Granularity must be");
+  expect(recorded.requests).toEqual([]);
+  expect(await datasource.getLabelValues({ ...target, bucketSeconds: "$unknown" }, "region", "numeric", from, to)).toEqual([]);
+  expect(recorded.requests[0]!.data).toMatchObject({ timeMode: "range", groupBy: ["region"] });
+  expect(recorded.requests[0]!.data).not.toHaveProperty("bucketSeconds");
+});

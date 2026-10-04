@@ -30,7 +30,8 @@ export type BayouQuery = {
   definitionId?: string;
   version?: BayouVersion;
   timeMode?: BayouTimeMode;
-  bucketSeconds?: number;
+  /** Numeric seconds, a duration, or a single-valued dashboard variable. */
+  bucketSeconds?: number | string;
   /**
    * Base metrics only. A derived metric's aggregates belong to its published
    * version, so a derived target charts exactly one value field and this is
@@ -54,7 +55,7 @@ export type BayouEquationInput = {
 };
 export type BayouChartEquation = {
   expression: string;
-  bucketSeconds?: number;
+  bucketSeconds?: number | string;
   name?: string;
   inputs: BayouEquationInput[];
 };

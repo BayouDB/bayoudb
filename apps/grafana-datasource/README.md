@@ -80,8 +80,15 @@ selection rather than the whole dashboard selection.
 Namespace and metric selectors require one value. Empty variable selections,
 unknown references, and filter expansions above 50 unique values produce a clear
 error. The existing query budgets also apply to variable discovery. Versions,
-aggregation kinds, percentiles, and intervals remain explicit controls; ad hoc
-filters are not supported.
+aggregation kinds, and percentiles remain explicit controls; ad hoc filters are
+not supported.
+
+Rollup and formula Interval controls also accept a single dashboard variable,
+such as `$granularity`. Use a Grafana **Interval** variable with values such as
+`30s,1m,5m,15m,1h`, or a custom variable containing seconds. Durations accept
+`s`, `m`, `h`, `d`, or `w` and must resolve to a positive whole number of seconds
+within 31 days, compatible with the metric’s stored resolution. Entire-range
+stats ignore granularity. Dashboard auto-refresh is a separate Grafana setting.
 
 The isolated runtime test covers real Grafana 12.4.6, authenticated Query API
 requests, chained variables, All, comma-containing labels, repeated panels,
