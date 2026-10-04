@@ -66,17 +66,33 @@ try {
   // Reproduce the Active players regression: keep Region=All and vary Platform.
   const populationCounts = {};
   const activeTarget = dashboards[0].panels.find(panel => panel.title === "Active players").targets[0];
-  for (const [platform, expected] of Object.entries({ all: 720, pc: 360, console: 300, mobile: 240 })) {
-    const template = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: platform === "all" ? PLATFORMS : [platform] }));
+  const readPopulation = async (region, platform, expected) => {
+    const template = new BayouTemplating(templateService({ namespace: namespaceId, region, platform }));
     const target = template.query(activeTarget);
     const response = await query(buildApiRequest(target, targetAggregations(target)[0], from, to));
     assert.equal(response.series.length, 1);
     assert.equal(response.series[0].points.length, 1);
     const value = response.series[0].points[0].value;
-    assert(Math.abs(value - expected) < expected * 0.05, `${platform}: expected approximately ${expected} active players, got ${value}`);
-    populationCounts[platform] = value;
+    assert(Math.abs(value - expected) < expected * 0.05, `${region}/${platform}: expected approximately ${expected} active players, got ${value}`);
+    return value;
+  };
+  for (const [platform, expected] of Object.entries({ all: 1720, pc: 690, console: 460, mobile: 830 })) {
+    populationCounts[platform] = await readPopulation(REGIONS, platform === "all" ? PLATFORMS : [platform], expected);
   }
-  assert(populationCounts.all > populationCounts.pc && populationCounts.pc > populationCounts.console && populationCounts.console > populationCounts.mobile);
+  assert(populationCounts.all > populationCounts.mobile && populationCounts.mobile > populationCounts.pc && populationCounts.pc > populationCounts.console);
+  const regionalPopulationCounts = {};
+  for (const [region, expected] of Object.entries({ "us-east": 560, "eu-west": 360, "ap-south": 800 })) {
+    regionalPopulationCounts[region] = await readPopulation([region], PLATFORMS, expected);
+  }
+  const concurrencyTarget = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: PLATFORMS, granularity: "1m" }))
+    .query(dashboards[2].panels.find(panel => panel.title === "Concurrent players by shard").targets[0]);
+  const concurrency = await query(buildApiRequest(concurrencyTarget, targetAggregations(concurrencyTarget)[0], from, to));
+  assert.equal(concurrency.series.length, 9);
+  for (const series of concurrency.series) {
+    const values = series.points.map(point => point.value);
+    assert(Math.max(...values) > Math.min(...values) * 1.5, "every shard must show daily activity variation");
+  }
+  assert.equal(new Set(concurrency.series.map(series => JSON.stringify(series.points))).size, 9, "shards must not share identical concurrency curves");
   // Verify event vs array-row accounting against the original payload stream.
   let sessions = 0, results = 0;
   for (let at = from.getTime(); at < now; at += TICK_MS) for (const event of gameEvents(at)) {
@@ -131,22 +147,32 @@ try {
     assert.deepEqual(errors, []); assert.deepEqual(failures, []);
     await page.getByRole("heading", { name: dashboard.panels[0].title, exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(evidence, `${index + 1}-dashboard.png`) });
+    if (index === 2) {
+      await page.getByRole("heading", { name: "Concurrent players by shard", exact: true }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(evidence, "concurrency.png") });
+    }
     console.log(`Rendered ${dashboard.title}`);
   }
-  // Exercise real Grafana variable interpolation with Region left at All.
-  for (const platform of ["all", ...PLATFORMS]) {
+  // Exercise both dropdown variables through real Grafana interpolation.
+  for (const { region, platform, expected } of [
+    ...Object.entries(populationCounts).map(([platform, expected]) => ({ region: "all", platform, expected })),
+    ...Object.entries(regionalPopulationCounts).map(([region, expected]) => ({ region, platform: "all", expected })),
+  ]) {
     responses.length = 0;
-    await page.goto(`${grafanaOrigin}/d/${dashboards[0].uid}?var-platform=${platform === "all" ? "$__all" : platform}`);
+    await page.goto(`${grafanaOrigin}/d/${dashboards[0].uid}?var-region=${region === "all" ? "$__all" : region}&var-platform=${platform === "all" ? "$__all" : platform}`);
     await page.getByRole("heading", { name: "Active players", exact: true }).scrollIntoViewIfNeeded();
-    const selected = platform === "all" ? PLATFORMS : [platform];
+    const selectedPlatforms = platform === "all" ? PLATFORMS : [platform];
+    const selectedRegions = region === "all" ? REGIONS : [region];
     const activeResponse = () => responses.find(({ request }) => request.source?.definitionId === catalog.metrics.active_players.id
       && request.timeMode === "range" && request.groupBy.length === 0
-      && JSON.stringify([...request.filters.find(filter => filter.label === "region").values].sort()) === JSON.stringify([...REGIONS].sort())
-      && JSON.stringify([...request.filters.find(filter => filter.label === "platform").values].sort()) === JSON.stringify([...selected].sort()));
-    await expect.poll(() => activeResponse()?.body.series[0]?.points[0]?.value, { timeout: 30_000 }).toBe(populationCounts[platform]);
+      && JSON.stringify([...request.filters.find(filter => filter.label === "region").values].sort()) === JSON.stringify([...selectedRegions].sort())
+      && JSON.stringify([...request.filters.find(filter => filter.label === "platform").values].sort()) === JSON.stringify([...selectedPlatforms].sort()));
+    await expect.poll(() => activeResponse()?.body.series[0]?.points[0]?.value, { timeout: 30_000 }).toBe(expected);
+    await expect(page.getByText(String(expected), { exact: true }).first()).toBeVisible();
   }
   assert.deepEqual(errors, []); assert.deepEqual(failures, []);
   console.log(`Active players with Region=All: ${JSON.stringify(populationCounts)}`);
+  console.log(`Active players with Platform=All: ${JSON.stringify(regionalPopulationCounts)}`);
   // Real link interpolation must preserve shared filters but reset anchor/split.
   await page.goto(`${grafanaOrigin}/d/${dashboards[0].uid}?var-region=eu-west&var-platform=mobile&var-split=map&var-granularity=5m`);
   await page.getByRole("link", { name: "Starfall Arena · Economy", exact: true }).click();
@@ -191,7 +217,7 @@ try {
     assert.equal(result.series.length, 9, "newly authored metric must collect in every segment");
   }
   console.log("Four new metrics collected from unchanged traffic using retained catalog samples");
-  await writeFile(path.join(evidence, "result.json"), JSON.stringify({ passed: true, events: count, requestsChecked, populationCounts, checks: ["all panel requests", "all and filtered rollups", "active player platform filtering with all regions in API and Grafana", "range equations", "source/version idempotence", "history reuse", "event/array accounting", "three rendered dashboards", "cross-dashboard filter links", "sample-backed live authoring from unchanged events"], errors, failures }, null, 2));
+  await writeFile(path.join(evidence, "result.json"), JSON.stringify({ passed: true, events: count, requestsChecked, populationCounts, regionalPopulationCounts, checks: ["all panel requests", "all and filtered rollups", "active player region/platform filtering in API and Grafana", "distinct daily concurrency curves for nine shards", "range equations", "source/version idempotence", "history reuse", "event/array accounting", "three rendered dashboards", "cross-dashboard filter links", "sample-backed live authoring from unchanged events"], errors, failures }, null, 2));
   console.log("Game demo acceptance passed");
 } catch (error) {
   if (browser) {

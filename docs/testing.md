@@ -24,8 +24,10 @@ on the shared stack.
 real Zen evaluator, saved-equation publish validation, generated panel contracts,
 scoped labels, correlated incidents, and bounded checkpointed delivery. The game
 Grafana acceptance seeds isolated databases through the public APIs, checks every
-panel request at All/1m and eu-west/mobile/5m, verifies event vs array row counts
-and reseed identity/history reuse, renders all three dashboards, and checks that
+panel request at All/1m and eu-west/mobile/5m, verifies distinct regional/platform
+populations and daily concurrency variation across nine shards, checks event vs
+array row counts and reseed identity/history reuse, renders all three dashboards,
+exercises region/platform filters on the Active players card, and checks that
 cross-dashboard links carry only shared filters. It then reads retained samples,
 authors four unseeded scalar/array/filtered metrics, and verifies that ordinary
 live ticks populate them without producer changes. Evidence goes to

@@ -21,22 +21,38 @@ function random(seed) {
 }
 const pick = (rng, values) => values[Math.floor(rng() * values.length)];
 
-// Each region has 240 IDs, with 20% payers in every population. The 30 shared
-// players demonstrate distinct-state merging without making every platform's
-// entire population identical. Remaining IDs belong to just one platform.
-const PLATFORM_POPULATIONS = [
-  { payers: { start: 6, size: 18 }, others: { start: 72, size: 72 } }, // PC: 120 total
-  { payers: { start: 24, size: 14 }, others: { start: 144, size: 56 } }, // console: 100
-  { payers: { start: 38, size: 10 }, others: { start: 200, size: 40 } }, // mobile: 80
+// A simulated day takes one real hour, so every initial history window shows
+// different local evening peaks. Offsets are fictional regional profiles, not
+// civil time zones. Platform counts below exclude the shared regional players.
+const SIMULATED_DAY_MS = 60 * 60_000;
+const REGION_PROFILES = [
+  { utcOffset: -5, shared: 40, exclusive: [260, 180, 80] }, // US: PC / console
+  { utcOffset: 1, shared: 30, exclusive: [180, 90, 60] }, // Europe: PC
+  { utcOffset: 5.5, shared: 60, exclusive: [120, 60, 560] }, // AP South: mobile
 ];
+const SESSION_SECONDS = [24 * 60, 30 * 60, 14 * 60];
+// Stable disjoint ID ranges, with 20% eligible payers in each pool. Shared IDs
+// keep distinct-state merging interesting without equalizing every platform.
+const POPULATIONS = REGION_PROFILES.map(profile => {
+  let cursor = 0;
+  const allocate = size => {
+    const payers = { start: cursor, size: size / 5 };
+    const others = { start: cursor + payers.size, size: size - payers.size };
+    cursor += size;
+    return { payers, others, size };
+  };
+  return { shared: allocate(profile.shared), platforms: profile.exclusive.map(allocate) };
+});
 function playerId(region, platform, tick, index) {
-  const shared = tick % 4 === 0;
+  const shared = (tick + index) % 4 === 0;
   const payer = index === 0;
-  const pool = shared
-    ? { start: payer ? 0 : 48, size: payer ? 6 : 24 }
-    : PLATFORM_POPULATIONS[platform][payer ? "payers" : "others"];
+  const population = shared ? POPULATIONS[region].shared : POPULATIONS[region].platforms[platform];
+  const pool = population[payer ? "payers" : "others"];
   const sequence = shared ? Math.floor(tick / 4) : Math.floor(tick * 3 / 4);
-  return `player-${region}-${pool.start + (sequence + platform * 7 + index * 17) % pool.size}`;
+  // Count positions within each pool so a large match cannot repeat an ID.
+  const sharedSlots = Math.floor((index + tick % 4) / 4);
+  const position = shared ? sharedSlots : index - sharedSlots;
+  return `player-${region}-${pool.start + (sequence + platform * 7 + position) % pool.size}`;
 }
 
 /** A complete tick is also the replay unit. History and live use this same model. */
@@ -49,32 +65,44 @@ export function gameEvents(timestamp = Date.now(), scale = 1) {
   for (const [r, region] of REGIONS.entries()) for (const [p, platform] of PLATFORMS.entries()) {
     const rng = random(tick * 31 + r * 307 + p * 101);
     const incident = region === "eu-west" && platform === "mobile" && minute >= 5 && minute < 10;
-    const wave = 1 + 0.2 * Math.sin(tick / 55 + r);
+    const localHour = (at % SIMULATED_DAY_MS) / SIMULATED_DAY_MS * 24 + REGION_PROFILES[r].utcOffset;
+    const dailyActivity = 0.35 + 0.65 * (1 + Math.cos((localHour - 20) * Math.PI / 12)) / 2;
+    const pulse = 1 + 0.06 * Math.sin(tick / 17 + r + p) + 0.03 * Math.sin(tick / 7 + p * 2);
+    const population = POPULATIONS[r].shared.size + POPULATIONS[r].platforms[p].size;
+    const concurrent = Math.round(population * (0.18 + 0.32 * dailyActivity) * pulse * (festival ? 1.3 : 1) * (incident ? 0.72 : 1));
+    const capacity = Math.ceil(population * 0.75 / 10) * 10;
+    const utilization = concurrent / capacity;
+    // Expected departures follow CCU and mean session length in accelerated
+    // game time. Keep three sessions so every tick has live-authoring samples.
+    const gameSecondsPerTick = TICK_MS / SIMULATED_DAY_MS * 24 * 60 * 60;
+    const sessionCount = Math.max(3, Math.floor(concurrent * gameSecondsPerTick / SESSION_SECONDS[p] + rng()));
     const context = { game: GAME, timestamp: at, region, platform, build: "1.8.2", season: "eclipse", live_event: festival ? "double_xp" : "standard" };
     const base = (eventName) => ({ ...context, eventName });
-    const players = Array.from({ length: festival ? 5 : 3 }, (_, i) => ({
+    const players = Array.from({ length: sessionCount }, (_, i) => ({
       id: playerId(r, p, tick, i),
       level: 1 + Math.floor(rng() * 60), cohort: pick(rng, ["new", "returning", "veteran"]),
       acquisition: pick(rng, ["organic", "creator", "paid_social"]), battle_pass: rng() < 0.4,
     }));
     for (const player of players) events.push({
       ...base("session_ended"), player,
-      session: { duration_seconds: round((300 + rng() * 1800) * wave), crashed: rng() < (incident ? 0.24 : 0.025),
+      session: { duration_seconds: round(SESSION_SECONDS[p] * (0.6 + rng() * 0.8)), crashed: rng() < (incident ? 0.24 : 0.025),
         matches_played: 1 + Math.floor(rng() * 5), tutorial_completed: rng() > 0.18 },
       device: { tier: platform === "mobile" ? pick(rng, ["low", "mid", "high"]) : "high", fps: round(incident ? 23 + rng() * 15 : 50 + rng() * 70), memory_mb: Math.round(700 + rng() * 1200) },
       network: { rtt_ms: round(25 + r * 25 + rng() * 30 + (incident ? 140 : 0)), packet_loss_pct: round(rng() * (incident ? 8 : 0.5)) },
     });
-    const mode = pick(rng, ["ranked", "casual", "arena"]);
-    events.push({
-      ...base("match_completed"),
-      match: { id: `match-${tick}-${r}-${p}`, mode, map: pick(rng, ["sky_forge", "moon_ruins", "ember_port"]), duration_seconds: round(360 + rng() * 600), overtime: rng() < 0.12 },
-      matchmaking: { wait_ms: round((1800 + rng() * 7000 + (incident ? 20_000 : 0)) * scale), skill_spread: Math.round(30 + rng() * (incident ? 500 : 120)), backfill: rng() < 0.15 },
-      results: players.map((player, i) => ({ player_id: player.id, hero: pick(rng, ["nova", "bastion", "wraith", "sol"]), role: pick(rng, ["damage", "support", "tank"]),
-        won: i % 2 === tick % 2, damage: round(800 + rng() * 4200), healing: round(rng() * 2000), kills: Math.floor(rng() * 15), deaths: Math.floor(rng() * 9), assists: Math.floor(rng() * 18), afk_seconds: rng() < 0.1 ? Math.floor(rng() * 90) : 0, rewards: { xp: festival ? 800 : 400, coins: 120 } })),
-    });
+    for (let offset = 0; offset < players.length; offset += 6) {
+      const mode = pick(rng, ["ranked", "casual", "arena"]);
+      events.push({
+        ...base("match_completed"),
+        match: { id: `match-${tick}-${r}-${p}-${offset / 6}`, mode, map: pick(rng, ["sky_forge", "moon_ruins", "ember_port"]), duration_seconds: round(360 + rng() * 600), overtime: rng() < 0.12 },
+        matchmaking: { wait_ms: round((700 + rng() * 3000 + utilization * 3500 + (incident ? 20_000 : 0)) * scale), skill_spread: Math.round(30 + rng() * (incident ? 500 : 120)), backfill: rng() < 0.15 },
+        results: players.slice(offset, offset + 6).map((player, i) => ({ player_id: player.id, hero: pick(rng, ["nova", "bastion", "wraith", "sol"]), role: pick(rng, ["damage", "support", "tank"]),
+          won: i % 2 === tick % 2, damage: round(800 + rng() * 4200), healing: round(rng() * 2000), kills: Math.floor(rng() * 15), deaths: Math.floor(rng() * 9), assists: Math.floor(rng() * 18), afk_seconds: rng() < 0.1 ? Math.floor(rng() * 90) : 0, rewards: { xp: festival ? 800 : 400, coins: 120 } })),
+      });
+    }
     // One successful purchase per tick keeps a freshly started demo queryable in
     // every segment. Extra attempts and offer mix shift during double XP.
-    const attempts = 1 + (rng() < (festival ? 0.85 : 0.25) ? 1 : 0);
+    const attempts = 1 + Math.floor(players.length * (festival ? 0.14 : 0.07) + rng());
     for (let attempt = 0; attempt < attempts; attempt++) {
       const offer = pick(rng, festival ? ["event_bundle", "event_bundle", "battle_pass"] : ["skin", "battle_pass", "coin_pack"]);
       const gross = { event_bundle: 14.99, battle_pass: 9.99, skin: 4.99, coin_pack: 2.99 }[offer];
@@ -85,12 +113,13 @@ export function gameEvents(timestamp = Date.now(), scale = 1) {
         items: [{ sku: offer, quantity: 1, rarity: offer === "skin" ? "legendary" : "standard" }],
       } });
     }
+    const requests = Math.round(concurrent * (1.8 + rng() * 0.4));
     events.push({ ...base("server_heartbeat"), server: {
-      shard: `${region}-${platform}-01`, concurrent_players: Math.round((450 + p * 100) * wave * (festival ? 1.5 : 1)), capacity: 1600,
-      cpu_percent: round(incident ? 89 + rng() * 9 : 38 + rng() * 20 + (festival ? 15 : 0)),
-      tick_ms: round(incident ? 35 + rng() * 25 : 9 + rng() * 6), requests: 150 + Math.floor(rng() * 120),
-      errors: incident ? 15 + Math.floor(rng() * 25) : Math.floor(rng() * 3),
-      memory_mb: Math.round(1800 + rng() * 400), bandwidth_mbps: round(30 + rng() * 20), deployments: { ring: "canary", version: "1.8.2" },
+      shard: `${region}-${platform}-01`, concurrent_players: concurrent, capacity,
+      cpu_percent: round(incident ? 89 + rng() * 9 : 15 + utilization * 70 + rng() * 5),
+      tick_ms: round(incident ? 35 + rng() * 25 : 7 + utilization * 9 + rng() * 4), requests,
+      errors: Math.round(requests * (incident ? 0.06 + rng() * 0.04 : rng() * 0.006)),
+      memory_mb: Math.round(900 + concurrent * 3 + rng() * 80), bandwidth_mbps: round(concurrent * (0.07 + rng() * 0.02)), deployments: { ring: "canary", version: "1.8.2" },
     } });
     // Deliberately unmeasured event families for live authoring from the catalog.
     events.push({ ...base("quest_completed"), player: players[1], quest: {

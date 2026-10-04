@@ -10,6 +10,22 @@ three platforms (`pc`, `console`, `mobile`) share a deterministic five-second
 simulation. Startup loads one hour using exactly the same cadence as live traffic.
 There is no change in event density at the history/live boundary.
 
+Regional populations and platform preferences are deliberately unequal:
+
+| Region | Distinct players | PC | Console | Mobile | Shared across platforms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| US East | 560 | 300 | 220 | 120 | 40 |
+| EU West | 360 | 210 | 120 | 90 | 30 |
+| AP South | 800 | 180 | 120 | 620 | 60 |
+
+These are full-hour population sizes, before approximate-counting error, not
+concurrent users. One simulated day takes one real hour. Fictional local clocks
+(UTC−5, UTC+1, UTC+5:30) stagger evening peaks across regions, with smaller smooth
+fluctuations per platform. Concurrency drives session departures, match volume,
+purchase opportunities, requests, CPU, memory, and bandwidth. Mobile sessions
+are shorter than PC and console sessions; shard capacity scales with population.
+The simulation keeps a small traffic floor so live authoring always has samples.
+
 The accelerated scenario repeats every 20 minutes, measured from the Unix epoch:
 minutes 5–10 degrade eu-west/mobile (queues, crashes, CPU, frame time, packet loss);
 minutes 11–17 activate double XP (more sessions and event-bundle purchases).
@@ -97,21 +113,23 @@ not labels, to avoid manufacturing huge series cardinality.
 ## Reading the numbers correctly
 
 - **Active players** means distinct IDs on completed-session events within the
-  chosen range, not concurrent users (CCU). Each region has 240 players: PC sees
-  120, console 100, and mobile 80, including 30 shared across all three platforms.
-  Over a complete simulated hour, all regions therefore contain 720 distinct
-  players, versus 360 on PC, 300 on console, and 240 on mobile, before approximate
-  counting error. Platform filtering must reduce the population; grouped distinct
-  totals still cannot be summed because the shared players would be counted twice.
+  chosen range, not concurrent users (CCU). Over a complete simulated hour, all
+  regions contain 1,720 distinct players, versus 690 on PC, 460 on console, and
+  830 on mobile, before approximate counting error. Region and platform filters
+  select different populations. Grouped distinct totals cannot be summed because
+  shared players would be counted more than once.
   Approximate population shares need not sum to 100%.
 - Purchasers are drawn from a fixed subset of session players in the same tick
-  (48 of 240 IDs per region), keeping whole-range conversion meaningful. Revenue is USD,
+  (20% of each regional/platform pool), keeping whole-range conversion meaningful. Revenue is USD,
   after discount and a 30% fee, and excludes declined purchases. The gross and
   discount fields remain available for new metrics.
 - Crashed sessions and hero wins are numeric 0/1 values. Crash rate uses sum/count;
   hero win rate uses average × 100. String metrics support `approx_distinct` only.
-- Concurrent players and capacity are independent server gauge samples, one
-  shard per region/platform. Use last at that grain; never sum samples over time.
+- Concurrent players and capacity are server gauge samples, one shard per
+  region/platform. Concurrency follows regional activity and double XP; the
+  eu-west/mobile incident lowers participation while raising errors and latency.
+  Gauges and session departures share a demand model, rather than reconstructing
+  exact connected-player state. Use last at that grain; never sum samples over time.
 - Requests and errors are five-second deltas, so sums and their ratio are valid
   at any compatible rollup. Saved and chart equations aggregate inputs before
   division; range ratios are not averages of bucket ratios.

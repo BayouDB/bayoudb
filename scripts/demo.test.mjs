@@ -14,7 +14,7 @@ import {
 
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { GAME, METRICS, EQUATIONS, PLATFORMS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
+import { GAME, METRICS, EQUATIONS, REGIONS, PLATFORMS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
 import { buildDemoDashboards } from "./demo-dashboards.mjs";
 import { parseDerivedMetricDraft, validateDerivedDraftShape } from "../apps/web/lib/derived/draft.ts";
 import { compileChartEquation } from "../apps/grafana-datasource/src/equation.ts";
@@ -198,7 +198,8 @@ describe("Starfall Arena workload", () => {
     expect(event(incident, "match_completed").matchmaking.wait_ms).toBeGreaterThan(20_000);
     expect(event(baseline, "match_completed").matchmaking.wait_ms).toBeLessThan(10_000);
     expect(event(incident, "server_heartbeat").server.cpu_percent).toBeGreaterThan(85);
-    expect(event(incident, "server_heartbeat").server.errors).toBeGreaterThan(10);
+    const server = event(incident, "server_heartbeat").server;
+    expect(server.errors / server.requests).toBeGreaterThan(0.05);
     expect(festival.filter(event => event.eventName === "session_ended").length).toBeGreaterThan(baseline.filter(event => event.eventName === "session_ended").length);
     const scaled = gameEvents(start, 3).find(event => event.eventName === "match_completed");
     expect(scaled.matchmaking.wait_ms).toBeCloseTo(baseline.find(event => event.eventName === "match_completed").matchmaking.wait_ms * 3, 1);
@@ -245,21 +246,65 @@ describe("Starfall Arena workload", () => {
     }
   });
 
-  test("platform filters select smaller, partly overlapping active populations across all regions", () => {
+  test.each([0, 23 * 60_000])("regional and platform populations remain distinct over a full hour shifted by %i ms", shift => {
     const active = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
     const payers = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
-    for (let at = start; at < start + HISTORY_MS; at += TICK_MS) for (const event of gameEvents(at)) {
-      if (event.eventName === "session_ended") active[event.platform].add(event.player.id);
+    const regions = Object.fromEntries(REGIONS.map(region => [region, new Set()]));
+    for (let at = start + shift; at < start + shift + HISTORY_MS; at += TICK_MS) for (const event of gameEvents(at)) {
+      if (event.eventName === "session_ended") {
+        active[event.platform].add(event.player.id);
+        regions[event.region].add(event.player.id);
+      }
       if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") payers[event.platform].add(event.player.id);
     }
     const union = new Set(Object.values(active).flatMap(players => [...players]));
-    expect(union.size).toBe(720);
-    expect(Object.fromEntries(PLATFORMS.map(platform => [platform, active[platform].size]))).toEqual({ pc: 360, console: 300, mobile: 240 });
+    expect(union.size).toBe(1720);
+    expect(Object.fromEntries(REGIONS.map(region => [region, regions[region].size]))).toEqual({ "us-east": 560, "eu-west": 360, "ap-south": 800 });
+    expect(Object.fromEntries(PLATFORMS.map(platform => [platform, active[platform].size]))).toEqual({ pc: 690, console: 460, mobile: 830 });
     for (const [index, platform] of PLATFORMS.entries()) {
       expect(payers[platform].size).toBe(active[platform].size * 0.2);
       expect([...payers[platform]].every(id => active[platform].has(id))).toBe(true);
       for (const other of PLATFORMS.slice(index + 1)) {
-        expect([...active[platform]].filter(id => active[other].has(id)).length).toBe(90);
+        expect([...active[platform]].filter(id => active[other].has(id)).length).toBe(130);
+      }
+    }
+  });
+
+  test("regional evening peaks drive concurrency, sessions, requests, and CPU at different times", () => {
+    for (const [region, peak, trough] of [["us-east", 2.5, 32.5], ["eu-west", 47.5, 17.5], ["ap-south", 36.25, 6.25]]) {
+      const traffic = minute => {
+        const events = gameEvents(start + minute * 60_000).filter(event => event.region === region && event.platform === "pc");
+        return { server: events.find(event => event.eventName === "server_heartbeat").server, sessions: events.filter(event => event.eventName === "session_ended").length };
+      };
+      const busy = traffic(peak), quiet = traffic(trough);
+      expect(busy.server.concurrent_players).toBeGreaterThan(quiet.server.concurrent_players * 1.3);
+      expect(busy.sessions).toBeGreaterThan(quiet.sessions);
+      expect(busy.server.requests).toBeGreaterThan(quiet.server.requests);
+      expect(busy.server.cpu_percent).toBeGreaterThan(quiet.server.cpu_percent);
+      expect(busy.server.capacity).toBe(quiet.server.capacity);
+    }
+  });
+
+  test("variable traffic stays within capacity, keeps session and match identities unique, and fits history batches", () => {
+    let batch = [];
+    for (let at = start; at < start + HISTORY_MS; at += TICK_MS) {
+      const events = gameEvents(at);
+      batch.push(...events);
+      const sessions = events.filter(event => event.eventName === "session_ended").map(event => `${event.region}/${event.platform}/${event.player.id}`);
+      const matches = events.filter(event => event.eventName === "match_completed");
+      const results = matches.flatMap(event => event.results.map(row => `${event.region}/${event.platform}/${row.player_id}`));
+      expect(new Set(sessions).size).toBe(sessions.length);
+      expect(new Set(matches.map(event => event.match.id)).size).toBe(matches.length);
+      expect(results.sort()).toEqual(sessions.sort());
+      for (const { server } of events.filter(event => event.eventName === "server_heartbeat")) {
+        expect(server.concurrent_players).toBeGreaterThan(0);
+        expect(server.concurrent_players).toBeLessThanOrEqual(server.capacity);
+        expect(server.cpu_percent).toBeLessThanOrEqual(100);
+        expect(server.errors).toBeLessThanOrEqual(server.requests);
+      }
+      if ((at - start + TICK_MS) % 60_000 === 0) {
+        expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThan(2 * 1024 * 1024);
+        batch = [];
       }
     }
   });
