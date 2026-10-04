@@ -71,21 +71,26 @@ just demo --release
 That runs the entire product on machine A and puts data through it: on a fresh
 checkout it generates a `.env` with an `admin` / `bayoudb-demo-admin` login,
 starts ClickHouse and Postgres, applies migrations, starts the Next.js control
-plane and Rust engine, authors a demo descriptor and metric definition, mints an
-ingestion key, backfills an hour of `login` events, and provisions Grafana with
-the BayouDB datasource and a dashboard already pointed at the demo metric.
-Fresh events keep arriving every five seconds while it runs.
+plane and Rust engine, and launches **Starfall Arena**, a fictional multiplayer
+game. It creates **16 metrics and 3 saved equations**, backfills an hour of game
+events, and provisions three linked Grafana dashboards:
 
-The default dashboard demonstrates templating with **Region** and **Platform**
-multi-selects (including All), a **Split by** label selector, and one automatically
-repeated duration chart per selected region. Platform choices are discovered
-within the selected regions and time range. Every chart and the entire-range
-login count, average, and p99 stats follow those filters. Start with All, narrow
-to a region, then choose a platform or change the grouping; panel titles update
-with the selections. **Granularity** sets chart bucket widths from 30 seconds
-to one hour; stats still cover the entire range. The dashboard refreshes every
-30 seconds, independently of granularity. Hidden namespace and metric bindings
-keep the dashboard pointed at the seeded demo metric.
+- **Player & Match Analytics:** distinct players, session distributions, crashes,
+  match results, hero damage, array extraction, and win-rate/population formulas.
+- **Economy:** net revenue, paying players, revenue per payer, conversion, and
+  formulas combining revenue with player populations.
+- **Live Ops:** queue latency, server frame time, error rates, CPU pressure,
+  concurrency, capacity, and repeated regional charts.
+
+Fresh events arrive every five seconds. A recurring regional incident and a
+separate double-XP surge give the charts a story. Region and Platform filters,
+dynamic grouping, and 30-second to one-hour rollups make the same data explorable.
+Stats merge the entire selected range; dashboard refresh runs every 30 seconds.
+
+The events also carry **unmeasured fields and event families** for live authoring:
+client FPS, packet loss, healing, skill spread, quests, and currency sources/sinks.
+The [demo guide](./docs/demo.md) has a feature map, exact metric recipes, and a
+suggested walkthrough. Creating those metrics needs no producer changes.
 
 The default runs the Rust engine with Cargo's debug profile and the Next.js
 control plane in dev mode with hot reload. `just demo --release` uses Cargo's
@@ -100,7 +105,7 @@ on the same trusted LAN; do not replace the host with `localhost`.
 | Service | Default port | Entry point |
 | --- | ---: | --- |
 | Control plane | 3100 | Printed control-plane URL — `admin` / `bayoudb-demo-admin` on a fresh `.env` |
-| Grafana | 3001 | Printed Grafana URL — same login, dashboard *BayouDB demo — login duration* |
+| Grafana | 3001 | Printed Grafana URL — same login, home dashboard *Starfall Arena · Player & Match Analytics* |
 | Ingest engine | 8080 | Printed `/ingest` URL for remote producers |
 | MCP resource | 3100 | Printed `/api/mcp` URL |
 
@@ -127,9 +132,9 @@ keep running so a re-run is fast. `just demo-down` stops only the containers
 while preserving Postgres and ClickHouse data. `just demo-down --volumes` also
 permanently deletes their storage under `docker/data`; `-v` is the short form.
 Process logs are in `.demo/logs/`, and the demo's authored IDs and ingestion key
-in `.demo/state.json` (both git-ignored). Re-running reuses the demo descriptor,
-definition, and key rather than creating duplicates — delete them in the UI and
-they come back.
+in `.demo/state.json` (both git-ignored). Re-running reconciles the named demo metrics and equations and reuses the key.
+Acknowledged history is not replayed. Metrics you create under new names remain
+untouched; edits to the seeded fixtures are restored on the next seed.
 
 Everything the demo creates is ordinary configuration: edit the definition in
 the UI, and the engine picks the change up on its next poll, within seconds.
@@ -159,9 +164,10 @@ analyst. Use separate browser profiles, or sign out between accounts.
 - The analyst belongs to both organizations. Use the **Organization** selector
   to switch workspaces and browse each customer's descriptors and metrics;
   authoring and administration are unavailable.
-- Both customers have a `login_duration` metric, an hour of history, and fresh
-  events every five seconds. Northstar's sample latency is about three times
-  Acme's. Each owner sees only their company's catalog and data.
+- Both customers have the complete game metric/equation catalog, an hour of
+  history, and fresh events every five seconds. Northstar's `queue_seconds`
+  matchmaking wait is about three times Acme's. Each owner sees only their
+  company's catalog and data.
 
 The deployment administrator and Grafana retain the regular demo's operator
 view; Grafana is not a customer portal. The demo seeds accounts through the

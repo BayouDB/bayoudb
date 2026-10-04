@@ -120,11 +120,9 @@ for (const interrupted of [false, true])
         { name: "Demo Grafana" },
       );
       await mkdir(path.join(sandbox, "scripts"));
-      const demo = await readFile(
-        new URL("../../../scripts/demo.mjs", import.meta.url),
-        "utf8",
-      );
-      await writeFile(path.join(sandbox, "scripts/demo.mjs"), demo);
+      for (const file of ["demo.mjs", "demo-game.mjs", "demo-dashboards.mjs"]) {
+        await writeFile(path.join(sandbox, "scripts", file), await readFile(new URL(`../../../scripts/${file}`, import.meta.url), "utf8"));
+      }
       const seed = Bun.spawn(["node", "scripts/demo.mjs", "seed"], {
         cwd: sandbox,
         env: {
@@ -146,7 +144,7 @@ for (const interrupted of [false, true])
       ]);
       if (code !== 0)
         throw new Error(`Demo seed failed:\n${output}\n${errors}`);
-      expect(output).toContain("Ingested 1452 events");
+      expect(output).toContain("historical game events");
       expect(output).toContain("Query API reads back");
       expect(output).toContain("Wrote Grafana provisioning");
     } finally {

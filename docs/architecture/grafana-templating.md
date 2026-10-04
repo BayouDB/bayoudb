@@ -40,12 +40,16 @@ Grafana integration follows the pinned 12.4 runtime's `CustomVariableSupport`
 and `TemplateSrv` APIs. Variable refresh, Regex, sorting, multi-selection, All,
 URL synchronization, and panel repetition remain Grafana-owned behavior.
 
-The generated default demo dashboard fixes its seeded namespace and metric in
-hidden constant variables. Its visible Region → Platform query-variable chain
+The generated Starfall Arena demo has three linked dashboards for player/match
+analytics, economy, and live operations. Each fixes its seeded namespace and
+label-discovery metric in hidden constants. The Region → Platform query chain
 uses current-range label discovery, multi-selection, and default All expansion.
-A label-name variable controls per-function grouping, and regional panels repeat
-with scoped filters. A Granularity selector controls all time-series bucket
-widths; stats still cover the entire range. The demo refreshes every 30 seconds,
-independently of granularity. Every metric panel shares both filters.
-`scripts/demo.mjs` exports the dashboard factory used by provisioning and the
-real Grafana acceptance test.
+A label-name variable controls grouping on the dashboard's anchor metric;
+regional Live Ops panels repeat with scoped filters. Links carry region,
+platform, granularity, and time, but not the dashboard-specific metric or split.
+Every metric/equation panel shares both filters; chart formulas explicitly apply
+those filters to each input. A Granularity selector controls all series bucket
+widths; stats merge the entire range. Refresh is independently 30 seconds.
+`scripts/demo-dashboards.mjs` owns provisioning; `docs/demo.md` records the fixture
+semantics and live-authoring recipes. The production request builders and real
+Grafana acceptance exercise these generated targets.

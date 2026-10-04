@@ -312,7 +312,7 @@ demo *args: check-tools
     echo "  Detected host   ${demo_host}"
     echo "  Control plane   ${BAYOU_PUBLIC_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "  Grafana         ${BAYOU_GRAFANA_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
-    echo "                  dashboard 'BayouDB demo — login duration', datasource provisioned"
+    echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
     if $demo_saas; then
@@ -502,6 +502,11 @@ test-grafana-live:
 test-grafana-equations-live:
     cd apps/grafana-datasource && bun run build
     cd {{web_dir}} && bun run scripts/grafana-equation-live.ts
+
+# Verify every game-demo panel and render all three dashboards in a running Grafana.
+test-game-demo-live:
+    cd apps/grafana-datasource && bun run build
+    cd {{web_dir}} && bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs
 
 # build-web is last: it is the slowest, and typecheck/lint fail faster on the
 # same code. It is also the only check that exercises next.config.ts as it is

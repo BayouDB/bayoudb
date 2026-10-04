@@ -8,7 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
 
-type Customer = { organizationId: string; namespaceId: string; definitionId: string; queryKey: string };
+type Customer = { organizationId: string; namespaceId: string; catalog: { metrics: Record<string, { id: string }> }; queryKey: string };
 type DemoState = {
   customers: Record<string, Customer>;
   users: Record<string, { email: string; password: string }>;
@@ -20,7 +20,7 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
   let traffic: ChildProcess | undefined;
   try {
     await mkdir(path.join(sandbox, "scripts"));
-    for (const file of ["demo.mjs", "demo-saas.mjs"])
+    for (const file of ["demo.mjs", "demo-saas.mjs", "demo-game.mjs", "demo-dashboards.mjs"])
       await copyFile(path.resolve("../../scripts", file), path.join(sandbox, "scripts", file));
     const env = {
       ...process.env,
@@ -33,13 +33,15 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
     };
     const run = (command: string) => promisify(execFile)("node", ["scripts/demo-saas.mjs", command], { cwd: sandbox, env, timeout: 120_000 });
     const first = await run("seed");
-    expect(first.stdout).toContain("Acme Analytics: 1452 events");
-    expect(first.stdout).toContain("Northstar Commerce: 1452 events");
+    expect(first.stdout).toContain("Acme Analytics:");
+    expect(first.stdout).toContain("Northstar Commerce:");
     const statePath = path.join(sandbox, ".demo/saas-state.json");
     const state: DemoState = JSON.parse(await readFile(statePath, "utf8"));
     expect((await stat(statePath)).mode & 0o777).toBe(0o600);
     await run("seed");
-    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(state);
+    const repeated: DemoState = JSON.parse(await readFile(statePath, "utf8"));
+    expect(repeated.users).toEqual(state.users);
+    for (const slug of Object.keys(state.customers)) expect(repeated.customers[slug].catalog).toEqual(state.customers[slug].catalog);
     const accounts = await run("accounts");
     expect(accounts.stdout).toContain("/login?email=owner%40acme.demo.bayoudb.test");
     expect(accounts.stdout).toContain("Read-only analyst");
@@ -51,7 +53,7 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
       headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
       body: JSON.stringify({
         namespaceId: customer.namespaceId,
-        source: { kind: "metric", definitionId: customer.definitionId, version: { mode: "current" }, aggregation: { kind } },
+        source: { kind: "metric", definitionId: customer.catalog.metrics.queue_seconds.id, version: { mode: "current" }, aggregation: { kind } },
         from: new Date(Date.now() - 7_200_000).toISOString(),
         to: new Date(Date.now() + 60_000).toISOString(),
         groupBy: [], filters: [], seriesLimit: 1000, pointLimit: 50_000,
@@ -93,8 +95,8 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
         await signIn(page, `owner@${slug.slice(5)}.demo.bayoudb.test`);
         await expect(page.getByLabel("Organization", { exact: true })).toContainText(name);
         await page.goto(`${fixture.controlOrigin}/descriptors`);
-        await expect(page.getByText(`${name} login events`, { exact: true })).toBeVisible();
-        await expect(page.getByText(`${other} login events`, { exact: true })).toHaveCount(0);
+        await expect(page.getByText(`${name} game events`, { exact: true })).toBeVisible();
+        await expect(page.getByText(`${other} game events`, { exact: true })).toHaveCount(0);
         await page.goto(`${fixture.controlOrigin}/keys`);
         await expect(page.getByRole("button", { name: "Create query key" })).toBeVisible();
         const forbidden = await context.request.get(`${fixture.controlOrigin}/api/platform/users`);
@@ -120,8 +122,8 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
         }
         await expect(page.getByLabel("Organization", { exact: true })).toContainText(name);
         await page.goto(`${fixture.controlOrigin}/descriptors`);
-        await expect(page.getByText(`${name} login events`, { exact: true })).toBeVisible();
-        await expect(page.getByText(`${other} login events`, { exact: true })).toHaveCount(0);
+        await expect(page.getByText(`${name} game events`, { exact: true })).toBeVisible();
+        await expect(page.getByText(`${other} game events`, { exact: true })).toHaveCount(0);
         const forbidden = await context.request.post(`${fixture.controlOrigin}/api/control/query-keys`, {
           headers: { origin: fixture.controlOrigin }, data: { name: "Forbidden" },
         });

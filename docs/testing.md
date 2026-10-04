@@ -18,6 +18,19 @@ login, platform organization provisioning/switching, catalog separation, and
 one-time query-key state clearing in Chromium. These suites use isolated databases
 on the shared stack.
 
+## Demo acceptance
+
+`bun test scripts/demo.test.mjs` checks the deterministic game workload with the
+real Zen evaluator, saved-equation publish validation, generated panel contracts,
+scoped labels, correlated incidents, and bounded checkpointed delivery. The game
+Grafana acceptance seeds isolated databases through the public APIs, checks every
+panel request at All/1m and eu-west/mobile/5m, verifies event vs array row counts
+and reseed identity/history reuse, renders all three dashboards, and checks that
+cross-dashboard links carry only shared filters. It then reads retained samples,
+authors four unseeded scalar/array/filtered metrics, and verifies that ordinary
+live ticks populate them without producer changes. Evidence goes to
+`target/benchmark-results/game-demo/`.
+
 `storage-migration.live.ts` reproduces the demo's schema-v1 snapshot rejection,
 then exercises fresh and interrupted upgrades, data preservation, idempotence, and
 the actual demo seed script's ingestion/Query API/Grafana provisioning path.
@@ -99,6 +112,7 @@ Three layers, three homes, three commands.
 | Derived shipping capacity diagnostic (operator-run) | `apps/web/scripts/query-capacity.ts` | Yes | `just benchmark-derived-query-shipping-capacity` |
 | Grafana chart equations, including UI save/reload (operator-run) | `apps/web/scripts/grafana-equation-live.ts` | Yes + running Grafana | `just test-grafana-equations-live` |
 | Grafana dashboard templating and variable editor | `apps/grafana-datasource/scripts/templating-live.mjs` | Yes + running Grafana | From `apps/web`: `bun --env-file ../../.env ../grafana-datasource/scripts/templating-live.mjs` |
+| Starfall Arena demo panels, formulas, restart safety, and rendered dashboards | `apps/grafana-datasource/scripts/game-demo-live.mjs` | Yes + running Grafana | `just test-game-demo-live` |
 | Grafana 12.4.6 proxy runtime (operator-run) | `apps/web/scripts/grafana-live.ts` | Yes + Docker | `just test-grafana-live` |
 
 Chart-equation acceptance covers grouped unique users against global and

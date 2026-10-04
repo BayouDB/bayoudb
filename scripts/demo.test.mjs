@@ -8,7 +8,22 @@ import {
   localEngineOrigin,
   selectDemoHost,
   writeProvisioning,
+  ingest,
+  seedDemoHistory,
 } from "./demo.mjs";
+
+import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
+import { GAME, METRICS, EQUATIONS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
+import { buildDemoDashboards } from "./demo-dashboards.mjs";
+import { parseDerivedMetricDraft, validateDerivedDraftShape } from "../apps/web/lib/derived/draft.ts";
+import { compileChartEquation } from "../apps/grafana-datasource/src/equation.ts";
+const { evaluateExpressionSync } = createRequire(import.meta.url)("../apps/web/node_modules/@gorules/zen-engine");
+const namespaceId = randomUUID();
+const catalog = {
+  metrics: Object.fromEntries(METRICS.map(spec => [spec.name, { id: randomUUID(), metricId: randomUUID(), version: 1 }])),
+  equations: Object.fromEntries(EQUATIONS.map(spec => [spec.name, { id: randomUUID(), version: 1 }])),
+};
 
 const demoSource = await readFile(new URL("./demo.mjs", import.meta.url), "utf8");
 
@@ -147,7 +162,11 @@ describe("demo Grafana provisioning", () => {
       await mkdir(datasourceDir, { recursive: true });
       await writeFile(datasourcePath, "legacy provisioning with a credential\n", { mode: 0o600 });
 
-      await writeProvisioning("namespace-id", "definition-id", root);
+      await writeProvisioning(namespaceId, catalog, root);
+      for (const file of ["bayoudb-demo", "bayoudb-demo-economy", "bayoudb-demo-live-ops"]) {
+        const dashboard = JSON.parse(await readFile(path.join(root, "dashboards", `${file}.json`), "utf8"));
+        expect(dashboard.panels.length).toBeGreaterThan(8);
+      }
 
       const provisioning = await readFile(datasourcePath, "utf8");
       expect(provisioning).toContain("queryKey: $__env{BAYOU_DEMO_QUERY_KEY}");
@@ -158,4 +177,174 @@ describe("demo Grafana provisioning", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+
+describe("Starfall Arena workload", () => {
+  const start = 1_800_000_000_000; // On a 20-minute cycle boundary.
+  test("history and live ticks are deterministic and contain every catalog event plus an unmatched shape", () => {
+    const events = gameEvents(start);
+    expect(gameEvents(start + 1)).toEqual(events);
+    expect(new Set(events.filter(event => event.game === GAME).map(event => event.eventName)).size).toBe(6);
+    expect(events.some(event => event.telemetry === "player_feedback" && !event.eventName && !event.game)).toBe(true);
+    expect(new Set(events.filter(event => event.game).map(event => `${event.region}/${event.platform}`)).size).toBe(9);
+    expect(events.every(event => event.timestamp === start)).toBe(true);
+  });
+
+  test("the regional incident correlates queue delay, server pressure, and crashes; festival increases sessions", () => {
+    const baseline = gameEvents(start), incident = gameEvents(start + 6 * 60_000), festival = gameEvents(start + 12 * 60_000);
+    const affected = events => events.filter(event => event.region === "eu-west" && event.platform === "mobile");
+    const event = (events, name) => affected(events).find(event => event.eventName === name);
+    expect(event(incident, "match_completed").matchmaking.wait_ms).toBeGreaterThan(20_000);
+    expect(event(baseline, "match_completed").matchmaking.wait_ms).toBeLessThan(10_000);
+    expect(event(incident, "server_heartbeat").server.cpu_percent).toBeGreaterThan(85);
+    expect(event(incident, "server_heartbeat").server.errors).toBeGreaterThan(10);
+    expect(festival.filter(event => event.eventName === "session_ended").length).toBeGreaterThan(baseline.filter(event => event.eventName === "session_ended").length);
+    const scaled = gameEvents(start, 3).find(event => event.eventName === "match_completed");
+    expect(scaled.matchmaking.wait_ms).toBeCloseTo(baseline.find(event => event.eventName === "match_completed").matchmaking.wait_ms * 3, 1);
+  });
+
+  test("every declared metric extracts typed finite values and valid scoped labels using the real Zen evaluator", () => {
+    const exercised = new Set(), skipped = new Set();
+    for (let at = start; at < start + 20 * 60_000; at += 30_000) {
+      const events = gameEvents(at);
+      for (const spec of METRICS) for (const event of events.filter(event => event.eventName === spec.eventName)) {
+        if (spec.filterExpression && !evaluateExpressionSync(spec.filterExpression, event)) { skipped.add(spec.name); continue; }
+        const rows = spec.rowSource.kind === "array" ? event[spec.rowSource.path].map(item => ({ event, item })) : [event];
+        for (const row of rows) {
+          const value = evaluateExpressionSync(spec.valueExpression, row);
+          expect(typeof value, spec.name).toBe(spec.valueType === "numeric" ? "number" : "string");
+          if (spec.valueType === "numeric") expect(Number.isFinite(value), spec.name).toBe(true);
+          for (const label of spec.labels) {
+            const source = label.source === "item" ? row.item : event;
+            expect(["string", "number", "boolean"]).toContain(typeof label.path.split(".").reduce((value, key) => value[key], source));
+          }
+          exercised.add(spec.name);
+        }
+      }
+    }
+    expect(exercised.size).toBe(METRICS.length);
+    // Additional purchase attempts include failures while the first succeeds.
+    for (let at = start + TICK_MS; at < start + 60_000; at += TICK_MS) {
+      for (const event of gameEvents(at).filter(event => event.eventName === "purchase_attempted" && event.commerce.status === "declined")) {
+        expect(evaluateExpressionSync(METRICS.find(spec => spec.name === "net_revenue_usd").filterExpression, event)).toBe(false);
+        skipped.add("net_revenue_usd");
+      }
+    }
+    expect(skipped.has("net_revenue_usd")).toBe(true);
+  });
+
+  test("payers belong to the active population and array players match the emitting sessions", () => {
+    for (const at of [start, start + 6 * 60_000, start + 12 * 60_000]) {
+      const events = gameEvents(at);
+      const players = new Set(events.filter(event => event.eventName === "session_ended").map(event => event.player.id));
+      for (const event of events) {
+        if (event.eventName === "purchase_attempted") expect(players.has(event.player.id)).toBe(true);
+        for (const row of event.results ?? []) expect(players.has(row.player_id)).toBe(true);
+      }
+    }
+  });
+
+  test("leaves live-authoring material unseeded and inherits the descriptor timestamp", () => {
+    expect(METRICS.some(spec => ["quest_completed", "economy_transaction"].includes(spec.eventName))).toBe(false);
+    for (const field of ["device.fps", "network.packet_loss_pct", "item.healing", "matchmaking.skill_spread"]) {
+      expect(METRICS.some(spec => spec.valueExpression === field)).toBe(false);
+    }
+    for (const spec of METRICS) expect(metricDraft(spec, namespaceId, randomUUID()).timestampSource).toBeNull();
+  });
+
+  test("saved equations satisfy the actual publish contract and pin current source versions", () => {
+    for (const spec of EQUATIONS) {
+      const draft = parseDerivedMetricDraft(equationDraft(spec, namespaceId, catalog.metrics));
+      expect(validateDerivedDraftShape(draft, "publish")).toEqual({});
+      for (const input of draft.inputs) expect(Object.values(catalog.metrics).some(metric => metric.metricId === input.sourceMetricVersionId)).toBe(true);
+    }
+  });
+
+  test("all dashboard targets reference seeded sources, valid labels, and compilable formulas", () => {
+    const specs = new Map(METRICS.map(spec => [catalog.metrics[spec.name].id, spec]));
+    const kinds = new Set();
+    for (const dashboard of buildDemoDashboards(namespaceId, catalog)) {
+      const ids = dashboard.panels.map(panel => panel.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const panel of dashboard.panels) for (const target of panel.targets ?? []) {
+        kinds.add(target.sourceKind);
+        if (panel.type === "stat") {
+          expect(target.timeMode).toBe("range");
+          expect(target.bucketSeconds).toBeUndefined();
+          expect(target.equation?.bucketSeconds).toBeUndefined();
+        }
+        if (target.sourceKind === "inline_equation") {
+          expect(compileChartEquation(target.equation).error).toBeUndefined();
+          for (const input of target.equation.inputs) {
+            const labels = specs.get(input.definitionId).labels.map(label => label.name);
+            for (const label of [...input.groupBy, ...input.filters.map(filter => filter.label)]) expect(labels).toContain(label);
+          }
+        } else if (target.sourceKind === "metric") {
+          const spec = specs.get(target.definitionId);
+          if (spec.valueType === "string") expect(target.aggregations.every(aggregation => aggregation.kind === "approx_distinct")).toBe(true);
+          const labels = spec.labels.map(label => label.name);
+          for (const label of [...target.aggregations.flatMap(aggregation => aggregation.groupBy), ...target.filters.map(filter => filter.label)]) {
+            if (label !== "$split") expect(labels).toContain(label);
+          }
+        } else expect(Object.values(catalog.equations).some(equation => equation.id === target.definitionId)).toBe(true);
+      }
+    }
+    expect([...kinds].sort()).toEqual(["derived_metric", "inline_equation", "metric"]);
+  });
+});
+
+describe("demo delivery", () => {
+  test("rejects partial acknowledgements and never retries a data POST", async () => {
+    const original = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return Response.json({ accepted: 1, rejected: [], groups: [{ committed: true }, { committed: false, error_kind: "transport" }] }, { status: 207 }); };
+    try {
+      await expect(ingest("test", [{}])).rejects.toThrow("partially rejected");
+      expect(calls).toBe(1);
+    } finally { globalThis.fetch = original; }
+  });
+
+  test("resumes bounded history batches and skips completed backfill", async () => {
+    const original = globalThis.fetch;
+    let events = 0, batches = 0;
+    const state = { history: { next: 0, end: 2 * 60_000, complete: false } };
+    globalThis.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (!Array.isArray(body)) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      events += body.length; batches++;
+      expect(Buffer.byteLength(options.body)).toBeLessThan(2 * 1024 * 1024);
+      return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
+    };
+    try {
+      const count = await seedDemoHistory("test", state, async () => {}, 1, 120_000);
+      expect(count).toBe(events);
+      expect(batches).toBe(2);
+      expect(state.history.complete).toBe(true);
+      expect(await seedDemoHistory("test", state, async () => {}, 1, 120_000)).toBe(0);
+      expect(batches).toBe(2);
+      state.lastTick = 120_000;
+      const previousEvents = events;
+      await seedDemoHistory("test", state, async () => {}, 1, 130_000);
+      expect(events - previousEvents).toBe(gameEvents(125_000).length);
+      expect(HISTORY_MS / TICK_MS).toBe(720);
+    } finally { globalThis.fetch = original; }
+  });
+  test("an uncertain historical acknowledgement cannot be silently replayed", async () => {
+    const original = globalThis.fetch;
+    let dataPosts = 0;
+    const state = { history: { next: 0, end: 60_000, complete: false } };
+    globalThis.fetch = async (_url, options) => {
+      if (!Array.isArray(JSON.parse(options.body))) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      dataPosts++;
+      throw new Error("response lost after possible commit");
+    };
+    try {
+      await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("response lost");
+      expect(state.history.pending).toBe(true);
+      await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("refusing to replay");
+      expect(dataPosts).toBe(1);
+    } finally { globalThis.fetch = original; }
+  });
+
 });

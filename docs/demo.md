@@ -1,0 +1,146 @@
+# Starfall Arena demo
+
+Run `just demo` (or `just demo --release`). Open the printed Grafana URL: the
+home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
+**Economy** and **Live Ops**. The console contains **Starfall Arena events**, 16
+base metrics, and three saved equations in the default namespace.
+
+Everything is synthetic. Three regions (`us-east`, `eu-west`, `ap-south`) and
+three platforms (`pc`, `console`, `mobile`) share a deterministic five-second
+simulation. Startup loads one hour using exactly the same cadence as live traffic.
+There is no change in event density at the history/live boundary.
+
+The accelerated scenario repeats every 20 minutes, measured from the Unix epoch:
+minutes 5–10 degrade eu-west/mobile (queues, crashes, CPU, frame time, packet loss);
+minutes 11–17 activate double XP (more sessions and event-bundle purchases).
+Every initial hour contains three complete cycles, regardless of launch time.
+The traffic is illustrative rather than a balanced game or production capacity
+benchmark. It does not claim retention, DAU, or concurrent users from session IDs.
+
+## Walkthrough
+
+1. **Player & Match Analytics:** show count, distinct strings, numeric averages
+   and percentiles. Change Region, Platform, and Split by. Explain that a match's
+   `results[]` yields several hero-damage rows with both event and item labels.
+2. Open **Win rate by hero → Edit → Formula**: `A * 100` converts the mean of
+   0/1 wins into a percentage without authoring a saved metric. The player-share
+   formula divides grouped distinct players by a broadcast population total.
+3. **Economy:** show filtered net receipts and the saved `revenue_per_payer_usd`
+   equation. Open that equation in the console to inspect pinned inputs and
+   region/platform alignment. Contrast it with the dashboard's editable payer
+   conversion and revenue-per-active-player formulas.
+4. **Live Ops:** select eu-west and mobile; correlate queue tails, server errors,
+   CPU, and crashes. Change Granularity from 1m to 5m. Whole-range stats retain
+   their meaning; they merge source states before evaluating equations.
+5. Create a fresh metric from an existing catalog sample using a recipe below.
+   Keep the producer running; the first new points arrive after the engine's
+   next metadata poll and a live tick. No JSON editing or redeployment is needed.
+
+Dashboard links preserve Region, Platform, Granularity, and time. Split by is
+local to each dashboard, so a match-map split does not become an invalid economy
+split. Each dashboard refreshes every 30 seconds. The provisioned datasource excludes
+still-filling buckets so the live edge does not manufacture a traffic trough.
+
+## Feature map
+
+| Feature | Seeded example |
+| --- | --- |
+| Numeric values and ingest expressions | `session_minutes`, `queue_seconds` divide source units |
+| String values / approximate distinct | `active_players`, `paying_players`, `match_players` |
+| Event filter | Revenue and payer metrics require `commerce.status == "completed"` |
+| Array row source and scoped labels | `hero_damage`, `hero_wins`, `match_players` use `results`; hero comes from the item, region/platform from the event |
+| Count / sum / avg / max | Sessions, receipts, match duration, queue waits |
+| Percentiles and spread | Session p95, queue p50/p99, server frame-time standard deviation |
+| Gauge semantics | Charts use `last` concurrency and capacity per region/platform shard |
+| Saved equations | `crash_rate_pct`, `revenue_per_payer_usd`, `server_error_rate_pct` |
+| Ad-hoc chart formulas | Win rate, conversion, revenue/player, capacity utilization |
+| Match and broadcast alignment | Regional revenue/player; regional/platform distinct population divided by a total |
+| Range vs time-series evaluation | Whole-range stats versus rollup charts |
+| Dashboard variables and repetition | Region → Platform chain, All, Split by, Granularity, repeated regional queues |
+| Descriptor indexing and key binding | `game == "starfall_arena"` plus indexed `eventName`; each metric binds one event name |
+| Timestamp inheritance | All seeded metrics inherit the descriptor's epoch-millisecond `timestamp`, with reject-on-failure |
+| Catalog discovery / unmatched events | Six indexed event families; unmatched `player_feedback` supports new-descriptor authoring |
+| Tenant isolation | `just demo --saas` seeds both customer organizations; Northstar's queue wait is 3× Acme's |
+
+## Live-authoring recipes
+
+For these recipes choose **Starfall Arena events**, bind the indicated
+`eventName`, keep the inherited timestamp, and use 30-second granularity.
+Unless stated otherwise, use a numeric value and one row per event. Suggested
+names below are deliberately absent from the seeded catalog.
+
+| New metric | Event | Value | Filter | Labels (output ← path, scope) |
+| --- | --- | --- | --- | --- |
+| `client_fps` | `session_ended` | `device.fps` | none | region, platform, tier ← device.tier (event) |
+| `packet_loss_pct` | `session_ended` | `network.packet_loss_pct` | none | region, platform (event) |
+| `new_player_minutes` | `session_ended` | `session.duration_seconds / 60` | `player.cohort == "new"` | region, platform, acquisition ← player.acquisition (event) |
+| `hero_healing` | `match_completed` | `item.healing` | none | region, platform (event); hero ← hero, role ← role (item); array path `results` |
+| `match_skill_spread` | `match_completed` | `matchmaking.skill_spread` | none | region, platform, mode ← match.mode (event) |
+| `quest_attempts` | `quest_completed` | `quest.attempts` | none | region, platform, quest ← quest.id, difficulty ← quest.difficulty (event) |
+| `coin_sources` | `economy_transaction` | `economy.amount` | `economy.direction == "source"` | region, platform (event) |
+| `coin_sinks` | `economy_transaction` | `economy.amount` | `economy.direction == "sink"` | region, platform (event) |
+
+After creating sources/sinks, use sum inputs and `A - B` in Grafana, or publish a
+saved net-currency equation. For a new descriptor, find the unmatched payload
+with `telemetry: "player_feedback"`, index `telemetry`, use the `timestamp` field,
+and create `feedback_rating` from `feedback.rating` with region from
+`feedback.region`. A small `_bayouDemoReadiness` unmatched probe can also appear;
+it is infrastructure readiness, not game traffic.
+
+Additional untouched fields include RTT, device memory, tutorial completion,
+battle-pass ownership, purchase discounts, provider, SKU arrays, kills/deaths/
+assists, AFK time, quest rewards, balances, and server bandwidth/deployment ring.
+Filters evaluate once per event; array values see `{event,item}`. Do not put an
+item expression into an event filter. Keep player/match/order IDs as values,
+not labels, to avoid manufacturing huge series cardinality.
+
+## Reading the numbers correctly
+
+- **Active players** means distinct IDs on completed-session events within the
+  chosen range. IDs overlap across platforms; grouped distinct totals cannot be
+  summed. Approximate population shares need not sum to 100%.
+- Purchasers are drawn from a fixed subset of session players in the same tick
+  (48 of 240 IDs per region), keeping whole-range conversion meaningful. Revenue is USD,
+  after discount and a 30% fee, and excludes declined purchases. The gross and
+  discount fields remain available for new metrics.
+- Crashed sessions and hero wins are numeric 0/1 values. Crash rate uses sum/count;
+  hero win rate uses average × 100. String metrics support `approx_distinct` only.
+- Concurrent players and capacity are independent server gauge samples, one
+  shard per region/platform. Use last at that grain; never sum samples over time.
+- Requests and errors are five-second deltas, so sums and their ratio are valid
+  at any compatible rollup. Saved and chart equations aggregate inputs before
+  division; range ratios are not averages of bucket ratios.
+- The catalog retains bounded examples, not a replayable event log. New metrics
+  start collecting after publication. Existing history cannot produce a new
+  metric retroactively.
+
+## Restart and recovery
+
+The seed reconciles its named fixtures through the ordinary control APIs,
+restoring their definitions and enabled state. Your metrics under other names
+are untouched. Keep `.demo/state.json` (and `.demo/saas-state.json` for SaaS)
+alongside the database: they hold credentials, fixture IDs, and history progress.
+Seed and traffic should each run in only one process per demo state file.
+
+The producer waits for the complete authored snapshot, then sends one-minute
+history batches. Every acknowledgement checkpoints the next tick. A completed
+window is never replayed on restart. The simulator fills only the unattempted
+tail after its saved cursor, capped at the most recent hour, so restarting after
+a long pause still opens populated dashboards. Live attempts are checkpointed
+before sending; failed/uncertain live ticks leave a gap and are not retried.
+Recreated or changed individual metrics collect subsequent traffic (including
+newly simulated downtime); already-sent history is not replayed to fill them.
+Deleting the entire demo database and its state starts a fresh history window.
+
+A data POST is never automatically retried. A partial write, lost response, or
+interrupted checkpoint may have already committed some rows. An unfinished
+`history.pending` stops reseeding to prevent silent double counting. For a
+throwaway demo, use the documented full reset (`just demo-down --volumes`) and
+remove the demo state files before starting over; this deletes all local demo
+storage. To preserve other data, inspect the failed batch before editing its
+checkpoint; skipping that minute leaves an honest gap. Never blindly clear the
+pending flag and replay an uncertain batch.
+
+Sources: `scripts/demo-game.mjs` defines payloads and catalog drafts;
+`scripts/demo-dashboards.mjs` defines dashboards; `scripts/demo.mjs` coordinates
+seeding, verification, provisioning, and live traffic.

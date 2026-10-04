@@ -5,17 +5,14 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  backfill,
   control,
   defaultNamespaceId,
-  ensureDefinition,
-  ensureDescriptor,
+  ensureDemoCatalog,
   ensureIngestionKey,
-  ingest,
-  ingestWhenAuthorized,
-  liveEvents,
+  seedDemoHistory,
+  postDemoTick,
   login,
-  verifyQuery,
+  verifyDemoCatalog,
 } from "./demo.mjs";
 
 export const CUSTOMERS = [
@@ -103,20 +100,23 @@ async function seed() {
       });
     await ensureUser(cookie, state, customer.email, `${customer.name} owner`, administrator.id);
     await ensureUser(cookie, state, ANALYST_EMAIL, "Demo analyst", viewer.id);
-    saved.namespaceId = await defaultNamespaceId(cookie);
-    saved.descriptorId = await ensureDescriptor(cookie, `${customer.name} login events`);
-    saved.definitionId = await ensureDefinition(cookie, saved.descriptorId, saved.namespaceId, "login_duration");
+    const namespaceId = await defaultNamespaceId(cookie);
+    if (saved.namespaceId !== namespaceId) {
+      delete saved.history;
+      delete saved.lastTick;
+    }
+    saved.namespaceId = namespaceId;
+    saved.catalog = await ensureDemoCatalog(cookie, namespaceId, `${customer.name} game events`);
     const key = await ensureIngestionKey(cookie, saved);
     saved.ingestionKeyId = key.id;
     saved.ingestionKey = key.apiKey;
     await save(state);
     await ensureQueryKey(cookie, saved);
     await save(state);
-    const events = backfill(customer.scale);
-    await ingestWhenAuthorized(key.apiKey, events);
-    const result = await verifyQuery(saved.namespaceId, saved.definitionId, events[0].timestamp - 1000, Date.now() + 1000, saved.queryKey);
-    if (!result.points) throw new Error(`${customer.name} has no queryable demo data`);
-    console.log(`==> ${customer.name}: ${events.length} events, ${result.points} points across ${result.series} series`);
+    const count = await seedDemoHistory(key.apiKey, saved, () => save(state), customer.scale);
+    await postDemoTick(key.apiKey, saved, () => save(state), customer.scale);
+    await verifyDemoCatalog(saved.namespaceId, saved.catalog, saved.queryKey);
+    console.log(`==> ${customer.name}: ${count} historical game events; 16 metrics and 3 equations ready`);
   }
   console.log("==> SaaS customer organizations are ready");
 }
@@ -129,7 +129,7 @@ async function accounts() {
     if (!identity) throw new Error("SaaS demo accounts are missing; run just demo --saas");
     console.log(`\n  ${role}\n    ${publicOrigin()}/login?email=${encodeURIComponent(email)}\n    ${email} / ${identity.password}`);
   }
-  console.log("\n  Customer admins manage their own metrics, keys, roles, and membership.\n  Shared storage, account provisioning, and Grafana remain deployment-admin tools.\n  Compare login_duration: Northstar's sample latency is about 3× Acme's.\n  In the analyst account, use the Organization selector to compare both.\n");
+  console.log("\n  Customer admins manage their own metrics, keys, roles, and membership.\n  Shared storage, account provisioning, and Grafana remain deployment-admin tools.\n  Compare queue_seconds: Northstar's matchmaking wait is about 3× Acme's.\n  In the analyst account, use the Organization selector to compare both.\n");
 }
 
 async function traffic() {
@@ -138,8 +138,7 @@ async function traffic() {
     for (const customer of CUSTOMERS) {
       const saved = state.customers[customer.slug];
       if (!saved?.ingestionKey) throw new Error("SaaS producer key is missing; run just demo --saas");
-      const events = liveEvents(customer.scale);
-      try { await ingest(saved.ingestionKey, events); }
+      try { await postDemoTick(saved.ingestionKey, saved, () => save(state), customer.scale); }
       catch (error) { console.error(`${customer.name}: ${error.message}`); }
     }
     await new Promise(resolve => setTimeout(resolve, 5_000));

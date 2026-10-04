@@ -1,0 +1,180 @@
+/** From apps/web: bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs */
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { chromium, expect } from "../../web/node_modules/@playwright/test/index.mjs";
+import { FullStackFixture } from "../../web/integration/full-stack-fixture.ts";
+import { control, ensureDemoCatalog, ensureIngestionKey, seedDemoHistory, verifyDemoCatalog, waitForDemoSnapshot, postDemoTick } from "../../../scripts/demo.mjs";
+import { buildDemoDashboards } from "../../../scripts/demo-dashboards.mjs";
+import { HISTORY_MS, TICK_MS, REGIONS, PLATFORMS, gameEvents, metricDraft } from "../../../scripts/demo-game.mjs";
+import { buildApiRequest, buildDerivedApiRequest, targetAggregations } from "../src/contract.ts";
+import { buildEquationApiRequest } from "../src/equation.ts";
+import { BayouTemplating } from "../src/templating.ts";
+import { templateService } from "../tests/template-service.ts";
+
+const root = path.resolve(import.meta.dirname, "../../..");
+const evidence = path.join(root, "target/benchmark-results/game-demo");
+const grafanaOrigin = process.env.BAYOU_TEST_GRAFANA_URL ?? "http://127.0.0.1:3001";
+const user = process.env.BAYOU_ADMIN_USERNAME ?? "admin", password = process.env.BAYOU_ADMIN_PASSWORD ?? "admin";
+const auth = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+const grafana = (url, init = {}) => fetch(`${grafanaOrigin}${url}`, { ...init, headers: { authorization: auth, "content-type": "application/json", ...init.headers } });
+const uid = `game-demo-${Date.now()}`;
+const dashboardIds = [];
+let browser, relay, createdDatasource = false;
+console.log("Starting isolated game-demo acceptance");
+const fixture = await FullStackFixture.start();
+try {
+  process.env.BAYOU_CONTROL_PLANE_URL = fixture.controlOrigin;
+  process.env.BAYOU_PUBLIC_URL = fixture.controlOrigin;
+  process.env.BAYOU_ENGINE_ADDR = new URL(fixture.engineOrigin).host;
+  const cookie = await fixture.login();
+  const namespaceId = await fixture.defaultNamespaceId(cookie);
+  const catalog = await ensureDemoCatalog(cookie, namespaceId);
+  const key = await ensureIngestionKey(cookie, {});
+  const queryKey = await fixture.mutate(cookie, "/api/control/query-keys", { name: "Game acceptance" });
+  const state = {};
+  const now = Math.floor(Date.now() / 30_000) * 30_000;
+  const count = await seedDemoHistory(key.apiKey, state, async () => {}, 1, now);
+  assert(count > 50_000);
+  assert.deepEqual(await ensureDemoCatalog(cookie, namespaceId), catalog, "reseeding must preserve source/version identities");
+  assert.equal(await seedDemoHistory(key.apiKey, state, async () => {}, 1, now), 0, "acknowledged history must not replay");
+  await verifyDemoCatalog(namespaceId, catalog, queryKey.key, now);
+  const from = new Date(now - HISTORY_MS), to = new Date(now);
+  const query = async (body, equation = false) => {
+    const response = await fetch(`${fixture.controlOrigin}/api/query/v1${equation ? "/equation" : ""}`, { method: "POST", headers: { authorization: `Bearer ${queryKey.key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert(result.series.length > 0, "panel must have series");
+    assert(result.series.every(series => series.points.length && series.points.every(point => Number.isFinite(point.value))), "panel must have finite points");
+    return result;
+  };
+  const dashboards = buildDemoDashboards(namespaceId, catalog, uid);
+  let requestsChecked = 0;
+  for (const selection of [
+    { region: REGIONS, platform: PLATFORMS, split: "region", granularity: "1m" },
+    { region: ["eu-west"], platform: ["mobile"], split: "platform", granularity: "5m" },
+  ]) {
+    const template = new BayouTemplating(templateService({ namespace: namespaceId, ...selection }));
+    for (const dashboard of dashboards) for (const panel of dashboard.panels) for (const raw of panel.targets ?? []) {
+      const target = template.query(raw);
+      const requests = target.sourceKind === "inline_equation" ? [buildEquationApiRequest(target, from, to)]
+        : target.sourceKind === "derived_metric" ? [buildDerivedApiRequest(target, from, to)]
+          : targetAggregations(target).map(aggregation => buildApiRequest(target, aggregation, from, to));
+      for (const body of requests) { await query(body, target.sourceKind === "inline_equation"); requestsChecked++; }
+    }
+  }
+  // Verify event vs array-row accounting against the original payload stream.
+  let sessions = 0, results = 0;
+  for (let at = from.getTime(); at < now; at += TICK_MS) for (const event of gameEvents(at)) {
+    if (event.eventName === "session_ended") sessions++;
+    results += event.results?.length ?? 0;
+  }
+  for (const [name, expected] of [["session_minutes", sessions], ["hero_damage", results]]) {
+    const response = await query({ namespaceId, source: { kind: "metric", definitionId: catalog.metrics[name].id, version: { mode: "current" }, aggregation: { kind: "count" } },
+      from: from.toISOString(), to: to.toISOString(), timeMode: "range", groupBy: [], filters: [], seriesLimit: 1000, pointLimit: 50_000 });
+    assert.equal(response.series[0].points[0].value, expected);
+  }
+  console.log(`All ${requestsChecked} generated panel requests passed, including filtered 5m rollups and range formulas`);
+  relay = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/query/v1")) return new Response(null, { status: 404 });
+    return fetch(`${fixture.controlOrigin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body: request.method === "GET" ? undefined : await request.arrayBuffer() });
+  } });
+  const created = await grafana("/api/datasources", { method: "POST", body: JSON.stringify({ uid, name: uid, type: "bayoudb-datasource", access: "proxy", jsonData: { apiUrl: `http://host.docker.internal:${relay.port}`, excludeInProgress: true }, secureJsonData: { queryKey: queryKey.key } }) });
+  assert.equal(created.status, 200, await created.text());
+  createdDatasource = true;
+  const idMap = new Map(dashboards.map((dashboard, index) => [dashboard.uid, `${uid}-${index}`]));
+  for (const dashboard of dashboards) {
+    dashboard.uid = idMap.get(dashboard.uid);
+    dashboard.time = { from: from.toISOString(), to: to.toISOString() };
+    dashboard.refresh = "";
+    dashboard.links = dashboard.links.map(link => ({ ...link, url: [...idMap].reduce((url, [before, after]) => url.replace(before, after), link.url) }));
+    const response = await grafana("/api/dashboards/db", { method: "POST", body: JSON.stringify({ dashboard, overwrite: true }) });
+    assert.equal(response.status, 200, await response.text());
+    dashboardIds.push(dashboard.uid);
+  }
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+  await page.route("**/public/plugins/bayoudb-datasource/module.js*", route => route.fulfill({ path: path.join(root, "apps/grafana-datasource/dist/module.js"), contentType: "application/javascript" }));
+  const errors = [], failures = [], responses = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("response", async response => {
+    if (!response.url().includes("/bayou/api/query/v1") || response.request().method() !== "POST") return;
+    if (response.status() >= 400) failures.push(`${response.status()} ${await response.text()}`);
+    else try { responses.push({ request: response.request().postDataJSON(), body: await response.json() }); } catch { /* Navigation cancellation. */ }
+  });
+  await page.goto(`${grafanaOrigin}/login`);
+  assert.equal(await page.evaluate(async ({ user, password }) => (await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user, password }) })).status, { user, password }), 200);
+  await mkdir(evidence, { recursive: true });
+  for (const [index, dashboard] of dashboards.entries()) {
+    responses.length = 0;
+    await page.goto(`${grafanaOrigin}/d/${dashboard.uid}`);
+    for (const panel of dashboard.panels) {
+      const heading = page.getByRole("heading", { name: panel.title.includes("${") ? new RegExp(`^${panel.title.split("${")[0]}`) : panel.title, exact: !panel.title.includes("${") }).first();
+      await heading.scrollIntoViewIfNeeded();
+    }
+    await expect.poll(() => responses.filter(({ body }) => body.series?.some(series => series.points?.length)).length, { timeout: 30_000 }).toBeGreaterThan(5);
+    assert.deepEqual(errors, []); assert.deepEqual(failures, []);
+    await page.getByRole("heading", { name: dashboard.panels[0].title, exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(evidence, `${index + 1}-dashboard.png`) });
+    console.log(`Rendered ${dashboard.title}`);
+  }
+  // Real link interpolation must preserve shared filters but reset anchor/split.
+  await page.goto(`${grafanaOrigin}/d/${dashboards[0].uid}?var-region=eu-west&var-platform=mobile&var-split=map&var-granularity=5m`);
+  await page.getByRole("link", { name: "Starfall Arena · Economy", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(dashboards[1].uid));
+  assert.equal(new URL(page.url()).searchParams.get("var-region"), "eu-west");
+  assert.equal(new URL(page.url()).searchParams.get("var-platform"), "mobile");
+  assert.equal(new URL(page.url()).searchParams.get("var-granularity"), "5m");
+  await expect(page.getByRole("heading", { name: "Revenue by region", exact: true })).toBeVisible();
+  assert.deepEqual(errors, []); assert.deepEqual(failures, []);
+  await page.screenshot({ path: path.join(evidence, "4-filtered-economy.png") });
+  // Live authoring uses retained samples and the unchanged generator.
+  let samples;
+  await expect.poll(async () => {
+    samples = await control(cookie, "GET", `/api/control/descriptors/${catalog.descriptorId}/catalog`);
+    return samples.entries.length;
+  }, { timeout: 30_000 }).toBe(6);
+  const recipes = [
+    { name: "client_fps", eventName: "session_ended", valueExpression: "device.fps" },
+    { name: "quest_attempts", eventName: "quest_completed", valueExpression: "quest.attempts" },
+    { name: "hero_healing", eventName: "match_completed", valueExpression: "item.healing", rowSource: { kind: "array", path: "results" } },
+    { name: "coin_sources", eventName: "economy_transaction", valueExpression: "economy.amount", filterExpression: 'economy.direction == "source"' },
+  ];
+  const fresh = [];
+  for (const recipe of recipes) {
+    const sample = samples.entries.find(entry => JSON.parse(entry.keyValues.eventName) === recipe.eventName);
+    assert(sample, `${recipe.eventName} must have a retained sample`);
+    const payload = await control(cookie, "GET", `/api/control/descriptors/${catalog.descriptorId}/catalog/${sample.keyHash}`);
+    assert.equal(JSON.parse(Buffer.from(payload.payloadBase64, "base64").toString()).eventName, recipe.eventName);
+    const draft = metricDraft({ description: "Live-authoring acceptance", valueType: "numeric", filterExpression: null, rowSource: { kind: "event" },
+      labels: ["region", "platform"].map(name => ({ name, path: name, source: "event" })), ...recipe }, namespaceId, catalog.descriptorId);
+    const result = await control(cookie, "POST", "/api/control/definitions", draft);
+    fresh.push(result.value.definitionId);
+  }
+  await waitForDemoSnapshot(key.apiKey);
+  // Adjacent ticks cover both source/sink directions using ordinary live data.
+  const liveAt = Math.floor(Date.now() / TICK_MS) * TICK_MS;
+  await postDemoTick(key.apiKey, state, async () => {}, 1, liveAt);
+  await postDemoTick(key.apiKey, state, async () => {}, 1, liveAt + TICK_MS);
+  for (const definitionId of fresh) {
+    const result = await query({ namespaceId, source: { kind: "metric", definitionId, version: { mode: "current" }, aggregation: { kind: "sum" } },
+      from: new Date(liveAt - 30_000).toISOString(), to: new Date(liveAt + 2 * TICK_MS).toISOString(), timeMode: "range", groupBy: ["region", "platform"], filters: [], seriesLimit: 1000, pointLimit: 50_000 });
+    assert.equal(result.series.length, 9, "newly authored metric must collect in every segment");
+  }
+  console.log("Four new metrics collected from unchanged traffic using retained catalog samples");
+  await writeFile(path.join(evidence, "result.json"), JSON.stringify({ passed: true, events: count, requestsChecked, checks: ["all panel requests", "all and filtered rollups", "range equations", "source/version idempotence", "history reuse", "event/array accounting", "three rendered dashboards", "cross-dashboard filter links", "sample-backed live authoring from unchanged events"], errors, failures }, null, 2));
+  console.log("Game demo acceptance passed");
+} catch (error) {
+  if (browser) {
+    const page = browser.contexts()[0]?.pages()[0];
+    if (page) { await mkdir(evidence, { recursive: true }); await page.screenshot({ path: path.join(evidence, "failure.png") }); console.error((await page.locator("body").innerText()).slice(-4000)); }
+  }
+  throw error;
+} finally {
+  await browser?.close();
+  for (const id of dashboardIds) await grafana(`/api/dashboards/uid/${id}`, { method: "DELETE" });
+  if (createdDatasource) await grafana(`/api/datasources/uid/${uid}`, { method: "DELETE" });
+  relay?.stop(true);
+  await fixture.stop();
+}
