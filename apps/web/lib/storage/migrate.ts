@@ -88,7 +88,7 @@ export async function migrateTenantStorage(
   await query(
     "ALTER TABLE metrics_ingest_strings ADD COLUMN IF NOT EXISTS tenant_id LowCardinality(String) FIRST",
   );
-  for (const object of STORAGE_SCHEMA.filter((object) => object.name === "ingest_summary" || object.name === "metric_summary" || object.target))
+  for (const object of STORAGE_SCHEMA.filter((object) => object.name === "ingest_summary" || object.name === "metric_summary" || object.name === "event_archive" || object.target))
     await query(object.sql);
   const checked = await inspectStorage(input, false, fetcher);
   if (checked.missingObjects.length)
