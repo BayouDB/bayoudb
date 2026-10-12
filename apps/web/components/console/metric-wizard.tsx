@@ -41,7 +41,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { isKeySelector } from "@/lib/db/metadata-types";
+import { isKeySelector, type DefinitionDescriptor } from "@/lib/db/metadata-types";
 import {
   timestampPoliciesEqual,
   timestampSourceFromColumns,
@@ -88,7 +88,6 @@ import { View, ViewHeader } from "./primitives";
 import { AuthoringPanel, GuidedAuthoringWorkspace } from "./wizard";
 import { DescriptorSampleDialog } from "./descriptor-sample-dialog";
 import { MetricEventScope } from "./metric-event-scope";
-import { newMetricAssociation } from "@/lib/ui/metric-scope";
 import { useMetricMatchingExamples } from "./use-metric-matching-examples";
 import { MetricTestExamples, useMetricExamples } from "./metric-test-examples";
 
@@ -595,7 +594,8 @@ export function MetricWizard({
   descriptors,
   namespaces,
   initialNamespaceId,
-  initialDescriptorId,
+  initialAssociation,
+  initialEventError,
   returnTo,
   definition,
   canReadSamples,
@@ -603,7 +603,8 @@ export function MetricWizard({
   descriptors: Descriptor[];
   namespaces: Namespace[];
   initialNamespaceId: string;
-  initialDescriptorId?: string;
+  initialAssociation?: DefinitionDescriptor;
+  initialEventError?: string;
   returnTo: string | null;
   definition?: Definition | null;
   canReadSamples: boolean;
@@ -618,15 +619,9 @@ export function MetricWizard({
         ? fromDefinition(definition)
         : {
             ...blankDraft(initialNamespaceId),
-            descriptors: initialDescriptorId
-              ? [
-                  descriptors.find((item) => item.id === initialDescriptorId),
-                ].flatMap((descriptor) =>
-                  descriptor ? [newMetricAssociation(descriptor)] : [],
-                )
-              : [],
+            descriptors: initialAssociation ? [initialAssociation] : [],
           },
-    [definition, initialNamespaceId, initialDescriptorId, descriptors],
+    [definition, initialNamespaceId, initialAssociation],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
@@ -1059,6 +1054,9 @@ export function MetricWizard({
       <AuthoringPanel
         title={["Source events", "Measurement", "Metric details"][step]!}
       >
+        {step === 0 && initialEventError ? (
+          <Alert variant="warn"><AlertDescription>{initialEventError}</AlertDescription></Alert>
+        ) : null}
         {content}
       </AuthoringPanel>
       {examplePanel}

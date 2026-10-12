@@ -291,7 +291,7 @@ test("a valid configuration can reach review and save disabled without reading o
         },
       ]}
       initialNamespaceId={definition.namespaceId}
-      initialDescriptorId={descriptor.id}
+      initialAssociation={{ descriptorId: descriptor.id, keyBinding: [{ path: "eventName", values: [] }] }}
       returnTo={null}
       canReadSamples={false}
     />,

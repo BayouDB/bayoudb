@@ -54,4 +54,18 @@ test("catalog searches beyond page one, opens focused details, and fits desktop 
   await expect(page.getByText("No retained events", { exact: true })).toBeVisible();
   await page.goto(`${fixture.controlOrigin}/catalog?scope=descriptor&descriptor=${descriptorId}&key=125`);
   await expect(page.getByLabel("Retained event payload")).toContainText("checkout.124");
+  await page.getByRole("link", { name: "Create Metric", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Replace descriptor 1" })).toContainText("Checkout events");
+  await expect(page.getByRole("button", { name: "Choose values for eventName", exact: true })).toContainText('"checkout.124"');
+  await expect(page.getByRole("button", { name: "Choose values for appName", exact: true })).toContainText('"storefront"');
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+  await expect(page.getByLabel("Selected test event", { exact: true })).toContainText("checkout.124");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByLabel("Value field", { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("catalog-create-metric.png"), fullPage: true });
+
+  await page.goto(`${fixture.controlOrigin}/metrics/new?descriptor=${descriptorId}&key=9999`);
+  await expect(page.getByText(/Could not preselect the catalog event/)).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Replace descriptor 1" })).toContainText("Checkout events");
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
 });

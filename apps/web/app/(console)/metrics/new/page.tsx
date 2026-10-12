@@ -11,6 +11,8 @@ import {
 } from "@/components/ui/empty";
 import { hasPermission, type ControlPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
+import { readDescriptorSample } from "@/lib/catalog/service";
+import { newMetricAssociation } from "@/lib/ui/metric-scope";
 
 import { firstParameter, metricDescriptors, metricNamespaces, resolveNamespace } from "../data";
 
@@ -20,6 +22,7 @@ export default async function NewMetricPage({
   searchParams: Promise<{
     namespace?: string | string[];
     descriptor?: string | string[];
+    key?: string | string[];
     returnTo?: string | string[];
   }>;
 }) {
@@ -52,14 +55,33 @@ export default async function NewMetricPage({
     if (requestedDescriptor && !initialDescriptor) notFound();
     const namespace = resolveNamespace(namespaces, query.namespace);
     if (query.namespace !== undefined && !namespace) notFound();
+    let initialAssociation = initialDescriptor ? newMetricAssociation(initialDescriptor) : undefined;
+    let initialEventError: string | undefined;
+    const keyHash = firstParameter(query.key);
+    const canReadSamples = hasPermission(session, "descriptor_samples:read");
+    if (keyHash !== undefined) {
+      if (!initialDescriptor) notFound();
+      if (!canReadSamples) {
+        initialEventError = "Preselecting this event requires sample read permission. Choose event values manually.";
+      } else {
+        try {
+          const sample = await readDescriptorSample(initialDescriptor.id, keyHash);
+          if ("oversized" in sample) throw new Error("Retained sample exceeds the size limit.");
+          initialAssociation = newMetricAssociation(initialDescriptor, sample.keyValues);
+        } catch {
+          initialEventError = "Could not preselect the catalog event. It may have expired or changed. Choose event values manually or reopen it from the catalog.";
+        }
+      }
+    }
     return (
       <MetricWizard
         descriptors={descriptors}
-        initialDescriptorId={initialDescriptor?.id}
+        initialAssociation={initialAssociation}
+        initialEventError={initialEventError}
         namespaces={namespaces}
         initialNamespaceId={namespace?.id ?? ""}
         returnTo={firstParameter(query.returnTo) ?? null}
-        canReadSamples={hasPermission(session, "descriptor_samples:read")}
+        canReadSamples={canReadSamples}
       />
     );
   });
