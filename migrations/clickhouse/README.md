@@ -253,3 +253,9 @@ Migration `0020` adds shared ingest-time overview rollups with 30-day retention.
 For a configured local destination, stop ingestion and run `just storage-migrate`
 to install and validate the objects and publish storage schema v3. Existing data
 is retained; summaries begin with new inserts. See [overview semantics](../../docs/architecture/ingest-overview.md).
+
+Migration `0021` adds opt-in descriptor event archives with per-row TTL. Run
+Postgres migration `0025_metric_backfill.sql`, then `just storage-migrate` for a
+configured destination to install and validate storage schema v4. Fresh setup
+uses v4 automatically. Archiving remains off until enabled per descriptor; old
+metric aggregates cannot supply event history. See [backfill semantics](../../docs/architecture/backfill.md).

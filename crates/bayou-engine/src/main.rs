@@ -69,6 +69,10 @@ async fn main() -> anyhow::Result<()> {
         .with_validation_ingest_token(validation_ingest_token)
         .with_sampling_enabled(sampling_enabled);
     let snapshot_state = state.snapshot_state();
+    tokio::spawn(bayou_engine::backfill::run(
+        snapshot_client.clone(),
+        snapshot_state.clone(),
+    ));
     tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 
     tracing::info!(

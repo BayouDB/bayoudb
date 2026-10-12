@@ -27,6 +27,7 @@ export async function listDescriptorsUsing(
       id: descriptors.id,
       name: descriptors.name,
       selectors: descriptors.selectors,
+      archiveRetentionHours: descriptors.archiveRetentionHours,
       enabled: descriptors.enabled,
       revision: descriptors.revision,
       createdAt: descriptors.createdAt,

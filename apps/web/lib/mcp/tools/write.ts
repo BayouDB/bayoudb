@@ -103,6 +103,7 @@ const baseDraft = z.object({
   rowSource,
   labels: z.array(z.object({ name: z.string(), path: z.string(), source: z.enum(["event", "item"]) })),
   timestampSource: timestampSource.nullable(),
+  backfillHours: z.union([z.literal(1), z.literal(24), z.literal(168)]).nullable().optional(),
 });
 const formula: z.ZodType<unknown> = z.lazy(() => z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("input"), slot: z.number().int().min(0).max(7) }),
@@ -153,6 +154,7 @@ const equationDraft = z.object({ ...equationDraftFields, name: metricName });
 const equationPreviewDraft = z.object({ ...equationDraftFields, name: z.string() });
 const queryDraft = z.record(z.string(), z.unknown());
 const descriptorDraft = z.object({
+  archiveRetentionHours: z.union([z.literal(1), z.literal(24), z.literal(168)]).nullable().optional(),
   name: z.string(),
   selectors: z.array(selector),
   timestampSource,

@@ -73,6 +73,7 @@ pub struct RuntimeSnapshot {
     pub schedule: Arc<RuntimeSchedule>,
     pub ingestion_api_keys: Arc<[IngestionApiKeyHash]>,
     pub sampling: Arc<SamplingConfiguration>,
+    pub archive_retention: HashMap<DescriptorId, u16>,
     pub storage: Option<Arc<crate::storage::RuntimeStorage>>,
     pub(crate) storage_connection: Option<crate::storage::StorageConnection>,
     installed_at: Instant,
@@ -116,6 +117,7 @@ impl RuntimeSnapshot {
                     .expect("an empty runtime index is valid"),
             }),
             ingestion_api_keys: Arc::from([]),
+            archive_retention: HashMap::new(),
             sampling: Arc::new(SamplingConfiguration::default()),
             storage: None,
             storage_connection: None,
@@ -153,6 +155,7 @@ impl RuntimeSnapshot {
             version: SnapshotVersion(version),
             schedule: Arc::new(RuntimeSchedule::Indexed { resolver, index }),
             ingestion_api_keys: ingestion_api_keys.into(),
+            archive_retention: HashMap::new(),
             sampling: Arc::new(sampling),
             storage: None,
             storage_connection: None,
@@ -288,6 +291,7 @@ struct WireIngestionApiKey {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireDescriptor {
+    archive_retention_hours: Option<u16>,
     descriptor_id: Uuid,
     selectors: Vec<WireDescriptorSelector>,
     #[serde(default)]
@@ -563,6 +567,7 @@ fn build_tenant(wire: WireTenant, version: u64) -> Result<RuntimeSnapshot, Snaps
     let ingestion_api_keys = build_api_keys(wire.ingestion_api_keys)?;
     let wire_descriptors = wire.descriptors;
     let mut sampling = SamplingConfiguration::default();
+    let mut archive_retention = HashMap::new();
     if let Some(unmatched) = wire.unmatched_sampling {
         validate_sampling_ttl(unmatched.sample_scope_id, unmatched.ttl_hours)?;
         if unmatched.enabled {
@@ -580,6 +585,15 @@ fn build_tenant(wire: WireTenant, version: u64) -> Result<RuntimeSnapshot, Snaps
     let mut descriptors = Vec::with_capacity(wire_descriptors.len());
     for descriptor in wire_descriptors {
         let id = DescriptorId::from_uuid(descriptor.descriptor_id);
+        if let Some(hours) = descriptor.archive_retention_hours {
+            if !matches!(hours, 1 | 24 | 168) {
+                return Err(SnapshotBuildError::Descriptor {
+                    descriptor_id: descriptor.descriptor_id,
+                    message: "invalid archive retention".to_owned(),
+                });
+            }
+            archive_retention.insert(id, hours);
+        }
         // Validated before the selectors are touched, so an out-of-range TTL
         // still reports as a sampling error rather than being masked by a
         // selector error on the same descriptor. The scope itself cannot be
@@ -670,6 +684,7 @@ fn build_tenant(wire: WireTenant, version: u64) -> Result<RuntimeSnapshot, Snaps
         sampling,
     );
     snapshot.tenant_id = Some(wire.tenant_id);
+    snapshot.archive_retention = archive_retention;
     Ok(snapshot)
 }
 

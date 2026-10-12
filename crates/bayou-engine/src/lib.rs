@@ -45,6 +45,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod backfill;
 pub mod batch;
 pub mod config;
 pub mod otel;

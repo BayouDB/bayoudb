@@ -333,7 +333,7 @@ async fn ingest(
     // `Variable` is Rc-backed and intentionally !Send. Keep it in this scope
     // and drop it before the ClickHouse await so the axum future remains Send.
     let request_millis = now_unix_millis();
-    let (accepted, rejected, extracted, samples) = {
+    let (accepted, rejected, extracted, samples, archive) = {
         let batch = match Batch::parse(&body) {
             Ok(batch) => batch,
             Err(error) => return request_rejection(&error),
@@ -370,9 +370,33 @@ async fn ingest(
             &extracted,
             request_millis,
         );
+        let mut archive = Vec::new();
+        let mut archive_bytes = 0usize;
+        for (event, resolution) in batch.events().iter().zip(&extracted.resolutions) {
+            let event_id = uuid::Uuid::new_v4();
+            for descriptor in &resolution.descriptor_ids {
+                if let Some(hours) = snapshot.archive_retention.get(descriptor) {
+                    archive_bytes = archive_bytes.saturating_add(event.raw().len() + 256);
+                    if archive_bytes > 32 * 1024 * 1024 || archive.len() >= 100_000 {
+                        return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"error":{"code":"archive_limit_exceeded","message":"Split the batch or reduce overlapping archived descriptors"}}))).into_response();
+                    }
+                    archive.push(bayou_clickhouse::ArchiveRow {
+                        tenant_id: tenant.to_owned(),
+                        descriptor_id: descriptor.as_uuid(),
+                        event_id,
+                        received_at_ms: request_millis,
+                        expires_at_ms: request_millis + i64::from(*hours) * 3_600_000,
+                        payload: event.raw().to_owned(),
+                    });
+                }
+            }
+        }
         let rejected = batch.into_rejected();
-        (accepted, rejected, extracted, samples)
+        (accepted, rejected, extracted, samples, archive)
     };
+    if storage.archive.write(&archive).await.is_err() {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":{"code":"archive_write_failed","message":"Archive acknowledgement failed; metric writes were not attempted. Retrying may duplicate archived events."}}))).into_response();
+    }
     // Body buffered and parsed; the `Variable` intermediates are already gone
     // (the block above scoped them out). Release the body-memory admission
     // permit now, before `writer.write().await`, so an in-flight write no

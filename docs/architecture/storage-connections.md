@@ -26,4 +26,6 @@ resume without discarding the source table or duplicating copied sample IDs.
 
 Storage schema v3 adds the shared ingest overview tables and materialized views.
 Upgrading v2 creates these objects without rewriting metrics or samples; counters
-start at installation. The engine requires v3 and verifies summary read/write grants.
+start at installation. Storage schema v4 adds `event_archive`; upgrading v3 creates the archive without
+rewriting existing rows. The engine requires v4 and verifies archive and summary
+read/write grants. Descriptor retention remains off until explicitly enabled.

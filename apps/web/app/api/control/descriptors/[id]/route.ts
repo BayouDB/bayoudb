@@ -29,6 +29,7 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
       return editDescriptorUsing(getDb(), id, {
         name: requiredString(body.name, "name"),
         selectors: body.selectors as DescriptorSelector[],
+        archiveRetentionHours: body.archiveRetentionHours as number | null | undefined,
         timestampSource: parseTimestampSource(body.timestampSource, { nullable: false }),
       }, revision);
     });

@@ -39,6 +39,7 @@ export type DescriptorAssociationMutation = {
 };
 
 export type CreateDescriptor = {
+  archiveRetentionHours?: number | null;
   name: string;
   selectors: DescriptorSelector[];
   /**
@@ -122,7 +123,11 @@ function validateDescriptor(input: CreateDescriptor): CreateDescriptor {
     return { path, expected };
   });
 
-  return { name, selectors, timestampSource: validateTimestampSource(input.timestampSource) };
+  const archiveRetentionHours = input.archiveRetentionHours ?? null;
+  if (archiveRetentionHours !== null && ![1, 24, 168].includes(archiveRetentionHours)) {
+    throw new ApplicationError("validation", "Invalid archive retention", { archiveRetentionHours: ["must be null, 1, 24, or 168 hours"] });
+  }
+  return { name, selectors, archiveRetentionHours, timestampSource: validateTimestampSource(input.timestampSource) };
 }
 
 /**
@@ -169,6 +174,7 @@ export async function createDescriptorUsing(
       .values({
         name: validated.name,
         selectors: validated.selectors,
+        archiveRetentionHours: validated.archiveRetentionHours,
         ...descriptorTimestampColumns(validated.timestampSource),
       })
       .returning({ descriptorId: descriptors.id, revision: descriptors.revision });
@@ -224,6 +230,7 @@ export async function editDescriptorUsing(
       .set({
         name: validated.name,
         selectors: validated.selectors,
+        archiveRetentionHours: validated.archiveRetentionHours,
         ...descriptorTimestampColumns(validated.timestampSource),
         revision: sql`${descriptors.revision} + 1`,
         updatedAt: new Date(),

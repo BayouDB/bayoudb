@@ -82,7 +82,7 @@ for (const interrupted of [false, true])
       }
       await fixture.migrateStorage();
       const [after] = await sql<StoredConnection[]>`SELECT * FROM storage_connections`;
-      expect(after!.schema_version).toBe(3);
+      expect(after!.schema_version).toBe(4);
       expect(after!.revision).toBe(before!.revision + 1);
       expect({
         ...after,
@@ -172,5 +172,23 @@ test("summary schema upgrades version 2 without rewriting stored metrics", async
     const migrated = await fixture.currentSnapshotVersion();
     await fixture.migrateStorage();
     expect(await fixture.currentSnapshotVersion()).toBe(migrated);
+  } finally { await sql.end(); await fixture.stop(); }
+}, 120_000);
+
+test("archive schema upgrades version 3 and preserves stored metrics", async () => {
+  const fixture = await FullStackFixture.start();
+  const sql = postgres(fixture.postgresUrl, { max: 1 });
+  try {
+    await fixture.clickhouse("DROP TABLE event_archive", fixture.clickhouseDatabase);
+    await fixture.clickhouse("INSERT INTO metrics_ingest (tenant_id,metric_id,bucket_ts,event_ts,granularity_s,label_hash,labels,value) VALUES ('default','00000000-0000-0000-0000-000000000001',now(),now(),30,1,map(),13)", fixture.clickhouseDatabase);
+    await sql`UPDATE storage_connections SET schema_version = 3`;
+    await fixture.migrateStorage();
+    const [stored] = await sql<StoredConnection[]>`SELECT * FROM storage_connections`;
+    expect(stored!.schema_version).toBe(4);
+    expect((await fixture.clickhouse("SELECT count() FROM event_archive FORMAT TabSeparated", fixture.clickhouseDatabase)).trim()).toBe("0");
+    expect((await fixture.clickhouse("SELECT sumMerge(num_sum) FROM metrics FORMAT TabSeparated", fixture.clickhouseDatabase)).trim()).toBe("13");
+    const version = await fixture.currentSnapshotVersion();
+    await fixture.migrateStorage();
+    expect(await fixture.currentSnapshotVersion()).toBe(version);
   } finally { await sql.end(); await fixture.stop(); }
 }, 120_000);

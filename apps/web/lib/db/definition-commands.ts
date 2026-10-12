@@ -1,4 +1,5 @@
 import "server-only";
+import { backfillHours, queueBackfill } from "./backfills";
 
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -47,6 +48,7 @@ import {
 import { rowSourceColumns, rowSourceFromColumns } from "./row-sources";
 
 export type DefinitionDraft = {
+  backfillHours?: number | null;
   /**
    * The namespace this logical definition belongs to. Changing it on an edit is
    * a catalog-only move: it does not change what a stored point means, so it
@@ -509,6 +511,8 @@ export async function createDefinitionAggregateUsing(
       ? afterCreateOrAuthorize as DefinitionAuthorization
       : undefined
   );
+  const lookback = backfillHours(input.backfillHours);
+  if (lookback !== null && !input.enabled) throw validationError({ backfillHours: ["backfill requires an enabled new metric"] });
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
   return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
@@ -541,6 +545,7 @@ export async function createDefinitionAggregateUsing(
     if (!version) throw new Error("failed to create metric definition version");
     await replaceAssociations(tx, definition.id, draft.descriptors);
     const result = { definitionId: definition.id, metricId: version.id, version: 1, revision: definition.revision, breaking: false };
+    if (lookback !== null) await queueBackfill(tx, draft, result, lookback);
     await afterCreate?.(tx, draft, result);
     return result;
   }));
@@ -554,6 +559,7 @@ export async function editDefinitionAggregateUsing(
   validateExpressions: ExpressionValidator,
   authorize?: DefinitionAuthorization,
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
+  if (input.backfillHours != null) throw validationError({ backfillHours: ["backfill is available only when creating a metric"] });
   const draft = normalizeDraft(input);
   await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
   return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {

@@ -80,6 +80,7 @@ export async function metricDescriptors(principal: UserPrincipal): Promise<Descr
     id: row.id,
     name: row.name,
     selectors: row.selectors,
+    archiveRetentionHours: row.archiveRetentionHours,
     enabled: row.enabled,
     revision: row.revision,
     timestampSource: row.timestampSource,

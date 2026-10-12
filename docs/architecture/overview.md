@@ -25,7 +25,12 @@ The workflow:
 
 Mechanically: a stateless Rust engine receives events, resolves descriptors, evaluates rules with [Zen](https://github.com/gorules/zen), and writes pre-bucketed rows into ClickHouse, which does the aggregation. A Next.js app owns authoring, metadata, and the query surface. See [Architecture](overview.md#architecture).
 
-**One honest limit.** "Decide later" means later than *instrumentation*, not later than *ingest*. Extraction happens as events arrive and raw payloads are not retained, so a new definition produces data from the moment it is created — there is no backfill over history. [Sampling](events.md#event-sampling) keeps a small window of raw payloads, but for authoring and preview, not replay.
+**History is opt-in.** Descriptors can retain every matching raw event for 1 hour,
+1 day, or 7 days. An enabled new metric can request a creation-time backfill from
+that archive through the same Rust extractor. Ordinary live activation still uses
+snapshot propagation; archival gaps and expired events cannot be recovered.
+[Sampling](events.md#event-sampling) remains representative authoring data, not
+replay history. See [archive and backfill semantics](backfill.md).
 
 ## Goals / Non-Goals
 

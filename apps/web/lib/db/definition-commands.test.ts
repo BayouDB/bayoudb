@@ -353,3 +353,14 @@ describe("bindings validated against descriptor selectors", () => {
     }]);
   });
 });
+
+describe("creation-only backfill", () => {
+  test("rejects invalid lookbacks and disabled jobs before opening a transaction", async () => {
+    for (const backfillHours of [0, 2, -1, "24", true]) {
+      await expect(createDefinitionAggregateUsing(unusedDatabase, draft({ enabled: true, backfillHours: backfillHours as number }), () => undefined))
+        .rejects.toBeInstanceOf(ApplicationError);
+    }
+    await expect(createDefinitionAggregateUsing(unusedDatabase, draft({ backfillHours: 1 }), () => undefined))
+      .rejects.toBeInstanceOf(ApplicationError);
+  });
+});

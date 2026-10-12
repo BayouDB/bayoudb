@@ -565,6 +565,7 @@ export const descriptors = pgTable(
     tenantId: tenantColumn(),
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
+    archiveRetentionHours: integer("archive_retention_hours"),
     selectors: jsonb("selectors").$type<DescriptorSelector[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -589,6 +590,7 @@ export const descriptors = pgTable(
     ),
   },
   (table) => [
+    check("descriptors_archive_retention_check", sql`${table.archiveRetentionHours} IN (1, 24, 168)`),
     check("descriptors_revision_positive_check", sql`${table.revision} > 0`),
     check("descriptors_name_nonempty_check", sql`length(btrim(${table.name})) > 0`),
     check(
@@ -1090,3 +1092,29 @@ export const queryApiKeys = pgTable("query_api_keys", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
 });
+
+/** Creation-only jobs. Runtime claims are privileged; tenant status reads use RLS. */
+export const metricBackfills = pgTable("metric_backfills", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: tenantColumn(),
+  definitionId: uuid("definition_id").notNull(),
+  metricId: uuid("metric_id").notNull(),
+  namespaceId: uuid("namespace_id").notNull(),
+  snapshot: jsonb("snapshot").$type<import("../engine/snapshot").TenantSnapshot>().notNull(),
+  storageConnectionId: uuid("storage_connection_id").notNull(),
+  storageRevision: integer("storage_revision").notNull(),
+  fromMs: bigint("from_ms", { mode: "number" }).notNull(),
+  toMs: bigint("to_ms", { mode: "number" }).notNull(),
+  status: text("status").notNull().default("queued"),
+  claimToken: uuid("claim_token"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  scannedEvents: integer("scanned_events").notNull().default(0),
+  committedRows: integer("committed_rows").notNull().default(0),
+  errorCode: text("error_code"),
+}, table => [
+  unique("metric_backfills_metric_unique").on(table.tenantId, table.metricId),
+  check("metric_backfills_status_check", sql`${table.status} IN ('queued','running','completed','failed','interrupted')`),
+  check("metric_backfills_range_check", sql`${table.fromMs} < ${table.toMs}`),
+  index("metric_backfills_status_index").on(table.status),
+]);

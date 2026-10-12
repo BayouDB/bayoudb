@@ -233,6 +233,8 @@ export async function inspectStorage(
         ["INSERT", "ingest_summary"],
         ["INSERT", "metric_summary"],
         ["SELECT", "event_key_samples"],
+        ["SELECT", "event_archive"],
+        ["INSERT", "event_archive"],
         ["INSERT", "metrics_ingest"],
         ["INSERT", "metrics_ingest_strings"],
         ["INSERT", "metrics"],

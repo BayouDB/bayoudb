@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "objects": [
     {
       "name": "metrics",
@@ -389,6 +389,47 @@
       "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings_summary TO metric_summary AS\nSELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, minute;",
       "target": "metric_summary",
       "select": "SELECT tenant_id, metric_id, toStartOfMinute(now()) AS minute,\n    countState() AS observations,\n    uniqCombined64State(14)(label_hash) AS series,\n    max(now()) AS last_seen\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, minute"
+    },
+    {
+      "name": "event_archive",
+      "sql": "CREATE TABLE IF NOT EXISTS event_archive\n(\n    tenant_id LowCardinality(String),\n    descriptor_id UUID,\n    received_at_ms Int64,\n    event_id UUID,\n    expires_at_ms Int64,\n    payload String\n)\nENGINE = MergeTree\nPARTITION BY toDate(fromUnixTimestamp64Milli(received_at_ms, 'UTC'))\nORDER BY (tenant_id, descriptor_id, received_at_ms, event_id)\nTTL toDateTime(intDiv(expires_at_ms + 999, 1000), 'UTC') DELETE\nSETTINGS index_granularity = 8192;\n",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "LowCardinality(String)",
+          "default": ""
+        },
+        {
+          "name": "descriptor_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "received_at_ms",
+          "type": "Int64",
+          "default": ""
+        },
+        {
+          "name": "event_id",
+          "type": "UUID",
+          "default": ""
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "Int64",
+          "default": ""
+        },
+        {
+          "name": "payload",
+          "type": "String",
+          "default": ""
+        }
+      ],
+      "engine": "MergeTree",
+      "orderBy": "(tenant_id, descriptor_id, received_at_ms, event_id)",
+      "partitionBy": "toDate(fromUnixTimestamp64Milli(received_at_ms, 'UTC'))",
+      "ttl": "toDateTime(intDiv(expires_at_ms + 999, 1000), 'UTC') DELETE",
+      "indexes": []
     }
   ]
 }

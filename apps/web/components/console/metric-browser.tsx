@@ -1,4 +1,5 @@
 "use client";
+import { BackfillStatus } from "./backfill-status";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -917,6 +918,7 @@ function MetricDetail({
           </div> : null}
         </div>
 
+        {row.kind === "metric" ? <BackfillStatus definitionId={row.definitionId} /> : null}
         <Tabs key={row.definitionId} defaultValue="definition">
           <TabsList aria-label="Metric detail">
             <TabsTrigger value="definition">Definition</TabsTrigger>

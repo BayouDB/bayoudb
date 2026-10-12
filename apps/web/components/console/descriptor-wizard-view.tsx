@@ -136,6 +136,7 @@ export function DescriptorWizardView({
   const [descriptor, setDescriptor] = useState(initialDescriptor ?? null);
   const [draft, setDraft] = useState<DescriptorDraft>(() => ({
     name: initialDescriptor?.name ?? "",
+    archiveRetentionHours: initialDescriptor?.archiveRetentionHours ?? null,
     selectors: structuredClone(initialDescriptor?.selectors ?? []),
     timestampSource: initialDescriptor ? timestampSourceFromColumns(initialDescriptor, "descriptor")! : { kind: "wallClock" },
   }));
@@ -238,7 +239,7 @@ export function DescriptorWizardView({
         journey.setSeed({ eventJson: results.find(example => example.result.kind === "match")?.json ?? "", descriptorId: result.value.descriptorId, descriptorName: values.name, keyHash: null, requiredSnapshotVersion: result.snapshotVersion, metric: null, equation: null });
         router.replace(`/descriptors/${result.value.descriptorId}?created=ok`);
       } else {
-        setDescriptor(current => current ? { ...current, ...descriptorTimestampFields(values.timestampSource), name: values.name, selectors: values.selectors, revision: result.value.revision } : current);
+        setDescriptor(current => current ? { ...current, ...descriptorTimestampFields(values.timestampSource), name: values.name, archiveRetentionHours: values.archiveRetentionHours, selectors: values.selectors, revision: result.value.revision } : current);
         setMessage({ tone: "ok", text: "Descriptor saved." });
       }
       router.refresh();
@@ -307,6 +308,14 @@ export function DescriptorWizardView({
               <div className="flex flex-wrap gap-1">{suggestions.map(field => <Button type="button" key={field.path} size="sm" variant="ghost" disabled={!canWrite} onClick={() => addKey(field.path)}><PlusIcon /><code>{field.path}</code></Button>)}</div>
               <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setSampleDialog(canReadSamples ? "traffic" : "json")}>Find fields in samples</Button>
             </section>
+            <Field>
+              <FieldLabel htmlFor="archive-retention">Archive events for backfill</FieldLabel>
+              <Select items={[{ value: "0", label: "Off" }, { value: "1", label: "1 hour" }, { value: "24", label: "1 day" }, { value: "168", label: "7 days" }]} value={String(draft.archiveRetentionHours ?? 0)} disabled={!canWrite} onValueChange={value => setDraft(current => ({ ...current, archiveRetentionHours: Number(value) || null }))}>
+                <SelectTrigger id="archive-retention"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="0">Off</SelectItem><SelectItem value="1">1 hour</SelectItem><SelectItem value="24">1 day</SelectItem><SelectItem value="168">7 days</SelectItem></SelectContent>
+              </Select>
+              <FieldDescription>Retain every matching event for future metrics. Starts after engines receive this setting; uses additional storage.</FieldDescription>
+            </Field>
             <section className="grid gap-3" aria-label="Exact conditions">
               <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">Restrict events <span className="text-muted-foreground font-normal">· optional</span></h3><Button type="button" size="sm" variant="outline" disabled={!canWrite} onClick={() => setDraft(current => ({ ...current, selectors: [...current.selectors, { path: "", expected: { type: "string", value: "" } }] }))}>Add exact condition</Button></div>
               {conditions.map(({ selector, index }) => <fieldset key={index} disabled={!canWrite} className="grid min-w-0 gap-3 rounded-lg border p-3">
@@ -353,7 +362,7 @@ export function DescriptorWizardView({
         { id: "descriptor-review", label: "Review", title: descriptor ? "Review and save this descriptor" : "Review and create this descriptor", blocked, content: <div className="grid gap-4">
           {message ? <Alert variant={message.tone}><AlertDescription>{message.text}</AlertDescription></Alert> : null}
           <div className="rounded-lg border bg-card p-4">{recipe}</div>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs"><dt className="text-muted-foreground">Name</dt><dd>{draft.name}</dd><dt className="text-muted-foreground">Timestamp</dt><dd>{timeSummary}</dd><dt className="text-muted-foreground">Retention</dt><dd>7 days · sampling controlled at engine startup</dd></dl>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs"><dt className="text-muted-foreground">Name</dt><dd>{draft.name}</dd><dt className="text-muted-foreground">Timestamp</dt><dd>{timeSummary}</dd><dt className="text-muted-foreground">Sample retention</dt><dd>7 days · sampling controlled at engine startup</dd><dt className="text-muted-foreground">Event archive</dt><dd>{draft.archiveRetentionHours ? `${draft.archiveRetentionHours} hours` : "Off"}</dd></dl>
           {versionWarning ? <Alert variant="warn"><AlertDescription>{versionWarning}</AlertDescription></Alert> : null}
           <Alert variant={examples.length ? matching === examples.length ? "ok" : "warn" : "info"}><AlertTitle>{examples.length ? `${matching} of ${examples.length} examples match` : "Not tested against examples"}</AlertTitle><AlertDescription>{examples.length ? "These results apply to the attached examples only. They are not a traffic coverage estimate." : "Examples are optional. The identity fields can be saved without one."}</AlertDescription></Alert>
           {examples.length ? exampleChecks : null}

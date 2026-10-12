@@ -29,7 +29,7 @@ export function createSnapshotHandler(store: SnapshotStore, syncToken: string) {
   };
 }
 
-function authorized(header: string | null, expected: string): boolean {
+export function authorized(header: string | null, expected: string): boolean {
   const prefix = "Bearer ";
   const supplied = header?.startsWith(prefix) ? header.slice(prefix.length) : "";
   const expectedBytes = Buffer.from(expected);

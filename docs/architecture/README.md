@@ -13,6 +13,7 @@ This directory is the durable source for the system's design decisions and contr
 | Postgres, ClickHouse, and query contract | [Storage](storage.md) |
 | Schema and definition lifecycle | [Definitions](definitions.md) |
 | Events, descriptors, samples, and startup policy | [Events](events.md) |
+| Descriptor event archives and creation-time replay | [Backfill](backfill.md) |
 | Metric extraction and indexing | [Metrics](metrics.md) |
 | Derived metrics: driver-shaped alignment and query-time evaluation | [Derived metrics](derived-metrics.md) |
 | Grafana variables and typed substitutions | [Grafana templating](grafana-templating.md) |

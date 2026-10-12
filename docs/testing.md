@@ -18,6 +18,26 @@ login, platform organization provisioning/switching, catalog separation, and
 one-time query-key state clearing in Chromium. These suites use isolated databases
 on the shared stack.
 
+## Archive and backfill acceptance
+
+With the shared stack running, execute:
+
+```sh
+cargo test -p bayou-clickhouse --test archive -p bayou-engine --test archive -- --ignored
+cd apps/web
+bun test ./integration/backfill.live.ts
+```
+
+The Rust integration tests verify exact JSON retention, tenant and expiration
+filters, overlapping descriptor deduplication, pagination, and acknowledged archive
+failure before metric writes. The full-stack test verifies creation-only replay
+through the real extractor, decimal and array values, original arrival buckets,
+continued live collection, isolation from existing metrics, authenticated worker
+commands, concurrent claim exclusion, and terminal partial-failure status without
+requeue. It runs against isolated databases and is included in `test:integration`.
+Background TTL merge timing and transport failures after an unknown commit are not
+simulated; expiry is enforced during reads, and ambiguous jobs never auto-retry.
+
 ## Demo acceptance
 
 `just test-demo-https` requires mkcert, Caddy, and the shared database stack. It

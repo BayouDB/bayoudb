@@ -110,6 +110,14 @@ pub fn evaluate_batch(
     events: &[Event],
     wall_clock_unix_seconds: i64,
 ) -> Result<Extracted, BatchEvaluationError> {
+    evaluate_with_clock(schedule, events, |_| wall_clock_unix_seconds)
+}
+
+pub fn evaluate_with_clock(
+    schedule: &RuntimeSchedule,
+    events: &[Event],
+    clock: impl Fn(&Event) -> i64,
+) -> Result<Extracted, BatchEvaluationError> {
     let mut extracted = Extracted {
         rows: Vec::with_capacity(events.len()),
         row_events: Vec::with_capacity(events.len()),
@@ -132,7 +140,7 @@ pub fn evaluate_batch(
             evaluate_definition(
                 definition,
                 event,
-                wall_clock_unix_seconds,
+                clock(event),
                 &mut extracted,
                 &mut stats_by_definition,
                 &mut rendered_bytes,

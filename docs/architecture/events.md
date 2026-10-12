@@ -1,5 +1,11 @@
 # Event and sampling design
 
+## Event archives
+
+Descriptors may opt into complete matching-event retention independently of sampling.
+See [creation-time backfill](backfill.md) for expiration, acknowledgement, overlap,
+and replay semantics.
+
 ## Event Model
 
 **Current event contract.**

@@ -429,8 +429,8 @@ impl MetricWriter {
     /// Fail closed until this engine can inspect the schema and use both write lanes.
     pub async fn verify_storage_access(&self) -> Result<(), SchemaCheckError> {
         self.verify_sketch_accuracy().await?;
-        let count = self.inner.query("SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings','event_key_samples','ingest_summary','metric_summary','mv_metrics_ingest_summary','mv_metrics_ingest_strings_summary')".to_owned()).await?;
-        if count.trim() != "10" {
+        let count = self.inner.query("SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('event_archive','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings','event_key_samples','ingest_summary','metric_summary','mv_metrics_ingest_summary','mv_metrics_ingest_strings_summary')".to_owned()).await?;
+        if count.trim() != "11" {
             return Err(SchemaCheckError::Incomplete);
         }
         for (privilege, table) in [
@@ -440,6 +440,8 @@ impl MetricWriter {
             ("INSERT", "ingest_summary"),
             ("INSERT", "metric_summary"),
             ("SELECT", "event_key_samples"),
+            ("SELECT", "event_archive"),
+            ("INSERT", "event_archive"),
             ("INSERT", "metrics"),
             ("INSERT", "metrics_ingest"),
             ("INSERT", "metrics_ingest_strings"),

@@ -20,6 +20,7 @@ export type DescriptorSelectorSnapshot = {
 };
 
 export type DescriptorSnapshot = {
+  archiveRetentionHours?: number | null;
   descriptorId: string;
   selectors: DescriptorSelectorSnapshot[];
   sampling?: { enabled: boolean; ttlHours: number };

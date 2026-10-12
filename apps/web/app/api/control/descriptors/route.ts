@@ -31,6 +31,7 @@ export async function POST(request: Request): Promise<Response> {
       const result = await createDescriptorUsing(database, {
         name: requiredString(body.name, "name"),
         selectors: body.selectors as DescriptorSelector[],
+        archiveRetentionHours: body.archiveRetentionHours as number | null | undefined,
         // Required even though the wizard preselects arrival time: a descriptor
         // that omitted its default would leave every inheriting metric
         // unresolvable, so the omission is a validation error rather than a

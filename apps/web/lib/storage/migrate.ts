@@ -124,7 +124,7 @@ export async function migrateStorage(database: Database = getSystemDb()) {
         );
       return { upgraded: false };
     }
-    if (![1, 2].includes(current.schemaVersion))
+    if (![1, 2, 3].includes(current.schemaVersion))
       throw new ApplicationError(
         "conflict",
         "No supported upgrade exists for the saved storage schema version",

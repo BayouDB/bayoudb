@@ -564,7 +564,7 @@ async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
                     let text = if sql.contains("create_table_query") {
                         "quantilesDDState(0.01, 0.5)(value)"
                     } else if sql.contains("count()") {
-                        "10"
+                        "11"
                     } else {
                         "1"
                     };
@@ -585,7 +585,7 @@ async fn storage_readiness_recovers_on_304_and_does_not_block_key_revocation() {
     });
     let state = SnapshotState::empty();
     let mut body: serde_json::Value = serde_json::from_str(&valid_snapshot(1)).unwrap();
-    body["storage"] = serde_json::json!({ "connectionId": "11111111-2222-4333-8444-555555555555", "revision": 1, "schemaVersion": 3, "url": destination, "database": "bayou", "username": "user", "password": "never-log-this" });
+    body["storage"] = serde_json::json!({ "connectionId": "11111111-2222-4333-8444-555555555555", "revision": 1, "schemaVersion": 4, "url": destination, "database": "bayou", "username": "user", "password": "never-log-this" });
     mock.response.lock().unwrap().2 = body.to_string();
     client.poll_once(&state).await.unwrap();
     let old = state.load();

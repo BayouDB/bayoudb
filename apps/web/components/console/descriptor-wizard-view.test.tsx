@@ -52,7 +52,7 @@ test("starts with shared fields, performs no sample reads, and saves without exa
   expect(screen.getByText("Not tested against examples")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Create descriptor" }));
   await waitFor(() => expect(saved).toHaveLength(1));
-  expect(saved[0]).toEqual({ name: "Application events", selectors: [{ path: "appName" }, { path: "eventName" }], timestampSource: { kind: "wallClock" } });
+  expect(saved[0]).toEqual({ archiveRetentionHours: null, name: "Application events", selectors: [{ path: "appName" }, { path: "eventName" }], timestampSource: { kind: "wallClock" } });
   expect(navigation.replace).toEqual([`/descriptors/${descriptor.id}?created=ok`]);
 });
 

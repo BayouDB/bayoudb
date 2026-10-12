@@ -77,7 +77,7 @@ The immutable `Administrator` system role grants every current and future contro
 
 The operator’s first successful journey is **Connect data → Describe event → Create metric → Verify live collection → Visualize**. Collection verification leads to the metric catalog or Grafana. The console has no standalone Query screen; the Query API, Grafana integration, and bounded catalog previews remain.
 
-The browser keeps a one-event journey seed only in mounted client memory. It never enters a URL, server persistence, browser storage, or a query cache. Reload/logout loses the seed. New metrics collect only future matching events.
+The browser keeps a one-event journey seed only in mounted client memory. It never enters a URL, server persistence, browser storage, or a query cache. Reload/logout loses the seed. New metrics collect future matching events after snapshot activation; enabled new metrics may also request [backfill from an opt-in descriptor archive](backfill.md).
 
 [Ingest overview](ingest-overview.md) defines the shared ClickHouse operational rollups, permissions, and delivery semantics. Configuration counts render independently of these asynchronous statistics.
 

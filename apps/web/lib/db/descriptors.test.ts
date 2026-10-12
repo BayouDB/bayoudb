@@ -501,3 +501,23 @@ describe("descriptor soft deletion", () => {
       .rejects.toThrow("Disabling this descriptor would unschedule enabled definitions");
   });
 });
+
+describe("archive retention", () => {
+  test("rejects unsupported retention before mutating the descriptor", async () => {
+    const trace: string[] = [];
+    for (const archiveRetentionHours of [0, -1, 2, 1.5, 720, "24", true]) {
+      await expect(createDescriptorUsing(fakeDatabase(trace), {
+        name: "archived", selectors: [selector], timestampSource: wallClock,
+        archiveRetentionHours: archiveRetentionHours as number,
+      })).rejects.toBeInstanceOf(ApplicationError);
+    }
+    expect(trace).toEqual([]);
+  });
+  test("accepts opt-out and bounded archival periods", async () => {
+    for (const archiveRetentionHours of [null, 1, 24, 168]) {
+      await createDescriptorUsing(fakeDatabase([]), {
+        name: "archived", selectors: [selector], timestampSource: wallClock, archiveRetentionHours,
+      });
+    }
+  });
+});

@@ -30,6 +30,7 @@ impl std::fmt::Debug for StorageConnection {
 pub struct RuntimeStorage {
     pub connection: StorageConnection,
     pub writer: MetricWriter,
+    pub archive: bayou_clickhouse::ArchiveStore,
     pub sample_writer: SampleWriter,
     pub summary_writer: SummaryWriter,
     ready: AtomicBool,
@@ -55,7 +56,7 @@ impl RuntimeStorage {
             || url.query().is_some()
             || url.fragment().is_some()
             || url.path() != "/"
-            || connection.schema_version != 3
+            || connection.schema_version != 4
             || connection.revision == 0
             || connection.database.is_empty()
         {
@@ -73,6 +74,8 @@ impl RuntimeStorage {
         let sample_writer =
             SampleWriter::new(config.clone()).map_err(|_| "could not build sample writer")?;
         Ok(Self {
+            archive: bayou_clickhouse::ArchiveStore::new(config.clone())
+                .map_err(|_| "could not build archive store")?,
             connection,
             writer,
             sample_writer,
@@ -87,13 +90,15 @@ impl RuntimeStorage {
         let connection = StorageConnection {
             connection_id: Uuid::new_v4(),
             revision: 1,
-            schema_version: 3,
+            schema_version: 4,
             url: c.url.clone(),
             database: c.database.clone(),
             username: c.user.clone(),
             password: c.password.clone(),
         };
         Self {
+            archive: bayou_clickhouse::ArchiveStore::new(c.clone())
+                .expect("valid writer configuration"),
             sample_writer: SampleWriter::new(c.clone()).expect("valid writer configuration"),
             summary_writer: SummaryWriter::new(c.clone()).expect("valid writer configuration"),
             connection,

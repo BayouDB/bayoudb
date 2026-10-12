@@ -488,6 +488,10 @@ export class FullStackFixture {
     return `web:\n${this.web?.logs.join("") ?? "not started"}\nengine:\n${this.engine?.logs.join("") ?? "not started"}`;
   }
 
+  async stopEngine(): Promise<void> {
+    await stopProcess(this.engine);
+  }
+
   async stop(): Promise<void> {
     await Promise.all([stopProcess(this.web), stopProcess(this.engine)]);
     await rm(path.join(webRoot, this.nextDistDir), { force: true, recursive: true });

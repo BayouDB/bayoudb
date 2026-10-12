@@ -73,6 +73,7 @@
 //! crate never holds them.
 
 mod accuracy;
+mod archive;
 mod config;
 mod encode;
 mod error;
@@ -92,3 +93,5 @@ pub use summary::{SummaryRow, SummaryWriter};
 pub use writer::{
     AsyncInsertMode, Disposition, GroupResult, MetricWriter, SchemaCheckError, WriteOutcome,
 };
+
+pub use archive::{ArchiveError, ArchiveRow, ArchiveStore, ArchivedEvent};

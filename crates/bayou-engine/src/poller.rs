@@ -22,9 +22,9 @@ pub enum PollOutcome {
 
 #[derive(Clone)]
 pub struct SnapshotClient {
-    http: Client,
-    url: Url,
-    authorization: String,
+    pub(crate) http: Client,
+    pub(crate) url: Url,
+    pub(crate) authorization: String,
 }
 
 impl SnapshotClient {
@@ -32,6 +32,7 @@ impl SnapshotClient {
     pub fn new(config: SyncConfig) -> Self {
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()

@@ -74,10 +74,11 @@ async function readInTransaction(
     storage: await readStorageConnection(tx), tenants } };
 }
 
-async function readTenant(tx: DatabaseTransaction, tenantId: string): Promise<TenantSnapshot> {
+export async function readTenant(tx: DatabaseTransaction, tenantId: string): Promise<TenantSnapshot> {
   const descriptorRows = await tx
     .select({
       descriptorId: descriptors.id,
+      archiveRetentionHours: descriptors.archiveRetentionHours,
       selectors: descriptors.selectors,
       timestampSource: descriptors.timestampSource,
       timestampPath: descriptors.timestampPath,
@@ -90,6 +91,7 @@ async function readTenant(tx: DatabaseTransaction, tenantId: string): Promise<Te
   const descriptorSnapshots: DescriptorSnapshot[] = descriptorRows.map((row) => ({
     descriptorId: row.descriptorId,
     selectors: row.selectors,
+    archiveRetentionHours: row.archiveRetentionHours,
     sampling: { enabled: true, ttlHours: DESCRIPTOR_SAMPLE_TTL_HOURS },
   }));
   // The descriptor's default never reaches the wire. It exists only to resolve

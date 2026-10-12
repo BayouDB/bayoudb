@@ -49,6 +49,7 @@ export type DefinitionSummary = {
 export type DefinitionAssociation = { id: string; name: string; enabled: boolean; keyBinding?: KeyBindingEntry[] };
 
 export type Descriptor = {
+  archiveRetentionHours?: number | null;
   id: string;
   name: string;
   selectors: DescriptorSelector[];

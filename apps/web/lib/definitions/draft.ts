@@ -89,6 +89,7 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
   // parser keeps these field-error keys identical to the descriptor routes'.
   const timestampSource = parseTimestampSource(body.timestampSource, { nullable: true });
   return {
+    backfillHours: body.backfillHours as number | null | undefined,
     namespaceId: requiredUuid(body.namespaceId, "namespaceId"),
     name: metricName(body.name),
     description: body.description == null ? null : string(body.description, "description", true),

@@ -1,4 +1,5 @@
 "use client";
+import { BackfillStatus } from "./backfill-status";
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -636,6 +637,8 @@ export function MetricWizard({
   const draft = useWatch({ control }) as DefinitionDraftModel;
   const labels = useFieldArray({ control, name: "labels" });
   const [step, setStep] = useState(definition ? 1 : 0);
+  const [backfillHours, setBackfillHours] = useState<number | null>(null);
+  const archiveHours = Math.min(...draft.descriptors.map(association => descriptors.find(item => item.id === association.descriptorId)?.archiveRetentionHours ?? 0), 168);
   const [mode, setMode] = useState<"field" | "expression" | "count">(() =>
     defaultDraft.valueExpression === "1"
       ? "count"
@@ -907,12 +910,17 @@ export function MetricWizard({
           method: definition ? "PATCH" : "POST",
           body: JSON.stringify({
             ...definitionPayload(model),
+            ...(!definition ? { backfillHours: model.enabled ? backfillHours : null } : {}),
             ...(definition ? { revision: definition.revision } : {}),
           }),
         },
       ),
   });
   async function save(enabled: boolean) {
+    if (enabled && backfillHours !== null && backfillHours > archiveHours) {
+      setMessage("Every selected descriptor must retain the requested backfill period.");
+      return;
+    }
     const model = { ...draft, enabled };
     if (
       !definitionDraftSchema.safeParse(model).success ||
@@ -1106,6 +1114,7 @@ export function MetricWizard({
           <AlertDescription>{message}</AlertDescription>
         </Alert>
       ) : null}
+      {definition ? <BackfillStatus definitionId={definition.id} /> : null}
       <GuidedAuthoringWorkspace
         currentStep={step}
         onStepChange={setStep}
@@ -1644,7 +1653,7 @@ export function MetricWizard({
               ? "Review and save this metric"
               : "Review collection",
             description:
-              "Collection applies to future matching events. Test examples are never backfilled.",
+              "Live collection starts after engine activation. Optional backfill reads the event archive; test examples are never backfilled.",
             blocked: reviewBlocked,
             content: layout(
               <>
@@ -1657,6 +1666,15 @@ export function MetricWizard({
                     </AlertDescription>
                   </Alert>
                 ) : null}
+                {!definition ? <Field>
+                  <FieldLabel htmlFor="metric-backfill">Backfill retained events</FieldLabel>
+                  <Select items={[{ value: "0", label: "None" }, { value: "1", label: "Past hour" }, { value: "24", label: "Past day" }, { value: "168", label: "Past 7 days" }]} value={String(backfillHours ?? 0)} onValueChange={value => setBackfillHours(Number(value) || null)}>
+                    <SelectTrigger id="metric-backfill"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="0">None</SelectItem>{[[1, "Past hour"], [24, "Past day"], [168, "Past 7 days"]].map(([hours, label]) => <SelectItem key={hours} value={String(hours)} disabled={!draft.descriptors.length || Number(hours) > archiveHours}>{label}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <FieldDescription>Available for enabled new metrics when every selected descriptor has an archive. Reads retained events before creation; earlier gaps cannot be recovered. Saving disabled does not backfill.</FieldDescription>
+                  {backfillHours && backfillHours > archiveHours ? <FieldError>The selected descriptors do not retain this much history.</FieldError> : null}
+                </Field> : null}
                 <Field>
                   <FieldLabel htmlFor="metric-name">Metric name</FieldLabel>
                   <Input

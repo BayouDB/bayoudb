@@ -20,6 +20,7 @@ import {
 } from "../db/timestamps";
 
 export type DescriptorDraft = {
+  archiveRetentionHours?: number | null;
   name: string;
   selectors: DescriptorSelector[];
   /** The default inheriting metrics on this descriptor evaluate with. */
@@ -192,6 +193,7 @@ const timestampSourceShape = z.discriminatedUnion("kind", [
 ]);
 
 const descriptorDraftShape = z.object({
+  archiveRetentionHours: z.union([z.literal(1), z.literal(24), z.literal(168)]).nullable().optional(),
   name: z.string(),
   selectors: z.array(z.object({ path: z.string(), expected: taggedScalar.optional() })),
   timestampSource: timestampSourceShape,

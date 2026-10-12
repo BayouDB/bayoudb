@@ -425,7 +425,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../apps/web/lib/storage/schema.json"))
                 .unwrap();
         let objects = baseline["objects"].as_array().unwrap();
-        assert_eq!(objects.len(), 10);
+        assert_eq!(objects.len(), 11);
         assert_eq!(objects[0]["name"], "metrics");
         assert_eq!(objects[5]["name"], "mv_metrics_ingest_strings");
         assert_eq!(objects[7]["name"], "metric_summary");
