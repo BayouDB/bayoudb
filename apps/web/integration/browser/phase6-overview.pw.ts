@@ -88,8 +88,18 @@ test("overview shows traffic before extraction and each metric's collection stat
   await panel.getByRole("link", { name: "default", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`namespace=${namespaceId}`));
   await expect(panel.getByRole("table", { name: /Metric ingest statistics/ })).toContainText("overview_amount");
+  const namespaceSummary = panel.getByRole("region", { name: "Namespace activity" });
+  await expect(namespaceSummary).toContainText("Stored observations");
+  await expect(namespaceSummary).toContainText("Metric evaluations");
+  await expect(namespaceSummary).toContainText("1 with data");
   await page.screenshot({ path: testInfo.outputPath("namespace-metrics.png"), fullPage: true });
   await testInfo.attach("Namespace metric statistics", { path: testInfo.outputPath("namespace-metrics.png"), contentType: "image/png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(namespaceSummary).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("namespace-metrics-mobile.png"), fullPage: true });
+  await testInfo.attach("Namespace metric statistics on mobile", { path: testInfo.outputPath("namespace-metrics-mobile.png"), contentType: "image/png" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
   await expect(panel.getByRole("table", { name: /Metric ingest statistics/ })).toContainText("overview_amount");
   await page.goBack();

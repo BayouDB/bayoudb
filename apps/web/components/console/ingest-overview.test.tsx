@@ -49,9 +49,16 @@ test("namespace drill-down shows only its metrics and preserves scope in catalog
   expect(within(table).queryByText("900")).toBeNull();
   expect(within(table).getByRole("link", { name: "requests" }).getAttribute("href")).toBe("/metrics?namespace=alpha&kind=metrics&selected=requests");
   expect(screen.getByRole("link", { name: "All namespaces" }).getAttribute("href")).toBe("/");
+  const summary = screen.getByRole("region", { name: "Namespace activity" });
+  expect(within(summary).getByText("300")).toBeTruthy();
+  expect(within(summary).getByText("4")).toBeTruthy();
+  expect(within(summary).getByText("20")).toBeTruthy();
+  expect(within(summary).getByText("6")).toBeTruthy();
+  expect(within(summary).getByText(/2 base metrics · 1 equation · 2 with data/)).toBeTruthy();
+  expect(within(summary).getByText("0.08 / sec · 1h average")).toBeTruthy();
   await userEvent.setup().click(screen.getByRole("button", { name: "Daily" }));
   await screen.findByRole("table", { name: /last 24 hours/ });
-  expect(screen.getByText(/24h average/)).toBeTruthy();
+  expect(within(summary).getByText("<0.01 / sec · 24h average")).toBeTruthy();
 });
 
 test("unavailable storage retains namespace configuration without false zero statistics", async () => {
@@ -71,4 +78,32 @@ test("an unknown namespace stays explicit and an empty namespace explains equati
   view.rerender(<NamespaceOverviewPanel namespaces={namespaces} namespaceId="empty" />);
   await screen.findByText(/No base metrics in this namespace/);
   expect(screen.getByRole("link", { name: /Open catalog/ }).getAttribute("href")).toBe("/metrics?namespace=empty");
+  const summary = screen.getByRole("region", { name: "Namespace activity" });
+  expect(within(summary).getAllByText("0")).toHaveLength(6);
+  expect(within(summary).getByText("None in this window")).toBeTruthy();
+});
+
+test("namespace summary keeps configuration but shows unavailable aggregates on failure", async () => {
+  globalThis.fetch = (async () => Response.json({ error: { message: "unavailable" } }, { status: 503 })) as unknown as typeof fetch;
+  renderWithClient(<NamespaceOverviewPanel namespaces={namespaces} namespaceId="alpha" />);
+  await screen.findByText("Ingest statistics unavailable.");
+  const summary = screen.getByRole("region", { name: "Namespace activity" });
+  expect(within(summary).getByText(/2 base metrics · 1 equation · — with data/)).toBeTruthy();
+  expect(within(summary).getAllByText("—")).toHaveLength(7);
+  expect(within(summary).queryByText("0")).toBeNull();
+});
+
+test("namespace summary uses the latest ingestion and sums filtered and missing values", async () => {
+  respond({ ...data, metrics: [
+    { ...metric("alpha", "first", 100), lastSeen: "2026-10-12T10:00:00Z", filterSkipped: 2, valueMissed: 3 },
+    { ...metric("alpha", "second", 0), lastSeen: null, filterSkipped: 4, valueMissed: 5 },
+    { ...metric("alpha", "third", 200), lastSeen: "2026-10-12T11:00:00Z" },
+    { ...metric("beta", "unrelated", 900), lastSeen: "2026-10-12T12:00:00Z", filterSkipped: 100, valueMissed: 100 },
+  ] });
+  renderWithClient(<NamespaceOverviewPanel namespaces={namespaces} namespaceId="alpha" />);
+  const summary = screen.getByRole("region", { name: "Namespace activity" });
+  await within(summary).findByText("300");
+  expect(within(summary).getByText(/Filtered out/).textContent).toBe("Filtered out 6");
+  expect(within(summary).getByText(/Missing values/).textContent).toBe("Missing values 8");
+  expect(within(summary).getByText(new Date("2026-10-12T11:00:00Z").toLocaleString())).toBeTruthy();
 });

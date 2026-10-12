@@ -57,7 +57,8 @@ export function NamespaceOverviewPanel({ namespaces, namespaceId }: { namespaces
           ["Rejected elements", traffic.rejected], ["Unmatched events", traffic.unmatched],
         ] as const).map(([label, count]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg tabular-nums">{number(count)}</dd>{label === "Incoming events" ? <dd className="mt-1 text-[11px] text-muted-foreground">{rate(count)} / sec · {window === "hour" ? "1h" : "24h"} average</dd> : null}</div>)}</dl>
       </div> : null}
-      {namespace ? <Pane title={`${namespace.name} metrics`} actions={<Link className={`${link} text-xs font-normal`} href={metricBrowserUrl({ namespaceId: namespace.id, kind: "all" })}>Open catalog →</Link>} aside={<span className="font-normal text-muted-foreground">{namespace.metricCount} base · {namespace.derivedMetricCount} equations</span>}>
+      {namespace ? <NamespaceSummary namespace={namespace} metrics={metrics} window={window} /> : null}
+      {namespace ? <Pane title={`${namespace.name} metrics`} actions={<Link className={`${link} text-xs font-normal`} href={metricBrowserUrl({ namespaceId: namespace.id, kind: "all" })}>Open catalog →</Link>}>
         {metrics?.length ? <MetricTable metrics={metrics} window={window} /> : <p className="p-4 text-xs text-muted-foreground">{data ? "No base metrics in this namespace. Equations are calculated at query time and do not ingest observations." : "Metric statistics are unavailable until the overview loads."}</p>}
       </Pane> : <Pane title="Namespaces" aside={<span className="font-mono text-muted-foreground">{namespaces.length}</span>}>
         {namespaces.length ? <table className="w-full text-xs">
@@ -79,6 +80,53 @@ export function NamespaceOverviewPanel({ namespaces, namespaceId }: { namespaces
       <p className="text-muted-foreground text-[11px]">Stored observations across current base metric versions · {window === "hour" ? "1h" : "24h"} average. Equations do not ingest. Event and extraction counters are best effort; retries count again.</p>
     </>}
   </section>;
+}
+
+function NamespaceSummary({ namespace, metrics, window }: {
+  namespace: Namespace;
+  metrics: OverviewMetric[] | undefined;
+  window: OverviewWindow;
+}) {
+  const totals = (metrics ?? []).reduce((sum, metric) => ({
+    observations: sum.observations + metric.observations,
+    evaluated: sum.evaluated + metric.evaluated,
+    series: sum.series + metric.series,
+    errors: sum.errors + errors(metric),
+    filtered: sum.filtered + metric.filterSkipped,
+    missing: sum.missing + metric.valueMissed,
+    activeMetrics: sum.activeMetrics + (metric.observations > 0 ? 1 : 0),
+    lastSeen: metric.lastSeen && (!sum.lastSeen || Date.parse(metric.lastSeen) > Date.parse(sum.lastSeen)) ? metric.lastSeen : sum.lastSeen,
+  }), { observations: 0, evaluated: 0, series: 0, errors: 0, filtered: 0, missing: 0, activeMetrics: 0, lastSeen: null as string | null });
+  const value = (count: number) => metrics ? number(count) : "—";
+  const perSecond = totals.observations / OVERVIEW_WINDOWS[window];
+  const throughput = !metrics ? "—" : perSecond > 0 && perSecond < 0.01 ? "<0.01" : perSecond.toFixed(2);
+  const statistics = [
+    ["Stored observations", totals.observations, `${throughput} / sec · ${window === "hour" ? "1h" : "24h"} average`],
+    ["Active series ≈", totals.series, "Label combinations counted per metric"],
+    ["Metric evaluations", totals.evaluated, "An event can count toward multiple metrics"],
+    ["Extraction errors", totals.errors, "Includes filter and array-item failures"],
+  ] as const;
+
+  return <Card size="sm" role="region" aria-label="Namespace activity" className="gap-4">
+    <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-xs font-semibold">Namespace activity</h3>
+      <p className="text-xs text-muted-foreground">{number(namespace.metricCount)} base {namespace.metricCount === 1 ? "metric" : "metrics"} · {number(namespace.derivedMetricCount)} {namespace.derivedMetricCount === 1 ? "equation" : "equations"} · {value(totals.activeMetrics)} with data</p>
+    </CardHeader>
+    <CardContent className="grid gap-4">
+      <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {statistics.map(([label, count, hint]) => <div key={label}>
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className={`mt-1 font-mono text-xl tabular-nums ${label === "Extraction errors" && metrics && count > 0 ? "text-status-warn" : ""}`}>{value(count)}</dd>
+          <dd className="mt-1 text-[11px] text-muted-foreground">{hint}</dd>
+        </div>)}
+      </dl>
+      <div className="flex flex-wrap gap-x-6 gap-y-2 border-t pt-3 text-xs text-muted-foreground">
+        <span>Filtered out <strong className="font-mono font-normal text-foreground">{value(totals.filtered)}</strong></span>
+        <span>Missing values <strong className="font-mono font-normal text-foreground">{value(totals.missing)}</strong></span>
+        <span className="lg:ml-auto">Last received <strong className="font-mono font-normal text-foreground">{!metrics ? "—" : totals.lastSeen ? lastReceived(totals.lastSeen) : "None in this window"}</strong></span>
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 function MetricTable({ metrics, window }: { metrics: OverviewMetric[]; window: OverviewWindow }) {

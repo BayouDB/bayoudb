@@ -8,7 +8,13 @@ The overview starts with all namespaces authorized for `definitions:read`, inclu
 empty namespaces and namespaces containing only equations. A namespace row summarizes
 stored observations, extraction errors, and latest ingestion across its current base
 metric versions. Selecting a namespace (`/?namespace=<uuid>`) shows its individual
-metric statistics and links into the metric catalog. Missing or inaccessible scopes
+metric statistics and links into the metric catalog. Above the metric table, a namespace
+summary totals stored observations, metric evaluations, approximate active series,
+filter/extraction errors, filtered evaluations, and missing values for the same window.
+It also shows configuration counts, metrics with stored observations, throughput, and
+the latest ingestion time. Evaluations can count the same event once per metric;
+series totals count each metric's label combinations independently, not a namespace-wide
+distinct union. Missing or inaccessible scopes
 stay explicit; they never silently select another namespace. Configuration counts
 remain visible while statistics load or storage is unavailable.
 
