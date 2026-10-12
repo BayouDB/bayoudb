@@ -12,7 +12,7 @@
     "test": "bun run test:node && bun run test:ui",
     "test:node": "bun test --pass-with-no-tests lib app/api scripts && bun test ./integration/auth-session.unit.ts ./integration/auth-query.unit.ts && bun test ./integration/mcp.unit.ts ./integration/mcp-route.unit.ts",
     "test:ui": "bun test --pass-with-no-tests --preload ./test-preload.dom.ts components app/login app/password/change",
-    "test:integration": "bun test ./integration/backfill.live.ts && bun test ./integration/sample-discovery.live.ts && bun test ./integration/postgres.live.ts ./integration/query-range.live.ts && bun test ./integration/mcp.live.ts && bun test ./integration/onboarding.live.ts && bun test ./integration/tenancy.live.ts ./integration/tenancy-stack.live.ts && bun test ./integration/storage-migration.live.ts",
+    "test:integration": "bun test ./integration/catalog-explorer.live.ts && bun test ./integration/backfill.live.ts && bun test ./integration/sample-discovery.live.ts && bun test ./integration/postgres.live.ts ./integration/query-range.live.ts && bun test ./integration/mcp.live.ts && bun test ./integration/onboarding.live.ts && bun test ./integration/tenancy.live.ts ./integration/tenancy-stack.live.ts && bun test ./integration/storage-migration.live.ts",
     "test:browser": "playwright test --config=playwright.config.ts",
     "test:phase4": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=4 bun run test:browser",
     "test:phase5": "bun run test:integration && BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser",

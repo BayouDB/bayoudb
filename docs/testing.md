@@ -38,6 +38,21 @@ requeue. It runs against isolated databases and is included in `test:integration
 Background TTL merge timing and transport failures after an unknown commit are not
 simulated; expiry is enforced during reads, and ambiguous jobs never auto-retry.
 
+## Event catalog exploration
+
+`cd apps/web && bun test ./integration/catalog-explorer.live.ts` creates 50,000
+retained identities across 100 descriptors and verifies search beyond the first page,
+bounded cursor pages, tenant/scope isolation, latest-state and expiry filtering, and
+bounded previews for large identity values. It runs in `test:integration` and reads
+metadata only. Its printed local search time is diagnostic, not a production SLA.
+
+`bunx playwright test integration/browser/event-catalog.pw.ts` verifies the default
+single-descriptor selection, searching beyond page one, keyboard selection, payload
+and metadata tabs, searchable descriptors, deep links, fixed pagination, and desktop/
+phone layouts against isolated real services. Screenshots are saved under
+`apps/web/test-results/playwright/`. Component tests cover request/reset behavior;
+service and route tests cover access scopes and authentication before storage.
+
 ## Demo acceptance
 
 `just test-demo-https` requires mkcert, Caddy, and the shared database stack. It

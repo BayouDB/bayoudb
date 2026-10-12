@@ -1,0 +1,57 @@
+import { expect, test } from "@playwright/test";
+import { FullStackFixture } from "../full-stack-fixture";
+let fixture: FullStackFixture;
+let cookie: string;
+let descriptorId: string;
+test.beforeAll(async () => {
+  fixture = await FullStackFixture.start();
+  cookie = await fixture.login();
+  for (const name of ["Checkout events", "Payments"]) {
+    const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", { name, selectors: [{ path: "eventName" }, { path: "appName" }], timestampSource: { kind: "wallClock" } });
+    if (name === "Checkout events") descriptorId = descriptor.value.descriptorId;
+  }
+  await fixture.clickhouse(`INSERT INTO event_key_samples SELECT 'default','descriptor',toUUID('${descriptorId}'),toUInt128(number+1),map('eventName',concat('"checkout.',leftPad(toString(number),3,'0'),'"'),'appName','"storefront"'),now64(3),generateUUIDv4(),concat('{"eventName":"checkout.',leftPad(toString(number),3,'0'),'","appName":"storefront","amount":42.5,"region":"us-east","customer":{"tier":"premium"}}'),now64(3)+INTERVAL 7 DAY FROM numbers(125)`, fixture.clickhouseDatabase);
+});
+test.afterAll(async () => { await fixture?.stop(); });
+test("catalog searches beyond page one, opens focused details, and fits desktop and mobile", async ({ page, context }, testInfo) => {
+  const split = cookie.indexOf("=");
+  await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.controlOrigin }]);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${fixture.controlOrigin}/catalog`);
+  await expect(page.getByRole("combobox", { name: "Filter by descriptor" })).toHaveValue("Checkout events");
+  const rows = page.getByRole("table", { name: "Events", exact: true }).getByRole("row");
+  await expect(rows).toHaveCount(51);
+  await expect(page.getByLabel("Retained event payload")).toHaveCount(0);
+  const nextBounds = await page.getByRole("button", { name: "Next", exact: true }).boundingBox();
+  expect(nextBounds!.y + nextBounds!.height).toBeLessThan(1000);
+  await page.screenshot({ path: testInfo.outputPath("catalog-desktop.png"), fullPage: true });
+  console.info("Catalog screenshots:", testInfo.outputPath("catalog-desktop.png"), testInfo.outputPath("catalog-inspector.png"), testInfo.outputPath("catalog-mobile.png"));
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(rows.nth(1)).toContainText("checkout.050");
+  const search = page.getByRole("textbox", { name: "Search events" });
+  await search.fill("checkout.124");
+  await expect(rows).toHaveCount(2);
+  await rows.nth(1).focus(); await rows.nth(1).press("Enter");
+  await expect(page.getByLabel("Retained event payload")).toContainText('"amount"');
+  await expect(page.getByText("Sample identity", { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("catalog-inspector.png"), fullPage: true });
+  await page.getByRole("tab", { name: "Identity & retention" }).click();
+  await expect(page.getByText("Sample identity", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Payload", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByLabel("Retained event payload")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("catalog-mobile.png"), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("button", { name: "Close event details" }).click();
+  await search.fill("missing-event");
+  await expect(page.getByText("No events match your search")).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(rows).toHaveCount(51);
+  const descriptor = page.getByRole("combobox", { name: "Filter by descriptor" });
+  await descriptor.fill("Pay");
+  await page.getByRole("option", { name: "Payments", exact: true }).click();
+  await expect(page.getByText("No retained events", { exact: true })).toBeVisible();
+  await page.goto(`${fixture.controlOrigin}/catalog?scope=descriptor&descriptor=${descriptorId}&key=125`);
+  await expect(page.getByLabel("Retained event payload")).toContainText("checkout.124");
+});

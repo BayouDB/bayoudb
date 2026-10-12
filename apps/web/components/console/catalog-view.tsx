@@ -1,390 +1,164 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-
-import {
-  api,
-  catalogBase,
-  decodePayload,
-  keyValueText,
-  type CatalogPage,
-  type CatalogPayload,
-  type Descriptor,
-} from "./api";
-import { KeyCombinationPicker } from "./key-combination-picker";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { Braces, ChevronLeft, ChevronRight, RefreshCw, Search, Send, X } from "lucide-react";
+import { api, catalogBase, decodePayload, keyValueText, type CatalogPayload, type Descriptor } from "./api";
+import { CATALOG_EXPLORER_PAGE_SIZE, catalogEntryId, type CatalogExplorerEntry, type CatalogExplorerPage, type CatalogExplorerRequest } from "@/lib/catalog/explorer-contract";
+import { DataTable } from "./data-table";
 import { PayloadView } from "./payload-view";
 import { useFirstRun } from "./first-run-provider";
-import { Pane, Split, Surface, Toolbar, View, ViewHeader } from "./primitives";
+import { Pane, Surface, Toolbar, View, ViewHeader } from "./primitives";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
-type CatalogScope = "descriptor" | "unmatched";
+type Selection = { kind: "descriptor" | "unmatched"; scopeId: string; keyHash: string; sourceName: string };
 type OversizedPayload = { oversized: { keyHash: string; encodedBytes: number } };
+function isPayload(value: CatalogPayload | OversizedPayload): value is CatalogPayload { return !("oversized" in value); }
+const sampledTime = (value: string) => new Date(value).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+const message = (error: unknown) => error instanceof Error ? error.message : "Could not load the event catalog.";
 
-function isOversizedPayload(r: CatalogPayload | OversizedPayload): r is OversizedPayload {
-  return "oversized" in r;
+export function eventIdentity(entry: Pick<CatalogExplorerEntry, "kind" | "keys">) {
+  return entry.keys.length ? entry.keys.map(key => entry.kind === "unmatched" ? key.path : keyValueText(key.value)).join(" · ") : "All matching events";
+}
+function EmptyState({ title, description }: { title: string; description: string }) {
+  return <Empty><EmptyHeader><EmptyTitle>{title}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty>;
 }
 
-/** Distinguishes a retained payload from the "too large to retain" sentinel. */
-function isCatalogPayload(r: CatalogPayload | OversizedPayload): r is CatalogPayload {
-  return !("oversized" in r);
-}
-
-/** The catalog surfaces server failures as one line; the cause carries the words when it has them. */
-function errorText(cause: unknown, fallback: string): string | null {
-  if (!cause) return null;
-  return cause instanceof Error ? cause.message : fallback;
-}
-
-const FIELD_GRID = "grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3";
-
-export function CatalogView({
-  descriptors,
-  canReadDescriptorCatalog,
-  canReadUnmatchedCatalog,
-  canSendTestEvent = false,
-  initialScope,
-  initialDescriptorId,
-  initialKeyHash,
-}: {
+export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnmatchedCatalog, canSendTestEvent = false, initialScope, initialDescriptorId, initialKeyHash }: {
   descriptors: Descriptor[];
   canReadDescriptorCatalog: boolean;
   canReadUnmatchedCatalog: boolean;
   canSendTestEvent?: boolean;
-  initialScope?: CatalogScope;
+  initialScope?: "descriptor" | "unmatched";
   initialDescriptorId?: string;
   initialKeyHash?: string;
 }) {
   const journey = useFirstRun();
-  const permittedInitialScope: CatalogScope = initialScope === "descriptor" && canReadDescriptorCatalog
-    ? "descriptor"
-    : initialScope === "unmatched" && canReadUnmatchedCatalog
-      ? "unmatched"
-      : canReadDescriptorCatalog ? "descriptor" : "unmatched";
-  const [scope, setScope] = useState<CatalogScope>(permittedInitialScope);
-  const [descriptorId, setDescriptorId] = useState(
-    descriptors.some(({ id }) => id === initialDescriptorId) ? initialDescriptorId! : descriptors[0]?.id ?? "",
-  );
-
-  const descriptor = descriptors.find(({ id }) => id === descriptorId) ?? null;
-  const canReadScope = scope === "descriptor" ? canReadDescriptorCatalog : canReadUnmatchedCatalog;
-  const scopeBase = useMemo(() => {
-    if (scope === "descriptor") return descriptorId ? catalogBase({ kind: "descriptor", descriptorId }) : null;
-    return catalogBase({ kind: "unmatched" });
-  }, [descriptorId, scope]);
-
-  const [catalogState, setCatalogState] = useState<{
-    scopeBase: string | null;
-    selectedKeyHash: string | null;
-    filters: Record<string, string[]>;
-  }>(() => ({ scopeBase, selectedKeyHash: initialKeyHash ?? null, filters: {} }));
-  // Selection and value filters only name things in one catalog. As scope
-  // changes we reset to a clean state — set during render rather than via an
-  // effect, see https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-  if (catalogState.scopeBase !== scopeBase) {
-    setCatalogState({ scopeBase, selectedKeyHash: null, filters: {} });
-  }
-  const { selectedKeyHash, filters } = catalogState;
-
-  const catalogQuery = useQuery({
-    queryKey: ["control", "catalog", scopeBase, 200],
-    queryFn: () => api<CatalogPage>(`${scopeBase}?limit=200`),
-    enabled: Boolean(scopeBase) && canReadScope,
-    refetchInterval: 1_000,
+  const queryClient = useQueryClient();
+  const defaultScope = initialScope === "unmatched" && canReadUnmatchedCatalog ? "unmatched" : canReadDescriptorCatalog ? "descriptor" : "unmatched";
+  const defaultDescriptor = descriptors.find(item => item.id === initialDescriptorId) ?? descriptors[0];
+  const [scope, setScope] = useState<CatalogExplorerRequest["scope"]>(defaultScope);
+  const [descriptorId, setDescriptorId] = useState(defaultDescriptor?.id ?? "");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => { const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250); return () => clearTimeout(timer); }, [search]);
+  const canRead = canReadDescriptorCatalog || canReadUnmatchedCatalog;
+  const [selected, setSelected] = useState<Selection | null>(() => initialKeyHash ? {
+    kind: defaultScope, scopeId: defaultScope === "descriptor" ? initialDescriptorId ?? defaultDescriptor?.id ?? "" : "",
+    keyHash: initialKeyHash, sourceName: defaultScope === "descriptor" ? defaultDescriptor?.name ?? "Matched event" : "Unclaimed",
+  } : null);
+  const request = useMemo(() => ({ scope, ...(scope === "descriptor" && descriptorId ? { descriptorId } : {}), search: debouncedSearch }), [scope, descriptorId, debouncedSearch]);
+  const requestKey = JSON.stringify(request);
+  const [paging, setPaging] = useState<{ key: string; cursors: (string | undefined)[] }>({ key: requestKey, cursors: [undefined] });
+  if (paging.key !== requestKey) setPaging({ key: requestKey, cursors: [undefined] });
+  const cursors = paging.key === requestKey ? paging.cursors : [undefined];
+  const cursor = cursors.at(-1);
+  const query = useQuery({
+    queryKey: ["control", "catalog-explorer", request, cursor],
+    queryFn: ({ signal }) => api<CatalogExplorerPage>("/api/control/sampling/explore", { method: "POST", body: JSON.stringify({ ...request, cursor }), signal }),
+    enabled: canRead,
+    staleTime: 30_000,
+    // Discover the first arriving sample without repeatedly scanning populated catalogs.
+    refetchInterval: query => !debouncedSearch && !cursor && query.state.data?.entries.length === 0 ? 5000 : false,
     refetchIntervalInBackground: false,
   });
-  const page = catalogQuery.data ?? null;
-
-  // The first combination is what an operator wants nine times in ten, so it is
-  // selected by derivation — no effect that has to race the fetch it depends on.
-  const chosenEntry = selectedKeyHash
-    ? page?.entries.find((entry) => entry.keyHash === selectedKeyHash)
-    : null;
-  const selected = selectedKeyHash ? chosenEntry ?? null : page?.entries[0] ?? null;
-  const activeKeyHash = selected?.keyHash ?? null;
-
+  const page = query.data;
+  const pendingSearch = search.trim() !== debouncedSearch;
+  const options = useMemo(() => [{ id: "", name: "All descriptors" }, ...descriptors.map(({ id, name }) => ({ id, name }))], [descriptors]);
+  const columns = useMemo<ColumnDef<CatalogExplorerEntry, unknown>[]>(() => [
+    { id: "identity", header: "Event identity", enableSorting: false, cell: ({ row: { original: entry } }) => <div className="grid max-w-[32rem] min-w-0 gap-1 py-1">
+      <span className="truncate font-mono font-medium" title={eventIdentity(entry)}>{eventIdentity(entry)}{entry.keyCount > entry.keys.length ? ` +${entry.keyCount - entry.keys.length}` : ""}</span>
+      <span className="truncate text-[11px] text-muted-foreground">{entry.kind === "unmatched" ? "Unclaimed event shape" : entry.keys.map(key => key.path).join(" · ") || "No variable identity fields"}</span>
+    </div> },
+    ...(scope === "descriptor" && descriptorId ? [] : [{ id: "source", header: "Descriptor", meta: { width: "24%" }, enableSorting: false, cell: ({ row }: { row: { original: CatalogExplorerEntry } }) => <span className="block max-w-40 truncate" title={row.original.sourceName}>{row.original.sourceName}</span> }]),
+    { id: "sampled", header: "Sampled", meta: { width: "35%" }, enableSorting: false, cell: ({ row }) => <time className="block truncate text-muted-foreground" title={sampledTime(row.original.lastSeenAt)} dateTime={row.original.lastSeenAt}>{sampledTime(row.original.lastSeenAt)}</time> },
+  ], [scope, descriptorId]);
+  const base = selected ? catalogBase(selected.kind === "descriptor" ? { kind: "descriptor", descriptorId: selected.scopeId } : { kind: "unmatched" }) : null;
+  const validSelection = selected && /^(0|[1-9][0-9]{0,38})$/.test(selected.keyHash)
+    && BigInt(selected.keyHash) <= BigInt("340282366920938463463374607431768211455")
+    && (selected.kind === "unmatched" ? canReadUnmatchedCatalog : canReadDescriptorCatalog && /^[0-9a-f-]{36}$/i.test(selected.scopeId));
   const payloadQuery = useQuery({
-    queryKey: ["control", "catalog-payload", scopeBase, activeKeyHash],
-    queryFn: () => api<CatalogPayload | OversizedPayload>(`${scopeBase}/${activeKeyHash}`),
-    enabled: Boolean(scopeBase) && Boolean(activeKeyHash) && canReadScope,
+    queryKey: ["control", "catalog-payload", base, selected?.keyHash],
+    queryFn: ({ signal }) => api<CatalogPayload | OversizedPayload>(`${base}/${selected!.keyHash}`, { signal }),
+    enabled: Boolean(validSelection),
+    staleTime: 30_000,
   });
-  const data = payloadQuery.data ?? null;
-  const oversized = data && isOversizedPayload(data) ? data.oversized : null;
-  const payload = data && isCatalogPayload(data) ? data : null;
-  const payloadJson = useMemo(() => (payload ? decodePayload(payload) : ""), [payload]);
+  const data = payloadQuery.data;
+  const payload = data && isPayload(data) ? data : null;
+  const payloadJson = useMemo(() => payload ? decodePayload(payload) : "", [payload]);
+  const resetSelection = () => setSelected(null);
+  const refresh = () => {
+    setPaging({ key: requestKey, cursors: [undefined] });
+    void queryClient.invalidateQueries({ queryKey: ["control", "catalog-explorer", request] });
+    if (validSelection) void payloadQuery.refetch();
+  };
+  const selectionId = selected ? catalogEntryId(selected) : null;
 
-  const catalogError = errorText(catalogQuery.error, "Could not load the event catalog.");
-  const payloadError = errorText(payloadQuery.error, "Could not load the retained payload.");
-  const error = catalogError ?? payloadError;
-
-  const scopeCaption = scope === "descriptor"
-    ? descriptor ? `${descriptor.name} · matched traffic` : "matched traffic"
-    : "unclaimed traffic grouped by shape";
-
-  return (
-    <View>
-      <ViewHeader
-        title="Event catalog"
-        caption={scopeCaption}
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label="Refresh event catalog"
-              disabled={catalogQuery.isFetching || !scopeBase || !canReadScope}
-              onClick={() => {
-                void catalogQuery.refetch();
-                if (activeKeyHash) void payloadQuery.refetch();
-              }}
-            >
-              Refresh
-            </Button>
-            {canSendTestEvent ? (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => journey.openSender({
-                  eventJson: payloadJson || journey.seed?.eventJson || "{}",
-                  descriptorId: scope === "descriptor" ? descriptor?.id ?? null : null,
-                  descriptorName: scope === "descriptor" ? descriptor?.name ?? null : null,
-                  keyHash: selected?.keyHash ?? null,
-                  requiredSnapshotVersion: null,
-                  metric: null,
-                  equation: null,
-                })}
-              >
-                Send test event
-              </Button>
-            ) : null}
-          </>
-        }
-      />
-      <Toolbar>
-        <ToggleGroup
-          aria-label="Catalog scope"
-          value={[scope]}
-          onValueChange={([next]) => { if (next) setScope(next as CatalogScope); }}
-          size="sm"
-          variant="outline"
-          spacing={0}
-        >
-          <ToggleGroupItem value="descriptor" disabled={!canReadDescriptorCatalog}>Matched</ToggleGroupItem>
-          <ToggleGroupItem value="unmatched" disabled={!canReadUnmatchedCatalog}>Unclaimed</ToggleGroupItem>
-        </ToggleGroup>
-        {scope === "descriptor" ? (
-          <>
-            <Label htmlFor="catalog-descriptor">Descriptor</Label>
-            <Select items={descriptors.map((item) => ({ value: item.id, label: item.name }))} value={descriptorId} onValueChange={(value) => { if (value) setDescriptorId(value); }}>
-              <SelectTrigger id="catalog-descriptor" size="sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {descriptors.map((item) => <SelectItem key={`value:${item.id}`} value={item.id}>{item.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </>
-        ) : null}
-        <span className="ml-auto" />
-        <span className="text-muted-foreground">Combinations</span>
-        <span className="font-mono tabular-nums">{page?.entries.length ?? 0}</span>
-        {page?.truncated ? <Badge variant="warn">first {page.limit}</Badge> : null}
-      </Toolbar>
-      {!canReadDescriptorCatalog && !canReadUnmatchedCatalog ? (
-        <Surface center label="Event catalog access">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>Event catalog access is unavailable</EmptyTitle>
-              <EmptyDescription>
-                This session is missing descriptor_samples:read and unmatched_samples:read.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </Surface>
-      ) : scope === "descriptor" && descriptors.length === 0 ? (
-        <Surface center label="Event catalog">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>No descriptors yet</EmptyTitle>
-              <EmptyDescription>Create a descriptor before browsing matched key combinations.</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Link className={buttonVariants({ size: "sm" })} href="/descriptors/new">New descriptor</Link>
-            </EmptyContent>
-          </Empty>
-        </Surface>
-      ) : !canReadScope ? (
-        <Surface center label="Event catalog access">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>{`${scope === "descriptor" ? "Matched" : "Unclaimed"} catalog access is unavailable`}</EmptyTitle>
-              <EmptyDescription>
-                {`This session is missing ${scope === "descriptor" ? "descriptor_samples:read" : "unmatched_samples:read"}.`}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </Surface>
-      ) : catalogQuery.isLoading && !page ? (
-        <Surface center label="Event catalog">
-          <Spinner aria-label="Loading event catalog" />
-        </Surface>
-      ) : catalogError && !page ? (
-        <Surface center label="Event catalog error">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>The event catalog could not be loaded</EmptyTitle>
-              <EmptyDescription>{catalogError}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </Surface>
-      ) : page && page.entries.length === 0 ? (
-        <Surface center label="Event catalog">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>
-                {scope === "descriptor" ? "No retained key combinations" : "No unclaimed traffic retained"}
-              </EmptyTitle>
-              <EmptyDescription>
-                {scope === "descriptor"
-                  ? "Enable retention for this descriptor and send a matching event."
-                  : "Enable unmatched retention in Settings and send an event that no descriptor claims."}
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              {scope === "descriptor"
-                ? descriptor ? (
-                  <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/descriptors/${descriptor.id}`}>
-                    Review retention
-                  </Link>
-                ) : null
-                : (
-                  <Link className={buttonVariants({ variant: "outline", size: "sm" })} href="/settings">
-                    Open settings
-                  </Link>
-                )}
-            </EmptyContent>
-          </Empty>
-        </Surface>
-      ) : (
-        <Surface label="Event catalog">
-          <Split weight="wide-left">
-            <Pane title="Key combinations" aside={page?.truncated ? <Badge variant="warn">truncated</Badge> : null} pad>
-              {error ? <Alert variant="danger"><AlertDescription>{error}</AlertDescription></Alert> : null}
-              <KeyCombinationPicker
-                facets={page?.facets ?? []}
-                entries={page?.entries ?? []}
-                selectedKeyHash={selected?.keyHash ?? null}
-                onSelect={(entry) => setCatalogState({
-                  ...catalogState,
-                  selectedKeyHash: entry.keyHash,
-                })}
-                selection={filters}
-                onSelection={(selection) => setCatalogState({ ...catalogState, filters: selection })}
-                caption="Choosing values narrows this page to the matching combinations."
-                truncated={page?.truncated}
-              />
-            </Pane>
-            <Pane
-              title="Retained payload"
-              aside={selected ? <code className="block max-w-40 truncate font-mono" title={selected.keyHash}>{selected.keyHash}</code> : null}
-              pad
-            >
-              {selectedKeyHash && page && !chosenEntry ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>Requested retained sample is unavailable</EmptyTitle>
-                    <EmptyDescription>It may have expired, been removed, or never belonged to this visible catalog.</EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent><Button type="button" variant="outline" size="sm" onClick={() => setCatalogState({ ...catalogState, selectedKeyHash: null })}>Show latest sample</Button></EmptyContent>
-                </Empty>
-              ) : !selected ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>Select a key combination</EmptyTitle>
-                    <EmptyDescription>One recent real payload is retained for each combination.</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : payloadQuery.isLoading ? (
-                <Spinner aria-label="Loading retained payload" />
-              ) : oversized ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>Payload is too large to display</EmptyTitle>
-                    <EmptyDescription>
-                      {`${oversized.encodedBytes.toLocaleString()} encoded bytes exceed the response limit.`}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : payload ? (
-                <div className="grid gap-3">
-                  <div className={FIELD_GRID}>
-                    {Object.entries(payload.keyValues).map(([path, value]) => (
-                      <div className="grid min-w-0 gap-1" key={path}>
-                        <span className="text-[11.5px] font-medium"><code className="font-mono">{path || "(shape)"}</code></span>
-                        <span className="font-mono text-xs">{keyValueText(value)}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className={FIELD_GRID}>
-                    <div className="grid min-w-0 gap-1">
-                      <span className="text-[11.5px] font-medium">Sampled</span>
-                      <time className="text-xs" dateTime={payload.sampledAt}>{new Date(payload.sampledAt).toLocaleString()}</time>
-                    </div>
-                    <div className="grid min-w-0 gap-1">
-                      <span className="text-[11.5px] font-medium">Expires</span>
-                      <time className="text-xs" dateTime={payload.expiresAt}>{new Date(payload.expiresAt).toLocaleString()}</time>
-                    </div>
-                    <div className="grid min-w-0 gap-1">
-                      <span className="text-[11.5px] font-medium">Payload size</span>
-                      <span className="font-mono text-xs tabular-nums">{selected.payloadBytes.toLocaleString()} B</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {scope === "unmatched" ? (
-                      <Link
-                        className={buttonVariants({ size: "sm" })}
-                        href={`/descriptors/new?source=unmatched&key=${selected.keyHash}`}
-                      >
-                        Claim this traffic
-                      </Link>
-                    ) : descriptor ? (
-                      <Link
-                        className={buttonVariants({ size: "sm" })}
-                        href={`/metrics/new?descriptor=${descriptor.id}&key=${selected.keyHash}`}
-                      >
-                        Create metric from event
-                      </Link>
-                    ) : null}
-                  </div>
-                  <PayloadView json={payloadJson} label="Retained event payload" />
-                </div>
-              ) : (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>Payload unavailable</EmptyTitle>
-                    <EmptyDescription>{payloadError ?? "Select the combination again to retry."}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-            </Pane>
-          </Split>
-        </Surface>
-      )}
-    </View>
-  );
+  return <View>
+    <ViewHeader title="Event catalog" caption={<span className="hidden md:inline">Explore retained event samples</span>} actions={<>
+      <Button variant="outline" size="sm" disabled={!canRead || query.isFetching} onClick={refresh} aria-label="Refresh event catalog"><RefreshCw /><span className="hidden sm:inline">Refresh</span></Button>
+      {canSendTestEvent ? <Button variant="outline" size="sm" aria-label="Send test event" onClick={() => journey.openSender({ eventJson: payloadJson || journey.seed?.eventJson || "{}", descriptorId: selected?.kind === "descriptor" ? selected.scopeId : null, descriptorName: selected?.kind === "descriptor" ? selected.sourceName : null, keyHash: selected?.keyHash ?? null, requiredSnapshotVersion: null, metric: null, equation: null })}><Send /><span className="hidden md:inline">Send test event</span></Button> : null}
+    </>} />
+    <Toolbar>
+      <div className="relative min-w-48 flex-1 max-w-xl">
+        <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" aria-hidden />
+        <Input aria-label="Search events" placeholder="Search event names, key values, or fields…" value={search} maxLength={160} disabled={!canRead} className="pl-8 pr-8" onChange={event => { setSearch(event.target.value); resetSelection(); }} />
+        {search ? <Button variant="ghost" size="icon-xs" className="absolute right-1 top-1" aria-label="Clear search" onClick={() => { setSearch(""); resetSelection(); }}><X /></Button> : null}
+      </div>
+      <ToggleGroup aria-label="Catalog scope" value={[scope]} size="sm" variant="outline" spacing={0} onValueChange={([value]) => { if (value) { setScope(value as CatalogExplorerRequest["scope"]); resetSelection(); } }}>
+        <ToggleGroupItem value="all" disabled={!canRead}>All events</ToggleGroupItem>
+        <ToggleGroupItem value="descriptor" disabled={!canReadDescriptorCatalog}>Matched</ToggleGroupItem>
+        <ToggleGroupItem value="unmatched" disabled={!canReadUnmatchedCatalog}>Unclaimed</ToggleGroupItem>
+      </ToggleGroup>
+      {scope === "descriptor" ? <Combobox items={options} value={options.find(item => item.id === descriptorId) ?? options[0]} itemToStringLabel={item => item.name} onValueChange={item => { setDescriptorId(item?.id ?? ""); resetSelection(); }}>
+        <ComboboxInput aria-label="Filter by descriptor" placeholder="Find a descriptor…" className="w-56" />
+        <ComboboxContent><ComboboxEmpty>No descriptors found.</ComboboxEmpty><ComboboxList>{(item: { id: string; name: string }) => <ComboboxItem key={item.id} value={item}>{item.name}</ComboboxItem>}</ComboboxList></ComboboxContent>
+      </Combobox> : null}
+    </Toolbar>
+    {!canRead ? <Surface center label="Event catalog access"><EmptyState title="Event catalog access is unavailable" description="You need permission to view matched or unclaimed samples." /></Surface> :
+      <Surface label="Event catalog">
+        <div className={`grid h-full min-h-0 min-w-0 gap-3 bg-background p-3 ${selected ? "min-[1100px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]" : "grid-cols-1"}`}>
+          <div className={`grid min-h-0 min-w-0 ${selected ? "max-[1099px]:hidden" : ""}`}><Pane title="Events" aside={<span className="font-normal text-muted-foreground">Retained samples · 50 per page</span>}>
+            <div className="flex h-full min-h-0 min-w-0 flex-col">
+              {query.isError ? <Alert variant="danger" className="m-3"><AlertDescription>{message(query.error)} <Button size="xs" variant="outline" onClick={() => void query.refetch()}>Retry</Button></AlertDescription></Alert> : null}
+              <div aria-busy={query.isFetching || pendingSearch} className={`min-h-0 flex-1 overflow-auto ${pendingSearch ? "opacity-50 pointer-events-none" : ""}`}>
+                {query.isLoading ? <div className="grid min-h-56 place-items-center"><Spinner aria-label="Loading event catalog" /></div> : query.isError && !page ? null : <DataTable tableClassName="table-fixed" label="Events" rows={page?.entries ?? []} columns={columns} getRowId={catalogEntryId} selectedId={selectionId} onSelect={pendingSearch ? undefined : setSelected} empty={<EmptyState title={debouncedSearch ? "No events match your search" : "No retained events"} description={debouncedSearch ? "Try another event name or field, or broaden the descriptor and scope filters." : "Samples appear as traffic arrives. Sampling must be enabled on the engine; event archiving is a separate setting."} />} />}
+              </div>
+              <div className="flex shrink-0 items-center gap-2 border-t px-3 py-2 text-xs">
+                <span className="text-muted-foreground" role="status">{query.isFetching || pendingSearch ? "Loading events…" : page?.entries.length ? `Showing ${(cursors.length - 1) * CATALOG_EXPLORER_PAGE_SIZE + 1}–${(cursors.length - 1) * CATALOG_EXPLORER_PAGE_SIZE + page.entries.length}${page.nextCursor ? " · more available" : ""}` : "0 events"}</span>
+                <span className="ml-auto" />
+                <Button size="xs" variant="outline" disabled={cursors.length === 1 || query.isFetching || pendingSearch} onClick={() => { setPaging({ key: requestKey, cursors: cursors.slice(0, -1) }); resetSelection(); }}><ChevronLeft />Previous</Button>
+                <Button size="xs" variant="outline" disabled={!page?.nextCursor || query.isFetching || pendingSearch} onClick={() => { setPaging({ key: requestKey, cursors: [...cursors, page!.nextCursor!] }); resetSelection(); }}>Next<ChevronRight /></Button>
+              </div>
+              <p className="shrink-0 px-3 pb-3 text-[11px] text-muted-foreground">Search covers retained identities and field names. Each row is a sample, not a count of incoming events.</p>
+            </div>
+          </Pane></div>
+          {selected ? <Pane title="Event details" aside={<Button size="icon-xs" variant="ghost" aria-label="Close event details" onClick={resetSelection}><X /></Button>} pad>
+            {!validSelection || payloadQuery.isError ? <div className="grid gap-3"><EmptyState title="Requested retained sample is unavailable" description={payloadQuery.isError ? message(payloadQuery.error) : "This link does not identify an accessible sample."} />{validSelection ? <Button variant="outline" size="sm" onClick={() => void payloadQuery.refetch()}>Retry payload</Button> : null}</div> : payloadQuery.isLoading ? <Spinner aria-label="Loading retained payload" /> : data && "oversized" in data ? <EmptyState title="Payload is too large to display" description={`${data.oversized.encodedBytes.toLocaleString()} encoded bytes exceed the response limit.`} /> : payload ? <div className="grid min-w-0 gap-4">
+              <div className="flex flex-wrap items-center gap-2"><Braces className="size-4 text-muted-foreground" /><div className="grid min-w-0 flex-1 gap-1"><h2 className="truncate font-mono text-sm font-medium">{eventIdentity({ kind: selected.kind, keys: Object.entries(payload.keyValues).sort(([left], [right]) => left.localeCompare(right)).slice(0, 3).map(([path, value]) => ({ path, value: value.slice(0, 256) })) })}</h2><span className="text-xs text-muted-foreground">{selected.sourceName}</span></div><Badge variant={selected.kind === "unmatched" ? "warn" : "off"}>{selected.kind === "unmatched" ? "Unclaimed" : "Matched"}</Badge></div>
+              <Link className={buttonVariants({ size: "sm", className: "justify-self-start" })} href={selected.kind === "unmatched" ? `/descriptors/new?source=unmatched&key=${selected.keyHash}` : `/metrics/new?descriptor=${selected.scopeId}&key=${selected.keyHash}`}>{selected.kind === "unmatched" ? "Create descriptor from event" : "Create metric from event"}</Link>
+              <Tabs key={selectionId} defaultValue="payload">
+                <TabsList><TabsTrigger value="payload">Payload</TabsTrigger><TabsTrigger value="details">Identity & retention</TabsTrigger></TabsList>
+                <TabsContent value="payload"><PayloadView json={payloadJson} label="Retained event payload" /></TabsContent>
+                <TabsContent value="details"><div className="grid gap-4 text-xs">
+                  <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-x-4 gap-y-3">{Object.entries(payload.keyValues).map(([path, value]) => <div key={path} className="contents"><dt className="break-words font-mono text-muted-foreground">{path || "Shape"}</dt><dd className="break-all font-mono">{value}</dd></div>)}</dl>
+                  <dl className="grid gap-2 border-t pt-3"><dt className="text-muted-foreground">Sampled</dt><dd><time dateTime={payload.sampledAt}>{sampledTime(payload.sampledAt)}</time></dd><dt className="text-muted-foreground">Expires</dt><dd><time dateTime={payload.expiresAt}>{sampledTime(payload.expiresAt)}</time></dd><dt className="text-muted-foreground">Sample identity</dt><dd className="break-all font-mono">{selected.keyHash}</dd></dl>
+                  <p className="text-muted-foreground">One representative payload per identity. Samples may expire or be replaced as new traffic arrives.</p>
+                </div></TabsContent>
+              </Tabs>
+            </div> : null}
+          </Pane> : null}
+        </div>
+      </Surface>}
+  </View>;
 }

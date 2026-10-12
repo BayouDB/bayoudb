@@ -54,6 +54,7 @@ export function DataTable<T>({
   label,
   initialSorting,
   pageSize,
+  tableClassName,
 }: {
   columns: ColumnDef<T, unknown>[];
   rows: readonly T[];
@@ -66,6 +67,7 @@ export function DataTable<T>({
   initialSorting?: SortingState;
   /** Render large result sets in bounded pages while preserving client sorting. */
   pageSize?: number;
+  tableClassName?: string;
 }) {
   const [sorting, setSorting] = React.useState<SortingState>(initialSorting ?? []);
   const [pagination, setPagination] = React.useState({ pageIndex: 0, pageSize: pageSize ?? Math.max(rows.length, 1) });
@@ -93,7 +95,7 @@ export function DataTable<T>({
 
   return (
     <div className="grid min-w-0">
-      <Table aria-label={label} className="text-xs">
+      <Table aria-label={label} className={cn("text-xs", tableClassName)}>
       <TableHeader className="bg-surface-raised sticky top-0 z-10">
         <TableRow>
           {table.getHeaderGroups()[0]?.headers.map((header) => {

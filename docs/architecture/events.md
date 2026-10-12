@@ -222,3 +222,20 @@ Three behaviors of row-driven TTL follow from expiry being baked into each row:
 - **Retention changes affect only rows written afterward.** If a future migration changes a scope's fixed TTL, existing catalog entries keep their original `expires_at` until the next sample for the same combination replaces them. A combination that has stopped arriving therefore ages out on the TTL it was written under.
 - **Disabling sampling at engine startup stops future writes; it does not purge retained rows.** Authorized retained samples remain readable until they expire. Immediate erasure is a distinct future capability.
 - **TTL expiry happens during merges, so `expires_at` marks eligibility, not an exact deletion deadline.** Phase 5's operational objective is removal within 24 hours after `expires_at`, measured by a bounded health query and alerted. Keep row-level TTL deletion enabled and tune `merge_with_ttl_timeout`; do **not** enable `ttl_only_drop_parts` while a part can mix scopes or expiry times. CI asserts the TTL expression and stored expiry, not wall-clock deletion. A compliance-grade deadline still requires an explicit purge path and independently verified SLA.
+
+### Catalog exploration at scale
+
+The main catalog uses a metadata-only read across authorized live descriptor scopes
+and the authorized unmatched scope. Search applies to latest key metadata and readable
+descriptor names before cursor pagination. Latest state is resolved with the
+`(sampled_at, sample_id)` tie-breaker before expiration and search, so stale versions
+cannot reappear. Pages contain at most 50 entries and bounded identity previews;
+payloads load only for a selected scope/key through existing reauthorized routes.
+Cursor pagination orders the bounded identity preview alphabetically, with immutable
+scope/key identity breaking ties. It does not promise a frozen snapshot across refreshes. No per-second scans of a populated catalog or payload
+parsing across the full catalog are needed. Query time, memory, scan, and response
+ceilings fail explicitly. The engine's per-descriptor sample admission cap is unchanged;
+large catalog browsing spans retained entries across descriptors and replicas.
+
+This follows `schema-pk-filter-on-orderby` for tenant/scope filtering and
+`agent-query-safety` for bounded reads. No new ClickHouse tables or indexes are needed.

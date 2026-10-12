@@ -74,3 +74,15 @@ The metric detail opens on **Definition**. Its name, description, value type, bu
 - Status and chart color retain non-color text/icon/table signals.
 - Rail dimensions, compact density, scroll ownership, and monospace machine data remain intact.
 - No alternate theme, persistence, gradients, or information architecture was introduced.
+
+## Exploring the event catalog
+
+The catalog starts with one descriptor selected and a searchable, paginated list.
+An All descriptors option and an All events scope support broader exploration.
+Matched/unclaimed and descriptor filters narrow the server query before pagination.
+Rows show a compact event identity, source descriptor, and sampled time; value chips,
+hashes, expiry details, and full payloads do not compete with browsing. Selecting a
+row opens an inspector with Payload and Details tabs and the relevant authoring action.
+Search covers retained identity values, field names, and permitted descriptor names;
+it does not imply an exhaustive raw-event or payload-text search. Empty results keep
+search and filters available. Sample counts are catalog entries, never traffic counts.
