@@ -1,6 +1,7 @@
 import { tenantPage } from "@/lib/auth/tenant";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ChevronDown } from "lucide-react";
 
 import {
   Surface,
@@ -8,41 +9,32 @@ import {
   View,
   ViewHeader,
 } from "@/components/console/primitives";
-import { IngestOverviewPanel } from "@/components/console/ingest-overview";
+import { NamespaceOverviewPanel } from "@/components/console/ingest-overview";
 import { OverviewSetup } from "@/components/console/overview-setup";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
 import { getSession } from "@/lib/auth/session";
 import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
+import { cn } from "@/lib/utils";
 import {
   getMetricCatalogNavigationSummaryUsing,
   listDescriptorsUsing,
   listIngestionApiKeysUsing,
 } from "@/lib/db/control-queries";
+import { listNamespacesUsing } from "@/lib/db/namespaces";
 import { snapshotState } from "@/lib/db/schema";
 import { readGrafanaBridgeConfig } from "@/lib/integrations/grafana-config";
 import { grafanaDashboardUrl } from "@/lib/integrations/grafana";
 
-/** The tile caption: a machine-readable label, not a heading. */
-const tileLabel =
-  "text-muted-foreground font-mono text-[9.5px] font-semibold tracking-[0.14em] uppercase";
-/** One number, read at a glance from across the room. */
-const tileValue = "font-mono text-[22px] leading-tight tracking-tight tabular-nums";
-const tileFoot = "text-muted-foreground flex items-center gap-1.5 text-[11px]";
-
-/**
- * Overview: the state of the deployment in one screen, no scrolling.
- *
- * Configuration renders from Postgres; operational rollups load independently.
- */
-export default async function Overview() {
+export default async function Overview({ searchParams }: { searchParams: Promise<{ namespace?: string | string[] }> }) {
   return tenantPage(async () => {
     const session = await getSession();
     if (!session) redirect("/login");
+    const parameters = await searchParams;
+    const selectedNamespace = parameters.namespace === undefined ? undefined : typeof parameters.namespace === "string" && parameters.namespace ? parameters.namespace : "invalid";
     const canReadDescriptors = hasPermission(session, "descriptors:read");
     const canReadDefinitions = hasPermission(session, "definitions:read");
     const canReadKeys = hasPermission(session, "ingestion_keys:read");
@@ -52,7 +44,7 @@ export default async function Overview() {
       ? authorizedNamespaceIds(session, "definitions:read")
       : new Set<string>();
     const database = getDb();
-    const [descriptors, catalog, keys, [snapshot]] = await Promise.all([
+    const [descriptors, catalog, keys, [snapshot], namespaces] = await Promise.all([
       canReadDescriptors
         ? listDescriptorsUsing(database, definitionNamespaceScope)
         : Promise.resolve([]),
@@ -69,6 +61,7 @@ export default async function Overview() {
       canReadKeys ? listIngestionApiKeysUsing(database) : Promise.resolve([]),
       // Keep the deployment snapshot visible to every authenticated operator.
       database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
+      listNamespacesUsing(database, definitionNamespaceScope),
     ]);
     const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
     const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
@@ -87,7 +80,7 @@ export default async function Overview() {
             <>
               {canWriteDescriptors ? (
                 <Link
-                  className={buttonVariants({ variant: "outline", size: "sm" })}
+                  className={cn(buttonVariants({ variant: "outline", size: "sm" }), "hidden sm:inline-flex")}
                   href="/descriptors/new"
                 >
                   New descriptor
@@ -109,64 +102,14 @@ export default async function Overview() {
         </Toolbar>
         <Surface pad label="Deployment state">
           <div className="grid gap-3">
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-2.5">
-              <Card size="sm" className="gap-1.5">
-                <CardHeader>
-                  <CardTitle className={tileLabel}>Descriptors</CardTitle>
-                </CardHeader>
-                <CardContent className="grid gap-1">
-                  <p className={tileValue}>{activeDescriptors}</p>
-                  <p className={tileFoot}>
-                    {descriptors.length} total · sampling on by default
-                  </p>
-                </CardContent>
-              </Card>
-              <Card
-                size="sm"
-                className={
-                  unscheduled.length ? "gap-1.5 ring-status-warn-border" : "gap-1.5"
-                }
-              >
-                <CardHeader>
-                  <CardTitle className={tileLabel}>Base metrics enabled</CardTitle>
-                </CardHeader>
-                <CardContent className="grid gap-1">
-                  <p
-                    className={
-                      unscheduled.length ? `${tileValue} text-status-warn` : tileValue
-                    }
-                  >
-                    {enabledMetricCount}
-                  </p>
-                  <div className={`${tileFoot} flex flex-wrap items-center gap-1.5`}>
-                    {unscheduled.length ? (
-                      <Badge variant="warn">{unscheduled.length} not receiving events</Badge>
-                    ) : null}
-                    <span>{catalog.metricCount} base · {catalog.derivedMetricCount} {catalog.derivedMetricCount === 1 ? "equation" : "equations"}</span>
-                  </div>
-                </CardContent>
-              </Card>
-              <Card size="sm" className="gap-1.5">
-                <CardHeader>
-                  <CardTitle className={tileLabel}>Ingestion keys</CardTitle>
-                </CardHeader>
-                <CardContent className="grid gap-1">
-                  <p className={tileValue}>{activeKeys}</p>
-                  <p className={tileFoot}>{keys.length - activeKeys} revoked</p>
-                </CardContent>
-              </Card>
-              <Card size="sm" className="gap-1.5">
-                <CardHeader>
-                  <CardTitle className={tileLabel}>Unclaimed traffic</CardTitle>
-                </CardHeader>
-                <CardContent className="grid gap-1">
-                  <p className={tileValue}>sampled</p>
-                  <p className={tileFoot}>24h catalog · startup controlled</p>
-                </CardContent>
-              </Card>
-            </div>
+            {canReadDescriptors || canReadDefinitions ? <NamespaceOverviewPanel namespaces={namespaces} namespaceId={selectedNamespace} /> : null}
 
-            {canReadDescriptors || canReadDefinitions ? <IngestOverviewPanel /> : null}
+            <div aria-label="Configuration" className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t pt-3 text-xs text-muted-foreground">
+              {canReadDescriptors ? <span><strong className="font-mono text-foreground">{activeDescriptors}</strong> active descriptors</span> : null}
+              {canReadDefinitions ? <span><strong className="font-mono text-foreground">{enabledMetricCount}</strong> Base metrics enabled</span> : null}
+              {canReadDefinitions ? <span><strong className="font-mono text-foreground">{catalog.derivedMetricCount}</strong> equations</span> : null}
+              {canReadKeys ? <span><strong className="font-mono text-foreground">{activeKeys}</strong> active ingestion keys</span> : null}
+            </div>
 
             {unscheduled.length ? (
               <Alert variant="warn" role="alert">
@@ -185,14 +128,20 @@ export default async function Overview() {
               </Alert>
             ) : null}
 
-            <div className="overflow-hidden rounded-lg border">
+            <Collapsible defaultOpen={catalog.metricCount === 0} className="overflow-hidden rounded-lg border bg-card">
+              <CollapsibleTrigger className={buttonVariants({ variant: "ghost", className: "group w-full justify-start" })}>
+                <ChevronDown aria-hidden="true" className="size-3 -rotate-90 group-data-panel-open:rotate-0" />
+                Setup and visualization
+              </CollapsibleTrigger>
+              <CollapsibleContent>
               <OverviewSetup
                 descriptorCount={descriptors.length}
                 enabledMetricCount={enabledMetricCount}
                 latestEnabledMetric={catalog.latestEnabledMetric}
                 grafanaDashboardUrl={grafanaDashboard}
               />
-            </div>
+              </CollapsibleContent>
+            </Collapsible>
           </div>
         </Surface>
       </View>

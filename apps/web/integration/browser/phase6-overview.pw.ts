@@ -74,7 +74,28 @@ test("overview shows traffic before extraction and each metric's collection stat
   await expect(panel).toContainText("1h average");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.screenshot({ path: testInfo.outputPath("ingest-overview.png"), fullPage: true });
-  await page.getByRole("link", { name: "default/overview_amount", exact: true }).click();
+  await testInfo.attach("Namespace overview", { path: testInfo.outputPath("ingest-overview.png"), contentType: "image/png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("link", { name: "New descriptor", exact: true })).not.toBeVisible();
+  const createMetric = await page.getByRole("link", { name: "New metric", exact: true }).boundingBox();
+  expect(createMetric).not.toBeNull();
+  expect(createMetric!.x + createMetric!.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("ingest-overview-mobile.png"), fullPage: true });
+  await testInfo.attach("Namespace overview on mobile", { path: testInfo.outputPath("ingest-overview-mobile.png"), contentType: "image/png" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(page.getByRole("link", { name: "overview_amount", exact: true })).toHaveCount(0);
+  await panel.getByRole("link", { name: "default", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`namespace=${namespaceId}`));
+  await expect(panel.getByRole("table", { name: /Metric ingest statistics/ })).toContainText("overview_amount");
+  await page.screenshot({ path: testInfo.outputPath("namespace-metrics.png"), fullPage: true });
+  await testInfo.attach("Namespace metric statistics", { path: testInfo.outputPath("namespace-metrics.png"), contentType: "image/png" });
+  await page.reload();
+  await expect(panel.getByRole("table", { name: /Metric ingest statistics/ })).toContainText("overview_amount");
+  await page.goBack();
+  await expect(panel.getByRole("table", { name: "Namespace ingest summaries" })).toBeVisible();
+  await panel.getByRole("link", { name: "default", exact: true }).click();
+  await page.getByRole("link", { name: "overview_amount", exact: true }).click();
   const definitionTab = page.getByRole("tab", { name: "Definition", exact: true });
   const activityTab = page.getByRole("tab", { name: "Activity", exact: true });
   await expect(definitionTab).toHaveAttribute("aria-selected", "true");
@@ -122,7 +143,7 @@ test("storage failure is explicit and leaves configuration visible", async ({ pa
   await expect(page.getByText("Ingest statistics unavailable.")).toBeVisible();
   await page.getByRole("button", { name: "Daily", exact: true }).click();
   await expect(page.getByText("Ingest statistics unavailable.")).toBeVisible();
-  await expect(page.getByText("Base metrics enabled", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Configuration")).toBeVisible();
 });
 
 test("overview rejects unsupported summary windows", async () => {

@@ -3,19 +3,100 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, metricBrowserUrl } from "./api";
-import { OVERVIEW_WINDOWS, type IngestOverview, type OverviewWindow } from "@/lib/clickhouse/overview-types";
+import { api, metricBrowserUrl, type Namespace } from "./api";
+import { OVERVIEW_WINDOWS, type IngestOverview, type OverviewMetric, type OverviewWindow } from "@/lib/clickhouse/overview-types";
+import { Pane } from "./primitives";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 const number = (value: number) => value.toLocaleString();
 const windowLabel = { hour: "Last hour", day: "Last 24 hours" };
-export function IngestOverviewPanel({ metricId }: { metricId?: string }) {
+
+function useOverview(window: OverviewWindow, metricId?: string) {
+  return useQuery({
+    queryKey: ["control", "ingest-overview", metricId ?? "all", window],
+    queryFn: ({ signal }) => api<IngestOverview>(`/api/control/overview?window=${window}${metricId ? `&metricId=${metricId}` : ""}`, { signal }),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+const errors = (metric: OverviewMetric) => metric.filterFailed + metric.extractionFailed;
+const lastReceived = (value: string | null) => value ? new Date(value).toLocaleString() : "—";
+const cell = "px-3 py-3 font-mono tabular-nums text-right whitespace-nowrap";
+const link = "text-primary-text hover:underline focus-visible:outline-ring";
+
+export function NamespaceOverviewPanel({ namespaces, namespaceId }: { namespaces: Namespace[]; namespaceId?: string }) {
   const [window, setWindow] = useState<OverviewWindow>("hour");
-  return <section aria-label={metricId ? "Metric ingest statistics" : "Ingest overview"} className="grid gap-3">
+  const query = useOverview(window);
+  const namespace = namespaces.find(n => n.id === namespaceId);
+  // A failed refresh must not disguise old numbers as current, or failure as zero.
+  const data = query.error ? undefined : query.data;
+  const metrics = data?.metrics.filter(m => !namespaceId || m.namespaceId === namespaceId);
+  const rate = (value: number) => value > 0 && value / OVERVIEW_WINDOWS[window] < 0.01 ? "<0.01" : (value / OVERVIEW_WINDOWS[window]).toFixed(2);
+  const value = (n: number) => data ? number(n) : "—";
+  const traffic = data?.traffic;
+
+  return <section aria-label="Ingest overview" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-center gap-2">
-      <h2 className="text-sm font-semibold">{metricId ? "Collection" : "Ingest activity"}</h2>
+      <nav aria-label="Overview scope" className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+        {namespaceId ? <><Link href="/" className={link}>All namespaces</Link><span className="text-muted-foreground">/</span><span className="break-all">{namespace?.name ?? "Namespace unavailable"}</span></> : <h2>All namespaces</h2>}
+      </nav>
+      <div role="group" aria-label="Summary window" className="ml-auto flex gap-1">
+        {(["hour", "day"] as const).map(w => <Button key={w} size="xs" variant={window === w ? "secondary" : "outline"} aria-pressed={window === w} onClick={() => setWindow(w)}>{w === "hour" ? "Hourly" : "Daily"}</Button>)}
+      </div>
+      <span className="text-muted-foreground text-xs">{windowLabel[window]} · refreshes every 30s</span>
+    </div>
+    {query.error ? <Alert variant="warn"><AlertDescription className="flex items-center gap-2">Ingest statistics unavailable.<Button size="xs" variant="outline" onClick={() => void query.refetch()}>Retry</Button></AlertDescription></Alert> : !data ? <p role="status" className="text-xs text-muted-foreground">Loading ingest statistics…</p> : null}
+    {namespaceId && !namespace ? <Alert variant="warn"><AlertDescription>This namespace is unavailable or you do not have access. Select All namespaces to continue.</AlertDescription></Alert> : <>
+      {!namespaceId && traffic ? <div aria-label="Organization traffic" className="rounded-lg border bg-card px-3 py-3">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs"><h3 className="font-semibold">Organization traffic</h3><span className="text-muted-foreground">Before metric extraction · {windowLabel[window]}</span></div>
+        <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">{([
+          ["Incoming events", traffic.received], ["Accepted events", traffic.accepted],
+          ["Rejected elements", traffic.rejected], ["Unmatched events", traffic.unmatched],
+        ] as const).map(([label, count]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg tabular-nums">{number(count)}</dd>{label === "Incoming events" ? <dd className="mt-1 text-[11px] text-muted-foreground">{rate(count)} / sec · {window === "hour" ? "1h" : "24h"} average</dd> : null}</div>)}</dl>
+      </div> : null}
+      {namespace ? <Pane title={`${namespace.name} metrics`} actions={<Link className={`${link} text-xs font-normal`} href={metricBrowserUrl({ namespaceId: namespace.id, kind: "all" })}>Open catalog →</Link>} aside={<span className="font-normal text-muted-foreground">{namespace.metricCount} base · {namespace.derivedMetricCount} equations</span>}>
+        {metrics?.length ? <MetricTable metrics={metrics} window={window} /> : <p className="p-4 text-xs text-muted-foreground">{data ? "No base metrics in this namespace. Equations are calculated at query time and do not ingest observations." : "Metric statistics are unavailable until the overview loads."}</p>}
+      </Pane> : <Pane title="Namespaces" aside={<span className="font-mono text-muted-foreground">{namespaces.length}</span>}>
+        {namespaces.length ? <table className="w-full text-xs">
+          <caption className="sr-only">Namespace ingest summaries</caption>
+          <thead className="bg-surface-raised text-muted-foreground"><tr>{["Namespace", "Base metrics", "Equations", "Stored observations", "Avg / sec", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-3 py-2 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+          <tbody>{namespaces.map(n => {
+            const rows = data?.metrics.filter(m => m.namespaceId === n.id) ?? [];
+            const stored = rows.reduce((sum, m) => sum + m.observations, 0);
+            const failures = rows.reduce((sum, m) => sum + errors(m), 0);
+            const last = rows.reduce<string | null>((latest, m) => m.lastSeen && (!latest || Date.parse(m.lastSeen) > Date.parse(latest)) ? m.lastSeen : latest, null);
+            return <tr key={n.id} className="border-t hover:bg-muted">
+              <th scope="row" className="px-3 py-3 text-left font-normal"><Link href={`/?namespace=${encodeURIComponent(n.id)}`} className={`${link} inline-flex items-center gap-2 font-mono`}>{n.name}<span aria-hidden="true">→</span></Link></th>
+              <td className={cell}>{number(n.metricCount)}</td><td className={cell}>{number(n.derivedMetricCount)}</td>
+              <td className={cell}>{value(stored)}</td><td className={cell}>{data ? rate(stored) : "—"}</td><td className={`${cell} ${data && failures ? "text-status-warn" : ""}`}>{value(failures)}</td><td className={cell}>{lastReceived(last)}</td>
+            </tr>;
+          })}</tbody>
+        </table> : <p className="p-4 text-xs text-muted-foreground">No namespaces are available to you.</p>}
+      </Pane>}
+      <p className="text-muted-foreground text-[11px]">Stored observations across current base metric versions · {window === "hour" ? "1h" : "24h"} average. Equations do not ingest. Event and extraction counters are best effort; retries count again.</p>
+    </>}
+  </section>;
+}
+
+function MetricTable({ metrics, window }: { metrics: OverviewMetric[]; window: OverviewWindow }) {
+  const rate = (value: number) => value > 0 && value / OVERVIEW_WINDOWS[window] < 0.01 ? "<0.01" : (value / OVERVIEW_WINDOWS[window]).toFixed(2);
+  return <table className="w-full text-xs"><caption className="sr-only">Metric ingest statistics, {windowLabel[window].toLowerCase()}</caption>
+    <thead className="bg-surface-raised text-muted-foreground"><tr>{["Metric", "Evaluated", "Stored", "Avg / sec", "Series ≈", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-3 py-2 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+    <tbody>{metrics.map(m => <tr key={m.metricId} className="border-t hover:bg-muted">
+      <th scope="row" className="px-3 py-3 text-left font-normal"><Link className={`${link} font-mono`} href={metricBrowserUrl({ kind: "metrics", namespaceId: m.namespaceId, selected: m.definitionId })}>{m.name}</Link></th>
+      <td className={cell}>{number(m.evaluated)}</td><td className={cell}>{number(m.observations)}</td><td className={cell}>{rate(m.observations)}</td><td className={cell}>{number(m.series)}</td><td className={`${cell} ${errors(m) ? "text-status-warn" : ""}`}>{number(errors(m))}</td><td className={cell}>{lastReceived(m.lastSeen)}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+export function IngestOverviewPanel({ metricId }: { metricId: string }) {
+  const [window, setWindow] = useState<OverviewWindow>("hour");
+  return <section aria-label="Metric ingest statistics" className="grid gap-3">
+    <div className="flex flex-wrap items-center gap-2">
+      <h2 className="text-sm font-semibold">Collection</h2>
       <div role="group" aria-label="Summary window" className="flex gap-1">
         {(["hour", "day"] as const).map(value => <Button key={value} size="xs" variant={window === value ? "secondary" : "outline"} aria-pressed={window === value} onClick={() => setWindow(value)}>{value === "hour" ? "Hourly" : "Daily"}</Button>)}
       </div>
@@ -24,53 +105,31 @@ export function IngestOverviewPanel({ metricId }: { metricId?: string }) {
     <OverviewContent metricId={metricId} window={window} />
   </section>;
 }
-function OverviewContent({ metricId, window }: { metricId?: string; window: OverviewWindow }) {
-  const query = useQuery({
-    queryKey: ["control", "ingest-overview", metricId ?? "all", window],
-    queryFn: ({ signal }) => api<IngestOverview>(`/api/control/overview?window=${window}${metricId ? `&metricId=${metricId}` : ""}`, { signal }),
-    refetchInterval: 30_000,
-    retry: false,
-  });
+function OverviewContent({ metricId, window }: { metricId: string; window: OverviewWindow }) {
+  const query = useOverview(window, metricId);
   if (query.error) return <Alert variant="warn"><AlertDescription className="flex items-center gap-2">Ingest statistics unavailable.<Button size="xs" variant="outline" onClick={() => void query.refetch()}>Retry</Button></AlertDescription></Alert>;
   if (!query.data) return <p role="status" className="text-muted-foreground text-xs">Loading ingest statistics…</p>;
-  const { traffic, metrics } = query.data;
+  const selected = query.data.metrics[0];
+  if (!selected) return <p className="text-muted-foreground text-xs">Metric statistics unavailable.</p>;
   const seconds = OVERVIEW_WINDOWS[query.data.window];
   const rate = (value: number) => value > 0 && value / seconds < 0.01 ? "<0.01" : (value / seconds).toFixed(2);
   const average = query.data.window === "hour" ? "1h average" : "24h average";
-  const stored = metrics.reduce((sum, m) => sum + m.observations, 0);
-  const selected = metricId ? metrics[0] : null;
-  const tiles: [string, number, string][] = selected ? [
+  const tiles: [string, number, string][] = [
     ["Events evaluated", selected.evaluated, "Candidate events before filtering"],
     ["Stored observations", selected.observations, `${rate(selected.observations)} / sec · ${average}`],
     ["Active series ≈", selected.series, "Distinct label combinations"],
     ["Filtered out", selected.filterSkipped, "Events skipped by the filter"],
     ["Extraction errors", selected.extractionFailed + selected.filterFailed, "Includes array-item failures"],
     ["Missing values", selected.valueMissed, `${number(selected.emitted)} observations extracted`],
-  ] : [
-    ...(traffic ? [
-      ["Incoming events", traffic.received, `${rate(traffic.received)} / sec · ${average}`],
-      ["Accepted events", traffic.accepted, "Valid objects before extraction"],
-      ["Rejected elements", traffic.rejected, "Invalid elements in parsed batches"],
-      ["Unmatched events", traffic.unmatched, "No descriptor matched"],
-    ] as [string, number, string][] : []),
-    ["Stored observations", stored, "Visible current metric versions"],
   ];
   return <>
-    <div className={metricId ? "grid grid-cols-2 xl:grid-cols-3 gap-2.5" : "grid grid-cols-[repeat(auto-fit,minmax(155px,1fr))] gap-2.5"}>
+    <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5">
       {tiles.map(([label, value, hint]) => <Card size="sm" className="gap-1.5" key={label}>
         <CardHeader><CardTitle className="text-muted-foreground text-[10px] uppercase tracking-wide">{label}</CardTitle></CardHeader>
         <CardContent className="grid gap-1"><p className="font-mono text-xl tabular-nums">{number(value)}</p><p className="text-muted-foreground text-[11px]">{hint}</p></CardContent>
       </Card>)}
     </div>
-    {selected ? <p className="text-muted-foreground text-xs">Last stored observation: {selected.lastSeen ? new Date(selected.lastSeen).toLocaleString() : "None in this window"}</p> : metrics.length ? <div className="overflow-auto rounded-md border max-h-72">
-      <table className="w-full text-xs"><caption className="sr-only">Current metric versions, {windowLabel[window].toLowerCase()}</caption><thead className="text-muted-foreground bg-muted"><tr>{["Metric", "Evaluated", "Stored", "Avg / sec", "Series ≈", "Errors", "Last received"].map(h => <th className="p-2 text-left font-medium" key={h}>{h}</th>)}</tr></thead>
-        <tbody>{metrics.map(m => <tr key={m.metricId} className="border-t">
-          <td className="p-2"><Link className="text-primary-text hover:underline font-mono" href={metricBrowserUrl({ kind: "metrics", namespaceId: m.namespaceId, selected: m.definitionId })}>{m.namespaceName}/{m.name}</Link></td>
-          {[m.evaluated, m.observations].map((n, i) => <td key={i} className="p-2 font-mono tabular-nums">{number(n)}</td>)}
-          <td className="p-2 font-mono">{rate(m.observations)}</td><td className="p-2 font-mono">{number(m.series)}</td><td className="p-2 font-mono">{number(m.filterFailed + m.extractionFailed)}</td><td className="p-2 whitespace-nowrap">{m.lastSeen ? new Date(m.lastSeen).toLocaleString() : "—"}</td>
-        </tr>)}</tbody>
-      </table>
-    </div> : <p className="text-muted-foreground text-xs">No visible base metrics yet. Incoming events are tracked before metrics are created.</p>}
+    <p className="text-muted-foreground text-xs">Last stored observation: {selected.lastSeen ? new Date(selected.lastSeen).toLocaleString() : "None in this window"}</p>
     <p className="text-muted-foreground text-[11px]">Ingest-time statistics. Event and extraction counters are best effort; retries count again.</p>
   </>;
 }

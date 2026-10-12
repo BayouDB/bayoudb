@@ -4,6 +4,20 @@ The console owns configuration and operational summaries. Arbitrary queries belo
 Grafana and the Query API; there is no `/query` console screen. Metric previews remain
 available in the catalog. Collection verification leads to the catalog or Grafana.
 
+The overview starts with all namespaces authorized for `definitions:read`, including
+empty namespaces and namespaces containing only equations. A namespace row summarizes
+stored observations, extraction errors, and latest ingestion across its current base
+metric versions. Selecting a namespace (`/?namespace=<uuid>`) shows its individual
+metric statistics and links into the metric catalog. Missing or inaccessible scopes
+stay explicit; they never silently select another namespace. Configuration counts
+remain visible while statistics load or storage is unavailable.
+
+Organization incoming/accepted/rejected/unmatched events remain a separate compact
+summary: events are not namespace-owned and may feed multiple metrics and namespaces.
+Namespace totals count observations, not unique incoming events. Equations are counted
+as configuration only because they do not ingest. Setup guidance is disclosed beneath
+the overview once metrics exist, keeping routine operation focused on namespaces.
+
 ## Shared rollups
 
 This is an observability workload: repeated tenant/version-scoped last-hour or last-24-hour reads,
