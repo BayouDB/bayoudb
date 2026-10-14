@@ -135,7 +135,9 @@ export function useZenReadout({
   );
   const debouncedInput = useDebouncedValue(liveInput);
   const current = debouncedInput === liveInput;
+  const sourceReady = section !== "value" || rowSource.kind !== "array" || Boolean(rowSource.expression.trim());
   const enabled =
+    sourceReady &&
     current &&
     Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson) &&
     !payloadError &&
@@ -177,7 +179,7 @@ export function useZenReadout({
       });
     return () => controller.abort();
   }, [enabled, inputKey, contextKey]);
-  if (!expression.trim() || !eventJson || payloadError) return null;
+  if (!sourceReady || !expression.trim() || !eventJson || payloadError) return null;
   if (localItemReadout) return localItemReadout;
   if (locallyResolved) {
     const local = lookup(expression);

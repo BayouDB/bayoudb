@@ -379,6 +379,45 @@ test("an explicit timestamp override resolves conflicting descriptor defaults", 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("selecting array mode keeps untouched required diagnostics quiet without allowing continuation", async () => {
+  const user = userEvent.setup();
+  const requests: Record<string,unknown>[] = [];
+  globalThis.fetch = mock(async (input:RequestInfo|URL,init?:RequestInit) => {
+    if(!String(input).endsWith("validate")) throw new Error(`Unexpected request: ${input}`);
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    return Response.json({diagnostics:[
+      ...(!body.valueExpression.trim() ? [{section:"value",code:"zen_expression_required",start:0,end:0,message:"Enter a value expression."}] : []),
+      ...(body.rowSourceExpression === "" ? [{section:"rowSource",code:"zen_expression_required",start:0,end:0,message:"Enter an array-source expression."}] : []),
+    ]});
+  }) as unknown as typeof fetch;
+  renderWithClient(<MetricWizard descriptors={[descriptor]}
+    namespaces={[{id:definition.namespaceId,name:"default",isDefault:true,revision:1,metricCount:0,derivedMetricCount:0}]}
+    initialNamespaceId={definition.namespaceId} initialAssociation={{descriptorId:descriptor.id,keyBinding:[{path:"eventName",values:[]}]}}
+    returnTo={null} canReadSamples={false} />);
+  await user.click(screen.getByRole("button",{name:"Use any value for eventName"}));
+  await user.click(screen.getByRole("button",{name:"Continue"}));
+  await user.click(screen.getByRole("button",{name:"Each array item"}));
+  await waitFor(()=>expect(requests.some(body=>body.rowSourceExpression === "")).toBeTrue());
+  expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
+  expect(screen.queryByText("Enter a value expression.")).toBeNull();
+  expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeTrue();
+  await user.click(screen.getByRole("button",{name:"Use an expression"}));
+  expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
+  expect(screen.getByText("Write an expression")).toBeTruthy();
+  const content = screen.getByRole("textbox",{name:"Array-source expression"});
+  const editor = EditorView.findFromDOM(content)!;
+  await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:"results"}}));
+  await user.click(screen.getByRole("button",{name:"Count items"}));
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeFalse());
+  await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:""}}));
+  await waitFor(()=>expect(screen.getByText("Enter an array-source expression.")).toBeTruthy());
+  expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeTrue();
+  await user.click(screen.getByRole("button",{name:"Each event"}));
+  await user.click(screen.getByRole("button",{name:"Each array item"}));
+  expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
+});
+
 test("array-field and expression modes retain their input and save one canonical source", async () => {
   const user = userEvent.setup();
   const writes: Record<string,unknown>[] = [];

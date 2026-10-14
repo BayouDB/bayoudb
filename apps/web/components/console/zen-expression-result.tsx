@@ -6,12 +6,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { incompatibleValueMessage, type EvaluatedValue } from "@/lib/zen/result";
 import type { ExpressionReadout } from "./path-field";
 
-export function ZenExpressionResult({ evaluation, expected, hasExample, hasExpression, pending = false }: {
+export function ZenExpressionResult({ evaluation, expected, hasExample, hasExpression, pending = false, expanded = false }: {
   evaluation?: ExpressionReadout | null;
   expected: "number" | "string" | "boolean" | "array";
   hasExample?: boolean;
   hasExpression: boolean;
   pending?: boolean;
+  expanded?: boolean;
 }) {
   const value = evaluation?.state === "value" ? evaluation : null;
   const previous = Boolean(evaluation?.stale);
@@ -38,7 +39,7 @@ export function ZenExpressionResult({ evaluation, expected, hasExample, hasExpre
           {status}
         </span>
       </div>
-      <div className="h-32 overflow-auto px-3 pb-3" aria-label="Returned value">
+      <div className={`${expanded ? "h-32" : "h-16"} overflow-auto px-3 pb-3`} aria-label="Returned value">
         {value ? (
           <pre className="whitespace-pre-wrap break-all font-mono leading-relaxed">{value.text}</pre>
         ) : evaluation?.state === "values" ? (

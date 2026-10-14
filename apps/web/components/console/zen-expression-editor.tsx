@@ -83,11 +83,10 @@ const theme = EditorView.theme(
     ".cm-scroller": {
       fontFamily: "var(--font-mono, monospace)",
       overflow: "auto",
-      lineHeight: "1.8",
+      lineHeight: "1.6",
     },
     ".cm-content": {
-      minHeight: "112px",
-      padding: "12px 0",
+      padding: "6px 0",
       caretColor: "var(--foreground)",
     },
     ".cm-line": { padding: "0 12px" },
@@ -444,6 +443,8 @@ export function ZenExpressionEditor(props: {
         <Button
           variant="ghost"
           size="xs"
+          aria-expanded={expanded}
+          aria-controls={`${props.id}-viewport`}
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? <Minimize /> : <Expand />}
@@ -457,7 +458,8 @@ export function ZenExpressionEditor(props: {
         </div>
         <div
           ref={mount}
-          className={expanded ? "h-72" : "h-40"}
+          id={`${props.id}-viewport`}
+          className={expanded ? "h-72" : "h-14"}
         />
         <div className="flex h-9 min-w-0 items-center justify-between gap-3 border-t px-3 text-xs" aria-label="Parameter help">
           <code className="text-muted-foreground min-w-0 truncate" title={currentFunction ? readableSignature(currentFunction) : undefined}>
@@ -506,6 +508,7 @@ export function ZenExpressionEditor(props: {
           <span className="shrink-0">Requires {props.expected}</span>
         </div>
         <ZenExpressionResult
+          expanded={expanded}
           evaluation={feedback.evaluation}
           pending={feedback.pending}
           expected={props.expected}

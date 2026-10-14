@@ -476,6 +476,8 @@ export function MetricWizard({
   );
   const [savedArrayField, setSavedArrayField] = useState(SIMPLE_VALUE_PATH.test(initialArrayExpression) ? initialArrayExpression : "");
   const [savedArrayExpression, setSavedArrayExpression] = useState(initialArrayExpression);
+  const [arraySourceTouched, setArraySourceTouched] = useState(false);
+  const [valueTouched, setValueTouched] = useState(false);
   const [savedExpression, setSavedExpression] = useState(
     defaultDraft.valueExpression,
   );
@@ -544,9 +546,10 @@ export function MetricWizard({
       !validation.error &&
       !diagnostics.length,
   );
-  const valueDiagnostics = diagnostics.filter((d) => d.section === "value"),
+  // Missing input still blocks progression, but choosing a mode is not a field interaction.
+  const valueDiagnostics = diagnostics.filter((d) => d.section === "value" && (d.code !== "zen_expression_required" || valueTouched)),
     filterDiagnostics = diagnostics.filter((d) => d.section === "filter");
-  const sourceDiagnostics = diagnostics.filter((d) => d.section === "rowSource");
+  const sourceDiagnostics = diagnostics.filter((d) => d.section === "rowSource" && (d.code !== "zen_expression_required" || arraySourceTouched));
   const sourceReadout = useZenReadout({
     lookup, expression: rowContextPath ?? "", eventJson,
     payloadError: parsedPayload.error, hasDiagnostics: sourceDiagnostics.length > 0,
@@ -566,7 +569,7 @@ export function MetricWizard({
     expression: draft.valueExpression,
     eventJson,
     payloadError: parsedPayload.error,
-    hasDiagnostics: valueDiagnostics.length > 0,
+    hasDiagnostics: valueDiagnostics.length > 0 || (arrayMode && diagnostics.some(d => d.section === "rowSource")),
     section: "value",
     rowSource: draft.rowSource,
     rowDiscovery,
@@ -671,6 +674,15 @@ export function MetricWizard({
   ) =>
     setValue(key, value as never, { shouldDirty: true, shouldValidate: true });
 
+  function changeArraySource(expression: string) {
+    setArraySourceTouched(true);
+    update("rowSource", { kind: "array", expression });
+  }
+  function changeValueExpression(expression: string) {
+    setValueTouched(true);
+    update("valueExpression", expression);
+  }
+
   function switchMode(next: "field" | "expression" | "count") {
     if (next === mode) return;
     if (mode === "expression") setSavedExpression(draft.valueExpression);
@@ -729,11 +741,13 @@ export function MetricWizard({
       );
       return;
     }
+    setArraySourceTouched(false);
     update("rowSource", kind === "event" ? { kind } : { kind, expression: "" });
     setMessage(null);
   }
   function switchArraySourceMode() {
     if (draft.rowSource.kind !== "array") return;
+    setArraySourceTouched(false);
     if (arraySourceMode === "field") {
       setSavedArrayField(draft.rowSource.expression);
       update("rowSource", { kind: "array", expression: savedArrayExpression || draft.rowSource.expression });
@@ -761,6 +775,8 @@ export function MetricWizard({
       ),
   });
   async function save(enabled: boolean) {
+    setArraySourceTouched(true);
+    setValueTouched(true);
     if (enabled && backfillHours !== null && backfillHours > archiveHours) {
       setMessage("Every selected descriptor must retain the requested backfill period.");
       return;
@@ -1077,7 +1093,10 @@ export function MetricWizard({
                     </ToggleGroupItem>
                   </ToggleGroup>
                   {draft.rowSource.kind === "array" ? (
-                    <div className="grid gap-3 rounded-md border bg-surface-inset p-3" aria-label="Array source configuration">
+                    <div className="grid gap-3 rounded-md border bg-surface-inset p-3" aria-label="Array source configuration"
+                      onBlur={(event) => {
+                        if (event.target.matches('input, [contenteditable="true"]') && !event.currentTarget.contains(event.relatedTarget)) setArraySourceTouched(true);
+                      }}>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium">Array source</span>
                         <Button variant="ghost" size="xs" onClick={switchArraySourceMode}>
@@ -1087,9 +1106,9 @@ export function MetricWizard({
                       {arraySourceMode === "field" ? (
                         <PathField
                           id="row-source-field" label="Array field" mode="expression" evaluation={sourceReadout}
-                          onSelectPath={(path) => update("rowSource", { kind: "array", expression: arraySourceExpression(path) })}
+                          onSelectPath={(path) => changeArraySource(arraySourceExpression(path))}
                           value={draft.rowSource.expression}
-                          onChange={(expression) => update("rowSource", { kind: "array", expression })}
+                          onChange={changeArraySource}
                           paths={arrayDiscovery.paths} payload={eventJson} placeholder="results"
                           hint="Choose an array from the event, or use an expression to filter or transform its items."
                           diagnostics={sourceDiagnostics}
@@ -1098,7 +1117,7 @@ export function MetricWizard({
                         <ZenExpressionEditor
                           id="metric-array-source-expression" label="Array-source expression"
                           value={draft.rowSource.expression}
-                          onChange={(expression) => update("rowSource", { kind: "array", expression })}
+                          onChange={changeArraySource}
                           fields={eventFields} feedbackKey={expressionFeedbackKey}
                           diagnostics={sourceDiagnostics} checking={checking}
                           validationError={validation.error?.message}
@@ -1119,7 +1138,7 @@ export function MetricWizard({
                     id="metric-value-expression"
                     label="Value expression"
                     value={draft.valueExpression}
-                    onChange={(value) => update("valueExpression", value)}
+                    onChange={changeValueExpression}
                     fields={valueFields}
                     feedbackKey={expressionFeedbackKey}
                     diagnostics={valueDiagnostics}
@@ -1148,7 +1167,7 @@ export function MetricWizard({
                       id="metric-value-path"
                       label={arrayMode ? "Value from each item" : "Value field"}
                       value={draft.valueExpression}
-                      onChange={(value) => update("valueExpression", value)}
+                      onChange={changeValueExpression}
                       diagnostics={valueDiagnostics}
                       invalid={valueDiagnostics.length > 0}
                       evaluation={valueReadout}

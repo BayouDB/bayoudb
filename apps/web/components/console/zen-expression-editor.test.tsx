@@ -15,6 +15,30 @@ const baseProps = {
   expected: "number" as const, hasExample: true, onTest: () => {},
 };
 
+for (const expected of ["number", "array"] as const) test(`${expected} editors default to compact viewports and expand without resetting the editor`, async () => {
+  const props = {...baseProps, expected};
+  const mounted = render(<ZenExpressionEditor {...props} value="filter(results, #.won)" />);
+  const viewport = mounted.container.querySelector("#polished-expression-viewport")!;
+  const content = mounted.container.querySelector<HTMLElement>(".cm-content")!;
+  const editor = EditorView.findFromDOM(content)!;
+  const output = screen.getByLabelText("Returned value");
+  expect(viewport.classList.contains("h-14")).toBeTrue();
+  expect(output.classList.contains("h-16")).toBeTrue();
+  await act(async()=>editor.dispatch({selection:{anchor:19}}));
+  await userEvent.click(screen.getByRole("button",{name:"Expand editor"}));
+  expect(viewport.classList.contains("h-72")).toBeTrue();
+  expect(output.classList.contains("h-32")).toBeTrue();
+  expect(screen.getByRole("button",{name:"Collapse editor"}).getAttribute("aria-expanded")).toBe("true");
+  expect(EditorView.findFromDOM(content)).toBe(editor);
+  expect(editor.state.selection.main.head).toBe(19);
+  await userEvent.click(screen.getByRole("button",{name:"Collapse editor"}));
+  expect(viewport.classList.contains("h-14")).toBeTrue();
+  expect(output.classList.contains("h-16")).toBeTrue();
+  mounted.rerender(<ZenExpressionEditor {...props} value={'map(\nresults,\n#.score\n)'} checking />);
+  expect(viewport.classList.contains("h-14")).toBeTrue();
+  expect(EditorView.findFromDOM(content)).toBe(editor);
+});
+
 test("ordinary fields are neutral and function/callback syntax is not an error signal", () => {
   const mounted = render(<ZenExpressionEditor {...baseProps} value="len(filter(results, #.won == true))" />);
   expect(mounted.container.querySelector(".zen-token-function")?.textContent).toBe("len");

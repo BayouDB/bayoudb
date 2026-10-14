@@ -13,6 +13,23 @@ const input = {
   section: "value" as const, rowSource: { kind: "event" as const },
 };
 
+test("item evaluation waits for an array source instead of reporting errors on a fresh selection", async () => {
+  const fetcher = mock(async()=>Response.json({outcome:"values",kind:"number",candidates:1,evaluated:1,missing:0,failed:0,examples:["42.5"]}));
+  globalThis.fetch = fetcher as unknown as typeof fetch;
+  const props = {...input, expression:"item.score + 1",rowSource:{kind:"array" as const,expression:""}};
+  const hook = renderHook((props)=>useZenReadout(props),{initialProps:props});
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,250));});
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(hook.result.current).toBeNull();
+  hook.rerender({...props,rowSource:{kind:"array",expression:"results"}});
+  await waitFor(()=>expect(hook.result.current).toMatchObject({state:"values",kind:"number"}));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  hook.rerender({...props,rowSource:{kind:"array",expression:" "}});
+  expect(hook.result.current).toBeNull();
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,250));});
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 test("retains explicitly stale output through debounce and cancels superseded responses", async () => {
   const pending: { signal?: AbortSignal | null; resolve: (response: Response) => void }[] = [];
   globalThis.fetch = mock((_url: unknown, init?: RequestInit) => new Promise<Response>((resolve) => pending.push({ signal: init?.signal, resolve }))) as unknown as typeof fetch;
