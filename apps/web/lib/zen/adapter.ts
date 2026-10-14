@@ -35,7 +35,7 @@ function vendorFailure(error: unknown): VendorFailure {
 
 function diagnostic(error: unknown, source: string, section: ZenSection): ZenDiagnostic | null {
   const failure = vendorFailure(error);
-  // Evaluation against an empty object is used only to force the native 0.55
+  // Evaluation against an empty object is used only to force the native Zen
   // parser/compiler. Runtime type failures are expected without an event.
   if (failure.type === "vmError") return null;
   const range = failure.source?.match(/at \((\d+),\s*(\d+)\)/);

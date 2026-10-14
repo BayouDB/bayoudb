@@ -475,6 +475,15 @@ its workload did not include descriptor/index lookup or multi-row construction
 and is not comparable.
 
 
+### Zen runtime upgrades
+
+The [Zen v2 upgrade review](benchmarks/zen-v2-2026-10-14.md) records version
+mapping, breaking changes, and same-host before/after production-path measurements.
+The `zen` harness also compares fresh VM, reused VM, reused VM+Scope, and
+`Isolate::run_compiled`. Keep timing separate from build/test jobs. Numeric input
+regressions belong in `bayou-engine::event_json` and `batch` tests; array expression
+semantics are shared with Node through `fixtures/extraction/array-source-expressions.json`.
+
 ### CI benchmark regression gates
 
 `just benchmark-gates` runs a release-mode, machine-readable gate over only

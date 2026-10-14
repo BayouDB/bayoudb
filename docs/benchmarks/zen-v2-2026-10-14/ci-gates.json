@@ -1,0 +1,22 @@
+{
+  "gates": {
+    "aot_ns_per_evaluation": {
+      "maximum": 1000,
+      "observed": 61
+    },
+    "aot_speedup_x100": {
+      "minimum": 120,
+      "observed": 198
+    },
+    "array_schedule_extract_ns_per_row": {
+      "maximum": 5000,
+      "observed": 724
+    },
+    "parse_schedule_extract_ns_per_event": {
+      "maximum": 10000,
+      "observed": 2305
+    }
+  },
+  "profile": "release",
+  "schemaVersion": 2
+}

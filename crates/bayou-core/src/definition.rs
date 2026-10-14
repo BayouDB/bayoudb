@@ -439,6 +439,12 @@ impl CompiledDefinition {
         let _ = context.dot_insert("event", event.shallow_clone());
         let _ = context.dot_insert("item", Variable::Null);
 
+        // The item binding changes through the shared context object. Keep the
+        // VM stack and scope local to this synchronous fan-out, then drop them
+        // before returning to the request handler (including after errors).
+        let scope = zen_expression::scope::Scope::new(context.shallow_clone());
+        let mut vm = zen_expression::vm::VM::new();
+
         for item in array.iter() {
             if !item.is_object() {
                 summary
@@ -448,7 +454,7 @@ impl CompiledDefinition {
             }
             let _ = context.dot_insert("item", item.shallow_clone());
 
-            let value = match self.value_expression.evaluate(context.shallow_clone()) {
+            let value = match self.value_expression.evaluate_with_scope(&scope, &mut vm) {
                 Ok(value) => value,
                 Err(_) => {
                     summary
@@ -523,7 +529,7 @@ impl CompiledDefinition {
                 _ => Err(EvaluationFailure::NumericNotRepresentable),
             },
             (ValueType::String, Variable::String(string)) => {
-                Ok(MetricValue::String(string.as_ref().to_owned()))
+                Ok(MetricValue::String(string.as_str().to_owned()))
             }
             (ValueType::Numeric, _) => Err(EvaluationFailure::ValueNotNumeric),
             (ValueType::String, _) => Err(EvaluationFailure::ValueNotString),
@@ -815,6 +821,35 @@ mod tests {
         let mut rows = Vec::new();
         let summary = definition.evaluate_into(&variable(json), clock, &mut rows);
         (summary, rows)
+    }
+
+    #[test]
+    fn shared_array_definition_keeps_vm_state_local_to_each_evaluation() {
+        let definition = Arc::new(array_definition(
+            "sum(map(item.parts, #.n + event.offset))",
+            None,
+            ValueType::Numeric,
+            Vec::new(),
+            TimestampSource::WallClock,
+        ));
+        let threads: Vec<_> = (0..8).map(|worker| {
+            let definition = Arc::clone(&definition);
+            std::thread::spawn(move || {
+                let event = variable(&format!(
+                    r#"{{"offset":{worker},"data":[{{"parts":[{{"n":"bad"}}]}},{{"parts":[{{"n":42.5}}]}}]}}"#
+                ));
+                for _ in 0..1_000 {
+                    let mut rows = Vec::new();
+                    let summary = definition.evaluate_into(&event, 60, &mut rows);
+                    assert_eq!(summary.item_failure_count(EvaluationFailure::ValueEvaluation), 1);
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].value(), &MetricValue::Numeric(42.5 + f64::from(worker)));
+                }
+            })
+        }).collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
     }
 
     #[test]

@@ -1,0 +1,135 @@
+{
+  "environment": {
+    "date": "2026-10-14",
+    "cpu": "Intel Core i7-8700K",
+    "rust": "1.97.1",
+    "os": "Linux x86_64",
+    "baseline_commit": "b92645d3d279045727cb77e03689826caf099cd2",
+    "order": [
+      "before-1",
+      "after-1",
+      "after-2",
+      "before-2"
+    ],
+    "samples": 30,
+    "warmup_seconds": 1,
+    "measurement_seconds": 3,
+    "bootstrap_resamples": 1000
+  },
+  "runs": {
+    "before-1": {
+      "batch_1000_ns": {
+        "lower_ns": 3810800.0,
+        "estimate_ns": 3932100.0,
+        "upper_ns": 4045200.0000000005
+      },
+      "array_1024_ns": {
+        "lower_ns": 1124100.0,
+        "estimate_ns": 1157700.0,
+        "upper_ns": 1206600.0
+      },
+      "parse_1000_ns": {
+        "lower_ns": 3386100.0,
+        "estimate_ns": 3438000.0,
+        "upper_ns": 3500800.0
+      },
+      "extract_1000_ns": {
+        "lower_ns": 691880.0,
+        "estimate_ns": 700440.0,
+        "upper_ns": 709850.0
+      }
+    },
+    "after-1": {
+      "batch_1000_ns": {
+        "lower_ns": 2409700.0,
+        "estimate_ns": 2449200.0,
+        "upper_ns": 2514000.0
+      },
+      "array_1024_ns": {
+        "lower_ns": 917610.0,
+        "estimate_ns": 928010.0,
+        "upper_ns": 942430.0
+      },
+      "parse_1000_ns": {
+        "lower_ns": 1990000.0,
+        "estimate_ns": 2040099.9999999998,
+        "upper_ns": 2092299.9999999998
+      },
+      "extract_1000_ns": {
+        "lower_ns": 585390.0,
+        "estimate_ns": 592390.0,
+        "upper_ns": 601960.0
+      }
+    },
+    "after-2": {
+      "batch_1000_ns": {
+        "lower_ns": 2452600.0,
+        "estimate_ns": 2507700.0,
+        "upper_ns": 2564400.0
+      },
+      "array_1024_ns": {
+        "lower_ns": 903460.0,
+        "estimate_ns": 922820.0,
+        "upper_ns": 951640.0
+      },
+      "parse_1000_ns": {
+        "lower_ns": 2018900.0,
+        "estimate_ns": 2048500.0000000002,
+        "upper_ns": 2087100.0
+      },
+      "extract_1000_ns": {
+        "lower_ns": 598830.0,
+        "estimate_ns": 608490.0,
+        "upper_ns": 621060.0
+      }
+    },
+    "before-2": {
+      "batch_1000_ns": {
+        "lower_ns": 3824100.0,
+        "estimate_ns": 3882000.0,
+        "upper_ns": 3943800.0
+      },
+      "array_1024_ns": {
+        "lower_ns": 1134200.0,
+        "estimate_ns": 1157300.0,
+        "upper_ns": 1183100.0
+      },
+      "parse_1000_ns": {
+        "lower_ns": 3426100.0,
+        "estimate_ns": 3523900.0,
+        "upper_ns": 3667500.0
+      },
+      "extract_1000_ns": {
+        "lower_ns": 703450.0,
+        "estimate_ns": 712320.0,
+        "upper_ns": 722020.0
+      }
+    }
+  },
+  "summary": {
+    "batch_1000_ns": {
+      "before_ns": 3907050.0,
+      "after_ns": 2478450.0,
+      "time_reduction_percent": 36.564671555265484,
+      "throughput_increase_percent": 57.64086424983357
+    },
+    "array_1024_ns": {
+      "before_ns": 1157500.0,
+      "after_ns": 925415.0,
+      "time_reduction_percent": 20.05053995680346,
+      "throughput_increase_percent": 25.079018602464842
+    },
+    "parse_1000_ns": {
+      "before_ns": 3480950.0,
+      "after_ns": 2044300.0,
+      "time_reduction_percent": 41.27177925566296,
+      "throughput_increase_percent": 70.27588905737905
+    },
+    "extract_1000_ns": {
+      "before_ns": 706380.0,
+      "after_ns": 600440.0,
+      "time_reduction_percent": 14.997593363345507,
+      "throughput_increase_percent": 17.643727932849252
+    }
+  }
+}

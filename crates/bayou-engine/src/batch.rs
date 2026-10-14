@@ -86,13 +86,15 @@ impl Batch {
                 });
                 continue;
             }
-            match serde_json::from_str::<Variable>(raw.get()) {
-                Ok(value) => events.push(Event {
-                    index,
-                    value,
-                    raw: raw.get().into(),
-                }),
-                Err(_) => rejected.push(RejectedEvent {
+            match serde_json::from_str::<crate::event_json::ExactVariable>(raw.get()) {
+                Ok(crate::event_json::ExactVariable(value)) if value.is_object() => {
+                    events.push(Event {
+                        index,
+                        value,
+                        raw: raw.get().into(),
+                    })
+                }
+                _ => rejected.push(RejectedEvent {
                     index,
                     code: NUMERIC_OUT_OF_RANGE,
                 }),
@@ -231,6 +233,56 @@ mod tests {
                     code: NUMERIC_OUT_OF_RANGE
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn exact_numbers_are_checked_at_every_depth_without_rounding() {
+        let batch = parse(
+            r#"[
+            {"v":{"nested":[1.1e-28]}},
+            {"v":0.12345678901234567890123456789},
+            {"v":792281625142643375935439503350e-1},
+            {"v":1e-28,"text":"1e-400","zero":-0e-400},
+            {"v":79228162514264337593543950336},
+            {"v":42.5000},
+            {"$serde_json::private::Number":"42"}
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            batch.events().iter().map(Event::index).collect::<Vec<_>>(),
+            vec![2, 3, 5]
+        );
+        assert_eq!(
+            batch.rejected().iter().map(|r| r.index).collect::<Vec<_>>(),
+            vec![0, 1, 4, 6]
+        );
+        assert!(
+            batch
+                .rejected()
+                .iter()
+                .all(|r| r.code == NUMERIC_OUT_OF_RANGE)
+        );
+        assert_eq!(
+            batch.events()[0]
+                .value()
+                .dot("v")
+                .unwrap()
+                .as_number()
+                .unwrap(),
+            rust_decimal::Decimal::MAX
+        );
+        assert_eq!(
+            batch.events()[2]
+                .value()
+                .dot("v")
+                .unwrap()
+                .as_number()
+                .unwrap()
+                .normalize()
+                .to_string(),
+            "42.5"
         );
     }
 

@@ -82,3 +82,5 @@ pub use rule::{
 };
 pub use snapshot::RuntimeSchedule;
 pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};
+
+mod event_json;

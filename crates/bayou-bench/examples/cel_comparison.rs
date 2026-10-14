@@ -605,7 +605,7 @@ fn benchmarks() {
                         assert!((a.to_string().parse::<f64>().unwrap() - b).abs() < 1e-10)
                     }
                     (Zen::Bool(a), Cel::Bool(b)) => assert_eq!(a, b),
-                    (Zen::String(a), Cel::String(b)) => assert_eq!(a.as_ref(), b.as_str()),
+                    (Zen::String(a), Cel::String(b)) => assert_eq!(a.as_str(), b.as_str()),
                     _ => panic!("incomparable results {a:?} {b:?}"),
                 }
             }

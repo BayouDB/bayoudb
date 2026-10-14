@@ -161,7 +161,7 @@ pub fn shape_sample_key(event: &Variable) -> SampleKey {
                 .iter()
                 .map(|(name, value)| {
                     (
-                        name.as_ref().to_owned(),
+                        name.as_str().to_owned(),
                         TAG_TYPE_NAME,
                         type_name_text(value),
                     )
@@ -315,7 +315,7 @@ fn scalar_value_text(value: &Variable) -> Option<(u8, String)> {
     let text = match value {
         Variable::String(text) => (
             TAG_STRING,
-            serde_json::to_string(text.as_ref()).expect("serialising a &str to JSON cannot fail"),
+            serde_json::to_string(text.as_str()).expect("serialising a &str to JSON cannot fail"),
         ),
         Variable::Number(number) => (TAG_NUMBER, number.normalize().to_string()),
         Variable::Bool(true) => (TAG_BOOLEAN, "true".to_owned()),

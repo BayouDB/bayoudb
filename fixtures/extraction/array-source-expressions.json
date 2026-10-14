@@ -156,5 +156,25 @@
         "original": "12.25"
       }
     ]
+  },
+  {
+    "name": "nested loop failure does not contaminate the next item",
+    "sourceExpression": "results",
+    "valueExpression": "sum(map(item.parts, #.n + event.offset))",
+    "eventJson": "{\"offset\":0.5,\"results\":[{\"parts\":[{\"n\":1},{\"n\":\"bad\"}]},{\"parts\":[{\"n\":2},{\"n\":3}]}]}",
+    "values": [
+      "6"
+    ],
+    "failedItems": 1
+  },
+  {
+    "name": "assignments use the current item scope",
+    "sourceExpression": "results",
+    "valueExpression": "x = item.score; x + event.offset",
+    "eventJson": "{\"offset\":0.125,\"results\":[{\"score\":42.5},{\"score\":0.5}]}",
+    "values": [
+      "42.625",
+      "0.625"
+    ]
   }
 ]

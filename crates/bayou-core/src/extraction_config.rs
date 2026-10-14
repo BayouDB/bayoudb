@@ -66,7 +66,7 @@ impl CompiledLabel {
         };
         let value = self.path.read(source)?;
         let rendered = match value {
-            Variable::String(value) => value.as_ref().to_owned(),
+            Variable::String(value) => value.as_str().to_owned(),
             Variable::Bool(value) => value.to_string(),
             Variable::Number(value) if value.is_zero() => "0".to_owned(),
             Variable::Number(value) => value.normalize().to_string(),

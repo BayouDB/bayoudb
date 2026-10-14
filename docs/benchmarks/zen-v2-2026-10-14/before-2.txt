@@ -1,0 +1,40 @@
+Gnuplot not found, using plotters backend
+Benchmarking ingest/parse_schedule_extract/1000
+Benchmarking ingest/parse_schedule_extract/1000: Warming up for 1.0000 s
+Benchmarking ingest/parse_schedule_extract/1000: Collecting 30 samples in estimated 3.6948 s (930 iterations)
+Benchmarking ingest/parse_schedule_extract/1000: Analyzing
+ingest/parse_schedule_extract/1000
+                        time:   [3.8241 ms 3.8820 ms 3.9438 ms]
+                        thrpt:  [253.56 Kelem/s 257.60 Kelem/s 261.50 Kelem/s]
+Found 2 outliers among 30 measurements (6.67%)
+  2 (6.67%) high severe
+
+Benchmarking ingest/array_schedule_extract/1024
+Benchmarking ingest/array_schedule_extract/1024: Warming up for 1.0000 s
+Benchmarking ingest/array_schedule_extract/1024: Collecting 30 samples in estimated 3.2296 s (2790 iterations)
+Benchmarking ingest/array_schedule_extract/1024: Analyzing
+ingest/array_schedule_extract/1024
+                        time:   [1.1342 ms 1.1573 ms 1.1831 ms]
+                        thrpt:  [865.49 Kelem/s 884.84 Kelem/s 902.85 Kelem/s]
+Found 4 outliers among 30 measurements (13.33%)
+  3 (10.00%) high mild
+  1 (3.33%) high severe
+
+Benchmarking ingest/stage/parse
+Benchmarking ingest/stage/parse: Warming up for 1.0000 s
+Benchmarking ingest/stage/parse: Collecting 30 samples in estimated 3.2766 s (930 iterations)
+Benchmarking ingest/stage/parse: Analyzing
+ingest/stage/parse      time:   [3.4261 ms 3.5239 ms 3.6675 ms]
+                        thrpt:  [272.67 Kelem/s 283.78 Kelem/s 291.88 Kelem/s]
+Found 1 outliers among 30 measurements (3.33%)
+  1 (3.33%) high severe
+Benchmarking ingest/stage/schedule_extract
+Benchmarking ingest/stage/schedule_extract: Warming up for 1.0000 s
+Benchmarking ingest/stage/schedule_extract: Collecting 30 samples in estimated 3.3024 s (4650 iterations)
+Benchmarking ingest/stage/schedule_extract: Analyzing
+ingest/stage/schedule_extract
+                        time:   [703.45 µs 712.32 µs 722.02 µs]
+                        thrpt:  [1.3850 Melem/s 1.4039 Melem/s 1.4216 Melem/s]
+Found 3 outliers among 30 measurements (10.00%)
+  1 (3.33%) high mild
+  2 (6.67%) high severe

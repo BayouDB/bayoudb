@@ -1,10 +1,10 @@
-//! Isolated Zen expression cost: snapshot-time AOT compilation versus compiling
-//! the same expression on every evaluation.
+//! Isolated Zen expression cost: snapshot-time AOT, VM/scope reuse, and
+//! compiling the same expression on every evaluation.
 //!
 //! Parsing, typed extraction, row construction, and ClickHouse writes are all
-//! excluded. Both cases evaluate the identical source against clones of the
-//! same pre-built `Variable`; the only intended difference is whether Zen's
-//! lexer/parser/compiler ran before or inside Criterion's measured iteration.
+//! excluded. Cases evaluate identical source and pre-built input. The AOT
+//! variants separate VM stack reuse from keeping the Scope installed; the
+//! latter matches production array fan-out. Isolate also keeps its input installed.
 //!
 //! The interpreted case deliberately reuses one `Isolate`. That gives it Zen's
 //! arena/VM reuse while still making `run_standard` compile on every call, and
@@ -57,6 +57,48 @@ fn zen_evaluation(c: &mut Criterion) {
             interpreted
                 .run_standard(black_box(SOURCE))
                 .expect("interpreted evaluation")
+        });
+    });
+
+    let mut vm = zen_expression::vm::VM::new();
+    assert_eq!(
+        compiled.evaluate_with(event.clone(), &mut vm).unwrap(),
+        aot_result
+    );
+    group.bench_function("aot_reused_vm", |b| {
+        b.iter(|| {
+            compiled
+                .evaluate_with(black_box(event.clone()), &mut vm)
+                .unwrap()
+        });
+    });
+
+    let scope = zen_expression::scope::Scope::new(event.clone());
+    let mut scoped_vm = zen_expression::vm::VM::new();
+    assert_eq!(
+        compiled
+            .evaluate_with_scope(&scope, &mut scoped_vm)
+            .unwrap(),
+        aot_result
+    );
+    group.bench_function("aot_reused_vm_scope", |b| {
+        b.iter(|| {
+            compiled
+                .evaluate_with_scope(black_box(&scope), &mut scoped_vm)
+                .unwrap()
+        });
+    });
+
+    let mut isolate = Isolate::with_environment(event.clone());
+    assert_eq!(
+        isolate.run_compiled(compiled.bytecode()).unwrap(),
+        aot_result
+    );
+    group.bench_function("aot_reused_isolate", |b| {
+        b.iter(|| {
+            isolate
+                .run_compiled(black_box(compiled.bytecode()))
+                .unwrap()
         });
     });
 

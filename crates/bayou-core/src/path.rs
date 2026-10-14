@@ -66,7 +66,7 @@ impl StaticPath {
             let Variable::Object(object) = current else {
                 return None;
             };
-            let next = object.borrow().get(segment.as_str())?.clone();
+            let next = object.borrow().get_str(segment.as_str())?.clone();
             current = next;
         }
         Some(current)

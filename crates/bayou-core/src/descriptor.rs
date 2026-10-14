@@ -248,7 +248,7 @@ impl TypedPostings {
     fn credited_slots(&self, value: &Variable) -> [Option<&[usize]>; 2] {
         match value {
             Variable::String(value) => [
-                self.strings.get(value.as_ref()).map(AsRef::as_ref),
+                self.strings.get(value.as_str()).map(AsRef::as_ref),
                 self.any.as_deref(),
             ],
             Variable::Number(value) => [
@@ -350,7 +350,7 @@ fn visit(node: &PathTrieNode, value: &Variable, scratch: &mut DescriptorScratch)
     };
     let object = object.borrow();
     for (segment, child_value) in object.iter() {
-        if let Some(child_node) = node.children.get(segment.as_ref()) {
+        if let Some(child_node) = node.children.get(segment.as_str()) {
             visit(child_node, child_value, scratch);
         }
     }

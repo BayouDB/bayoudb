@@ -5,7 +5,7 @@ import path from "node:path";
 import { assertValidZenExpressions, parseVendorFailureMessage, validateZenExpressions } from "./adapter";
 import { previewDefinition, type ResolvedDefinitionDraft } from "./preview";
 
-describe("Zen 0.55 expression adapter", () => {
+describe("Zen 2 expression adapter", () => {
   test("parses Linux native errors with appended stack backtraces", () => {
     expect(parseVendorFailureMessage(
       '{"type":"vmError","source":"Opcode Add: Unsupported type"}\n\nStack backtrace:\n   0: <unknown>',
