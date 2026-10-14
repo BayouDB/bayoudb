@@ -9,6 +9,7 @@ import {
   METRIC_NAME_FORMAT_MESSAGE,
   normalizeMetricName,
 } from "../validation/metric-name";
+import { parseRowSource } from "../validation/row-source";
 import { normalizeStaticPath } from "../validation/static-path";
 import { withCatalogConstraints } from "./catalog-constraints";
 import { lockNamespaceMutationScopeUsing } from "./catalog-locks";
@@ -81,7 +82,7 @@ export type DefinitionSaveResult = {
   breaking: boolean;
 };
 
-export type ExpressionValidator = (valueExpression: string, filterExpression: string | null) => void | Promise<void>;
+export type ExpressionValidator = (valueExpression: string, filterExpression: string | null, rowSourceExpression: string | null) => void | Promise<void>;
 export type DefinitionAuthorization = (
   tx: DatabaseTransaction,
   namespaceIds: readonly string[],
@@ -196,10 +197,7 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
   } else if (input.rowSource.kind === "event") {
     rowSource = { kind: "event" };
   } else if (input.rowSource.kind === "array") {
-    rowSource = {
-      kind: "array",
-      path: normalizeStaticPath(input.rowSource.path, "rowSource.path"),
-    };
+    rowSource = parseRowSource(input.rowSource);
   } else {
     fields.rowSource = ["must be an event or array row source"];
   }
@@ -387,7 +385,7 @@ function identityChanged(current: {
   valueExpression: string;
   valueType: "numeric" | "string";
   rowSourceKind: "event" | "array";
-  rowSourcePath: string | null;
+  rowSourceExpression: string | null;
   labels: ScopedLabelDeclaration[];
   granularitySeconds: number;
   timestampSource: "wall_clock" | "field" | null;
@@ -514,7 +512,7 @@ export async function createDefinitionAggregateUsing(
   const lookback = backfillHours(input.backfillHours);
   if (lookback !== null && !input.enabled) throw validationError({ backfillHours: ["backfill requires an enabled new metric"] });
   const draft = normalizeDraft(input);
-  await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
+  await validateExpressions(draft.valueExpression, draft.filterExpression ?? null, draft.rowSource.kind === "array" ? draft.rowSource.expression : null);
   return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
     await lockNamespaceMutationScopeUsing(tx, {
@@ -561,7 +559,7 @@ export async function editDefinitionAggregateUsing(
 ): Promise<SnapshotMutationResult<DefinitionSaveResult>> {
   if (input.backfillHours != null) throw validationError({ backfillHours: ["backfill is available only when creating a metric"] });
   const draft = normalizeDraft(input);
-  await validateExpressions(draft.valueExpression, draft.filterExpression ?? null);
+  await validateExpressions(draft.valueExpression, draft.filterExpression ?? null, draft.rowSource.kind === "array" ? draft.rowSource.expression : null);
   return withCatalogConstraints(() => withSnapshotMutationUsing(database, async (tx) => {
     await lockSchedulingInvariant(tx);
     // The persisted namespace decides which name locks matter and whether this
@@ -593,7 +591,7 @@ export async function editDefinitionAggregateUsing(
       valueExpression: metricDefinitionVersions.valueExpression,
       valueType: metricDefinitionVersions.valueType,
       rowSourceKind: metricDefinitionVersions.rowSourceKind,
-      rowSourcePath: metricDefinitionVersions.rowSourcePath,
+      rowSourceExpression: metricDefinitionVersions.rowSourceExpression,
       labels: metricDefinitionVersions.labels,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       timestampSource: metricDefinitionVersions.timestampSource,

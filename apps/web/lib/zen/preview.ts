@@ -1,7 +1,10 @@
 import "server-only";
+import { selectArraySource } from "./array-source";
+import type { RowSource } from "../db/metadata-types";
 
 import type { DefinitionDraft } from "../db/definition-commands";
 import { evaluateZenExpression, parseVendorFailureMessage, validateZenExpressions, type ZenDiagnostic } from "./adapter";
+import { evaluatedValue, incompatibleValueMessage, type EvaluatedValue } from "./result";
 import type { TimestampSource } from "../db/metadata-types";
 import { canonicalExactNumberText, exactNumberText, isExactJsonNumber, parseExactJson, type ExactJsonNumber } from "../json/exact-json";
 
@@ -28,6 +31,7 @@ export type PreviewFailureCode =
   | "event_must_be_object"
   | "numeric_out_of_range"
   | "expression_invalid"
+  | "array_source_evaluation_error"
   | "array_source_missing"
   | "array_source_not_array"
   | "array_items_limit_exceeded"
@@ -46,6 +50,7 @@ export type PreviewFailure = {
   code: PreviewFailureCode;
   section: "event" | "rowSource" | "filter" | "value" | "labels" | "timestamp";
   message: string;
+  actual?: EvaluatedValue;
 };
 
 export type PreviewTimestamp = {
@@ -68,7 +73,7 @@ export type PreviewRow =
 export type PreviewResult = {
   diagnostics: ZenDiagnostic[];
   filter: { outcome: "passed" | "skipped" | "error"; message?: string };
-  rowSource: ({ kind: "event" } | { kind: "array"; path: string }) & { candidates: number };
+  rowSource: RowSource & { candidates: number };
   summary: { emitted: number; missed: number; failed: number };
   items: PreviewRow[];
   timestamp?: PreviewTimestamp;
@@ -262,7 +267,8 @@ function filterFailureResult(
   try {
     const filter = evaluateZenExpression(draft.filterExpression, event);
     if (typeof filter !== "boolean") {
-      const itemFailure = failure("filter_not_boolean", "filter", "Filter must return a boolean.");
+      const actual = evaluatedValue(filter);
+      const itemFailure = { ...failure("filter_not_boolean", "filter", incompatibleValueMessage(actual.kind, "boolean")), actual };
       return emptyResult({ outcome: "error", message: itemFailure.message }, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 0, failed: 1 }, { failure: itemFailure });
     }
     if (!filter) return emptyResult({ outcome: "skipped" }, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 0, failed: 0 });
@@ -338,12 +344,18 @@ function evaluateValue(
     return { failure: failure("value_missing", "value", "The value expression returned null or a missing field.") };
   }
   if (draft.valueType === "numeric") {
-    if (!isNumericValue(rawValue)) return { failure: failure("value_not_numeric", "value", "The value expression did not return a number.") };
+    if (!isNumericValue(rawValue)) {
+      const actual = evaluatedValue(rawValue);
+      return { failure: { ...failure("value_not_numeric", "value", incompatibleValueMessage(actual.kind, "number")), actual } };
+    }
     const text = valueText(rawValue);
     if (text === null) return { failure: failure("numeric_not_representable", "value", "The numeric value cannot be represented.") };
     return { value: { type: "numeric", value: text } };
   }
-  if (typeof rawValue !== "string") return { failure: failure("value_not_string", "value", "The value expression did not return a string.") };
+  if (typeof rawValue !== "string") {
+    const actual = evaluatedValue(rawValue);
+    return { failure: { ...failure("value_not_string", "value", incompatibleValueMessage(actual.kind, "string")), actual } };
+  }
   return { value: { type: "string", value: rawValue } };
 }
 
@@ -352,7 +364,7 @@ function cappedItems(items: PreviewRow[], summary: PreviewResult["summary"]): Pi
 }
 
 export function previewDefinition(draft: ResolvedDefinitionDraft, eventJson: string, now = Math.floor(Date.now() / 1000)): PreviewResult {
-  const diagnostics = validateZenExpressions(draft.valueExpression, draft.filterExpression);
+  const diagnostics = validateZenExpressions(draft.valueExpression, draft.filterExpression, draft.rowSource.kind === "array" ? draft.rowSource.expression : null);
   if (diagnostics.length) {
     const first = diagnostics[0]!;
     const itemFailure = failure("expression_invalid", first.section, first.message);
@@ -378,22 +390,14 @@ export function previewDefinition(draft: ResolvedDefinitionDraft, eventJson: str
     candidates = 1;
     candidateItems = [event];
   } else {
-    const source = readPath(event, draft.rowSource.path);
-    if (source === null || source === undefined) {
-      const itemFailure = failure("array_source_missing", "rowSource", `Array source “${draft.rowSource.path}” is missing or null.`);
-      return emptyResult(filter, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 1, failed: 0 }, { failure: itemFailure });
+    const selected = selectArraySource(draft.rowSource.expression, event);
+    if ("failure" in selected) {
+      const missed = selected.failure.code === "array_source_missing";
+      return emptyResult(filter, { ...draft.rowSource, candidates: selected.candidates ?? 0 }, { emitted: 0, missed: missed ? 1 : 0, failed: missed ? 0 : 1 }, { failure: selected.failure });
     }
-    if (!Array.isArray(source)) {
-      const itemFailure = failure("array_source_not_array", "rowSource", `Array source “${draft.rowSource.path}” is not an array.`);
-      return emptyResult(filter, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 0, failed: 1 }, { failure: itemFailure });
-    }
-    candidates = source.length;
-    if (source.length > MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT) {
-      const itemFailure = failure("array_items_limit_exceeded", "rowSource", `Array source contains more than ${MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT} items.`);
-      return emptyResult(filter, { ...draft.rowSource, candidates }, { emitted: 0, missed: 0, failed: 1 }, { failure: itemFailure });
-    }
-    if (source.length === 0) return emptyResult(filter, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 0, failed: 0 });
-    candidateItems = source;
+    candidateItems = selected.items;
+    candidates = candidateItems.length;
+    if (!candidates) return emptyResult(filter, { ...draft.rowSource, candidates: 0 }, { emitted: 0, missed: 0, failed: 0 });
   }
 
   const sharedLabels = extractLabels(draft, event, null, "event");

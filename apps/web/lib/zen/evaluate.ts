@@ -1,6 +1,8 @@
 import "server-only";
+import { selectArraySource } from "./array-source";
+import { evaluatedRowContextPaths, type RowContextDiscovery } from "../ui/payload-paths";
 
-import { previewOf } from "../ui/payload-paths";
+import { evaluatedValue, type EvaluatedValue } from "./result";
 import type { RowSource } from "../db/metadata-types";
 import { exactNumberText, isExactJsonNumber } from "../json/exact-json";
 import {
@@ -12,36 +14,17 @@ import {
 } from "./adapter";
 import {
   isPreviewFailure,
-  MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT,
   parseEvent,
 } from "./preview";
 
 export type ZenEvaluateResult =
-  | { outcome: "value"; kind: "string" | "number" | "boolean" | "object" | "array"; text: string }
+  | ({ outcome: "value"; discovery?: RowContextDiscovery } & EvaluatedValue)
   | { outcome: "values"; candidates: number; evaluated: number; missing: number; failed: number; kind: "number" | "string" | "mixed" | null; examples: string[] }
   | { outcome: "missing" }
   | { outcome: "invalid"; diagnostic: ZenDiagnostic }
   | { outcome: "error"; message: string }
   | { outcome: "event_error"; message: string }
-  | { outcome: "row_source_error"; code: "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded"; message: string };
-
-function kindOfEvaluated(value: unknown): "string" | "number" | "boolean" | "object" | "array" {
-  if (Array.isArray(value)) return "array";
-  const type = typeof value;
-  return type === "string" || type === "number" || type === "boolean" ? type : "object";
-}
-
-function readPath(root: Record<string, unknown>, path: string): unknown {
-  const normalized = path.trim().replace(/^\$\./, "");
-  if (!normalized || normalized.includes("[") || normalized.includes("]") || normalized.includes("*")) return undefined;
-  let current: unknown = root;
-  for (const segment of normalized.split(".")) {
-    if (!segment || !current || typeof current !== "object" || Array.isArray(current) || isExactJsonNumber(current)) return undefined;
-    if (!Object.hasOwn(current as Record<string, unknown>, segment)) return undefined;
-    current = (current as Record<string, unknown>)[segment];
-  }
-  return current;
-}
+  | { outcome: "row_source_error"; code: "array_source_evaluation_error" | "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded"; message: string };
 
 function scalarResult(value: unknown): { kind: "number" | "string"; text: string } | null {
   if (typeof value === "string") return { kind: "string", text: value };
@@ -51,17 +34,16 @@ function scalarResult(value: unknown): { kind: "number" | "string"; text: string
 }
 
 function rowSourceError(
-  code: "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded",
+  code: "array_source_evaluation_error" | "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded",
   message: string,
 ): ZenEvaluateResult {
   return { outcome: "row_source_error", code, message };
 }
 
-function evaluateArrayReadout(expression: string, event: Record<string, unknown>, rowSource: { kind: "array"; path: string }): ZenEvaluateResult {
-  const source = readPath(event, rowSource.path);
-  if (source === null || source === undefined) return rowSourceError("array_source_missing", `Array source “${rowSource.path}” is missing or null.`);
-  if (!Array.isArray(source)) return rowSourceError("array_source_not_array", `Array source “${rowSource.path}” is not an array.`);
-  if (source.length > MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT) return rowSourceError("array_items_limit_exceeded", `Array source contains more than ${MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT} items.`);
+function evaluateArrayReadout(expression: string, event: Record<string, unknown>, rowSource: { kind: "array"; expression: string }): ZenEvaluateResult {
+  const selected = selectArraySource(rowSource.expression, event);
+  if ("failure" in selected) return rowSourceError(selected.failure.code, selected.failure.message);
+  const source = selected.items;
 
   const examples: string[] = [];
   const kinds = new Set<"number" | "string">();
@@ -77,7 +59,7 @@ function evaluateArrayReadout(expression: string, event: Record<string, unknown>
     let value: unknown;
     try {
       value = evaluateZenExpression(expression, { event, item });
-    } catch (error) {
+    } catch {
       failed += 1;
       continue;
     }
@@ -107,7 +89,19 @@ export function evaluateZenReadout(
   if (invalid) return { outcome: "invalid", diagnostic: invalid };
   const event = parseEvent(eventJson);
   if (isPreviewFailure(event)) return { outcome: "event_error", message: event.message };
-  if (section === "value" && rowSource.kind === "array") return evaluateArrayReadout(expression, event, rowSource);
+  if (section === "value" && rowSource.kind === "array") {
+    const [invalidSource] = validateZenExpression(rowSource.expression, "rowSource");
+    if (invalidSource) return { outcome: "invalid", diagnostic: invalidSource };
+    return evaluateArrayReadout(expression, event, rowSource);
+  }
+
+  if (section === "rowSource") {
+    const selected = selectArraySource(expression, event);
+    if ("items" in selected) return { outcome: "value", ...evaluatedValue(selected.items), discovery: evaluatedRowContextPaths(eventJson, selected.items) };
+    if (selected.failure.code === "array_source_missing") return { outcome: "missing" };
+    if (selected.failure.actual) return { outcome: "value", ...selected.failure.actual };
+    return rowSourceError(selected.failure.code, selected.failure.message);
+  }
 
   let value: unknown;
   try {
@@ -120,5 +114,5 @@ export function evaluateZenReadout(
   if (typeof value === "number" && !Number.isFinite(value)) {
     return { outcome: "error", message: "The expression did not return a finite number." };
   }
-  return { outcome: "value", kind: kindOfEvaluated(value), text: previewOf(value) };
+  return { outcome: "value", ...evaluatedValue(value) };
 }

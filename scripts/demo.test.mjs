@@ -211,7 +211,7 @@ describe("Starfall Arena workload", () => {
       const events = gameEvents(at);
       for (const spec of METRICS) for (const event of events.filter(event => event.eventName === spec.eventName)) {
         if (spec.filterExpression && !evaluateExpressionSync(spec.filterExpression, event)) { skipped.add(spec.name); continue; }
-        const rows = spec.rowSource.kind === "array" ? event[spec.rowSource.path].map(item => ({ event, item })) : [event];
+        const rows = spec.rowSource.kind === "array" ? evaluateExpressionSync(spec.rowSource.expression, event).map(item => ({ event, item })) : [event];
         for (const row of rows) {
           const value = evaluateExpressionSync(spec.valueExpression, row);
           expect(typeof value, spec.name).toBe(spec.valueType === "numeric" ? "number" : "string");

@@ -1147,7 +1147,7 @@ mod tests {
             bayou_core::Granularity::BAYOU,
             Vec::new(),
             bayou_core::TimestampSource::WallClock,
-            bayou_core::RowSource::array("$.data").unwrap(),
+            bayou_core::RowSource::Array("data".into()),
         )
         .unwrap();
         let resolver =

@@ -5,7 +5,7 @@ import { evaluateExpressionSync } from "@gorules/zen-engine";
 import { validationError } from "../errors/application-error";
 import { isExactJsonNumber } from "../json/exact-json";
 
-export type ZenSection = "value" | "filter";
+export type ZenSection = "value" | "filter" | "rowSource";
 export type ZenDiagnostic = {
   code: string;
   section: ZenSection;
@@ -64,7 +64,7 @@ function diagnostic(error: unknown, source: string, section: ZenSection): ZenDia
 export function validateZenExpression(source: string, section: ZenSection): ZenDiagnostic[] {
   if (!source.trim()) {
     return section === "filter" ? [] : [{
-      code: "zen_expression_required", section, start: 0, end: 0, message: "Enter a value expression.",
+      code: "zen_expression_required", section, start: 0, end: 0, message: section === "rowSource" ? "Enter an array-source expression." : "Enter a value expression.",
     }];
   }
   try {
@@ -76,19 +76,20 @@ export function validateZenExpression(source: string, section: ZenSection): ZenD
   }
 }
 
-export function validateZenExpressions(valueExpression: string, filterExpression?: string | null): ZenDiagnostic[] {
+export function validateZenExpressions(valueExpression: string, filterExpression?: string | null, rowSourceExpression?: string | null): ZenDiagnostic[] {
   return [
     ...validateZenExpression(valueExpression, "value"),
     ...(filterExpression?.trim() ? validateZenExpression(filterExpression, "filter") : []),
+    ...(rowSourceExpression !== null && rowSourceExpression !== undefined ? validateZenExpression(rowSourceExpression, "rowSource") : []),
   ];
 }
 
-export function assertValidZenExpressions(valueExpression: string, filterExpression: string | null): void {
-  const diagnostics = validateZenExpressions(valueExpression, filterExpression);
+export function assertValidZenExpressions(valueExpression: string, filterExpression: string | null, rowSourceExpression: string | null = null): void {
+  const diagnostics = validateZenExpressions(valueExpression, filterExpression, rowSourceExpression);
   if (!diagnostics.length) return;
   const fields: Record<string, string[]> = {};
   for (const item of diagnostics) {
-    const field = item.section === "value" ? "valueExpression" : "filterExpression";
+    const field = item.section === "rowSource" ? "rowSource.expression" : item.section === "value" ? "valueExpression" : "filterExpression";
     (fields[field] ??= []).push(item.message);
   }
   throw validationError(fields);

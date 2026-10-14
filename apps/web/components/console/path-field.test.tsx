@@ -76,6 +76,14 @@ test("an evaluated expression renders its computed value instead of a missing-pa
   expect(screen.queryByText(/not present in this sample/i)).toBeNull();
 });
 
+test("a safely escaped array-field selection is treated as an expression, not an absent path", () => {
+  render(<PathField label="Array field" mode="expression" value='payload["score-items"]'
+    onChange={()=>{}} paths={[]} payload='{"payload":{"score-items":[{"score":42.5}]}}'
+    evaluation={{state:"value",kind:"array",text:'[{"score":42.5}]'}} />);
+  expect(screen.getByText('[{"score":42.5}]')).toBeTruthy();
+  expect(screen.queryByText(/not present in this sample/i)).toBeNull();
+});
+
 test("a locally resolved path wins over the evaluated readout", () => {
   render(
     <PathField

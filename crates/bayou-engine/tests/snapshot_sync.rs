@@ -76,7 +76,7 @@ fn valid_array_snapshot(version: u64) -> String {
         )
         .replace(
             r#""rowSource":{"kind":"event"}"#,
-            r#""rowSource":{"kind":"array","path":"payload.data"}"#,
+            r#""rowSource":{"kind":"array","expression":"payload.data"}"#,
         )
         .replace(
             r#""labels":[{"name":"region","path":"payload.region","source":"event"}]"#,
@@ -90,7 +90,7 @@ fn valid_array_snapshot(version: u64) -> String {
 /// is a bound one.
 fn v5_snapshot(version: u64, selectors_json: &str, association_suffix: &str) -> String {
     format!(
-        r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"{version}","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}]}}"#
+        r#"{{"schemaVersion":6, "storage": null,"snapshotVersion":"{version}","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{selectors_json}]}}],"definitions":[{{"definitionId":"11111111-1111-1111-1111-111111111111","metricId":"22222222-2222-2222-2222-222222222222","version":1,"valueExpression":"payload.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,"rowSource":{{"kind":"event"}},"descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"{association_suffix}}}],"labels":[{{"name":"region","path":"payload.region","source":"event"}}],"timestampSource":{{"kind":"field","path":"payload.timestamp","encoding":"epochMillis","onFailure":"rejectOutput"}}}}],"ingestionApiKeys":[{{"id":"33333333-3333-3333-3333-333333333333","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}]}}"#
     )
 }
 

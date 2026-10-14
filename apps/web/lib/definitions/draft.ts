@@ -1,5 +1,5 @@
 import type { DefinitionDraft } from "../db/definition-commands";
-import type { DefinitionDescriptor, KeyBindingEntry, RowSource, ScopedLabelDeclaration } from "../db/metadata-types";
+import type { DefinitionDescriptor, KeyBindingEntry, ScopedLabelDeclaration } from "../db/metadata-types";
 import { validationError } from "../errors/application-error";
 import {
   isMetricName,
@@ -8,6 +8,7 @@ import {
 } from "../validation/metric-name";
 import { normalizeStaticPath } from "../validation/static-path";
 import { requiredUuid } from "../validation/request";
+import { parseRowSource } from "../validation/row-source";
 import { parseTimestampSource } from "../validation/timestamp-source";
 
 function string(value: unknown, field: string, optional = false): string {
@@ -58,15 +59,7 @@ export function parseDefinitionDraft(value: unknown): DefinitionDraft {
   if (!body.rowSource || typeof body.rowSource !== "object" || Array.isArray(body.rowSource)) {
     throw validationError({ rowSource: ["must be an event or array row source"] });
   }
-  const source = body.rowSource as Record<string, unknown>;
-  let rowSource: RowSource;
-  if (source.kind === "event") {
-    rowSource = { kind: "event" };
-  } else if (source.kind === "array") {
-    rowSource = { kind: "array", path: normalizeStaticPath(string(source.path, "rowSource.path"), "rowSource.path") };
-  } else {
-    throw validationError({ rowSource: ["must be an event or array row source"] });
-  }
+  const rowSource = parseRowSource(body.rowSource);
   if (!Array.isArray(body.labels)) throw validationError({ labels: ["must be an array"] });
   const labels = body.labels.map((item, index): ScopedLabelDeclaration => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw validationError({ [`labels.${index}`]: ["must be an object"] });

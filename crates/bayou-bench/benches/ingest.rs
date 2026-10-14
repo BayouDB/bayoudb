@@ -44,8 +44,7 @@ use bayou_bench::{
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
-    ExtractionScope, Granularity, MetricId, RowSource, RuntimeIndex, StaticPath, TimestampSource,
-    ValueType,
+    ExtractionScope, Granularity, MetricId, RowSource, RuntimeIndex, TimestampSource, ValueType,
 };
 use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
@@ -86,7 +85,7 @@ fn array_rule() -> CompiledDefinition {
             CompiledLabel::compile("region", "$.region", ExtractionScope::Item).unwrap(),
         ],
         TimestampSource::WallClock,
-        RowSource::Array(StaticPath::parse("$.data").unwrap()),
+        RowSource::Array("data".into()),
     )
     .unwrap()
 }

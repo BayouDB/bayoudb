@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { EditorView } from "@codemirror/view";
 
 import { createPayloadLookup } from "@/lib/ui/payload-paths";
 
@@ -167,6 +168,12 @@ test("a Zen expression infers from its evaluated readout, not the payload", () =
   expect(
     observedValueType(payload, "payload.amount / 100", { state: "missing" }),
   ).toBeNull();
+});
+
+test("a previous expression result never drives measurement type inference", () => {
+  expect(observedValueType(payload, "payload.amount / 100", {
+    state: "value", kind: "string", text: '"old"', stale: true,
+  })).toBeNull();
 });
 
 test("a locally resolved path outranks a stale evaluated readout", () => {
@@ -370,4 +377,43 @@ test("an explicit timestamp override resolves conflicting descriptor defaults", 
     ).toBeFalse(),
   );
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("array-field and expression modes retain their input and save one canonical source", async () => {
+  const user = userEvent.setup();
+  const writes: Record<string,unknown>[] = [];
+  globalThis.fetch = mock(async (input:RequestInfo|URL, init?:RequestInit) => {
+    if(String(input).endsWith("validate")) return Response.json({diagnostics:[]});
+    if(String(input)==="/api/control/definitions") {
+      writes.push(JSON.parse(String(init?.body)));
+      return Response.json({value:{definitionId:definition.id,metricId:definition.metricId,version:1,breaking:false},snapshotVersion:"1"});
+    }
+    throw new Error(`Unexpected request: ${input}`);
+  }) as unknown as typeof fetch;
+  renderWithClient(<MetricWizard descriptors={[descriptor]}
+    namespaces={[{id:definition.namespaceId,name:"default",isDefault:true,revision:1,metricCount:0,derivedMetricCount:0}]}
+    initialNamespaceId={definition.namespaceId} initialAssociation={{descriptorId:descriptor.id,keyBinding:[{path:"eventName",values:[]}]}}
+    returnTo={null} canReadSamples={false} />);
+  await user.click(screen.getByRole("button",{name:"Use any value for eventName"}));
+  await user.click(screen.getByRole("button",{name:"Continue"}));
+  await user.click(screen.getByRole("button",{name:"Each array item"}));
+  await user.type(screen.getByLabelText("Array field"),"results");
+  await user.click(screen.getByRole("button",{name:"Use an expression"}));
+  const content = screen.getByRole("textbox",{name:"Array-source expression"});
+  const editor = EditorView.findFromDOM(content)!;
+  expect(editor.state.doc.toString()).toBe("results");
+  await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:"filter(results, #.won)"}}));
+  await user.click(screen.getByRole("button",{name:"Use an array field"}));
+  expect((screen.getByLabelText("Array field") as HTMLInputElement).value).toBe("results");
+  await user.clear(screen.getByLabelText("Array field"));
+  await user.type(screen.getByLabelText("Array field"),"players");
+  await user.click(screen.getByRole("button",{name:"Use an expression"}));
+  expect(EditorView.findFromDOM(screen.getByRole("textbox",{name:"Array-source expression"}))!.state.doc.toString()).toBe("filter(results, #.won)");
+  await user.click(screen.getByRole("button",{name:"Count items"}));
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeFalse());
+  await user.click(screen.getByRole("button",{name:"Continue"}));
+  await user.type(screen.getByLabelText("Metric name"),"winners");
+  await user.click(screen.getByRole("button",{name:"Save disabled"}));
+  await waitFor(()=>expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({valueExpression:"1",rowSource:{kind:"array",expression:"filter(results, #.won)"},enabled:false});
 });

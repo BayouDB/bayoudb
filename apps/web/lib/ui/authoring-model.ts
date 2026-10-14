@@ -263,7 +263,7 @@ export const definitionDraftSchema = z
     valueType: z.enum(["numeric", "string"]),
     rowSource: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("event") }),
-      z.object({ kind: z.literal("array"), path: z.string() }),
+      z.object({ kind: z.literal("array"), expression: z.string().trim().min(1, "Choose an array field or enter an expression.").max(4096) }),
     ]),
     granularitySeconds: z.string(),
     labels: z.array(z.object({
@@ -296,13 +296,6 @@ export const definitionDraftSchema = z
         code: "custom",
         path: ["granularitySeconds"],
         message: "Use a positive whole number of seconds.",
-      });
-    }
-    if (draft.rowSource.kind === "array" && !normalizeStaticPath(draft.rowSource.path)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["rowSource", "path"],
-        message: "Use a dotted object path.",
       });
     }
     const names = new Set<string>();
@@ -439,7 +432,7 @@ export function isBreakingDefinitionEdit(
   }
 
   const draftRowSource: RowSource = draft.rowSource.kind === "array"
-    ? { kind: "array", path: normalizeStaticPath(draft.rowSource.path) ?? draft.rowSource.path }
+    ? { kind: "array", expression: draft.rowSource.expression.trim() }
     : { kind: "event" };
   return current.valueExpression.trim() !== draft.valueExpression.trim()
     || current.valueType !== draft.valueType

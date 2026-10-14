@@ -7,7 +7,7 @@ import type {
   TimestampSource,
 } from "../db/metadata-types";
 
-export const SNAPSHOT_SCHEMA_VERSION = 5 as const;
+export const SNAPSHOT_SCHEMA_VERSION = 6 as const;
 
 export type SnapshotVersion = string;
 

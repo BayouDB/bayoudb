@@ -22,7 +22,7 @@ const arrayDraft: ResolvedDefinitionDraft = {
   ...draft,
   filterExpression: "eventName == 'checkout'",
   valueExpression: "item.value",
-  rowSource: { kind: "array", path: "data" },
+  rowSource: { kind: "array", expression: "data" },
   labels: [
     { name: "appName", path: "appName", source: "event" },
     { name: "region", path: "region", source: "item" },
@@ -119,7 +119,7 @@ describe("pasted-event extraction preview", () => {
   test("emits ordered array items with copied event labels and item labels", () => {
     const result = previewDefinition(arrayDraft, '{"eventName":"checkout","appName":"foo","data":[{"region":"A","value":5},{"region":"B","value":12}],"timestamp":61001}', 100);
     expect(result.summary).toEqual({ emitted: 2, missed: 0, failed: 0 });
-    expect(result.rowSource).toEqual({ kind: "array", path: "data", candidates: 2 });
+    expect(result.rowSource).toEqual({ kind: "array", expression: "data", candidates: 2 });
     expect(result.items).toEqual([
       { itemIndex: 0, outcome: "emitted", value: { type: "numeric", value: "5" }, labels: [{ name: "appName", value: "foo" }, { name: "region", value: "A" }] },
       { itemIndex: 1, outcome: "emitted", value: { type: "numeric", value: "12" }, labels: [{ name: "appName", value: "foo" }, { name: "region", value: "B" }] },
@@ -197,7 +197,7 @@ describe("pasted-event extraction preview", () => {
     expect(result.truncated).toBe(true);
     expect(result.summary).toEqual({ emitted: 101, missed: 0, failed: 0 });
   });
-  test("validates row-source discriminants, static paths, and label scopes at API boundaries", () => {
+  test("validates row-source expression shapes, static label paths, and label scopes at API boundaries", () => {
     const baseWireDraft = {
       namespaceId: "00000000-0000-4000-8000-000000000001",
       name: "checkout",
@@ -213,13 +213,13 @@ describe("pasted-event extraction preview", () => {
     };
     const parsed = parseDefinitionDraft({
       ...baseWireDraft,
-      rowSource: { kind: "array", path: "$.data" },
+      rowSource: { kind: "array", expression: " data " },
     });
-    expect(parsed.rowSource).toEqual({ kind: "array", path: "data" });
+    expect(parsed.rowSource).toEqual({ kind: "array", expression: "data" });
     expect(parsed.labels).toEqual([{ name: "region", path: "region", source: "item" }]);
     expect(() => parseDefinitionDraft({
       ...baseWireDraft,
-      rowSource: { kind: "array", path: "data[0]" },
+      rowSource: { kind: "array", expression: "" },
     })).toThrow("Request validation failed");
     expect(() => parseDefinitionDraft({
       ...baseWireDraft,
@@ -244,7 +244,7 @@ describe("pasted-event extraction preview", () => {
       expression: "true",
       eventJson: "{}",
       section: "filter",
-      rowSource: { kind: "array", path: "data[0]" },
+      rowSource: { kind: "array", expression: "" },
     })).toThrow("Request validation failed");
   });
 });

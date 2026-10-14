@@ -5,6 +5,7 @@ import { Card, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PayloadView } from "./payload-view";
+import { ActualValuePreview } from "./zen-expression-result";
 import { api, type Descriptor, type PreviewResult } from "./api";
 import {
   definitionPayload,
@@ -180,6 +181,7 @@ export function MetricTestExamples({
   const selected = examples.find((example) => example.id === activeId);
   const result = selected ? results[selected.id] : undefined;
   const preview = result?.kind === "preview" ? result.value : null;
+  const showingOutput = ready || Boolean(result);
   return (
     <Card
       role="complementary"
@@ -255,23 +257,11 @@ export function MetricTestExamples({
         {examples.length && (ready || Object.keys(results).length) ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge
-              variant={
-                pending
-                  ? "info"
-                  : stale
-                    ? Object.keys(results).length
-                      ? "warn"
-                      : "off"
-                    : "ok"
-              }
+              variant={pending || stale ? "off" : "ok"}
             >
-              {pending
-                ? "Updating"
-                : stale
-                  ? Object.keys(results).length
-                    ? "Out of date"
-                    : "Not tested"
-                  : "Current"}
+              {pending || stale
+                ? Object.keys(results).length ? "Previous results" : "Not tested"
+                : "Current"}
             </Badge>
             <Button
               size="xs"
@@ -328,10 +318,10 @@ export function MetricTestExamples({
       {selected ? (
         <section
           className="grid min-w-0 gap-3 border-t bg-surface-raised p-4"
-          aria-label={ready ? "Output preview" : "Selected event"}
+          aria-label={showingOutput ? "Output preview" : "Selected event"}
         >
           <h4 className="text-xs font-semibold">
-            {ready ? "Output preview" : "Selected event"}
+            {showingOutput ? "Output preview" : "Selected event"}
           </h4>
           <span className="text-muted-foreground text-xs">
             {selected.source} ·{" "}
@@ -353,6 +343,7 @@ export function MetricTestExamples({
               <p className="text-xs" role="status">
                 {exampleResultText(result)}
               </p>
+              <ActualValuePreview actual={preview.failure?.actual} />
               {preview.rowSource.kind === "array" ? (
                 <p className="text-muted-foreground text-xs">
                   1 event → {preview.rowSource.candidates} items →{" "}
@@ -386,12 +377,15 @@ export function MetricTestExamples({
                         </code>
                       </>
                     ) : (
-                      <span className="text-status-warn">
-                        {row.itemIndex !== null
-                          ? `Item ${row.itemIndex + 1}: `
-                          : ""}
-                        {row.failure.message}
-                      </span>
+                      <>
+                        <span className="text-status-warn">
+                          {row.itemIndex !== null
+                            ? `Item ${row.itemIndex + 1}: `
+                            : ""}
+                          {row.failure.message}
+                        </span>
+                        <ActualValuePreview actual={row.failure.actual} />
+                      </>
                     )}
                   </div>
                 ))}
@@ -418,7 +412,7 @@ export function MetricTestExamples({
           ) : null}
           <details
             key={selected.id}
-            open={Boolean(selected.retained) && !ready}
+            open={Boolean(selected.retained) && !showingOutput}
             className="text-xs"
           >
             <summary className="text-muted-foreground cursor-pointer">

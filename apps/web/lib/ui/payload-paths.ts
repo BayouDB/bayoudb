@@ -35,6 +35,8 @@ export type PayloadPath = {
   depth: number;
   /** Optional expression-completion group. */
   group?: string;
+  /** Relative observed item fields for expression callback completion only. */
+  arrayItemFields?: PayloadPath[];
 };
 
 /** Paths below this depth are not offered; a payload that deep needs Zen, not a picker. */
@@ -112,6 +114,62 @@ export function payloadPaths(json: string): { paths: PayloadPath[]; error: strin
   };
   walk(root, "", 1);
   return { paths, error: null };
+}
+
+/** Bounded expression-only discovery; never expose callback paths as static label paths. */
+export function expressionPayloadPaths(json: string): PayloadPath[] {
+  let root: unknown;
+  try { root = parseExactJson(json); } catch { return []; }
+  return expressionPathsFromValue(root);
+}
+
+export function expressionPathsFromValue(root: unknown): PayloadPath[] {
+  let count = 0;
+  function collect(roots: unknown[], depth: number): PayloadPath[] {
+    const paths = new Map<string, PayloadPath>();
+    function walk(value: unknown, prefix: string, level: number) {
+      if (level > MAX_DEPTH || count >= MAX_PATHS || !value || typeof value !== "object" || Array.isArray(value) || isExactJsonNumber(value)) return;
+      for (const [segment, child] of Object.entries(value)) {
+        if (!/^[A-Za-z_][\w]*$/.test(segment)) continue;
+        if (count >= MAX_PATHS) return;
+        const path = prefix ? `${prefix}.${segment}` : segment;
+        const kind = kindOf(child);
+        const existing = paths.get(path);
+        if (!existing) {
+          count++;
+          paths.set(path, { path, kind, preview: previewOf(child), leaf: kind !== "array" && kind !== "object", depth: level });
+        } else if (existing.kind !== kind) {
+          existing.kind = "mixed";
+          existing.leaf &&= kind !== "array" && kind !== "object";
+        }
+        if (Array.isArray(child) && level < MAX_DEPTH) {
+          const field = paths.get(path)!;
+          // Reuse the union accumulated across heterogeneous parent items.
+          const discovered = collect(child.slice(0, MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT), level + 1);
+          field.arrayItemFields = mergeExpressionFields(field.arrayItemFields ?? [], discovered);
+        } else {
+          walk(child, path, level + 1);
+        }
+      }
+    }
+    for (const value of roots) walk(value, "", depth);
+    return [...paths.values()];
+  }
+  return collect([root], 1);
+}
+
+export function mergeExpressionFields(left: readonly PayloadPath[], right: readonly PayloadPath[]): PayloadPath[] {
+  const fields = new Map(left.map((field) => [field.path, field]));
+  for (const field of right) {
+    const previous = fields.get(field.path);
+    fields.set(field.path, previous ? {
+      ...field,
+      kind: previous.kind === field.kind ? field.kind : "mixed",
+      arrayItemFields: previous.arrayItemFields || field.arrayItemFields
+        ? mergeExpressionFields(previous.arrayItemFields ?? [], field.arrayItemFields ?? []) : undefined,
+    } : field);
+  }
+  return [...fields.values()];
 }
 
 export type PathValue = { found: boolean; kind: PayloadPathKind | null; text: string };
@@ -413,6 +471,16 @@ export function rowContextPaths(json: string, sourcePath: string): RowContextDis
   }
   const base = payloadPaths(json);
   return rowContextPathsFromRoot(root, sourcePath, base.paths, base.paths.filter(({ kind }) => kind === "array"));
+}
+
+/** Advisory fields from authoritative computed output; never evaluate Zen in the browser. */
+export function evaluatedRowContextPaths(eventJson: string, items: unknown[]): RowContextDiscovery {
+  const base = payloadPaths(eventJson);
+  const row = rowContextPathsFromRoot({ selected: items }, "selected", base.paths, base.paths.filter(({ kind }) => kind === "array"));
+  const callbacks = expressionPathsFromValue({ selected: items })[0]?.arrayItemFields ?? [];
+  return { ...row, itemPaths: row.itemPaths.map((field) => ({
+    ...field, arrayItemFields: callbacks.find((candidate) => candidate.path === field.relativePath)?.arrayItemFields,
+  })) };
 }
 
 /** Event-root arrays available to a progressive row-source picker. */

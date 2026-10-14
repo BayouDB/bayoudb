@@ -25,6 +25,7 @@ import {
   rankPaths,
   createPayloadLookup,
   type PayloadPath,
+  type RowContextDiscovery,
 } from "@/lib/ui/payload-paths";
 
 import type { ZenDiagnostic } from "./api";
@@ -34,12 +35,12 @@ import type { ZenDiagnostic } from "./api";
  * the parent through the definitions/evaluate endpoint. Rendered only when
  * the field's content does not resolve as a plain dotted path locally.
  */
-export type ExpressionReadout =
-  | { state: "value"; kind: string; text: string }
+export type ExpressionReadout = { stale?: boolean } & (
+  | { state: "value"; kind: string; text: string; truncated?: boolean; discovery?: RowContextDiscovery }
   | { state: "values"; kind: "number" | "string" | "mixed" | null; text: string; candidates: number; evaluated: number; missing: number; failed: number }
   | { state: "missing" }
   | { state: "error"; message: string }
-  | { state: "invalid"; start: number; end: number; message: string };
+  | { state: "invalid"; start: number; end: number; message: string });
 export type ExpressionValidationState = "checking" | "valid" | "invalid";
 
 function ExpressionValidationIndicator({ state, subject = "Zen expression" }: { state: ExpressionValidationState | null; subject?: "Path" | "Zen expression" }) {
@@ -96,6 +97,7 @@ export function PathField({
   label,
   value,
   onChange,
+  onSelectPath,
   paths,
   payload,
   placeholder,
@@ -115,6 +117,8 @@ export function PathField({
   label: string;
   value: string;
   onChange: (value: string) => void;
+  /** Optional domain-specific conversion when a discovered field is selected. */
+  onSelectPath?: (path: string) => void;
   paths: readonly PayloadPath[];
   /** The selected sample, used for the live readout. Empty disables it. */
   payload: string;
@@ -188,7 +192,9 @@ export function PathField({
   ].filter((item): item is string => item !== null).join(" ") || undefined;
 
   function commit(path: string) {
-    if (mode === "path") {
+    if (onSelectPath) {
+      onSelectPath(path);
+    } else if (mode === "path") {
       onChange(path);
     } else {
       onChange(`${value.slice(0, value.length - fragment.length)}${path}`);

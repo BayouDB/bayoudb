@@ -54,13 +54,12 @@ import {
   nextLabelOutputName,
   type DefinitionDraftModel,
 } from "@/lib/ui/authoring-model";
+import { arraySourceExpression } from "@/lib/ui/array-source";
 import {
   arraySourcePaths,
-  MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT,
   payloadPaths,
   rankPaths,
   rowContextPaths,
-  rowPathReadout,
   createPayloadLookup,
   type PayloadPath,
   type RowContextDiscovery,
@@ -72,7 +71,7 @@ import {
 } from "@/lib/ui/metric-examples";
 import { cn } from "@/lib/utils";
 import { useConfirmationDialog } from "./confirmation-dialog";
-import { scheduleAuthoringValidation } from "./authoring-evidence";
+import { useDebouncedValue, useZenReadout } from "./use-zen-readout";
 import {
   api,
   metricBrowserUrl,
@@ -80,7 +79,6 @@ import {
   type Descriptor,
   type Namespace,
   type ZenDiagnostic,
-  type ZenEvaluateResult,
 } from "./api";
 import { useFirstRun } from "./first-run-provider";
 import { PathField, type ExpressionReadout } from "./path-field";
@@ -204,190 +202,20 @@ export function observedValueType(
             local.successfulKind === "string")
         ? local.successfulKind
         : null;
+  const currentReadout = readout?.stale ? null : readout;
   const readoutKind =
-    readout?.state === "value"
-      ? readout.kind === "number" || readout.kind === "string"
-        ? readout.kind
+    currentReadout?.state === "value"
+      ? currentReadout.kind === "number" || currentReadout.kind === "string"
+        ? currentReadout.kind
         : null
-      : readout?.state === "values" &&
-          (readout.kind === "number" || readout.kind === "string") &&
-          readout.evaluated - readout.missing - readout.failed > 0
-        ? readout.kind
+      : currentReadout?.state === "values" &&
+          (currentReadout.kind === "number" || currentReadout.kind === "string") &&
+          currentReadout.evaluated - currentReadout.missing - currentReadout.failed > 0
+        ? currentReadout.kind
         : null;
   const kind = localKind ?? readoutKind;
   if (kind === "number") return "numeric";
   return kind === "string" ? "string" : null;
-}
-
-function readoutOf(result: ZenEvaluateResult): ExpressionReadout {
-  switch (result.outcome) {
-    case "value":
-      return { state: "value", kind: result.kind, text: result.text };
-    case "values": {
-      const successful = Math.max(
-        0,
-        result.evaluated - result.missing - result.failed,
-      );
-      const kind =
-        result.kind === "number" ||
-        result.kind === "string" ||
-        result.kind === "mixed"
-          ? result.kind
-          : null;
-      const count =
-        kind === "number"
-          ? `${successful} numeric value${successful === 1 ? "" : "s"}`
-          : kind === "string"
-            ? `${successful} string value${successful === 1 ? "" : "s"}`
-            : kind === "mixed"
-              ? `${successful} mixed value${successful === 1 ? "" : "s"}`
-              : "No successful values";
-      const examples =
-        successful > 0 && result.examples.length
-          ? ` · ${result.examples.join(", ")}`
-          : "";
-      const failures = [
-        result.missing ? `${result.missing} missing` : null,
-        result.failed ? `${result.failed} failed` : null,
-      ].filter((value): value is string => value !== null);
-      return {
-        state: "values",
-        kind,
-        text: `${count}${examples}${failures.length ? ` · ${failures.join(" · ")}` : ""}`,
-        candidates: result.candidates,
-        evaluated: result.evaluated,
-        missing: result.missing,
-        failed: result.failed,
-      };
-    }
-    case "missing":
-      return { state: "missing" };
-    case "invalid":
-      return {
-        state: "invalid",
-        start: result.diagnostic.start,
-        end: result.diagnostic.end,
-        message: result.diagnostic.message,
-      };
-    default:
-      return { state: "error", message: result.message };
-  }
-}
-/** Debounced server-side evaluation for a non-path Zen expression. */
-function useZenReadout({
-  lookup,
-  expression,
-  eventJson,
-  payloadError,
-  hasDiagnostics,
-  section,
-  rowSource,
-  rowDiscovery,
-}: {
-  lookup: ReturnType<typeof createPayloadLookup>;
-  expression: string;
-  eventJson: string;
-  payloadError: string | null;
-  hasDiagnostics: boolean;
-  section: "value" | "filter";
-  rowSource: DefinitionDraftModel["rowSource"];
-  rowDiscovery?: RowContextDiscovery | null;
-}): ExpressionReadout | null {
-  const localItemPath = useMemo(
-    () =>
-      section === "value" &&
-      rowSource.kind === "array" &&
-      rowDiscovery?.sourceState === "array" &&
-      (rowDiscovery.candidates ?? 0) <= MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT &&
-      expression.startsWith("item.")
-        ? (rowDiscovery.itemPaths.find((path) => path.path === expression) ??
-          null)
-        : null,
-    [expression, rowDiscovery, rowSource, section],
-  );
-  const localItemReadout = useMemo<ExpressionReadout | null>(() => {
-    if (!localItemPath || !rowDiscovery) return null;
-    const missing = localItemPath.missingCount;
-    const failed =
-      localItemPath.failedCount +
-      Math.max(0, rowDiscovery.candidates - rowDiscovery.itemObjects);
-    const failures = [
-      missing ? `${missing} missing` : null,
-      failed ? `${failed} failed` : null,
-    ].filter((value): value is string => value !== null);
-    return {
-      state: "values",
-      kind: localItemPath.successfulKind,
-      text: `${rowPathReadout(localItemPath)}${failures.length ? ` · ${failures.join(" · ")}` : ""}`,
-      candidates: rowDiscovery.candidates,
-      evaluated: rowDiscovery.candidates,
-      missing,
-      failed,
-    };
-  }, [localItemPath, rowDiscovery]);
-  const locallyResolved = useMemo(
-    () =>
-      Boolean(localItemReadout) ||
-      (rowSource.kind === "event" &&
-        (eventJson && expression.trim()
-          ? lookup(expression).found
-          : false)),
-    [eventJson, expression, localItemReadout, lookup, rowSource],
-  );
-  const liveInput = useMemo(
-    () => ({ expression, eventJson, section, rowSource }),
-    [eventJson, expression, rowSource, section],
-  );
-  const debouncedInput = useDebouncedValue(liveInput);
-  const enabled =
-    Boolean(debouncedInput.expression.trim() && debouncedInput.eventJson) &&
-    !payloadError &&
-    !hasDiagnostics &&
-    !locallyResolved;
-  const inputKey = JSON.stringify(debouncedInput);
-  const [result, setResult] = useState<{
-    key: string;
-    readout: ExpressionReadout;
-  } | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    const controller = new AbortController();
-    void api<ZenEvaluateResult>("/api/control/definitions/evaluate", {
-      method: "POST",
-      signal: controller.signal,
-      body: inputKey,
-    })
-      .then((value) => {
-        if (!controller.signal.aborted)
-          setResult({ key: inputKey, readout: readoutOf(value) });
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted)
-          setResult({
-            key: inputKey,
-            readout: {
-              state: "error",
-              message:
-                cause instanceof Error
-                  ? cause.message
-                  : "Evaluation unavailable.",
-            },
-          });
-      });
-    return () => controller.abort();
-  }, [enabled, inputKey]);
-  const current = debouncedInput === liveInput;
-  if (!current) return null;
-  if (localItemReadout) return localItemReadout;
-  return enabled && result?.key === inputKey ? result.readout : null;
-}
-
-function useDebouncedValue<T>(value: T): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    return scheduleAuthoringValidation(() => setDebounced(value));
-  }, [value]);
-  return debounced;
 }
 
 function CollapsibleSection({
@@ -642,6 +470,12 @@ export function MetricWizard({
         ? "field"
         : "expression",
   );
+  const initialArrayExpression = defaultDraft.rowSource.kind === "array" ? defaultDraft.rowSource.expression : "";
+  const [arraySourceMode, setArraySourceMode] = useState<"field" | "expression">(
+    !initialArrayExpression || SIMPLE_VALUE_PATH.test(initialArrayExpression) ? "field" : "expression",
+  );
+  const [savedArrayField, setSavedArrayField] = useState(SIMPLE_VALUE_PATH.test(initialArrayExpression) ? initialArrayExpression : "");
+  const [savedArrayExpression, setSavedArrayExpression] = useState(initialArrayExpression);
   const [savedExpression, setSavedExpression] = useState(
     defaultDraft.valueExpression,
   );
@@ -673,34 +507,22 @@ export function MetricWizard({
     () => arraySourcePaths(eventJson),
     [eventJson],
   );
-  const rowDiscovery = useMemo(
-    () =>
-      rowContextPaths(
-        eventJson,
-        draft.rowSource.kind === "array" ? draft.rowSource.path : "",
-      ),
-    [eventJson, draft.rowSource],
-  );
-  const valueFields = useMemo(
-    () =>
-      metricExpressionFields(
-        examples,
-        activeId,
-        draft.rowSource.kind === "array" ? draft.rowSource.path : undefined,
-      ),
-    [examples, activeId, draft.rowSource],
+  const rowContextPath = draft.rowSource.kind === "array" ? draft.rowSource.expression : null;
+  const expressionFeedbackKey = useMemo(
+    () => ({ activeId, eventJson, rowContextPath }),
+    [activeId, eventJson, rowContextPath],
   );
   const eventFields = useMemo(
     () => metricExpressionFields(examples, activeId),
     [examples, activeId],
   );
-  const activeValuePaths = valueFields.filter((field) => field.observed);
   const validationInput = useMemo(
     () => ({
       valueExpression: draft.valueExpression,
       filterExpression: draft.filterExpression,
+      rowSourceExpression: rowContextPath,
     }),
-    [draft.valueExpression, draft.filterExpression],
+    [draft.valueExpression, draft.filterExpression, rowContextPath],
   );
   const debounced = useDebouncedValue(validationInput);
   const validation = useQuery({
@@ -710,7 +532,7 @@ export function MetricWizard({
         "/api/control/definitions/validate",
         { method: "POST", signal, body: JSON.stringify(debounced) },
       ),
-    enabled: Boolean(debounced.valueExpression.trim()),
+    enabled: Boolean(debounced.valueExpression.trim() || debounced.rowSourceExpression !== null),
     retry: false,
   });
   const checking = debounced !== validationInput || validation.isFetching;
@@ -724,6 +546,21 @@ export function MetricWizard({
   );
   const valueDiagnostics = diagnostics.filter((d) => d.section === "value"),
     filterDiagnostics = diagnostics.filter((d) => d.section === "filter");
+  const sourceDiagnostics = diagnostics.filter((d) => d.section === "rowSource");
+  const sourceReadout = useZenReadout({
+    lookup, expression: rowContextPath ?? "", eventJson,
+    payloadError: parsedPayload.error, hasDiagnostics: sourceDiagnostics.length > 0,
+    section: "rowSource", rowSource: EVENT_ROW_SOURCE,
+  });
+  const staticSource = rowContextPath && SIMPLE_VALUE_PATH.test(rowContextPath) ? rowContextPath : "";
+  const computedDiscovery = sourceReadout?.state === "value" && !sourceReadout.stale ? sourceReadout.discovery : null;
+  const localRowDiscovery = useMemo(() => rowContextPaths(eventJson, staticSource), [eventJson, staticSource]);
+  const rowDiscovery = staticSource ? localRowDiscovery : computedDiscovery ?? localRowDiscovery;
+  const valueFields = useMemo(
+    () => metricExpressionFields(examples, activeId, rowContextPath ?? undefined, staticSource ? null : computedDiscovery),
+    [examples, activeId, rowContextPath, staticSource, computedDiscovery],
+  );
+  const activeValuePaths = valueFields.filter((field) => field.observed);
   const valueReadout = useZenReadout({
     lookup,
     expression: draft.valueExpression,
@@ -892,8 +729,20 @@ export function MetricWizard({
       );
       return;
     }
-    update("rowSource", kind === "event" ? { kind } : { kind, path: "" });
+    update("rowSource", kind === "event" ? { kind } : { kind, expression: "" });
     setMessage(null);
+  }
+  function switchArraySourceMode() {
+    if (draft.rowSource.kind !== "array") return;
+    if (arraySourceMode === "field") {
+      setSavedArrayField(draft.rowSource.expression);
+      update("rowSource", { kind: "array", expression: savedArrayExpression || draft.rowSource.expression });
+      setArraySourceMode("expression");
+    } else {
+      setSavedArrayExpression(draft.rowSource.expression);
+      update("rowSource", { kind: "array", expression: savedArrayField });
+      setArraySourceMode("field");
+    }
   }
   const saveMutation = useMutation({
     mutationFn: (model: DefinitionDraftModel) =>
@@ -1001,6 +850,7 @@ export function MetricWizard({
     readout: ExpressionReadout | null,
     section: "value" | "filter" = "value",
   ) {
+    if (readout?.stale) return null;
     if (
       readout?.state === "value" &&
       (section === "filter"
@@ -1208,7 +1058,7 @@ export function MetricWizard({
                   <ToggleGroupItem value="expression">
                     Expression
                   </ToggleGroupItem>
-                  <ToggleGroupItem value="count">Count events</ToggleGroupItem>
+                  <ToggleGroupItem value="count">{arrayMode ? "Count items" : "Count events"}</ToggleGroupItem>
                 </ToggleGroup>
                 <Field className="gap-2">
                   <FieldTitle className="text-xs">Measurements from</FieldTitle>
@@ -1227,18 +1077,41 @@ export function MetricWizard({
                     </ToggleGroupItem>
                   </ToggleGroup>
                   {draft.rowSource.kind === "array" ? (
-                    <PathField
-                      id="row-source-path"
-                      label="For each item in"
-                      value={draft.rowSource.path}
-                      onChange={(path) =>
-                        update("rowSource", { kind: "array", path })
-                      }
-                      paths={arrayDiscovery.paths}
-                      payload={eventJson}
-                      placeholder="items"
-                      hint="One measurement per object item; event labels repeat on every item."
-                    />
+                    <div className="grid gap-3 rounded-md border bg-surface-inset p-3" aria-label="Array source configuration">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium">Array source</span>
+                        <Button variant="ghost" size="xs" onClick={switchArraySourceMode}>
+                          {arraySourceMode === "field" ? "Use an expression" : "Use an array field"}
+                        </Button>
+                      </div>
+                      {arraySourceMode === "field" ? (
+                        <PathField
+                          id="row-source-field" label="Array field" mode="expression" evaluation={sourceReadout}
+                          onSelectPath={(path) => update("rowSource", { kind: "array", expression: arraySourceExpression(path) })}
+                          value={draft.rowSource.expression}
+                          onChange={(expression) => update("rowSource", { kind: "array", expression })}
+                          paths={arrayDiscovery.paths} payload={eventJson} placeholder="results"
+                          hint="Choose an array from the event, or use an expression to filter or transform its items."
+                          diagnostics={sourceDiagnostics}
+                        />
+                      ) : (
+                        <ZenExpressionEditor
+                          id="metric-array-source-expression" label="Array-source expression"
+                          value={draft.rowSource.expression}
+                          onChange={(expression) => update("rowSource", { kind: "array", expression })}
+                          fields={eventFields} feedbackKey={expressionFeedbackKey}
+                          diagnostics={sourceDiagnostics} checking={checking}
+                          validationError={validation.error?.message}
+                          context="Whole event · selects items before extraction"
+                          expected="array" evaluation={sourceReadout}
+                          hasExample={Boolean(eventJson)} onTest={testNow}
+                        />
+                      )}
+                      <p className="text-muted-foreground text-xs">
+                        {rowDiscovery.sourceState === "array" ? `${rowDiscovery.candidates} selected items in this example. ` : ""}
+                        Each selected object becomes item; event still refers to the original event.
+                      </p>
+                    </div>
                   ) : null}
                 </Field>
                 {mode === "expression" ? (
@@ -1248,6 +1121,7 @@ export function MetricWizard({
                     value={draft.valueExpression}
                     onChange={(value) => update("valueExpression", value)}
                     fields={valueFields}
+                    feedbackKey={expressionFeedbackKey}
                     diagnostics={valueDiagnostics}
                     checking={checking}
                     validationError={validation.error?.message}
@@ -1256,7 +1130,8 @@ export function MetricWizard({
                         ? "Current item: item · whole event: event"
                         : "Each event · root-relative fields"
                     }
-                    expected="number or string"
+                    expected={draft.valueType === "numeric" ? "number" : "string"}
+                    evaluation={valueReadout}
                     runtimeError={runtimeMessage(valueReadout)}
                     hasExample={Boolean(eventJson)}
                     onTest={testNow}
@@ -1468,11 +1343,13 @@ export function MetricWizard({
                       value={draft.filterExpression}
                       onChange={(value) => update("filterExpression", value)}
                       fields={eventFields}
+                      feedbackKey={expressionFeedbackKey}
                       diagnostics={filterDiagnostics}
                       checking={checking}
                       validationError={validation.error?.message}
                       context="Whole event · before extracting items"
                       expected="boolean"
+                      evaluation={filterReadout}
                       runtimeError={runtimeMessage(filterReadout, "filter")}
                       hasExample={Boolean(eventJson)}
                       onTest={testNow}
@@ -1729,7 +1606,7 @@ export function MetricWizard({
                     </code>
                     <span>
                       {arrayMode
-                        ? `For each item in ${draft.rowSource.kind === "array" ? draft.rowSource.path : ""}`
+                        ? `For each item in ${draft.rowSource.kind === "array" ? draft.rowSource.expression : ""}`
                         : "For each matching event"}
                     </span>
                   </div>

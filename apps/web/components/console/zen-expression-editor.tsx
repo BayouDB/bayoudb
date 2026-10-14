@@ -35,14 +35,15 @@ import {
 } from "@codemirror/commands";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { parser } from "@gorules/lezer-zen";
-import { tags } from "@lezer/highlight";
-import { Expand, Minimize, Search } from "lucide-react";
+import { styleTags, tags } from "@lezer/highlight";
+import { Check, ChevronRight, Circle, Expand, Minimize, Search, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   activeFunction,
   completionSpan,
+  callbackFields,
   nearestField,
   expressionReferences,
   friendlyZenMessage,
@@ -56,10 +57,15 @@ import {
 import { referenceExample } from "@/lib/zen/examples";
 import type { PayloadPath } from "@/lib/ui/payload-paths";
 import type { ZenDiagnostic } from "./api";
+import type { ExpressionReadout } from "./path-field";
+import { ZenExpressionResult } from "./zen-expression-result";
+import { useEditorFeedback } from "./use-editor-feedback";
 
 const language = new LanguageSupport(
   LRLanguage.define({
-    parser,
+    parser: parser.configure({ props: [styleTags({
+      "MethodExpression/PropertyName": tags.function(tags.propertyName),
+    })] }),
     languageData: {
       closeBrackets: { brackets: ["(", "[", "{", "'", '"', "`"] },
       wordChars: "$",
@@ -72,15 +78,17 @@ const theme = EditorView.theme(
       backgroundColor: "var(--surface-inset)",
       color: "var(--foreground)",
       fontSize: "13px",
+      height: "100%",
     },
     ".cm-scroller": {
       fontFamily: "var(--font-mono, monospace)",
       overflow: "auto",
+      lineHeight: "1.8",
     },
     ".cm-content": {
       minHeight: "112px",
       padding: "12px 0",
-      caretColor: "var(--primary)",
+      caretColor: "var(--foreground)",
     },
     ".cm-line": { padding: "0 12px" },
     ".cm-gutters": {
@@ -90,7 +98,7 @@ const theme = EditorView.theme(
       minWidth: "30px",
     },
     ".cm-activeLine, .cm-activeLineGutter": {
-      backgroundColor: "var(--secondary)",
+      backgroundColor: "var(--control)",
     },
     "&.cm-focused": { outline: "2px solid var(--ring)", outlineOffset: "-2px" },
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection":
@@ -102,32 +110,45 @@ const theme = EditorView.theme(
       maxWidth: "min(480px, 85vw)",
       fontFamily: "var(--font-sans)",
       fontSize: "12px",
+      borderRadius: "var(--radius)",
+      boxShadow: "0 2px 8px var(--panel-shadow)",
     },
-    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    ".cm-tooltip-autocomplete > ul > li[aria-selected=true]": {
       backgroundColor: "var(--accent)",
       color: "var(--accent-foreground)",
     },
+    ".cm-completionLabel": { fontFamily: "var(--font-mono, monospace)" },
+    ".cm-completionDetail": { color: "var(--muted-foreground)" },
     ".cm-completionInfo": {
       whiteSpace: "pre-wrap",
       padding: "8px",
       overflowWrap: "anywhere",
     },
+    ".cm-matchingBracket": { backgroundColor: "var(--accent)", color: "inherit" },
+    // Incomplete brackets are normal while typing, not authoritative errors.
+    ".cm-nonmatchingBracket": { backgroundColor: "transparent", color: "var(--muted-foreground)" },
+    ".zen-token-field": { color: "var(--foreground)" },
+    ".zen-token-function, .zen-token-callback, .zen-token-keyword": { color: "var(--syntax-key)" },
+    ".zen-token-string": { color: "var(--syntax-string)" },
+    ".zen-token-literal": { color: "var(--syntax-literal)" },
+    ".zen-token-operator, .zen-token-comment": { color: "var(--muted-foreground)" },
     ".cm-diagnostic-error": { borderLeftColor: "var(--destructive)" },
+    ".cm-lintRange-error, .cm-lintRange-warning": { backgroundImage: "none", textDecoration: "underline wavy", textUnderlineOffset: "4px" },
+    ".cm-lintRange-error": { textDecorationColor: "var(--destructive)" },
+    ".cm-lintRange-warning": { textDecorationColor: "var(--status-warn)" },
   },
   { dark: true },
 );
 const colors = syntaxHighlighting(
   HighlightStyle.define([
-    { tag: [tags.number, tags.bool], color: "var(--chart-4)" },
-    {
-      tag: [tags.string, tags.variableName, tags.propertyName],
-      color: "var(--status-ok)",
-    },
-    {
-      tag: [tags.keyword, tags.function(tags.variableName), tags.operator],
-      color: "var(--primary)",
-    },
-    { tag: tags.comment, color: "var(--muted-foreground)" },
+    { tag: [tags.variableName, tags.propertyName], class: "zen-token-field" },
+    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], class: "zen-token-function" },
+    { tag: tags.self, class: "zen-token-callback" },
+    { tag: tags.keyword, class: "zen-token-keyword" },
+    { tag: tags.string, class: "zen-token-string" },
+    { tag: [tags.number, tags.bool, tags.null], class: "zen-token-literal" },
+    { tag: tags.operator, class: "zen-token-operator" },
+    { tag: tags.comment, class: "zen-token-comment" },
   ]),
 );
 
@@ -145,7 +166,10 @@ export function ZenExpressionEditor(props: {
   checking: boolean;
   validationError?: string | null;
   context: string;
-  expected: "number or string" | "boolean";
+  /** Example and row-context identity; presentation must not retain another example's output. */
+  feedbackKey: object | string;
+  expected: "number" | "string" | "boolean" | "array";
+  evaluation?: ExpressionReadout | null;
   /** Advisory runtime failure for the actively inspected example. */
   runtimeError?: string | null;
   hasExample?: boolean;
@@ -162,6 +186,12 @@ export function ZenExpressionEditor(props: {
   const [cursor, setCursor] = useState(0);
   const [selectedFunction, setSelectedFunction] =
     useState<ZenReferenceEntry | null>(null);
+  const feedback = useEditorFeedback({
+    source: props.value,
+    checking: props.checking,
+    evaluation: props.evaluation,
+    contextKey: props.feedbackKey,
+  });
   useEffect(() => {
     latest.current = props;
   });
@@ -175,13 +205,15 @@ export function ZenExpressionEditor(props: {
       if (["String", "LineComment", "BlockComment"].includes(node.name))
         return null;
       if (!context.explicit && !token.text) return null;
-      const method = token.text.startsWith(".");
+      const callback = token.text.startsWith("#.");
+      const method = !callback && token.text.startsWith(".");
+      const fields: readonly ExpressionField[] = callback ? callbackFields(source, context.pos, latest.current.fields) : latest.current.fields;
       return {
         from: method ? token.from + 1 : token.from,
         to: token.to,
         options: [
           ...(!method
-            ? latest.current.fields.map((field) => ({
+            ? fields.map((field) => ({
                 label: field.path,
                 type: "property",
                 detail: field.kind,
@@ -189,7 +221,7 @@ export function ZenExpressionEditor(props: {
                 boost: 5,
               }))
             : []),
-          ...zenReference
+          ...(callback ? [] : zenReference)
             .filter((entry) => Boolean(entry.methodFor) === method)
             .map((entry) => {
               const option = {
@@ -202,13 +234,13 @@ export function ZenExpressionEditor(props: {
                 ? option
                 : snippetCompletion(functionSnippet(entry), option);
             }),
-          ...(!method
+          ...(!method && !callback
             ? ["and", "or", "not", "in", "true", "false", "null"].map(
                 (label) => ({ label, type: "keyword" }),
               )
             : []),
         ],
-        validFor: /^[\w.$]*$/,
+        validFor: /^[\w.$#]*$/,
       };
     }
     const instance = new EditorView({
@@ -244,10 +276,13 @@ export function ZenExpressionEditor(props: {
               (entry) =>
                 entry.label === name && Boolean(entry.methodFor) === method,
             );
-            const field = latest.current.fields.find(
+            const token = completionSpan(editor.state.doc.toString(), word.to);
+            const hoverFields = token.text.startsWith("#.")
+              ? callbackFields(editor.state.doc.toString(), word.to, latest.current.fields)
+              : latest.current.fields;
+            const field: ExpressionField | undefined = hoverFields.find(
               (field) =>
-                field.path ===
-                completionSpan(editor.state.doc.toString(), word.to).text,
+                field.path === token.text,
             );
             if (!entry && !field) return null;
             return {
@@ -302,7 +337,7 @@ export function ZenExpressionEditor(props: {
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: props.value },
       });
-    const diagnostics: Diagnostic[] = props.diagnostics.map((d) => ({
+    const diagnostics: Diagnostic[] = (feedback.pending ? [] : props.diagnostics).map((d) => ({
       from: Math.min(d.start, props.value.length),
       to: Math.min(Math.max(d.start, d.end), props.value.length),
       severity: "error",
@@ -310,7 +345,7 @@ export function ZenExpressionEditor(props: {
     }));
     // A sample does not define a schema. Only annotate missing references when
     // actual evaluation failed, and never turn those observations into syntax errors.
-    if (props.runtimeError && props.hasExample && !diagnostics.length) {
+    if (!feedback.pending && props.runtimeError && props.hasExample && !diagnostics.length) {
       for (const ref of expressionReferences(props.value)) {
         if (
           props.fields.some(
@@ -348,6 +383,7 @@ export function ZenExpressionEditor(props: {
     props.runtimeError,
     props.fields,
     props.hasExample,
+    feedback.pending,
   ]);
 
   function insert(text: string, isSnippet = false) {
@@ -364,7 +400,7 @@ export function ZenExpressionEditor(props: {
     editor.focus();
   }
   const parameter = activeFunction(props.value, cursor);
-  const currentFunction = parameter?.entry ?? selectedFunction;
+  const currentFunction = parameter?.entry;
   const query = search.toLowerCase();
   const entries = zenReference.filter((entry) =>
     `${entry.label} ${entry.info} ${entry.methodFor ?? ""}`
@@ -375,7 +411,7 @@ export function ZenExpressionEditor(props: {
     .filter((field) => field.path.toLowerCase().includes(query))
     .slice(0, 40);
   const absent =
-    props.runtimeError && props.hasExample
+    !feedback.pending && props.runtimeError && props.hasExample
       ? expressionReferences(props.value).filter(
           (ref) =>
             !props.fields.some(
@@ -386,8 +422,8 @@ export function ZenExpressionEditor(props: {
             ),
         )
       : [];
-  const syntax = props.checking
-    ? "Checking syntax…"
+  const syntax = feedback.pending
+    ? "Updating"
     : props.validationError
       ? "Syntax check unavailable"
       : props.diagnostics.length
@@ -421,91 +457,61 @@ export function ZenExpressionEditor(props: {
         </div>
         <div
           ref={mount}
-          className={expanded ? "[&_.cm-content]:min-h-72" : ""}
+          className={expanded ? "h-72" : "h-40"}
         />
-        <div
-          id={`${props.id}-status`}
-          className="flex flex-wrap items-center justify-between gap-2 border-t bg-surface-raised px-3 py-2 text-xs"
-          role="status"
-        >
-          <Badge
-            variant={
-              props.checking
-                ? "info"
-                : props.validationError || props.diagnostics.length
-                  ? "warn"
-                  : props.value.trim()
-                    ? "ok"
-                    : "off"
-            }
-          >
-            {syntax}
-          </Badge>
-          <span className="text-muted-foreground">
-            Returns {props.expected}
+        <div className="flex h-9 min-w-0 items-center justify-between gap-3 border-t px-3 text-xs" aria-label="Parameter help">
+          <code className="text-muted-foreground min-w-0 truncate" title={currentFunction ? readableSignature(currentFunction) : undefined}>
+            {currentFunction ? readableSignature(currentFunction) : "Fields, functions, and # callbacks"}
+          </code>
+          <span className="text-muted-foreground shrink-0 text-[11px]">
+            {parameter ? `${parameter.argument + 1}: ${functionParameters(parameter.entry)[parameter.argument]?.name ?? "argument"}` : "Ctrl + Space"}
           </span>
         </div>
-        {props.diagnostics.map((diagnostic, index) => (
-          <button
-            key={index}
-            type="button"
-            className="text-destructive block w-full border-t px-3 py-2 text-left text-xs"
-            onClick={() => {
-              const editor = view.current;
-              if (!editor) return;
-              editor.dispatch({
-                selection: {
+        <div
+          id={`${props.id}-status`}
+          className="text-muted-foreground flex h-9 items-center justify-between gap-2 border-t px-3 text-xs"
+        >
+          <span className="flex shrink-0 items-center gap-2" role="status">
+            {feedback.pending ? <Circle className="size-3" aria-hidden="true" /> : props.validationError || props.diagnostics.length ? <TriangleAlert className="text-status-warn size-3" aria-hidden="true" /> : props.value.trim() ? <Check className="size-3" aria-hidden="true" /> : <Circle className="size-3" aria-hidden="true" />}
+            {syntax}
+          </span>
+          <div className="flex min-w-0 flex-1 items-center" aria-label="Expression diagnostics">
+          {!feedback.pending && props.diagnostics[0] ? (
+            <Button
+              variant="ghost" size="xs"
+              className="text-destructive min-w-0 justify-start px-0"
+              title={props.diagnostics.map((d) => friendlyZenMessage(d.message, props.value)).join("\n")}
+              onClick={() => {
+                const editor = view.current;
+                const diagnostic = props.diagnostics[0];
+                if (!editor || !diagnostic) return;
+                editor.dispatch({ selection: {
                   anchor: Math.min(diagnostic.start, props.value.length),
                   head: Math.min(diagnostic.end, props.value.length),
-                },
-                scrollIntoView: true,
-              });
-              editor.focus();
-            }}
-          >
-            {friendlyZenMessage(diagnostic.message, props.value)}
-          </button>
-        ))}
-        {props.validationError ? (
-          <p
-            role="alert"
-            className="text-status-warn border-t px-3 py-2 text-xs"
-          >
-            {props.validationError}
-          </p>
-        ) : null}
-        {props.runtimeError && !props.diagnostics.length ? (
-          <p className="text-status-warn border-t px-3 py-2 text-xs">
-            {absent.length
-              ? `Not observed in this example: ${absent.map((ref) => ref.path).join(", ")}. Check another example or supply an explicit fallback.`
-              : friendlyZenMessage(props.runtimeError, props.value)}
-          </p>
-        ) : null}
-        {currentFunction ? (
-          <div
-            className="grid gap-1 border-t px-3 py-2 text-xs"
-            aria-live="polite"
-          >
-            <code className="break-words">
-              {readableSignature(currentFunction)}
-            </code>
-            <span className="text-muted-foreground">
-              {currentFunction.info}
+                }, scrollIntoView: true });
+                editor.focus();
+              }}
+            >
+              <span className="truncate">{friendlyZenMessage(props.diagnostics[0].message, props.value)}</span>
+              {props.diagnostics.length > 1 ? <span className="shrink-0">+{props.diagnostics.length - 1}</span> : null}
+            </Button>
+          ) : !feedback.pending && props.validationError ? (
+            <span className="text-status-warn truncate" title={props.validationError}>{props.validationError}</span>
+          ) : absent.length ? (
+            <span className="text-status-warn truncate" title={`Not observed in this example: ${absent.map((ref) => ref.path).join(", ")}. Check another example or supply an explicit fallback.`}>
+              Not observed: {absent.map((ref) => ref.path).join(", ")}
             </span>
-            {referenceExample(currentFunction) ? (
-              <code className="text-muted-foreground break-all">
-                Example: {referenceExample(currentFunction)}
-              </code>
-            ) : null}
-            {parameter ? (
-              <span>
-                Parameter {parameter.argument + 1}:{" "}
-                {functionParameters(parameter.entry)[parameter.argument]
-                  ?.name ?? "argument"}
-              </span>
-            ) : null}
+          ) : null}
           </div>
-        ) : null}
+          <span className="shrink-0">Requires {props.expected}</span>
+        </div>
+        <ZenExpressionResult
+          evaluation={feedback.evaluation}
+          pending={feedback.pending}
+          expected={props.expected}
+          hasExample={props.hasExample}
+          hasExpression={Boolean(props.value.trim())}
+        />
       </div>
       <div className="text-muted-foreground flex flex-wrap justify-between gap-2 text-xs">
         <span>Ctrl + Space: suggestions · Ctrl/⌘ + Enter: test</span>
@@ -518,7 +524,11 @@ export function ZenExpressionEditor(props: {
           Zen reference
         </a>
       </div>
-      <div className="grid gap-3 rounded-lg bg-surface-raised p-3">
+      <Collapsible className="min-w-0 rounded-lg bg-surface-raised">
+        <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="w-full justify-start text-xs" />}>
+          <ChevronRight className="size-3.5" /> Language reference
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid gap-3 border-t p-3">
         <div
           className="flex flex-wrap items-center gap-1"
           aria-label="Expression assistance"
@@ -551,6 +561,13 @@ export function ZenExpressionEditor(props: {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
+          </div>
+        ) : null}
+        {selectedFunction ? (
+          <div className="grid gap-2 rounded-md border bg-surface-inset p-3 text-xs">
+            <code className="break-words">{readableSignature(selectedFunction)}</code>
+            <p className="text-muted-foreground">{selectedFunction.info}</p>
+            {referenceExample(selectedFunction) ? <code className="text-muted-foreground break-all">Example: {referenceExample(selectedFunction)}</code> : null}
           </div>
         ) : null}
         <div
@@ -648,7 +665,8 @@ export function ZenExpressionEditor(props: {
             </>
           ) : null}
         </div>
-      </div>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }

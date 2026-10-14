@@ -31,7 +31,7 @@ bun test ./integration/backfill.live.ts
 The Rust integration tests verify exact JSON retention, tenant and expiration
 filters, overlapping descriptor deduplication, pagination, and acknowledged archive
 failure before metric writes. The full-stack test verifies creation-only replay
-through the real extractor, decimal and array values, original arrival buckets,
+through the real extractor, computed-array selection and decimal values, original arrival buckets,
 continued live collection, isolation from existing metrics, authenticated worker
 commands, concurrent claim exclusion, and terminal partial-failure status without
 requeue. It runs against isolated databases and is included in `test:integration`.
@@ -211,7 +211,7 @@ is rejected, a descriptor source/path/encoding edit mints new metric IDs for its
 inheriting metrics in one snapshot bump while a failure-policy-only edit keeps
 them, and one ingested event proves the inherited and overridden metrics land in
 the buckets their respective policies dictate. The mutation → snapshot poll →
-indexed ingest → ClickHouse case runs against required snapshot schema v5 and
+indexed ingest → ClickHouse case runs against required snapshot schema v6 and
 proves descriptor scheduling, scalar preservation, and array multi-row
 extraction through the full control- and data-plane path.
 

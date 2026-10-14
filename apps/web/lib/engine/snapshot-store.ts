@@ -115,7 +115,7 @@ export async function readTenant(tx: DatabaseTransaction, tenantId: string): Pro
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       rowSourceKind: metricDefinitionVersions.rowSourceKind,
-      rowSourcePath: metricDefinitionVersions.rowSourcePath,
+      rowSourceExpression: metricDefinitionVersions.rowSourceExpression,
       labels: metricDefinitionVersions.labels,
       timestampSource: metricDefinitionVersions.timestampSource,
       timestampPath: metricDefinitionVersions.timestampPath,
@@ -184,7 +184,7 @@ export async function readTenant(tx: DatabaseTransaction, tenantId: string): Pro
 
   const definitions: DefinitionSnapshot[] = definitionRows.map((row) => {
     const rowSource = rowSourceFromColumns(
-      { rowSourceKind: row.rowSourceKind, rowSourcePath: row.rowSourcePath },
+      { rowSourceKind: row.rowSourceKind, rowSourceExpression: row.rowSourceExpression },
       `definition ${row.definitionId} version ${row.version}`,
     );
     const associations = associationsByDefinition.get(row.definitionId) ?? [];

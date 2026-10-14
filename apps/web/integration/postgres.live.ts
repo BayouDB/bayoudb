@@ -246,7 +246,7 @@ describe.serial("live Postgres metadata boundary", () => {
     // 0011 truncates every application table and reseeds `snapshot_state` at 0,
     // then bumps once so an engine holding a pre-cutover ETag cannot be handed
     // a 304 against rows that no longer exist.
-    expect(state?.snapshotVersion).toBe(BigInt(4));
+    expect(state?.snapshotVersion).toBe(BigInt(5));
   });
   test("row-source label validation rejects missing and null scopes", async () => {
     const [missing] = await sql`
@@ -283,7 +283,7 @@ describe.serial("live Postgres metadata boundary", () => {
       labels: [],
       timestampSource: null,
     }, validator);
-    expect(created.snapshotVersion).toBe("5");
+    expect(created.snapshotVersion).toBe("6");
 
     const nonBreaking = await editDefinitionAggregateUsing(database, created.value.definitionId, created.value.revision, {
       namespaceId: defaultNamespaceId,
@@ -300,7 +300,7 @@ describe.serial("live Postgres metadata boundary", () => {
     }, validator);
     expect(nonBreaking.value.metricId).toBe(created.value.metricId);
     expect(nonBreaking.value.version).toBe(1);
-    expect(nonBreaking.snapshotVersion).toBe("6");
+    expect(nonBreaking.snapshotVersion).toBe("7");
 
     // Value, labels, and gaining an explicit timestamp override are each an
     // identity change; together they must still mint exactly one new version.
@@ -324,7 +324,7 @@ describe.serial("live Postgres metadata boundary", () => {
     }, validator);
     expect(breaking.value.metricId).not.toBe(created.value.metricId);
     expect(breaking.value.version).toBe(2);
-    expect(breaking.snapshotVersion).toBe("7");
+    expect(breaking.snapshotVersion).toBe("8");
 
     // Failure policy decides what happens to an unreadable timestamp, not what
     // a stored point means, so the series continues under the same identity.
@@ -347,7 +347,7 @@ describe.serial("live Postgres metadata boundary", () => {
       },
     }, validator);
     expect(policyOnly.value.metricId).toBe(breaking.value.metricId);
-    expect(policyOnly.snapshotVersion).toBe("8");
+    expect(policyOnly.snapshotVersion).toBe("9");
 
     let directUpdateError: unknown;
     try {
@@ -365,7 +365,7 @@ describe.serial("live Postgres metadata boundary", () => {
     );
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(8));
+    expect(state?.snapshotVersion).toBe(BigInt(9));
   });
 
   test("descriptor changes and associations bump once and serialize deterministically", async () => {
@@ -377,7 +377,7 @@ describe.serial("live Postgres metadata boundary", () => {
       ],
       timestampSource: { kind: "wallClock" },
     });
-    expect(created.snapshotVersion).toBe("9");
+    expect(created.snapshotVersion).toBe("10");
 
     const [definition] = await database
       .select({ id: metricDefinitions.id, revision: metricDefinitions.revision })
@@ -388,11 +388,11 @@ describe.serial("live Postgres metadata boundary", () => {
       definition.id,
       created.value.descriptorId,
     );
-    expect(assigned.snapshotVersion).toBe("10");
+    expect(assigned.snapshotVersion).toBe("11");
     // The definition was authored disabled because an enabled one requires an
     // active descriptor; enabling it here is what makes the disable attempt
     // below a real scheduling conflict.
-    expect((await setDefinitionEnabledUsing(database, definition.id, true, definition.revision)).snapshotVersion).toBe("11");
+    expect((await setDefinitionEnabledUsing(database, definition.id, true, definition.revision)).snapshotVersion).toBe("12");
 
     expect((await editDescriptorUsing(database, created.value.descriptorId, {
       name: "checkout event",
@@ -401,7 +401,7 @@ describe.serial("live Postgres metadata boundary", () => {
         { path: "payload.orderId", expected: { type: "number", value: "9007199254740993" } },
       ],
       timestampSource: { kind: "wallClock" },
-    })).snapshotVersion).toBe("12");
+    })).snapshotVersion).toBe("13");
     await expect(setDescriptorEnabledUsing(database, created.value.descriptorId, false))
       .rejects.toThrow("unschedule enabled definitions");
 
@@ -410,21 +410,21 @@ describe.serial("live Postgres metadata boundary", () => {
       selectors: [{ path: "source", expected: { type: "null" } }],
       timestampSource: { kind: "wallClock" },
     });
-    expect(second.snapshotVersion).toBe("13");
+    expect(second.snapshotVersion).toBe("14");
     expect((await assignDefinitionDescriptorUsing(
       database,
       definition.id,
       second.value.descriptorId,
-    )).snapshotVersion).toBe("14");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("15");
-    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("16");
+    )).snapshotVersion).toBe("15");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, false)).snapshotVersion).toBe("16");
+    expect((await setDescriptorEnabledUsing(database, created.value.descriptorId, true)).snapshotVersion).toBe("17");
 
     await expect(
       assignDefinitionDescriptorUsing(database, definition.id, created.value.descriptorId),
     ).rejects.toThrow();
 
     const [state] = await database.select().from(snapshotState);
-    expect(state?.snapshotVersion).toBe(BigInt(16));
+    expect(state?.snapshotVersion).toBe(BigInt(17));
 
     await expect(
       createDescriptorUsing(database, {
@@ -437,7 +437,7 @@ describe.serial("live Postgres metadata boundary", () => {
       }),
     ).rejects.toThrow("does not match its scalar tag");
     const [stateAfterRejectedNumeric] = await database.select().from(snapshotState);
-    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(16));
+    expect(stateAfterRejectedNumeric?.snapshotVersion).toBe(BigInt(17));
 
     let restrictedDeleteError: unknown;
     try {
@@ -454,15 +454,15 @@ describe.serial("live Postgres metadata boundary", () => {
       new Request("http://localhost/api/engine/snapshot", {
         headers: {
           authorization: "Bearer live-test-sync-token",
-          "if-none-match": '"bayou-snapshot-15"',
+          "if-none-match": '"bayou-snapshot-16"',
         },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe('"bayou-snapshot-16"');
+    expect(response.headers.get("etag")).toBe('"bayou-snapshot-17"');
     const body = await response.json();
-    expect(body.schemaVersion).toBe(5);
-    expect(body.snapshotVersion).toBe("16");
+    expect(body.schemaVersion).toBe(6);
+    expect(body.snapshotVersion).toBe("17");
     expect(body.tenants[0].descriptors).toHaveLength(2);
     const descriptorIds = body.tenants[0].descriptors.map((descriptor: { descriptorId: string }) => descriptor.descriptorId);
     expect(descriptorIds).toEqual(descriptorIds.toSorted());

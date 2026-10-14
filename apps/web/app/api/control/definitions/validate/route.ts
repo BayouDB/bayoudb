@@ -13,7 +13,8 @@ export async function POST(request: Request): Promise<Response> {
       const body = await parseJsonObject(request);
       const valueExpression = typeof body.valueExpression === "string" ? body.valueExpression : "";
       const filterExpression = typeof body.filterExpression === "string" ? body.filterExpression : "";
-      return { diagnostics: validateZenExpressions(valueExpression, filterExpression) };
+      const rowSourceExpression = typeof body.rowSourceExpression === "string" ? body.rowSourceExpression : null;
+      return { diagnostics: validateZenExpressions(valueExpression, filterExpression, rowSourceExpression) };
     });
   });
 }

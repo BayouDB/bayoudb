@@ -331,7 +331,7 @@ async function cascadeInheritedVersions(tx: DatabaseTransaction, descriptorId: s
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       rowSourceKind: metricDefinitionVersions.rowSourceKind,
-      rowSourcePath: metricDefinitionVersions.rowSourcePath,
+      rowSourceExpression: metricDefinitionVersions.rowSourceExpression,
       labels: metricDefinitionVersions.labels,
     })
     .from(metricDefinitionDescriptors)

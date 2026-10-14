@@ -207,12 +207,12 @@ mod tests {
     use super::*;
     fn snapshot() -> RuntimeSnapshot {
         let wire: WireSnapshot = serde_json::from_value(json!({
-            "schemaVersion":5,"snapshotVersion":"1","storage":null,
+            "schemaVersion":6,"snapshotVersion":"1","storage":null,
             "tenants":[{"tenantId":"default","ingestionApiKeys":[],
                 "descriptors":[{"descriptorId":"00000000-0000-0000-0000-000000000001","selectors":[{"path":"kind"}],"archiveRetentionHours":24}],
                 "definitions":[{"definitionId":"00000000-0000-0000-0000-000000000002","metricId":"00000000-0000-0000-0000-000000000003","version":1,
                     "valueExpression":"item.value","filterExpression":null,"valueType":"numeric","granularitySeconds":30,
-                    "rowSource":{"kind":"array","path":"items"},"labels":[],"timestampSource":{"kind":"wallClock"},
+                    "rowSource":{"kind":"array","expression":"items"},"labels":[],"timestampSource":{"kind":"wallClock"},
                     "descriptors":[{"descriptorId":"00000000-0000-0000-0000-000000000001","keyBinding":[{"path":"kind","values":[{"type":"string","value":"measure"}]}]}]}]}]
         })).unwrap();
         RuntimeSnapshot::try_from(wire).unwrap()

@@ -144,26 +144,20 @@ export type UnmatchedSamplingConfig = {
 
 export type ZenDiagnostic = {
   code: string;
-  section: "value" | "filter";
+  section: "value" | "filter" | "rowSource";
   start: number;
   end: number;
   message: string;
 };
 
-export type ZenEvaluateResult =
-  | { outcome: "value"; kind: "string" | "number" | "boolean" | "object" | "array"; text: string }
-  | { outcome: "values"; candidates: number; evaluated: number; missing: number; failed: number; kind: "number" | "string" | "mixed" | null; examples: string[] }
-  | { outcome: "missing" }
-  | { outcome: "invalid"; diagnostic: ZenDiagnostic }
-  | { outcome: "error"; message: string }
-  | { outcome: "event_error"; message: string }
-  | { outcome: "row_source_error"; code: "array_source_missing" | "array_source_not_array" | "array_items_limit_exceeded"; message: string };
+export type { ZenEvaluateResult } from "@/lib/zen/evaluate";
 
 export type PreviewFailureCode =
   | "event_not_json"
   | "event_must_be_object"
   | "numeric_out_of_range"
   | "expression_invalid"
+  | "array_source_evaluation_error"
   | "array_source_missing"
   | "array_source_not_array"
   | "array_items_limit_exceeded"
@@ -182,6 +176,7 @@ export type PreviewFailure = {
   code: PreviewFailureCode;
   section: "event" | "rowSource" | "filter" | "value" | "labels" | "timestamp";
   message: string;
+  actual?: import("@/lib/zen/result").EvaluatedValue;
 };
 
 export type PreviewRow =

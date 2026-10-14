@@ -1,5 +1,6 @@
 import { parser } from "@gorules/lezer-zen";
 import reference from "./reference.generated.json";
+import type { PayloadPath } from "../ui/payload-paths";
 
 export const ZEN_REFERENCE_URL =
   "https://docs.gorules.io/learn/zen-language/functions";
@@ -29,9 +30,38 @@ export function readableSignature(entry: ZenReferenceEntry) {
 export function completionSpan(source: string, cursor: number) {
   let from = cursor,
     to = cursor;
-  while (from > 0 && /[\w.$]/.test(source[from - 1]!)) from--;
-  while (to < source.length && /[\w.$]/.test(source[to]!)) to++;
+  while (from > 0 && /[\w.$#]/.test(source[from - 1]!)) from--;
+  while (to < source.length && /[\w.$#]/.test(source[to]!)) to++;
   return { from, to, text: source.slice(from, cursor) };
+}
+
+/** Resolve the nearest callback's static array source, never guess computed shapes. */
+export function callbackFields(source: string, cursor: number, fields: readonly PayloadPath[]): PayloadPath[] {
+  const tree = parser.parse(source);
+  function resolve(position: number): readonly PayloadPath[] {
+    let node = tree.resolveInner(position, -1);
+    while (node.parent) {
+      if (node.name === "ArgList") {
+        const callee = node.prevSibling;
+        const entry = zenReference.find((entry) => !entry.methodFor && entry.label === source.slice(callee?.from ?? 0, callee?.to ?? 0) && entry.detail.includes("Callback<"));
+        let argument = 0;
+        for (let child = node.firstChild; child && child.from < position; child = child.nextSibling)
+          if (child.name === ",") argument++;
+        if (entry && argument === 1) {
+          const first = node.getChild("Argument");
+          if (!first) return [];
+          const path = source.slice(first.from, first.to).trim();
+          const candidates = path.startsWith("#.") ? resolve(first.from) : fields;
+          const relative = path.replace(/^#\./, "");
+          if (!/^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$/.test(relative)) return [];
+          return candidates.find((field) => field.path === relative)?.arrayItemFields ?? [];
+        }
+      }
+      node = node.parent;
+    }
+    return [];
+  }
+  return resolve(cursor).map((field) => ({ ...field, path: `#.${field.path}` }));
 }
 
 export function activeFunction(source: string, cursor: number) {

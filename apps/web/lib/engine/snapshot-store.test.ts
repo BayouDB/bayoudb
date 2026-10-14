@@ -45,7 +45,7 @@ describe("PostgresSnapshotStore", () => {
     });
   });
 
-  test("serializes deterministic schema v5 components from the same transaction", async () => {
+  test("serializes deterministic schema v6 components from the same transaction", async () => {
     const descriptor = {
       descriptorId: "00000000-0000-0000-0000-000000000001",
       selectors: [
@@ -73,7 +73,7 @@ describe("PostgresSnapshotStore", () => {
       valueType: "numeric" as const,
       granularitySeconds: 30,
       rowSourceKind: "array" as const,
-      rowSourcePath: "payload.data",
+      rowSourceExpression: "payload.data",
       labels: [
         { name: "appName", path: "appName", source: "event" as const },
         { name: "region", path: "region", source: "item" as const },
@@ -130,7 +130,7 @@ describe("PostgresSnapshotStore", () => {
             filterExpression: null,
             valueType: "numeric",
             granularitySeconds: 30,
-            rowSource: { kind: "array", path: "payload.data" },
+            rowSource: { kind: "array", expression: "payload.data" },
             descriptors: [{ descriptorId: descriptor.descriptorId }],
             labels: [
               { name: "appName", path: "appName", source: "event" },
@@ -148,7 +148,7 @@ describe("PostgresSnapshotStore", () => {
           ttlHours: 24,
           sampleScopeId: unmatchedSamplingRow.sampleScopeId,
         } }],
-        storage: null, schemaVersion: 5,
+        storage: null, schemaVersion: 6,
         snapshotVersion: "13",
 
 
@@ -188,7 +188,7 @@ describe("PostgresSnapshotStore", () => {
           valueType: "numeric" as const,
           granularitySeconds: 30,
           rowSourceKind: "array" as const,
-          rowSourcePath: "   ",
+          rowSourceExpression: "   ",
           labels: [],
           timestampSource: "wall_clock" as const,
           timestampPath: null,
@@ -203,7 +203,7 @@ describe("PostgresSnapshotStore", () => {
     } as unknown as Database;
 
     await expect(readSnapshotUsing(database, "12")).rejects.toThrow(
-      `array row source must have a non-empty path (definition ${definitionId} version 1)`,
+      `array row source must have a non-empty expression (definition ${definitionId} version 1)`,
     );
     expect(selects).toBe(5);
   });
@@ -220,7 +220,7 @@ describe("PostgresSnapshotStore", () => {
       valueType: "numeric" as const,
       granularitySeconds: 30,
       rowSourceKind: "event" as const,
-      rowSourcePath: null,
+      rowSourceExpression: null,
       labels: [],
       timestampSource: "wall_clock" as const,
       timestampPath: null,

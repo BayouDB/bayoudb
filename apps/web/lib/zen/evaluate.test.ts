@@ -8,6 +8,7 @@ describe("Zen readout evaluation", () => {
       outcome: "value",
       kind: "number",
       text: "48",
+      truncated: false,
     });
   });
 
@@ -33,11 +34,12 @@ describe("Zen readout evaluation", () => {
     expect(evaluateZenReadout("duration_ms", "not json")).toMatchObject({ outcome: "event_error" });
   });
 
-  test("container results render as summaries, not serialized JSON", () => {
+  test("container results show their bounded JSON value", () => {
     expect(evaluateZenReadout("payload", '{"payload": {"a": 1, "b": 2}}')).toEqual({
       outcome: "value",
       kind: "object",
-      text: "{2 fields}",
+      text: '{\n  "a": 1,\n  "b": 2\n}',
+      truncated: false,
     });
   });
 
@@ -46,6 +48,7 @@ describe("Zen readout evaluation", () => {
       outcome: "value",
       kind: "boolean",
       text: "true",
+      truncated: false,
     });
   });
 });
@@ -54,12 +57,12 @@ test("filter readouts stay event-scoped even when given an array row source", ()
     "accepted == true",
     '{"accepted":true,"data":[{"accepted":false}]}',
     "filter",
-    { kind: "array", path: "data" },
-  )).toEqual({ outcome: "value", kind: "boolean", text: "true" });
+    { kind: "array", expression: "data" },
+  )).toEqual({ outcome: "value", kind: "boolean", text: "true", truncated: false });
 });
 
 test("array readouts evaluate each item against a plain event/item context", () => {
-  expect(evaluateZenReadout("item.value * event.multiplier", '{"multiplier":2,"data":[{"value":5},{"value":12}]}', "value", { kind: "array", path: "data" })).toEqual({
+  expect(evaluateZenReadout("item.value * event.multiplier", '{"multiplier":2,"data":[{"value":5},{"value":12}]}', "value", { kind: "array", expression: "data" })).toEqual({
     outcome: "values",
     candidates: 2,
     evaluated: 2,
@@ -74,7 +77,7 @@ test("array readouts preserve source-ordered duplicate examples", () => {
     "item.value",
     '{"data":[{"value":5},{"value":5},{"value":12},{"value":5}]}',
     "value",
-    { kind: "array", path: "data" },
+    { kind: "array", expression: "data" },
   )).toEqual({
     outcome: "values",
     candidates: 4,
@@ -88,7 +91,7 @@ test("array readouts preserve source-ordered duplicate examples", () => {
 
 
 test("array readouts distinguish empty and invalid sources without evaluating items", () => {
-  const rowSource = { kind: "array" as const, path: "data" };
+  const rowSource = { kind: "array" as const, expression: "data" };
   expect(evaluateZenReadout("item.value", "{}", "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_missing" });
   expect(evaluateZenReadout("item.value", '{"data":null}', "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_missing" });
   expect(evaluateZenReadout("item.value", '{"data":{}}', "value", rowSource)).toMatchObject({ outcome: "row_source_error", code: "array_source_not_array" });
@@ -110,7 +113,7 @@ test("array readouts report a mixed kind when successful values differ", () => {
     "item.value",
     '{"data":[{"value":5},{"value":"ready"}]}',
     "value",
-    { kind: "array", path: "data" },
+    { kind: "array", expression: "data" },
   )).toEqual({
     outcome: "values",
     candidates: 2,

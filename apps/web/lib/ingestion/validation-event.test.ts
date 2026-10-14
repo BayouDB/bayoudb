@@ -184,7 +184,7 @@ describe("publishValidationEventUsing", () => {
     const { calls, fetcher } = fetchSequence([jsonResponse(diagnosticReport()), jsonResponse(diagnosticReport())]);
     const database = databaseReturning(
       [{ id: descriptorId, enabled: true, definitionId: null, definitionName: null, definitionEnabled: null }],
-      [{ id: definitionId, metricId, enabled: true, descriptorId: null, descriptorName: null, descriptorEnabled: null, rowSourceKind: "event", rowSourcePath: null }],
+      [{ id: definitionId, metricId, enabled: true, descriptorId: null, descriptorName: null, descriptorEnabled: null, rowSourceKind: "event", rowSourceExpression: null }],
     );
 
     await publishValidationEventUsing(database, fetcher, CONFIG, {
@@ -389,7 +389,7 @@ describe("publishValidationEventUsing", () => {
 
     const targetFetch = fetchSequence([]);
     const targetResult = await publishValidationEventUsing(
-      databaseReturning([{ id: "definition", metricId: "different", enabled: true, descriptorId: null, rowSourceKind: "event", rowSourcePath: null }]),
+      databaseReturning([{ id: "definition", metricId: "different", enabled: true, descriptorId: null, rowSourceKind: "event", rowSourceExpression: null }]),
       targetFetch.fetcher,
       CONFIG,
       { ...INPUT, target: { definitionId: "definition", metricId: "requested" } }, "default",

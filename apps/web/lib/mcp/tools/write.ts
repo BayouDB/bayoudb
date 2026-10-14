@@ -80,8 +80,8 @@ const timestampSource = z.discriminatedUnion("kind", [
   }),
 ]);
 const rowSource = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("event") }),
-  z.object({ kind: z.literal("array"), path: z.string() }),
+  z.object({ kind: z.literal("event") }).strict(),
+  z.object({ kind: z.literal("array"), expression: z.string().trim().min(1).max(4096) }).strict(),
 ]);
 const selector = z.object({ path: z.string(), expected: taggedScalar.optional() });
 const baseDraft = z.object({

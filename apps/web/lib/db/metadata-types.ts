@@ -58,7 +58,7 @@ export type LabelDeclaration = {
 /** The event root or one root-relative array that produces extraction rows. */
 export type RowSource =
   | { kind: "event" }
-  | { kind: "array"; path: string };
+  | { kind: "array"; expression: string };
 
 /** Base extraction labels retain whether their path is read from the event or item. */
 export type ScopedLabelDeclaration = LabelDeclaration & {

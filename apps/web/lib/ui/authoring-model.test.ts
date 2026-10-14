@@ -106,9 +106,21 @@ describe("authoring form model", () => {
     expect(isBreakingDefinitionEdit(current, { ...definition, labels: [{ name: "zone", path: "context.zone", source: "event" }] }, descriptors)).toBeTrue();
     expect(isBreakingDefinitionEdit(current, {
       ...definition,
-      rowSource: { kind: "array", path: "payload.data" },
+      rowSource: { kind: "array", expression: "payload.data" },
       valueExpression: "item.value",
     }, descriptors)).toBeTrue();
+  });
+
+  test("array selection changes mint an identity while surrounding whitespace does not", () => {
+    const current = {
+      ...definition, rowSource: {kind:"array" as const,expression:"results"},
+      granularitySeconds:30, timestampSource:"wall_clock" as const,
+      timestampPath:null,timestampEncoding:null,timestampFailurePolicy:null,
+      descriptors:[{id:"descriptor"}],
+    };
+    const draft = {...definition, rowSource:{kind:"array" as const,expression:" results "}};
+    expect(isBreakingDefinitionEdit(current,draft,[wallClockDescriptor])).toBeFalse();
+    expect(isBreakingDefinitionEdit(current,{...draft,rowSource:{kind:"array",expression:"filter(results, #.won)"}},[wallClockDescriptor])).toBeTrue();
   });
 
   test("treats setting, clearing, and re-inheriting a timestamp override as breaking", () => {
@@ -200,7 +212,7 @@ describe("authoring form model", () => {
     const arrayDraft = {
       ...definition,
       valueExpression: "item.value",
-      rowSource: { kind: "array" as const, path: "data" },
+      rowSource: { kind: "array" as const, expression: "data" },
       labels: [
         { name: "appName", path: "appName", source: "event" as const },
         { name: "region", path: "region", source: "item" as const },
@@ -209,7 +221,7 @@ describe("authoring form model", () => {
     const result = definitionDraftSchema.safeParse(arrayDraft);
     expect(result.success).toBeTrue();
     if (result.success) {
-      expect(result.data.rowSource).toEqual({ kind: "array", path: "data" });
+      expect(result.data.rowSource).toEqual({ kind: "array", expression: "data" });
       expect(result.data.labels).toEqual(arrayDraft.labels);
     }
   });

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { FullStackFixture } from "./full-stack-fixture";
 
-test("creation backfill replays archived history once and live ingestion continues", async () => {
+test("computed array sources select items identically during backfill and live ingestion", async () => {
   const fixture = await FullStackFixture.start();
   try {
     const cookie = await fixture.login();
@@ -21,7 +21,7 @@ test("creation backfill replays archived history once and live ingestion continu
     const existing = await fixture.mutate<{ value: { metricId: string } }>(cookie, "/api/control/definitions", draft);
     const key = await fixture.mutate<{ value: { apiKey: string }; snapshotVersion: string }>(cookie, "/api/control/ingestion-keys", { name: "Archive test" });
     await fixture.waitForEngineSnapshot(key.snapshotVersion);
-    await fixture.ingest(key.value.apiKey, '{"kind":"measure","items":[{"value":42.5},{"value":0.125}]}');
+    await fixture.ingest(key.value.apiKey, '{"kind":"measure","items":[{"won":true,"value":42.5},{"won":false,"value":999},{"won":true,"value":0.125}]}');
     expect(Number(await fixture.clickhouse("SELECT count() FROM event_archive", fixture.clickhouseDatabase))).toBe(2);
 
     // A second occurrence ten minutes ago proves the replay uses archived arrival time.
@@ -29,13 +29,13 @@ test("creation backfill replays archived history once and live ingestion continu
     const eventId = randomUUID();
     const rows = descriptors.map(descriptor_id => ({ tenant_id: "default", descriptor_id, event_id: eventId,
       received_at_ms: receivedAt, expires_at_ms: Date.now() + 3_600_000,
-      payload: '{"kind":"measure","items":[{"value":7.25}]}' }));
+      payload: '{"kind":"measure","items":[{"won":true,"value":7.25},{"won":false,"value":999}]}' }));
     await fixture.clickhouse(`INSERT INTO event_archive FORMAT JSONEachRow\n${rows.map(row => JSON.stringify(row)).join("\n")}`, fixture.clickhouseDatabase);
     const metric = await fixture.mutate<{ value: { definitionId: string; metricId: string }; snapshotVersion: string }>(cookie, "/api/control/definitions", {
-      ...draft, name: "backfilled_values", valueExpression: "item.value", rowSource: { kind: "array", path: "items" }, backfillHours: 1,
+      ...draft, name: "backfilled_values", valueExpression: "item.value", rowSource: { kind: "array", expression: "filter(items, #.won)" }, backfillHours: 1,
     });
     await fixture.waitForEngineSnapshot(metric.snapshotVersion);
-    await fixture.ingest(key.value.apiKey, '{"kind":"measure","items":[{"value":3.5}]}');
+    await fixture.ingest(key.value.apiKey, '{"kind":"measure","items":[{"won":true,"value":3.5},{"won":false,"value":999}]}');
     let job: { status: string; scannedEvents: number; committedRows: number; errorCode?: string } | undefined;
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {

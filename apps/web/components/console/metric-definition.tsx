@@ -59,7 +59,7 @@ export function MetricDefinition({ metric }: { metric: Definition }) {
       <ExtractionStep number={2} title={array ? "Extract each item" : "Extract a value"}>
         <p className="text-muted-foreground">
           {metric.rowSource.kind === "array"
-            ? <>Read each object in <code className="text-foreground [overflow-wrap:anywhere]">{metric.rowSource.path}</code>. Extract one {metric.valueType === "string" ? "string" : "number"} per item.</>
+            ? <>Read each object in <code className="text-foreground [overflow-wrap:anywhere]">{metric.rowSource.expression}</code>. Extract one {metric.valueType === "string" ? "string" : "number"} per item.</>
             : <>Extract one {metric.valueType === "string" ? "string" : "number"} from each matching event.</>}
         </p>
         <Expression>{metric.valueExpression}</Expression>

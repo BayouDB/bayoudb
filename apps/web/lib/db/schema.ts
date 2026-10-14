@@ -771,7 +771,7 @@ export const metricDefinitionVersions = pgTable(
     valueType: metricValueType("value_type").notNull(),
     granularitySeconds: integer("granularity_seconds").notNull(),
     rowSourceKind: metricRowSourceKind("row_source_kind").notNull(),
-    rowSourcePath: text("row_source_path"),
+    rowSourceExpression: text("row_source_expression"),
     labels: jsonb("labels")
       .$type<ScopedLabelDeclaration[]>()
       .notNull()
@@ -812,11 +812,11 @@ export const metricDefinitionVersions = pgTable(
     check(
       "metric_definition_versions_row_source_configuration_check",
       sql`(
-        (${table.rowSourceKind} = 'event' AND ${table.rowSourcePath} IS NULL)
+        (${table.rowSourceKind} = 'event' AND ${table.rowSourceExpression} IS NULL)
         OR (
           ${table.rowSourceKind} = 'array'
-          AND ${table.rowSourcePath} IS NOT NULL
-          AND length(btrim(${table.rowSourcePath})) > 0
+          AND ${table.rowSourceExpression} IS NOT NULL
+          AND length(btrim(${table.rowSourceExpression})) > 0
         )
       )`,
     ),

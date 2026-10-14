@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::auth::IngestionApiKeyHash;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotVersion(u64);
@@ -390,7 +390,7 @@ struct WireEventRowSource {
 #[serde(deny_unknown_fields)]
 struct WireArrayRowSource {
     kind: WireRowSourceKind,
-    path: String,
+    expression: String,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -755,22 +755,8 @@ fn compile_indexed_definition(
         }) => RowSource::Event,
         WireRowSource::Array(WireArrayRowSource {
             kind: WireRowSourceKind::Array,
-            path,
-        }) => {
-            let path = wire_static_path(&path);
-            let parsed =
-                StaticPath::parse(&path).map_err(|error| SnapshotBuildError::Extraction {
-                    definition_id,
-                    message: error.to_string(),
-                })?;
-            if parsed.segments().is_empty() {
-                return Err(SnapshotBuildError::Extraction {
-                    definition_id,
-                    message: "array row source must contain at least one path segment".to_owned(),
-                });
-            }
-            RowSource::Array(parsed)
-        }
+            expression,
+        }) => RowSource::Array(expression),
         _ => {
             return Err(SnapshotBuildError::Extraction {
                 definition_id,
@@ -986,7 +972,7 @@ mod tests {
 
     fn numeric_descriptor_snapshot(value_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}]}}"#
+            r#"{{"schemaVersion":6, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"amount","expected":{{"type":"number","value":{value_json}}}}}]}}],"definitions":[],"ingestionApiKeys":[]}}]}}"#
         )
     }
 
@@ -995,7 +981,7 @@ mod tests {
     /// not the order every binding fixture below uses on the wire.
     fn keyed_descriptor_snapshot(definitions_json: &str) -> String {
         format!(
-            r#"{{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}]}}"#
+            r#"{{"schemaVersion":6, "storage": null,"snapshotVersion":"1","tenants":[{{"tenantId":"default","descriptors":[{{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{{"path":"eventName"}},{{"path":"appName"}},{{"path":"tenant","expected":{{"type":"string","value":"acme"}}}}]}}],"definitions":[{definitions_json}],"ingestionApiKeys":[]}}]}}"#
         )
     }
 
@@ -1136,11 +1122,11 @@ mod tests {
     }
 
     #[test]
-    fn only_schema_v5_is_accepted() {
+    fn only_schema_v6_is_accepted() {
         let valid = keyed_descriptor_snapshot(&keyed_definition(1, ""));
-        for version in [0, 1, 2, 3, 4, 6] {
+        for version in [0, 1, 2, 3, 4, 5, 7] {
             let json = valid.replace(
-                r#""schemaVersion":5"#,
+                r#""schemaVersion":6"#,
                 &format!(r#""schemaVersion":{version}"#),
             );
             let wire: WireSnapshot = serde_json::from_str(&json).unwrap();
@@ -1155,13 +1141,13 @@ mod tests {
     fn invalid_row_source_and_label_scope_are_rejected() {
         let invalid_row_source = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
             r#""rowSource":{"kind":"event"}"#,
-            r#""rowSource":{"kind":"array","path":""}"#,
+            r#""rowSource":{"kind":"array","expression":""}"#,
         ));
         let wire: WireSnapshot = serde_json::from_str(&invalid_row_source).unwrap();
         assert!(RuntimeSnapshot::try_from(wire).is_err());
         let invalid_root_row_source = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
             r#""rowSource":{"kind":"event"}"#,
-            r#""rowSource":{"kind":"array","path":"$"}"#,
+            r#""rowSource":{"kind":"array","expression":"filter("}"#,
         ));
         let wire: WireSnapshot = serde_json::from_str(&invalid_root_row_source).unwrap();
         assert!(RuntimeSnapshot::try_from(wire).is_err());
@@ -1177,7 +1163,7 @@ mod tests {
     fn row_source_wire_shapes_reject_unknown_fields_and_kind_mismatches() {
         for replacement in [
             r#""rowSource":{"kind":"event","extra":true}"#,
-            r#""rowSource":{"kind":"array","path":"data","extra":true}"#,
+            r#""rowSource":{"kind":"array","expression":"data","extra":true}"#,
         ] {
             let json = keyed_descriptor_snapshot(
                 &keyed_definition(1, "").replace(r#""rowSource":{"kind":"event"}"#, replacement),
@@ -1190,7 +1176,7 @@ mod tests {
 
         let mismatched_kind = keyed_descriptor_snapshot(&keyed_definition(1, "").replace(
             r#""rowSource":{"kind":"event"}"#,
-            r#""rowSource":{"kind":"event","path":"data"}"#,
+            r#""rowSource":{"kind":"event","expression":"data"}"#,
         ));
         let wire: WireSnapshot = serde_json::from_str(&mismatched_kind).unwrap();
         assert!(RuntimeSnapshot::try_from(wire).is_err());
@@ -1238,7 +1224,7 @@ mod tests {
     #[test]
     fn additive_sampling_fields_install_and_missing_fields_remain_disabled() {
         let absent: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"1","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[]}]}"#,
+            r#"{"schemaVersion":6, "storage": null,"snapshotVersion":"1","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[]}]}"#,
         )
         .unwrap();
         let absent = RuntimeSnapshot::try_from(absent).unwrap();
@@ -1246,7 +1232,7 @@ mod tests {
         assert!(absent.tenants["default"].sampling.unmatched.is_none());
 
         let wire: WireSnapshot = serde_json::from_str(
-            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
+            r#"{"schemaVersion":6, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind"},{"path":"tenant","expected":{"type":"null"}}],"sampling":{"enabled":true,"ttlHours":168}}],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":true,"ttlHours":24,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
         )
         .unwrap();
         let installed = RuntimeSnapshot::try_from(wire).unwrap();
@@ -1280,9 +1266,9 @@ mod tests {
     #[test]
     fn malformed_sampling_ttl_rejects_the_whole_refresh() {
         for json in [
-            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
-            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
-            r#"{"schemaVersion":5, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
+            r#"{"schemaVersion":6, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":true,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
+            r#"{"schemaVersion":6, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[{"descriptorId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","selectors":[{"path":"kind","expected":{"type":"string","value":"x"}}],"sampling":{"enabled":false,"ttlHours":0}}],"definitions":[],"ingestionApiKeys":[]}]}"#,
+            r#"{"schemaVersion":6, "storage": null,"snapshotVersion":"2","tenants":[{"tenantId":"default","descriptors":[],"definitions":[],"ingestionApiKeys":[],"unmatchedSampling":{"enabled":false,"ttlHours":0,"sampleScopeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}]}"#,
         ] {
             let wire: WireSnapshot = serde_json::from_str(json).unwrap();
             assert!(matches!(

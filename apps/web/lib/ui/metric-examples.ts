@@ -10,9 +10,11 @@ import {
 } from "./descriptor-examples";
 import { keyValueFromTaggedScalar } from "./authoring-model";
 import {
-  payloadPaths,
+  expressionPayloadPaths,
+  mergeExpressionFields,
   rowContextPaths,
   type PayloadPath,
+  type RowContextDiscovery,
 } from "./payload-paths";
 
 export function metricExampleInScope(
@@ -61,6 +63,7 @@ export function metricExpressionFields(
   examples: readonly DescriptorExample[],
   selectedId: string | null,
   arrayPath?: string,
+  computed?: RowContextDiscovery | null,
 ) {
   const fields = new Map<
     string,
@@ -69,18 +72,31 @@ export function metricExpressionFields(
   const counts = new Map<string, number>();
   const active = new Set<string>();
   for (const example of examples) {
-    const paths =
-      arrayPath !== undefined
-        ? (() => {
-            const row = rowContextPaths(example.json, arrayPath);
-            return [...row.itemPaths, ...row.eventPaths];
-          })()
-        : payloadPaths(example.json).paths;
+    const eventPaths = expressionPayloadPaths(example.json);
+    const paths = arrayPath !== undefined
+      ? (() => {
+          const row = computed && example.id === selectedId ? computed : rowContextPaths(example.json, arrayPath);
+          const items = eventPaths.find((field) => field.path === arrayPath)?.arrayItemFields ?? [];
+          const contextual = new Map<string, PayloadPath>([
+            ...items.map((field) => [`item.${field.path}`, field] as const),
+            ...eventPaths.map((field) => [`event.${field.path}`, field] as const),
+          ]);
+          return [...row.itemPaths, ...row.eventPaths].map((field) => ({
+            ...field,
+            arrayItemFields: field.arrayItemFields ?? contextual.get(field.path)?.arrayItemFields,
+          }));
+        })()
+      : eventPaths;
     for (const field of paths) {
       counts.set(field.path, (counts.get(field.path) ?? 0) + 1);
       if (example.id === selectedId) active.add(field.path);
-      if (!fields.has(field.path) || example.id === selectedId)
-        fields.set(field.path, { ...field, presence: "", observed: false });
+      const previous = fields.get(field.path);
+      const preferred = !previous || example.id === selectedId ? field : previous;
+      fields.set(field.path, {
+        ...preferred, presence: "", observed: false,
+        arrayItemFields: previous?.arrayItemFields || field.arrayItemFields
+          ? mergeExpressionFields(previous?.arrayItemFields ?? [], field.arrayItemFields ?? []) : undefined,
+      });
     }
   }
   return [...fields.values()].map((field) => ({

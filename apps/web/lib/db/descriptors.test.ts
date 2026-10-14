@@ -127,7 +127,7 @@ function cascadeDatabase(recorded: CascadeRecorded): Database {
     valueType: "numeric",
     granularitySeconds: 30,
     rowSourceKind: "array" as const,
-    rowSourcePath: "payload.data",
+    rowSourceExpression: "payload.data",
     labels: [
       { name: "appName", path: "appName", source: "event" as const },
       { name: "region", path: "region", source: "item" as const },
@@ -247,7 +247,7 @@ describe("descriptor snapshot mutations", () => {
     expect(result.snapshotVersion).toBe("9");
     expect(recorded.version).toMatchObject({
       rowSourceKind: "array",
-      rowSourcePath: "payload.data",
+      rowSourceExpression: "payload.data",
       labels: [
         { name: "appName", path: "appName", source: "event" },
         { name: "region", path: "region", source: "item" },

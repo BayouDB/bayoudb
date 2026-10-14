@@ -7,7 +7,7 @@ import type { TimestampSource } from "../db/metadata-types";
 import { descriptors } from "../db/schema";
 import { effectiveTimestampSource, timestampSourceFromColumns } from "../db/timestamps";
 import { validationError } from "../errors/application-error";
-import { normalizeStaticPath } from "../validation/static-path";
+import { parseRowSource } from "../validation/row-source";
 import { evaluateZenReadout } from "../zen/evaluate";
 import { previewDefinition } from "../zen/preview";
 import { parseDefinitionDraft } from "./draft";
@@ -85,20 +85,12 @@ export function evaluateBaseMetricExpression(input: {
   if (!input.rowSource || typeof input.rowSource !== "object" || Array.isArray(input.rowSource)) {
     throw validationError({ rowSource: ["must be an event or array row source"] });
   }
-  const rawRowSource = input.rowSource as { kind?: unknown; path?: unknown };
-  const rowSource = rawRowSource.kind === "event"
-    ? { kind: "event" as const }
-    : rawRowSource.kind === "array"
-      ? { kind: "array" as const, path: normalizeStaticPath(rawRowSource.path, "rowSource.path") }
-      : null;
-  if (rowSource === null) {
-    throw validationError({ rowSource: ["must be an event or array row source"] });
-  }
-  if (input.section !== "filter" && input.section !== "value") {
-    throw validationError({ section: ["must be value or filter"] });
+  const rowSource = parseRowSource(input.rowSource);
+  if (input.section !== "filter" && input.section !== "value" && input.section !== "rowSource") {
+    throw validationError({ section: ["must be value, filter, or rowSource"] });
   }
   const section = input.section;
-  if (section === "filter" || rowSource.kind === "event") {
+  if (section !== "value" || rowSource.kind === "event") {
     return evaluateZenReadout(
       typeof input.expression === "string" ? input.expression : "",
       input.eventJson,

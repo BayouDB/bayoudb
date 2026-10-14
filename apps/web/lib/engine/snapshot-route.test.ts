@@ -4,7 +4,7 @@ import { createSnapshotHandler } from "./snapshot-route";
 import type { SnapshotStore } from "./snapshot-store";
 
 const snapshot = { tenants: [{ tenantId: "default", descriptors: [], definitions: [], ingestionApiKeys: [] }],
-  storage: null, schemaVersion: 5 as const,
+  storage: null, schemaVersion: 6 as const,
   snapshotVersion: "7",
 
 

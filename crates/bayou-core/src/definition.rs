@@ -10,8 +10,8 @@ use zen_expression::{Expression, Isolate, Variable};
 
 use crate::extraction_config::{ExtractionScope, extract_labels, extract_labels_for_scope};
 use crate::{
-    CompiledLabel, Granularity, LabelSet, MetricId, MetricRow, MetricValue, StaticPath,
-    TimestampSource, bucket_start,
+    CompiledLabel, Granularity, LabelSet, MetricId, MetricRow, MetricValue, TimestampSource,
+    bucket_start,
 };
 
 pub const MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT: usize = 1_024;
@@ -19,21 +19,7 @@ pub const MAX_ARRAY_ITEMS_PER_DEFINITION_EVENT: usize = 1_024;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RowSource {
     Event,
-    Array(StaticPath),
-}
-
-impl RowSource {
-    pub fn array(path: &str) -> Result<Self, crate::StaticPathParseError> {
-        Ok(Self::Array(StaticPath::parse(path)?))
-    }
-
-    #[must_use]
-    pub const fn path(&self) -> Option<&StaticPath> {
-        match self {
-            Self::Event => None,
-            Self::Array(path) => Some(path),
-        }
-    }
+    Array(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +38,8 @@ pub struct CompiledDefinition {
     value_type: ValueType,
     granularity: Granularity,
     row_source: RowSource,
+    array_source_expression: Option<Arc<Expression<Standard>>>,
+    array_source_uses_event_alias: bool,
     labels: Box<[CompiledLabel]>,
     timestamp_source: TimestampSource,
 }
@@ -101,8 +89,9 @@ impl CompiledDefinition {
         timestamp_source: TimestampSource,
         row_source: RowSource,
     ) -> Result<Self, DefinitionCompileError> {
-        if matches!(&row_source, RowSource::Array(path) if path.segments().is_empty()) {
-            return Err(DefinitionCompileError::ArrayRowSourceEmptyPath);
+        if matches!(&row_source, RowSource::Array(source) if source.trim().is_empty() || source.encode_utf16().count() > 4096)
+        {
+            return Err(DefinitionCompileError::ArrayRowSourceInvalidLength);
         }
         let mut label_names = HashSet::with_capacity(labels.len());
         for label in &labels {
@@ -133,6 +122,15 @@ impl CompiledDefinition {
             })
             .transpose()?;
 
+        let array_source_expression = match &row_source {
+            RowSource::Event => None,
+            RowSource::Array(source) => {
+                Some(Arc::new(Isolate::new().compile_standard(source).map_err(
+                    |error| DefinitionCompileError::ArraySource(error.to_string()),
+                )?))
+            }
+        };
+
         Ok(Self {
             definition_id,
             metric_id,
@@ -141,7 +139,9 @@ impl CompiledDefinition {
             filter_expression,
             value_type,
             granularity,
+            array_source_uses_event_alias: matches!(&row_source, RowSource::Array(source) if source.contains("$event")),
             row_source,
+            array_source_expression,
             labels: labels.into_boxed_slice(),
             timestamp_source,
         })
@@ -246,8 +246,10 @@ impl CompiledDefinition {
                 rendered_bytes_limit,
                 rendered_bytes,
             ),
-            RowSource::Array(path) => self.evaluate_array_into(
-                path,
+            RowSource::Array(_) => self.evaluate_array_into(
+                self.array_source_expression
+                    .as_ref()
+                    .expect("array source was compiled"),
                 event,
                 wall_clock_unix_seconds,
                 rows,
@@ -346,7 +348,7 @@ impl CompiledDefinition {
     #[allow(clippy::too_many_arguments)]
     fn evaluate_array_into(
         &self,
-        path: &StaticPath,
+        source_expression: &Expression<Standard>,
         event: &Variable,
         wall_clock_unix_seconds: i64,
         rows: &mut Vec<MetricRow>,
@@ -380,11 +382,22 @@ impl CompiledDefinition {
             }
         }
 
-        let Some(source) = path.read(event) else {
-            summary.source_missed = true;
-            return summary;
+        let source_context = if self.array_source_uses_event_alias {
+            // Copy only root bindings; never mutate the original event or serialize typed values.
+            let context = event.depth_clone(1);
+            let _ = context.dot_insert("$event", event.shallow_clone());
+            context
+        } else {
+            event.shallow_clone()
         };
-        let array = match source {
+        let source = match source_expression.evaluate(source_context) {
+            Ok(source) => source,
+            Err(_) => {
+                summary.failure = Some(EvaluationFailure::ArraySourceEvaluation);
+                return summary;
+            }
+        };
+        let array = match &source {
             Variable::Array(array) => array,
             Variable::Null => {
                 summary.source_missed = true;
@@ -535,8 +548,10 @@ pub enum DefinitionCompileError {
     Value(String),
     #[error("filter expression does not compile: {0}")]
     Filter(String),
-    #[error("array row source must contain at least one path segment")]
-    ArrayRowSourceEmptyPath,
+    #[error("array source expression does not compile: {0}")]
+    ArraySource(String),
+    #[error("array source must be a non-empty expression of at most 4096 characters")]
+    ArrayRowSourceInvalidLength,
     #[error("duplicate label output name `{0}`")]
     DuplicateLabel(String),
     #[error("item-scoped label `{0}` requires an array row source")]
@@ -574,10 +589,11 @@ pub enum EvaluationFailure {
     ArraySourceNotArray,
     ArrayItemsLimitExceeded,
     ArrayItemNotObject,
+    ArraySourceEvaluation,
 }
 
 impl EvaluationFailure {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::FilterEvaluation,
@@ -592,6 +608,7 @@ impl EvaluationFailure {
         Self::ArraySourceNotArray,
         Self::ArrayItemsLimitExceeded,
         Self::ArrayItemNotObject,
+        Self::ArraySourceEvaluation,
     ];
 
     #[must_use]
@@ -609,6 +626,7 @@ impl EvaluationFailure {
             Self::ArraySourceNotArray => "array_source_not_array",
             Self::ArrayItemsLimitExceeded => "array_items_limit_exceeded",
             Self::ArrayItemNotObject => "array_item_not_object",
+            Self::ArraySourceEvaluation => "array_source_evaluation_error",
         }
     }
 
@@ -644,6 +662,7 @@ impl EvaluationFailure {
             Self::ArraySourceNotArray => 9,
             Self::ArrayItemsLimitExceeded => 10,
             Self::ArrayItemNotObject => 11,
+            Self::ArraySourceEvaluation => 12,
         }
     }
 }
@@ -783,7 +802,7 @@ mod tests {
             Granularity::BAYOU,
             labels,
             timestamp_source,
-            RowSource::array("$.data").unwrap(),
+            RowSource::Array("data".into()),
         )
         .unwrap()
     }
@@ -1142,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn array_row_source_must_contain_a_path_segment() {
+    fn array_row_source_must_contain_an_expression() {
         let result = CompiledDefinition::compile(
             Uuid::from_u128(1),
             MetricId::from_u128(2),
@@ -1151,11 +1170,11 @@ mod tests {
             None,
             ValueType::Numeric,
             Granularity::BAYOU,
-            RowSource::array("$").unwrap(),
+            RowSource::Array("".into()),
         );
         assert!(matches!(
             result,
-            Err(DefinitionCompileError::ArrayRowSourceEmptyPath)
+            Err(DefinitionCompileError::ArrayRowSourceInvalidLength)
         ));
     }
 

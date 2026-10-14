@@ -165,7 +165,7 @@ describe.serial("organization isolation", () => {
     const result = await readSnapshotUsing(db);
     expect(result.kind).toBe("snapshot");
     if (result.kind !== "snapshot") return;
-    expect(result.snapshot.schemaVersion).toBe(5);
+    expect(result.snapshot.schemaVersion).toBe(6);
     expect(
       result.snapshot.tenants.find((t) => t.tenantId === a)?.descriptors,
     ).toHaveLength(1);

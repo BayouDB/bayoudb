@@ -11,8 +11,7 @@ use bayou_bench::{array_schedule_body, realistic_batch_body, realistic_event};
 use bayou_core::{
     CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
     DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar, DescriptorSelector,
-    ExtractionScope, Granularity, MetricId, RowSource, RuntimeIndex, StaticPath, TimestampSource,
-    ValueType,
+    ExtractionScope, Granularity, MetricId, RowSource, RuntimeIndex, TimestampSource, ValueType,
 };
 use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
 use serde_json::json;
@@ -82,7 +81,7 @@ fn array_definition() -> CompiledDefinition {
             CompiledLabel::compile("region", "$.region", ExtractionScope::Item).unwrap(),
         ],
         TimestampSource::WallClock,
-        RowSource::Array(StaticPath::parse("$.data").unwrap()),
+        RowSource::Array("data".into()),
     )
     .unwrap()
 }

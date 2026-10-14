@@ -135,7 +135,7 @@ describe("namespace scope on create", () => {
     await createDefinitionAggregateUsing(
       fakeDatabase(descriptor, recorded),
       draft({
-        rowSource: { kind: "array", path: "$.payload.data" },
+        rowSource: { kind: "array", expression: " payload.data " },
         labels: [
           { name: "appName", path: "$.appName", source: "event" },
           { name: "region", path: "region", source: "item" },
@@ -146,7 +146,7 @@ describe("namespace scope on create", () => {
 
     expect(recorded.version).toMatchObject({
       rowSourceKind: "array",
-      rowSourcePath: "payload.data",
+      rowSourceExpression: "payload.data",
       labels: [
         { name: "appName", path: "appName", source: "event" },
         { name: "region", path: "region", source: "item" },

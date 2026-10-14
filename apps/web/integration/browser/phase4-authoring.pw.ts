@@ -357,8 +357,8 @@ test("an administrator authors a metric and visibly observes collection", async 
   if (phase5) await attachRetainedMetricExample(page); else await attachMetricExample(page);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Each array item", exact: true }).click();
-  const rowSourcePath = page.getByRole("combobox", { name: "For each item in", exact: true });
-  await choosePathOption(page, rowSourcePath, "data");
+  const rowSourceExpression = page.getByRole("combobox", { name: "For each item in", exact: true });
+  await choosePathOption(page, rowSourceExpression, "data");
   const arrayValuePath = page.getByRole("combobox", { name: "Value from each item", exact: true });
   await choosePathOption(page, arrayValuePath, "item.value");
   await page.getByRole("button", { name: "Break down by · no labels" }).click();

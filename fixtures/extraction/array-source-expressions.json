@@ -1,0 +1,160 @@
+[
+  {
+    "name": "filtered winners",
+    "sourceExpression": "filter(results, #.won)",
+    "valueExpression": "item.score",
+    "eventJson": "{\"match_id\":\"m1\",\"results\":[{\"won\":true,\"score\":42.5},{\"won\":false,\"score\":999},{\"won\":true,\"score\":0.125}]}",
+    "values": [
+      "42.5",
+      "0.125"
+    ]
+  },
+  {
+    "name": "transformed decimal items and scoped labels",
+    "sourceExpression": "map(filter(results, #.won == true), {scaled: #.score / 10})",
+    "valueExpression": "item.scaled",
+    "eventJson": "{\"match_id\":\"m1\",\"results\":[{\"won\":true,\"score\":425},{\"won\":false,\"score\":999},{\"won\":true,\"score\":1.25}]}",
+    "values": [
+      "42.5",
+      "0.125"
+    ],
+    "labels": [
+      {
+        "name": "match",
+        "path": "match_id",
+        "source": "event"
+      },
+      {
+        "name": "score",
+        "path": "scaled",
+        "source": "item"
+      }
+    ],
+    "expectedLabels": [
+      {
+        "match": "m1",
+        "score": "42.5"
+      },
+      {
+        "match": "m1",
+        "score": "0.125"
+      }
+    ]
+  },
+  {
+    "name": "empty selection",
+    "sourceExpression": "filter(results, #.won == true)",
+    "valueExpression": "1",
+    "eventJson": "{\"results\":[{\"won\":false}]}",
+    "values": []
+  },
+  {
+    "name": "null source",
+    "sourceExpression": "missing",
+    "valueExpression": "1",
+    "eventJson": "{}",
+    "values": [],
+    "failure": "array_source_missing"
+  },
+  {
+    "name": "non-array source",
+    "sourceExpression": "42.5",
+    "valueExpression": "1",
+    "eventJson": "{}",
+    "values": [],
+    "failure": "array_source_not_array"
+  },
+  {
+    "name": "source runtime error",
+    "sourceExpression": "'oops' - 1",
+    "valueExpression": "1",
+    "eventJson": "{}",
+    "values": [],
+    "failure": "array_source_evaluation_error"
+  },
+  {
+    "name": "source syntax error",
+    "sourceExpression": "filter(",
+    "valueExpression": "1",
+    "eventJson": "{}",
+    "values": [],
+    "failure": "expression_invalid"
+  },
+  {
+    "name": "mixed source items preserve siblings",
+    "sourceExpression": "results",
+    "valueExpression": "item.score",
+    "eventJson": "{\"results\":[{\"score\":42.5},7,{\"score\":0.125}]}",
+    "values": [
+      "42.5",
+      "0.125"
+    ],
+    "failedItems": 1
+  },
+  {
+    "name": "indexed nested array is an expression",
+    "sourceExpression": "results[0]",
+    "valueExpression": "item.score",
+    "eventJson": "{\"results\":[[{\"score\":42.5}]]}",
+    "values": [
+      "42.5"
+    ]
+  },
+  {
+    "name": "event filter skips source runtime error",
+    "sourceExpression": "'oops' - 1",
+    "filterExpression": "false",
+    "valueExpression": "1",
+    "eventJson": "{}",
+    "values": [],
+    "filtered": true
+  },
+  {
+    "name": "source fanout bound",
+    "sourceExpression": "results",
+    "valueExpression": "item.score",
+    "eventJson": "{}",
+    "repeatItems": 1025,
+    "values": [],
+    "failure": "array_items_limit_exceeded"
+  },
+  {
+    "name": "original-event alias preserves non-identifier root and nested keys",
+    "sourceExpression": "filter($event[\"match-results\"][\"score-items\"], #.won)",
+    "valueExpression": "item.score",
+    "eventJson": "{\"match-results\":{\"score-items\":[{\"won\":true,\"score\":42.5}]}}",
+    "values": [
+      "42.5"
+    ]
+  },
+  {
+    "name": "reserved root is a key, not a literal",
+    "sourceExpression": "$event[\"true\"]",
+    "valueExpression": "item.score",
+    "eventJson": "{\"true\":[{\"score\":42.5}]}",
+    "values": [
+      "42.5"
+    ]
+  },
+  {
+    "name": "alias never mutates original event-scoped value or labels",
+    "sourceExpression": "$event.results",
+    "valueExpression": "event[\"$event\"] + item.score",
+    "eventJson": "{\"$event\":42.5,\"event\":12.25,\"results\":[{\"score\":0.125}]}",
+    "values": [
+      "42.625"
+    ],
+    "labels": [
+      {
+        "name": "original",
+        "path": "event",
+        "source": "event"
+      }
+    ],
+    "expectedLabels": [
+      {
+        "original": "12.25"
+      }
+    ]
+  }
+]

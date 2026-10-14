@@ -712,7 +712,7 @@ mod tests {
             Granularity::BAYOU,
             Vec::new(),
             TimestampSource::WallClock,
-            RowSource::array("$.data").unwrap(),
+            RowSource::Array("data".into()),
         )
         .unwrap();
         let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();

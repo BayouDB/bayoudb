@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { useMetricExamples } from "./metric-test-examples";
-import type { Descriptor } from "./api";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { MetricTestExamples, useMetricExamples } from "./metric-test-examples";
+import type { Descriptor, PreviewResult } from "./api";
 import type { DefinitionDraftModel } from "@/lib/ui/authoring-model";
 const descriptor: Descriptor = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -88,4 +88,25 @@ test("sample evidence discards late responses after edits and aborts on unmount"
   await waitFor(() => expect(pending).toHaveLength(3));
   hook.unmount();
   expect(pending[2]!.signal?.aborted).toBeTrue();
+});
+
+test("syntax rechecking preserves the output panel and does not reopen retained event JSON", () => {
+  const preview: PreviewResult = {
+    diagnostics: [], filter: { outcome: "passed" }, rowSource: { kind: "event", candidates: 1 },
+    summary: { emitted: 1, missed: 0, failed: 0 }, truncated: false,
+    items: [{ outcome: "emitted", itemIndex: null, value: { type: "numeric", value: "2.5" }, labels: [] }],
+  };
+  const props = {
+    examples: [{ ...examples[0]!, retained: { scopeKey: "scope", sampledAt: "2026-01-01T00:00:00Z" } }],
+    activeId: "a", onSelect: () => {}, onRemove: () => {}, onAdd: () => {}, onTest: () => {},
+    results: { a: { kind: "preview" as const, value: preview } }, stale: false, pending: false, ready: true,
+    matching: { status: "ready" as const, retainedCount: 1, limited: false, warnings: [], refresh: () => {} },
+  };
+  const view = render(<MetricTestExamples {...props} />);
+  const panel = screen.getByLabelText("Output preview");
+  expect(view.container.querySelector("details")?.open).toBeFalse();
+  view.rerender(<MetricTestExamples {...props} ready={false} stale />);
+  expect(screen.getByLabelText("Output preview")).toBe(panel);
+  expect(view.container.querySelector("details")?.open).toBeFalse();
+  expect(within(screen.getByLabelText("Extracted measurements")).getByText("2.5")).toBeTruthy();
 });

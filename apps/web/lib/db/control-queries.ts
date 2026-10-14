@@ -159,7 +159,7 @@ async function definitionRows(
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       rowSourceKind: metricDefinitionVersions.rowSourceKind,
-      rowSourcePath: metricDefinitionVersions.rowSourcePath,
+      rowSourceExpression: metricDefinitionVersions.rowSourceExpression,
       labels: metricDefinitionVersions.labels,
       timestampSource: metricDefinitionVersions.timestampSource,
       timestampPath: metricDefinitionVersions.timestampPath,
@@ -194,12 +194,12 @@ async function definitionRows(
       descriptorEnabled,
       descriptorKeyBinding,
       rowSourceKind,
-      rowSourcePath,
+      rowSourceExpression,
       ...definition
     } = row;
     const item: DefinitionRow = result.get(key) ?? {
       ...definition,
-      rowSource: rowSourceFromColumns({ rowSourceKind, rowSourcePath }, `definition ${row.id} version ${row.version}`),
+      rowSource: rowSourceFromColumns({ rowSourceKind, rowSourceExpression }, `definition ${row.id} version ${row.version}`),
       descriptors: [],
       schedulingStatus: "unscheduled",
     };

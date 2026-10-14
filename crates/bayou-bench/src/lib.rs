@@ -118,7 +118,7 @@ mod tests {
         CompiledDefinition, CompiledDescriptor, CompiledLabel, DefinitionRegistration,
         DescriptorAssociation, DescriptorId, DescriptorResolver, DescriptorScalar,
         DescriptorSelector, ExtractionScope, Granularity, MetricId, MetricValue, RowSource,
-        RuntimeIndex, StaticPath, TimestampSource, ValueType,
+        RuntimeIndex, TimestampSource, ValueType,
     };
     use bayou_engine::{Batch, RuntimeSchedule, evaluate_batch};
     use uuid::Uuid;
@@ -192,7 +192,7 @@ mod tests {
                 CompiledLabel::compile("region", "$.region", ExtractionScope::Item).unwrap(),
             ],
             TimestampSource::WallClock,
-            RowSource::Array(StaticPath::parse("$.data").unwrap()),
+            RowSource::Array("data".into()),
         )
         .unwrap();
         let resolver = DescriptorResolver::compile(std::slice::from_ref(&descriptor)).unwrap();
