@@ -18,6 +18,7 @@ serde_json.workspace = true
 # fixtures do not depend on it — only the benchmarks that run them through it
 # and the tests that assert they still exercise the path they claim to.
 [dev-dependencies]
+anyhow.workspace = true
 cel.workspace = true
 bayou-core = { path = "../bayou-core" }
 bayou-clickhouse = { path = "../bayou-clickhouse" }

@@ -511,6 +511,14 @@ the comparator itself is also directly exercised on every normal run.
 
 ### End-to-end ingest acknowledgement measurement
 
+For a sustained metric-count sweep with concurrent time-series reads, run
+`just benchmark-ingest`. It measures 1/2/4/8/16 matching metrics per event with
+a separate load-generator process, committed acknowledgements, exact stored
+count verification, and offline HTML/JSON/CSV output. See
+[the ingest-capacity benchmark](benchmarks/ingest-capacity.md) for configuration,
+measurement boundaries, and generator calibration. Query latency in this suite
+is measured at the ClickHouse HTTP boundary, not the web Query API.
+
 `just benchmark-ingest-ack` starts the real axum router on an ephemeral TCP
 port, authenticates with a dedicated in-memory snapshot key, writes through the
 production `MetricWriter` into a migrated ephemeral ClickHouse database, warms

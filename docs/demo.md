@@ -229,3 +229,43 @@ pending flag and replay an uncertain batch.
 Sources: `scripts/demo-game.mjs` defines payloads and catalog drafts;
 `scripts/demo-dashboards.mjs` defines dashboards; `scripts/demo.mjs` coordinates
 seeding, verification, provisioning, and live traffic.
+
+## Live ingestion benchmark
+
+Start `just demo --release` and wait for seeding to finish. Set
+`BAYOU_INGEST_KEY` to a producer key for the seeded tenant (create one in the
+console if needed), then run from the repository root:
+
+```sh
+# 200 batches/s × 50 events = 10,000 offered events/s for two minutes.
+k6 run -e BAYOU_INGEST_KEY="$BAYOU_INGEST_KEY" \
+  -e RATE=200 -e BATCH_SIZE=50 -e DURATION=2m scripts/ingest-load.k6.js
+
+# Unpaced saturation run: each worker sends again after its response arrives.
+k6 run -e BAYOU_INGEST_KEY="$BAYOU_INGEST_KEY" \
+  -e MODE=max -e VUS=50 -e BATCH_SIZE=250 -e DURATION=2m scripts/ingest-load.k6.js
+```
+
+`BASE_URL` defaults to `http://127.0.0.1:8080`. `ACK=committed` is the default;
+`ACK=buffered` measures acknowledgement into ClickHouse memory, not persistence.
+Rate mode also accepts `PREALLOCATED_VUS` and `MAX_VUS` to supply enough workers
+when acknowledgements are slow. For a SaaS Northstar key, use `SCALE=3` to retain
+its queue-wait multiplier.
+
+The script imports the same `demo-game.mjs` generator as the live producer,
+cycling the current five-second tick across batches. This exercises all 16 base
+metrics, nested match arrays, filtered purchases, and catalog-only/unmatched
+events, with the demo's regional/platform mix and bounded IDs. One full tick is
+written during preflight; the run stops if no metric rows are extracted.
+The benchmark adds traffic alongside the demo producer and inflates counts and
+sums on its dashboards. It does not increase the distinct-player population or
+simulate additional independent players.
+
+Read `ingest_acknowledged_events` and `ingest_acknowledged_rows` for throughput
+from fully successful batches, and `ingest_ack_ms` for their acknowledgement
+latency. `ingest_accepted_events` only counts events that passed validation;
+it does not imply delivery. Partial writes, non-JSON errors, and timeouts count
+as failed batches without automatic retries. HTTP/check failures or dropped
+rate-mode iterations produce a nonzero exit status. Watch `dropped_iterations`
+and client CPU alongside server telemetry: missing the offered rate can also
+mean the load generator needs more workers or a separate machine.

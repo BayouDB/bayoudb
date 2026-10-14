@@ -543,6 +543,16 @@ benchmark-ingest-ack:
     BAYOU_ACK_RESULT="{{justfile_directory()}}/target/benchmark-results/ingest-ack-local.json" \
         cargo bench --locked -p bayou-bench --bench ingest_ack
 
+# Sustained ingest + concurrent time-series queries; HTML/JSON/CSV (requires just up)
+[positional-arguments]
+benchmark-ingest *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export BAYOU_TEST_CLICKHOUSE_URL="${BAYOU_TEST_CLICKHOUSE_URL:-${CLICKHOUSE_URL:-http://${CLICKHOUSE_HOST:-127.0.0.1}:${CLICKHOUSE_HTTP_PORT:-8123}}}"
+    export BAYOU_TEST_CLICKHOUSE_USER="${BAYOU_TEST_CLICKHOUSE_USER:-${CLICKHOUSE_USER:-bayoudb}}"
+    export BAYOU_TEST_CLICKHOUSE_PASSWORD="${BAYOU_TEST_CLICKHOUSE_PASSWORD:-${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}}"
+    cargo run --release --locked -p bayou-bench --example ingest_capacity -- "$@"
+
 # Run the frozen authenticated Query API capacity workload (long; not a CI gate)
 #
 # `--conditions react-server` is required because this script reaches the real
