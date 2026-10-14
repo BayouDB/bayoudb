@@ -93,7 +93,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: dependency audit
-        run: bun audit --audit-level=low
+        # No upstream fix for this dev-tool-only braces advisory. Scope and
+        # removal criteria are recorded in docs/testing.md; all other findings fail.
+        run: bun run audit
 
       - name: typecheck
         run: bun run typecheck

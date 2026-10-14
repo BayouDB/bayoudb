@@ -53,6 +53,23 @@ phone layouts against isolated real services. Screenshots are saved under
 `apps/web/test-results/playwright/`. Component tests cover request/reset behavior;
 service and route tests cover access scopes and authentication before storage.
 
+## Dependency security gate
+
+The web CI job runs `bun run audit`; the Grafana package runs
+`bun audit --audit-level=low`. Patched direct dependencies and transitive
+overrides in `apps/web/package.json` keep the committed lockfile above the
+audited security floors. Keep Next.js and `eslint-config-next` versions aligned.
+
+The web audit has one advisory-specific exception, reviewed 2026-10-14:
+[`GHSA-vfj7-8cjw-p6xm`](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)
+affects `braces <=3.0.3`, with no published fix. It is reached only through
+development dependencies (`eslint-config-next` and the shadcn CLI), which
+process repository-controlled glob patterns, not application request input.
+This accepts the tooling-only risk; it is not a claim that `braces` is patched.
+Remove the exception when an upstream fix/replacement is available, and revisit
+it if `braces` enters a runtime dependency path. Every other advisory, including
+new advisories against `braces`, still fails the gate. Review again by 2026-11-14.
+
 ## Demo acceptance
 
 `just test-demo-https` requires mkcert, Caddy, and the shared database stack. It

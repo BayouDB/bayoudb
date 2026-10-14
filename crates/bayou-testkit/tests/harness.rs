@@ -65,7 +65,7 @@ async fn a_handle_arrives_named_migrated_and_empty() {
         .await;
     assert_eq!(
         tables,
-        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_archive','event_key_samples','ingest_summary','metric_summary','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings','mv_metrics_ingest_strings_summary','mv_metrics_ingest_summary']"
     );
 
     // And it is genuinely fresh — `bayoudb.metrics` holds rows from earlier
@@ -162,8 +162,9 @@ async fn postgres_handle_applies_migrations_and_enforces_identity_guard() {
         .query_one("SELECT snapshot_version FROM snapshot_state", &[])
         .await
         .expect("query migrated snapshot state");
-    // Definition, timestamp, storage, and tenancy cutovers invalidate snapshots.
-    assert_eq!(state.get::<_, i64>(0), 4);
+    // Definition, timestamp, storage, tenancy, and array-expression cutovers
+    // invalidate snapshots.
+    assert_eq!(state.get::<_, i64>(0), 5);
     let trigger = db
         .client()
         .query_one(

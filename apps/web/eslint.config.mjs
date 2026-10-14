@@ -9,8 +9,8 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
-    // Browser fixtures isolate concurrent Next.js instances in per-run build trees.
-    ".next-test-*/**",
+    // Demo, browser fixtures, and build checks use isolated Next.js build trees.
+    ".next-*/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

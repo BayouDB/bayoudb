@@ -1140,12 +1140,11 @@ async fn each_test_gets_its_own_migrated_database() {
                  WHERE database = currentDatabase() ORDER BY name)",
         )
         .await;
-    // `descriptor_timestamp_default_cutover` is the marker table migration 0018
-    // creates, not a data object; a fresh database gets it like any other
-    // applied migration.
+    // Fresh fixtures use the canonical storage bootstrap, including archive
+    // retention and ingest/metric summaries, without historical marker tables.
     assert_eq!(
         tables,
-        "['event_key_samples','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings']"
+        "['event_archive','event_key_samples','ingest_summary','metric_summary','metrics','metrics_ingest','metrics_ingest_strings','mv_metrics_ingest','mv_metrics_ingest_strings','mv_metrics_ingest_strings_summary','mv_metrics_ingest_summary']"
     );
     assert_eq!(db.scalar("SELECT count() FROM metrics").await, "0");
 }
