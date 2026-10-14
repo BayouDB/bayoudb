@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ZenExpressionResult } from "./zen-expression-result";
 
@@ -8,11 +8,46 @@ afterEach(cleanup);
 test("shows an incompatible array's contents and discloses counting guidance on request", async () => {
   render(<ZenExpressionResult evaluation={{ state: "value", kind: "array", text: '[{"won":true}]' }} expected="number" hasExample hasExpression />);
   expect(screen.getByText("array")).toBeTruthy();
-  expect(screen.getByText('[{"won":true}]')).toBeTruthy();
+  expect(screen.getByLabelText("Returned value").textContent?.trim()).toBe('[{"won":true}]');
   expect(screen.getByText("Requires number")).toBeTruthy();
   expect(screen.queryByText(/Use len/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Result details" }));
+  await userEvent.click(screen.getByRole("button", { name: "Inspect result" }));
   expect(screen.getByText(/Use len/)).toBeTruthy();
+});
+
+test("inspection gives highlighted structured output room without expanding the editor", async () => {
+  const text = '[{"id":9007199254740993,"name":"Ada","won":true,"score":42.5}]';
+  render(<ZenExpressionResult evaluation={{state:"value",kind:"array",text}} expected="array" hasExample hasExpression />);
+  const preview = screen.getByLabelText("Returned value");
+  expect(preview.classList.contains("h-16")).toBeTrue();
+  expect(preview.querySelector(".text-syntax-key")).toBeTruthy();
+  expect(preview.querySelector(".text-syntax-string")?.textContent).toBe('"Ada"');
+  expect(preview.textContent).toContain("9007199254740993");
+  expect(screen.queryByRole("button",{name:"Result details"})).toBeNull();
+  const trigger = screen.getByRole("button",{name:"Inspect result"});
+  await userEvent.click(trigger);
+  const dialog = screen.getByRole("dialog",{name:"Expression result"});
+  const output = within(dialog).getByRole("region",{name:"Inspected output"});
+  expect(output.textContent).toContain('    "id": 9007199254740993');
+  expect(output.querySelector(".text-syntax-literal")?.textContent).toBe("9007199254740993");
+  expect(dialog.classList.contains("sm:max-w-3xl")).toBeTrue();
+  expect(preview.classList.contains("h-16")).toBeTrue();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(()=>expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(()=>expect(document.activeElement).toBe(trigger));
+});
+
+test("inspection preserves truncation and stale-result warnings, then clears obsolete output", async () => {
+  const view = render(<ZenExpressionResult evaluation={{state:"value",kind:"array",text:'[{"score":42.5},…',truncated:true,stale:true}} expected="array" hasExample hasExpression />);
+  await userEvent.click(screen.getByRole("button",{name:"Inspect result"}));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("region",{name:"Inspected output"}).textContent).toContain('[{"score":42.5},…');
+  expect(within(dialog).getByText(/Only the bounded preview/)).toBeTruthy();
+  expect(within(dialog).getByText(/not evidence for the current expression/)).toBeTruthy();
+  expect(within(dialog).queryByText("Compatible")).toBeNull();
+  view.rerender(<ZenExpressionResult expected="array" hasExpression />);
+  expect(within(dialog).getByRole("region",{name:"Inspected output"}).textContent).not.toContain("42.5");
+  expect(within(dialog).getByText(/Attach a test example/)).toBeTruthy();
 });
 
 test("keeps previous output visible while updating without claiming compatibility", () => {
@@ -51,6 +86,6 @@ test("array sources report member compatibility without confusing it with the ar
   }} />);
   expect(screen.getByText("Check array items")).toBeTruthy();
   expect(screen.getByText("array")).toBeTruthy();
-  await userEvent.click(screen.getByRole("button",{name:"Result details"}));
+  await userEvent.click(screen.getByRole("button",{name:"Inspect result"}));
   expect(screen.getByText(/1 selected items are not objects/)).toBeTruthy();
 });
