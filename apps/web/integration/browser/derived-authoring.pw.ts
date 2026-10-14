@@ -227,11 +227,15 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(metricsPane.getByText("acceptance_error_share", { exact: true })).toHaveCount(0);
   await expect(metricsPane.getByText("acceptance_errors", { exact: true })).toBeVisible();
   await expect(metricsPane.getByText("acceptance_successes", { exact: true })).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+&kind=metrics$`));
+  await expect(page).toHaveURL((url) => url.pathname === "/metrics"
+    && url.searchParams.get("namespace") === defaultNamespaceId
+    && url.searchParams.get("kind") === "metrics");
 
   await derivedToggle.click();
   await expect(metricsPane.getByText("acceptance_error_share", { exact: true })).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/metrics\\?namespace=[^&]+$`));
+  await expect(page).toHaveURL((url) => url.pathname === "/metrics"
+    && url.searchParams.get("namespace") === defaultNamespaceId
+    && !url.searchParams.has("kind"));
 
   await metricsPane.getByText("acceptance_error_share", { exact: true }).click();
   const inputs = page.locator('section[aria-label="Input dependencies"]');
