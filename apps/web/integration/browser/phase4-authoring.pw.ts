@@ -283,6 +283,7 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByRole("link", { name: "Overview" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.getByRole("button", { name: "Setup and visualization" }).click();
   await page.getByRole("button", { name: "Send event after activation" }).click();
   await expect(page.getByRole("button", { name: "Create an ingestion key" })).toHaveCount(0);
   await expect(page.getByLabel("Paste an ingestion key")).toHaveCount(0);
@@ -357,7 +358,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   if (phase5) await attachRetainedMetricExample(page); else await attachMetricExample(page);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Each array item", exact: true }).click();
-  const rowSourceExpression = page.getByRole("combobox", { name: "For each item in", exact: true });
+  const rowSourceExpression = page.getByRole("combobox", { name: "Array field", exact: true });
   await choosePathOption(page, rowSourceExpression, "data");
   const arrayValuePath = page.getByRole("combobox", { name: "Value from each item", exact: true });
   await choosePathOption(page, arrayValuePath, "item.value");
@@ -390,6 +391,7 @@ test("an administrator authors a metric and visibly observes collection", async 
 
   await page.getByRole("link", { name: "Overview" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.getByRole("button", { name: "Setup and visualization" }).click();
   await page.getByRole("button", { name: "Open test-event sender" }).click();
   await page.getByRole("button", { name: "Send event", exact: true }).click();
   const arrayEventReceipt = page.getByLabel("Test event receipt");
@@ -607,7 +609,10 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await page.screenshot({ path: testInfo.outputPath("measurement-mobile.png"), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("button", { name: /logout · 2/ }).click();
-  await expect(page.getByText(/Not observed in this example: duration_ms/)).toBeVisible();
+  const absentField = page.locator("#metric-value-expression-status")
+    .getByText("Not observed: duration_ms", { exact: true });
+  await expect(absentField).toBeVisible();
+  await expect(absentField).toHaveAttribute("title", /Not observed in this example: duration_ms/);
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");
   await expect(page.getByRole("button", { name: "Continue" })).toBeEnabled();
   await page.getByRole("button", { name: /checkout · 1/ }).click();
@@ -636,6 +641,7 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await editor.fill("duraton_ms / 1000");
   await editor.press("Escape");
   await expect(page.locator(".cm-lintRange-warning")).toBeVisible();
+  await page.getByRole("button", { name: "Language reference" }).click();
   await page.getByRole("button", { name: "Functions & methods" }).click();
   await page.getByRole("textbox", { name: "Search functions" }).fill("round");
   await page.getByRole("button", { name: /round.*Rounds a number/ }).click();
