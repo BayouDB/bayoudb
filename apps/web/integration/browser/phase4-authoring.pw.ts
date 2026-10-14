@@ -347,8 +347,6 @@ test("an administrator authors a metric and visibly observes collection", async 
     .click();
   await expect(page.getByRole("button", { name: "Enable browser_amount" })).toBeVisible();
 
-  await page.getByRole("link", { name: /^Metrics\b/ }).click();
-  await expect(page.getByRole("heading", { name: "Metric catalog" })).toBeVisible();
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
@@ -505,9 +503,18 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(namespaceRow).toBeVisible();
   await namespaceRow.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Delete namespace…" }).click();
-  await page.getByRole("dialog", { name: "Delete Browser acceptance namespace?" })
+  const deleteNamespaceDialog = page.getByRole("dialog", { name: "Delete Browser acceptance namespace?" });
+  // The modal hides the table from role queries while deletion is pending.
+  // Wait for the mutation (including cold dev-route compilation on CI) before
+  // treating an absent accessible row as evidence of deletion.
+  const deleteResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/control/namespaces/${createdNamespace.id}`
+      && response.request().method() === "DELETE", { timeout: 60_000 });
+  await deleteNamespaceDialog
     .getByRole("button", { name: "Delete namespace", exact: true })
     .click();
+  expect((await deleteResponse).status()).toBe(200);
+  await expect(deleteNamespaceDialog).toBeHidden();
   await expect(namespaceRow).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Deleted namespace Browser acceptance namespace." })).toBeVisible();
 });

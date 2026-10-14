@@ -6,6 +6,14 @@ way.** It is a decision, not a menu. Task 10's end-to-end ingest test and
 everything after it should be implementable from this page without reopening the
 question.
 
+CI reports live API integration and each browser acceptance mode as separate
+steps. Once Chromium is installed, all browser modes run even if an earlier
+suite fails; failures still fail the job. Each mode writes diagnostics beneath
+its own `apps/web/test-results/playwright/` subdirectory so later runs cannot
+erase an earlier failure's trace.
+Mode-independent browser suites run once alongside Phase 4; subsequent steps
+select their mode's test file rather than repeat the same shared journeys.
+
 ## Tenant isolation acceptance
 
 `bun run test:integration` includes `tenancy.live.ts` for Postgres RLS, cross-tenant

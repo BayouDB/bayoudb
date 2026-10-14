@@ -219,12 +219,42 @@ jobs:
         run: cargo test --workspace --locked -- --include-ignored
 
       - name: Install Chromium for Phase 4 + 5 + 6 + 7 acceptance
+        id: chromium
         working-directory: apps/web
         run: bunx playwright install --with-deps chromium
 
-      - name: Phase 4 + 5 + 6 + 7 full-stack acceptance
+      - name: Live API integration
         working-directory: apps/web
-        run: bun run test:acceptance
+        run: bun run test:integration
+
+      # Report every browser mode independently, even if an earlier suite fails.
+      # Separate output directories retain diagnostics from all failed modes.
+      # Phase 4 also runs the mode-independent suites; later modes select only
+      # their own tests instead of repeating the identical shared journeys.
+      - name: Phase 4 authoring acceptance
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        run: BAYOU_ACCEPTANCE_PHASE=4 bun run test:browser --output=test-results/playwright/phase4
+
+      - name: Phase 5 retained-example acceptance
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        run: BAYOU_ACCEPTANCE_PHASE=5 bun run test:browser phase4-authoring.pw.ts --output=test-results/playwright/phase5
+
+      - name: Phase 6 overview acceptance
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        run: BAYOU_ACCEPTANCE_PHASE=6 bun run test:browser phase6-overview.pw.ts --output=test-results/playwright/phase6
+
+      - name: Equation authoring acceptance
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        run: BAYOU_ACCEPTANCE_PHASE=derived-authoring bun run test:browser derived-authoring.pw.ts --output=test-results/playwright/derived-authoring
+
+      - name: Runtime storage acceptance
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        run: BAYOU_ACCEPTANCE_PHASE=storage bun run test:browser storage.pw.ts --output=test-results/playwright/storage
 
       - name: Upload browser diagnostics
         if: failure()
