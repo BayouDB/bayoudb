@@ -246,7 +246,7 @@ describe("Starfall Arena workload", () => {
     }
   });
 
-  test.each([0, 23 * 60_000])("regional and platform populations remain distinct over a full hour shifted by %i ms", shift => {
+  test.each([0, 23 * 60_000])("regional and platform populations remain distinct over the history window shifted by %i ms", shift => {
     const active = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
     const payers = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
     const regions = Object.fromEntries(REGIONS.map(region => [region, new Set()]));
@@ -307,7 +307,7 @@ describe("Starfall Arena workload", () => {
         batch = [];
       }
     }
-  });
+  }, 60_000);
 
   test("leaves live-authoring material unseeded and inherits the descriptor timestamp", () => {
     expect(METRICS.some(spec => ["quest_completed", "economy_transaction"].includes(spec.eventName))).toBe(false);
@@ -391,7 +391,7 @@ describe("demo delivery", () => {
       const previousEvents = events;
       await seedDemoHistory("test", state, async () => {}, 1, 130_000);
       expect(events - previousEvents).toBe(gameEvents(125_000).length);
-      expect(HISTORY_MS / TICK_MS).toBe(720);
+      expect(HISTORY_MS / TICK_MS).toBe(17_280);
     } finally { globalThis.fetch = original; }
   });
   test("an uncertain historical acknowledgement cannot be silently replayed", async () => {

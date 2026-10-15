@@ -2,7 +2,7 @@
 // IDs are synthetic. Player IDs are values, never high-cardinality labels.
 export const GAME = "starfall_arena";
 export const TICK_MS = 5_000;
-export const HISTORY_MS = 60 * 60_000;
+export const HISTORY_MS = 24 * 60 * 60_000;
 export const GRANULARITY_SECONDS = 30;
 export const TIMESTAMP_SOURCE = { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "rejectOutput" };
 export const REGIONS = ["us-east", "eu-west", "ap-south"];

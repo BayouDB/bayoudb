@@ -66,7 +66,7 @@ installation patch is needed.
 
 Everything is synthetic. Three regions (`us-east`, `eu-west`, `ap-south`) and
 three platforms (`pc`, `console`, `mobile`) share a deterministic five-second
-simulation. Startup loads one hour using exactly the same cadence as live traffic.
+simulation. Startup loads one day using exactly the same cadence as live traffic.
 There is no change in event density at the history/live boundary.
 
 Regional populations and platform preferences are deliberately unequal:
@@ -88,7 +88,7 @@ The simulation keeps a small traffic floor so live authoring always has samples.
 The accelerated scenario repeats every 20 minutes, measured from the Unix epoch:
 minutes 5–10 degrade eu-west/mobile (queues, crashes, CPU, frame time, packet loss);
 minutes 11–17 activate double XP (more sessions and event-bundle purchases).
-Every initial hour contains three complete cycles, regardless of launch time.
+Every initial day contains 72 complete cycles, regardless of launch time.
 The traffic is illustrative rather than a balanced game or production capacity
 benchmark. It does not claim retention, DAU, or concurrent users from session IDs.
 
@@ -207,7 +207,7 @@ Seed and traffic should each run in only one process per demo state file.
 The producer waits for the complete authored snapshot, then sends one-minute
 history batches. Every acknowledgement checkpoints the next tick. A completed
 window is never replayed on restart. The simulator fills only the unattempted
-tail after its saved cursor, capped at the most recent hour, so restarting after
+tail after its saved cursor, capped at the most recent day, so restarting after
 a long pause still opens populated dashboards. Live attempts are checkpointed
 before sending; failed/uncertain live ticks leave a gap and are not retried.
 Recreated or changed individual metrics collect subsequent traffic (including

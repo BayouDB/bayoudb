@@ -3,7 +3,7 @@
 //
 //   node scripts/demo.mjs env      ensure .env holds working demo credentials
 //   node scripts/demo.mjs host     print the advertised hostname or LAN IPv4
-//   node scripts/demo.mjs seed     author game metrics/equations, backfill an hour of
+//   node scripts/demo.mjs seed     author game metrics/equations, backfill a day of
 //                                  events, and write Grafana provisioning
 //   node scripts/demo.mjs traffic  keep posting live events until killed
 //
@@ -384,7 +384,7 @@ export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date
   if (state.history?.pending) throw new Error("A historical batch has an uncertain acknowledgement; refusing to replay it. See docs/demo.md recovery.");
   const end = Math.floor(now / TICK_MS) * TICK_MS;
   if (state.history?.complete) {
-    // Resume only the unattempted tail. After a long stop, one fresh hour is
+    // Resume only the unattempted tail. After a long stop, one fresh day is
     // enough; never replay buckets whose events were already sent.
     const next = Math.max(state.history.end, (state.lastTick ?? 0) + TICK_MS, end - HISTORY_MS);
     if (next >= end) return 0;
