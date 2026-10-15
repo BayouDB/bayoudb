@@ -30,6 +30,7 @@ export type BayouQuery = {
   definitionId?: string;
   version?: BayouVersion;
   timeMode?: BayouTimeMode;
+  offsetSeconds?: number | string;
   /** Numeric seconds, a duration, or a single-valued dashboard variable. */
   bucketSeconds?: number | string;
   /**
@@ -44,6 +45,7 @@ export type BayouQuery = {
 };
 
 export type BayouEquationInput = {
+  offsetSeconds?: number | string;
   /** A=0 through D=3. Removing a row never renumbers another input. */
   slot: number;
   definitionId?: string;
@@ -190,6 +192,7 @@ export type BayouApiRequest = {
   from: string;
   to: string;
   timeMode?: BayouTimeMode;
+  offsetSeconds?: number;
   bucketSeconds?: number;
   groupBy: string[];
   filters: BayouFilter[];

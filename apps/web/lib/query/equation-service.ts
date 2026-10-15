@@ -35,7 +35,7 @@ export async function executeChartEquationUsing(request: ChartEquationRequest, d
       if (!labels.has(label)) throw validationError({ inputs: [`${alias}: ${label} is not declared by the selected metric version`] });
     }
     inputs.push({
-      slot: input.slot, alias,
+      slot: input.slot, alias, offsetSeconds: input.offsetSeconds,
       sourceDefinitionId: metric.definitionId, sourceMetricVersionId: metric.sourceVersionId,
       sourceDefinitionName: null, sourceMetricVersion: metric.version,
       aggregation: input.aggregation.kind === "percentiles" ? "percentile" : input.aggregation.kind,

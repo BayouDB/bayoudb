@@ -1,3 +1,4 @@
+import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
 import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
@@ -627,7 +628,7 @@ export function QueryEditorForm({
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
     filterText,
     query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
-  ]).filter(Boolean).join(" ");
+  ]).filter(Boolean).join(" ") + (query.offsetSeconds ? ` · offset ${typeof query.offsetSeconds === "number" ? formatOffset(query.offsetSeconds) : query.offsetSeconds} ago` : "");
 
   function changeDefinition(definitionId: string) {
     const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
@@ -945,6 +946,7 @@ export function QueryEditorForm({
           maxWidth: 28,
           onChange: (option) => changeVersion(option.value),
         }),
+        h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }) }),
         h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition."))),
     h("p", { style: { ...STYLES.expression, background: "transparent", border: 0, borderTop: `1px solid ${BORDER}`, borderRadius: 0, padding: "12px 0 0", opacity: 0.65 }, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
@@ -960,6 +962,15 @@ export function QueryEditorForm({
       onClose: () => onExplorer({ open: false, search: "" }),
     }) : null,
   );
+}
+
+function TimeOffset({ value, label = "Time offset", onChange }: { value?: number | string; label?: string; onChange(value: string | undefined): void }) {
+  return h("label", { style: STYLES.row }, h("span", { style: STYLES.fieldLabel }, label),
+    h(Dropdown, { id: `offset-${label.replaceAll(" ", "-")}`, label, width: 20, createCustomValue: true,
+      value: typeof value === "number" ? formatOffset(value) : value ?? "",
+      options: [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }],
+      onChange: (option) => onChange(option.value || undefined) }),
+    h("span", { style: STYLES.equationHint }, "Earlier data, aligned to this period (1d = 24h)"));
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
@@ -989,7 +1000,17 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
       }
     } catch (cause) { intervalError = cause instanceof Error ? cause.message : "Invalid interval"; }
   }
-  const problem = compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
+  let offsetError: string | undefined;
+  try {
+    const total = parseOffsetDuration(resolvedQuery.offsetSeconds) ?? 0;
+    for (const input of (resolvedQuery.equation ?? equation).inputs) {
+      const seconds = total + (parseOffsetDuration(input.offsetSeconds) ?? 0);
+      parseOffsetDuration(seconds);
+      const metadata = equationInputMetadata(input, catalog);
+      if (metadata && seconds % metadata.granularitySeconds !== 0) offsetError = `${inputLetter(input.slot)}: time offset must be a multiple of ${metadata.granularitySeconds}s.`;
+    }
+  } catch (cause) { offsetError = cause instanceof Error ? cause.message : "Invalid time offset"; }
+  const problem = offsetError || compilation.error || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
     || invalidSplit
     || intervalError
     || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
@@ -1057,6 +1078,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
             h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
               : input.groupBy.length === 0 ? query.timeMode === "range" ? "One range total, shared across chart groups" : "One total per bucket, shared across chart groups"
               : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
+          h(TimeOffset, { label: `${letter} time offset`, value: input.offsetSeconds, onChange: (offsetSeconds) => patchInput(input.slot, { offsetSeconds }) }),
           ...filters.map((filter, index) => {
             const key = labelDiscoveryKey(query, filter.label, input.slot);
             return h("div", { key: `${index}:${filter.label}`, style: { ...STYLES.row, marginLeft: 28, paddingLeft: 12, borderLeft: `2px solid ${BORDER}` } },
@@ -1115,6 +1137,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
           return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
         })),
       h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
+        h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }, false) }),
         h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
         h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {
           const letter = inputLetter(input.slot);

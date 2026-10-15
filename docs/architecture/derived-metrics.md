@@ -38,6 +38,25 @@ Consequences worth stating plainly: derived metrics cannot be inputs to other de
 
 ## Chart equations in Grafana
 
+Queries and equation inputs support an optional `offsetSeconds`: a non-negative
+whole number, at most 366 days, defaulting to zero. Positive offsets read the
+earlier half-open window `[from-offset,to-offset)`. These are fixed UTC durations,
+not calendar arithmetic. Each input shifts its stored timestamps forward before
+epoch bucketing and joining, so `now - yesterday` aligns on the requested timeline
+even when the offset is not a multiple of the output interval. Offsets must be
+multiples of each affected source's stored granularity; stored states cannot be
+split. A query-level offset adds to saved input offsets, with the same total cap.
+Range mode merges the shifted input windows and anchors the result at the original
+`from`. Missing history follows the existing missing policy. Offsets are immutable
+version-bearing input settings on saved equations. No ingestion/schema change in
+ClickHouse is needed. Per `query-join-filter-before` and
+`schema-pk-filter-on-orderby`, shifted bounds filter the original `bucket_ts`
+inside each input scan; only the output bucket expression shifts timestamps.
+
+For offset series, `excludeInProgress` checks completion in each input's actual
+source window against query time. A completed historical bucket remains readable
+when displayed at the current time. Range mode retains its stored-bucket check.
+
 Catalog and chart equations also accept `timeMode: "range"`. Each input merges
 all selected stored buckets to one value per mapped label group **before** joins
 and formula evaluation (`query-join-filter-before`). A range ratio is the ratio

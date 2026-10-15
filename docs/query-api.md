@@ -276,3 +276,39 @@ percentages need not add up to 100%.
 Responses have `apiVersion: "v1"`, `source: { kind: "inline_equation",
 namespaceId }`, `from`, `to`, the effective `bucketSeconds`, and `series` containing
 `labels` and `points`. They carry no catalog definition or version identity.
+
+## Time offsets
+
+Set `offsetSeconds: 86400` on a catalog query to read the same time window one
+fixed UTC day earlier. Returned timestamps and the echoed `from`/`to` stay on the
+requested timeline, so the historical and current series overlay directly.
+`604800` compares with one week earlier. Omitted or zero means no shift.
+
+Offsets are non-negative whole seconds, at most 366 days, and must be exact
+multiples of each affected metric's stored resolution. They need not divide the
+chart interval: timestamps shift **before** output bucketing. Shifted ranges
+cannot precede the Unix epoch. The maximum window width remains 31 days.
+These are fixed durations, not calendar days, months, or daylight-saving shifts.
+
+Chart equation inputs and saved equation inputs each accept `offsetSeconds`.
+For CCU change, configure the same metric and aggregate twice: A with no offset,
+B with `offsetSeconds: 86400`, and the formula `A - B`. The typed AST remains:
+
+```json
+{
+  "kind": "binary", "op": "-",
+  "left": { "kind": "input", "slot": 0 },
+  "right": { "kind": "input", "slot": 1 }
+}
+```
+
+Use `timeMode: "range"` for a single comparison per label group. Each input merges
+its own shifted window before arithmetic; for a closing CCU reading, select
+`last` for both inputs. Missing history retains the equation's missing policy
+(chart equations omit the point). Query-level offsets add to input offsets;
+the combined offset obeys the same cap and resolution rules. Changing a saved
+input's offset creates a new immutable equation version.
+
+For offset series, `excludeInProgress` checks whether each input's actual source
+bucket has finished, so completed historical data remains visible even when
+aligned to the present. Range mode checks stored buckets before merging.

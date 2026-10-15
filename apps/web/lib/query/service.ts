@@ -107,7 +107,7 @@ async function executeBaseMetricQuery(
     // read a half-filled bucket as a misleading trough.
     if (request.excludeInProgress && request.timeMode !== "range") {
       const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
-      if (Date.now() < Date.parse(row.bucket) + widthSeconds * 1000) continue;
+      if (Date.now() < Date.parse(row.bucket) + (widthSeconds - (request.offsetSeconds ?? 0)) * 1000) continue;
     }
     const labels = sortedLabels(row.projected_labels);
     // One upstream row carries every level of a percentile request, so it fans
@@ -167,6 +167,7 @@ export async function executeQueryUsing(
       from: request.from,
       to: request.to,
       timeMode: request.timeMode,
+      offsetSeconds: request.offsetSeconds,
       bucketSeconds: request.bucketSeconds,
       groupBy: request.groupBy,
       filters: request.filters,

@@ -1,3 +1,4 @@
+import { parseOffsetDuration } from "../../web/lib/query/offset";
 import type { ScopedVars } from "@grafana/data";
 import type { TemplateSrv } from "@grafana/runtime";
 import type { BayouFilter, BayouQuery } from "./types";
@@ -61,7 +62,8 @@ export class BayouTemplating {
   }
 
   query(target: BayouQuery): BayouQuery {
-    const scoped = { ...target, namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
+    const offset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.scalar(value) : value);
+    const scoped = { ...target, offsetSeconds: offset(target.offsetSeconds), namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
     const interval = (value: number | string | undefined) => target.timeMode === "range" ? undefined
       : bucketSeconds(typeof value === "string" ? this.scalar(value) : value);
     // Switching editor modes retains the other mode's draft. Only the active
@@ -72,7 +74,7 @@ export class BayouTemplating {
         bucketSeconds: interval(target.equation.bucketSeconds),
         expression: this.expression(target.equation.expression),
         name: target.equation.name === undefined ? undefined : this.service.replace(target.equation.name, this.scopedVars, "text"),
-        inputs: target.equation.inputs.map((input) => ({ ...input,
+        inputs: target.equation.inputs.map((input) => ({ ...input, offsetSeconds: offset(input.offsetSeconds),
           definitionId: input.definitionId === undefined ? undefined : this.scalar(input.definitionId),
           filters: this.filters(input.filters), groupBy: this.list(input.groupBy) })),
       } };

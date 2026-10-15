@@ -1,3 +1,4 @@
+import { formatOffset } from "../../web/lib/query/offset";
 import type { BayouApiResponse, BayouMeasurement, BayouTimeMode } from "./types";
 
 export type GrafanaField = {
@@ -33,7 +34,7 @@ function measurementName(measurement: BayouMeasurement): string {
  * a direct projection: no unpacking of percentile objects, and no branch on the
  * point's value type.
  */
-export function responseToFrames(response: BayouApiResponse, refId: string, timeMode: BayouTimeMode = "series"): GrafanaFrame[] {
+export function responseToFrames(response: BayouApiResponse, refId: string, timeMode: BayouTimeMode = "series", offsetSeconds = 0): GrafanaFrame[] {
   return response.series.map((series) => {
     const display = measurementName(series.measurement);
     const points = series.points.map((point) => ({ time: Date.parse(point.bucket), value: point.value }));
@@ -41,7 +42,7 @@ export function responseToFrames(response: BayouApiResponse, refId: string, time
     if (points.some(({ time, value }) => !Number.isFinite(time) || !Number.isFinite(value))) {
       throw new Error("BayouDB returned a non-finite point");
     }
-    const name = `${display} v${series.version} ${labelName(series.labels)}`;
+    const name = `${display} v${series.version} ${labelName(series.labels)}${offsetSeconds ? ` · ${formatOffset(offsetSeconds)} ago` : ""}`;
     return {
       name,
       refId,

@@ -305,6 +305,7 @@ export function draftFromVersion(
           ? []
           : version.outputDimensions.filter((dimension) => !mapped.has(dimension.id)).map((dimension) => dimension.id),
         missingPolicy: input.missingPolicy,
+        offsetSeconds: input.offsetSeconds ?? 0,
       };
     }),
     outputDimensions: version.outputDimensions.map((dimension) => ({
@@ -366,6 +367,7 @@ export type DerivedInputEditorValue = {
   percentileLevel: number | null;
   filters: DerivedStoredFilter[];
   missingPolicy: "omit" | "zero";
+  offsetSeconds?: number;
 };
 
 /** The editor's view of one already-configured input. */
@@ -380,6 +382,7 @@ export function inputEditorValue(
     percentileLevel: input.percentileLevel,
     filters: input.filters.map((filter) => ({ ...filter, values: [...filter.values] })),
     missingPolicy: input.missingPolicy,
+    offsetSeconds: input.offsetSeconds ?? 0,
   };
 }
 
@@ -410,6 +413,7 @@ export function addConfiguredInput(
     labelMappings: [],
     confirmedBroadcastDimensionIds: [],
     missingPolicy: value.missingPolicy,
+    offsetSeconds: value.offsetSeconds,
   };
   const first = state.draft.inputs.length === 0;
   return withDraft(state, {
@@ -449,6 +453,7 @@ export function updateConfiguredInput(
     labelMappings: repinned ? [] : input.labelMappings,
     confirmedBroadcastDimensionIds: repinned ? [] : input.confirmedBroadcastDimensionIds,
     missingPolicy: value.missingPolicy,
+    offsetSeconds: value.offsetSeconds,
   }));
 
   const invalidated = repinned && slot === state.draft.driverSlot
@@ -931,6 +936,7 @@ export function stepDiagnostics(
       diagnostics.inputs.push(`${input.alias || `slot ${input.slot}`} is pinned to a version this catalog does not list`);
       continue;
     }
+    if ((input.offsetSeconds ?? 0) % source.granularitySeconds !== 0) diagnostics.inputs.push(`${input.alias}: time offset must be a multiple of ${source.granularitySeconds}s.`);
     if (!aggregationsFor(source.valueType).includes(input.aggregation)) {
       diagnostics.inputs.push(source.valueType === "string"
         ? `${input.alias} is a string metric, which supports approx_distinct only`
@@ -976,6 +982,7 @@ export function mintsNewVersion(current: DerivedMetricVersionView, draft: Derive
         filters: input.filters,
         labelMappings: input.labelMappings,
         missingPolicy: input.missingPolicy,
+        offsetSeconds: input.offsetSeconds ?? 0,
       }))
       .sort((left, right) => left.slot - right.slot),
     outputDimensions: normalized.outputDimensions.map((dimension) => ({
@@ -1000,6 +1007,7 @@ export function mintsNewVersion(current: DerivedMetricVersionView, draft: Derive
         labelMappings: [...input.labelMappings].sort((left, right) =>
           (left.outputDimensionId < right.outputDimensionId ? -1 : left.outputDimensionId > right.outputDimensionId ? 1 : 0)),
         missingPolicy: input.missingPolicy,
+        offsetSeconds: input.offsetSeconds ?? 0,
       }))
       .sort((left, right) => left.slot - right.slot),
     outputDimensions: current.outputDimensions.map((dimension) => ({

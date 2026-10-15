@@ -337,3 +337,33 @@ test("an unavailable variable selection invalidates catalog requests already in 
   expect(session.snapshot().definitions).toEqual([]);
   expect(session.query()).toEqual(query);
 });
+
+test("equation discovery adds target and input offsets and invalidates historical suggestions", async () => {
+  const definition = metric(defaultNamespace.id, "ccu");
+  let query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", offsetSeconds: "1h", equation: {
+    expression: "A", inputs: [{ slot: 0, definitionId: "ccu", version: 1, aggregation: { kind: "sum" }, groupBy: [], offsetSeconds: "1d",
+      filters: [{ label: "region", op: "in", values: [] }] }],
+  } };
+  const offsets: Array<number | string | undefined> = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition],
+      getLabelValues: async (target) => { offsets.push(target.offsetSeconds); return [String(target.offsetSeconds)]; } },
+    query: () => query, range: () => ({ from: new Date("2026-01-02"), to: new Date("2026-01-03") }), commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  session.refreshLabelValues(); await settle();
+  expect(offsets).toEqual([90000]);
+  const previousKey = labelDiscoveryKey(query, "region", 0);
+  query = { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds: "1w" })) } };
+  session.synchronizeQuery(query);
+  session.refreshLabelValues(); await settle();
+  expect(offsets).toEqual([90000, 608400]);
+  expect(session.snapshot().labelValues.has(previousKey)).toBe(false);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "region", 0))).toEqual(["608400"]);
+  const invalid = { ...query, offsetSeconds: "invalid" };
+  session.synchronizeQuery(invalid);
+  query = invalid;
+  session.refreshLabelValues(); await settle();
+  expect(offsets).toHaveLength(2);
+  expect(session.snapshot().labelErrors.get(labelDiscoveryKey(query, "region", 0))).toContain("Time offset");
+});

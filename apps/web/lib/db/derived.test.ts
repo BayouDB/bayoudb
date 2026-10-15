@@ -915,3 +915,13 @@ describe("derived arithmetic", () => {
     expect(renderFormulaSummary({ kind: "negate", operand: { kind: "input", slot: 6 } }, aliases)).toBe("-errors");
   });
 });
+
+test("saved offsets are version-bearing and zero equals an omitted offset", () => {
+  const original = draft();
+  const zero = { ...original, inputs: original.inputs.map((input) => ({ ...input, offsetSeconds: 0 })) };
+  const yesterday = { ...original, inputs: original.inputs.map((input) => ({ ...input, offsetSeconds: 86400 })) };
+  expect(derivedVersionSignature(zero)).toBe(derivedVersionSignature(original));
+  expect(derivedVersionSignature(yesterday)).not.toBe(derivedVersionSignature(original));
+  expect(validateDerivedDraftShape(yesterday, "publish")).toEqual({});
+  expect(validateDerivedDraftShape({ ...original, inputs: original.inputs.map((input) => ({ ...input, offsetSeconds: -1 })) }, "publish").inputs).toBeDefined();
+});

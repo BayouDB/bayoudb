@@ -139,6 +139,7 @@ const equationDraftFields = {
       sourceLabelName: z.string(),
     })),
     confirmedBroadcastDimensionIds: z.array(z.uuid()),
+    offsetSeconds: z.number().int().min(0).max(31622400).optional(),
     missingPolicy: z.enum(["omit", "zero"]),
   })).min(1).max(8),
   driverSlot: z.number().int().min(0).max(7),

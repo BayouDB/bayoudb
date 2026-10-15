@@ -1,3 +1,4 @@
+import { validateOffset, shiftedTimestamp } from "./offset";
 import type { ClickHouseParameter } from "../clickhouse/client";
 import type { MetricQueryRequest } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
@@ -15,12 +16,18 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
   const range = request.timeMode === "range";
+  const offset = request.offsetSeconds ?? 0;
+  for (const metric of metrics) validateOffset(offset, metric.granularitySeconds, request.from);
   const parameters: Record<string, ClickHouseParameter> = {
     tenant: { type: "String", value: tenantId },
-    from: { type: "DateTime64(3, 'UTC')", value: request.from.replace("T", " ").replace(/Z$/, "") },
-    to: { type: "DateTime64(3, 'UTC')", value: request.to.replace("T", " ").replace(/Z$/, "") },
+    from: { type: "DateTime64(3, 'UTC')", value: shiftedTimestamp(request.from, offset).replace("T", " ").replace(/Z$/, "") },
+    to: { type: "DateTime64(3, 'UTC')", value: shiftedTimestamp(request.to, offset).replace("T", " ").replace(/Z$/, "") },
     group_by: { type: "Array(String)", value: arrayParameter(request.groupBy) },
   };
+  if (offset) {
+    parameters.offset = { type: "UInt32", value: String(offset) };
+    parameters.display_from = { type: "DateTime64(3, 'UTC')", value: request.from.replace("T", " ").replace(/Z$/, "") };
+  }
   metrics.forEach((metric, index) => { parameters[`metric_id_${index}`] = { type: "UUID", value: metric.sourceVersionId }; });
   const metricParameters = metrics.map((_, index) => `{metric_id_${index}:UUID}`).join(", ");
   const predicates: string[] = [];
@@ -80,7 +87,7 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   return {
     sql: `WITH
   mapFilter((k, v) -> has({group_by:Array(String)}, k), labels) AS projected_labels,
-  ${range ? "{from:DateTime64(3, 'UTC')}" : `toStartOfInterval(bucket_ts, INTERVAL ${bucketSeconds} SECOND, 'UTC')`} AS output_bucket
+  ${range ? (offset ? "{display_from:DateTime64(3, 'UTC')}" : "{from:DateTime64(3, 'UTC')}") : `toStartOfInterval(${offset ? "bucket_ts + toIntervalSecond({offset:UInt32})" : "bucket_ts"}, INTERVAL ${bucketSeconds} SECOND, 'UTC')`} AS output_bucket
 SELECT
   toString(metric_id) AS selected_metric_id,
   formatDateTime(output_bucket, '${range ? "%Y-%m-%dT%H:%i:%S.%fZ" : "%Y-%m-%dT%H:%i:%SZ"}', 'UTC') AS bucket,

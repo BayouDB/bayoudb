@@ -109,7 +109,7 @@ export const catalogOperatorGuide = {
     },
   },
   queryMetric: {
-    shape: "request contains namespaceId, source, from, to, optional bucketSeconds, groupBy, filters, optional seriesLimit and pointLimit, and optional excludeInProgress. Timestamps are ISO-8601 UTC ending in Z. groupBy and filters default to [].",
+    shape: "request contains namespaceId, source, from, to, optional bucketSeconds and offsetSeconds, groupBy, filters, optional seriesLimit and pointLimit, and optional excludeInProgress. Timestamps are ISO-8601 UTC ending in Z. groupBy and filters default to []. Positive offsetSeconds reads earlier data aligned to the requested timeline; use 86400 for yesterday or 604800 for last week. It must be a multiple of stored granularity, at most 366 days. Saved equation inputs accept the same setting, so two copies of a source can compare current and historical values.",
     baseExample: {
       namespaceId: exampleIds.namespaceId,
       source: {

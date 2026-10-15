@@ -14,6 +14,7 @@
  * in `lib/db/derived.ts`, which can read them.
  */
 
+import { validOffsetSeconds, OFFSET_ERROR } from "../query/offset";
 import { validationError, type FieldErrors } from "../errors/application-error";
 import {
   isMetricName,
@@ -66,6 +67,7 @@ export type DerivedDraftInput = {
    */
   confirmedBroadcastDimensionIds: string[];
   missingPolicy: DerivedMissingPolicy;
+  offsetSeconds?: number;
 };
 
 export type DerivedDraftDimension = {
@@ -244,6 +246,7 @@ export function validateDerivedDraftShape(
       push(fields, "inputs", `slot ${input.slot} has an unconfirmed aggregate`);
     }
 
+    if (!validOffsetSeconds(input.offsetSeconds ?? 0)) push(fields, "inputs", `slot ${input.slot}: ${OFFSET_ERROR}`);
     totalFilters += input.filters.length;
     for (const filter of input.filters) {
       if (!filter.label) push(fields, "filters", `slot ${input.slot} has a filter without a label`);
@@ -503,6 +506,7 @@ function parseDraftInput(candidate: unknown, index: number, fields: FieldErrors)
   if (raw.aggregationConfirmed !== undefined && typeof raw.aggregationConfirmed !== "boolean") {
     fail("inputs", "aggregationConfirmed must be a boolean");
   }
+  if (raw.offsetSeconds !== undefined && !validOffsetSeconds(raw.offsetSeconds)) fail("inputs", OFFSET_ERROR);
   if (raw.missingPolicy !== undefined && raw.missingPolicy !== "omit" && raw.missingPolicy !== "zero") {
     fail("inputs", "missingPolicy must be omit or zero");
   }
@@ -541,6 +545,7 @@ function parseDraftInput(candidate: unknown, index: number, fields: FieldErrors)
 
   if (!ok) return null;
   return {
+    offsetSeconds: raw.offsetSeconds as number | undefined,
     slot: raw.slot as number,
     alias: raw.alias as string,
     sourceDefinitionId: raw.sourceDefinitionId as string,

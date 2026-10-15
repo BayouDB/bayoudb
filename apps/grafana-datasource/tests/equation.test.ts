@@ -68,3 +68,17 @@ test("saved full and partial totals preserve each input's grouping on the wire",
   expect(compileChartEquation(invalid).error).toContain("must also be selected on A");
   expect(() => buildEquationApiRequest({ ...query, equation: invalid }, new Date(), new Date())).toThrow();
 });
+
+test("input time offsets survive panel persistence and reach the API with distinguishable legends", () => {
+  const target: BayouQuery = { ...query, offsetSeconds: "1h", equation: { ...query.equation!, name: undefined, expression: "A - C",
+    inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds: input.slot === 2 ? "1d" : undefined })) } };
+  const restored = JSON.parse(JSON.stringify(target));
+  const request = buildEquationApiRequest(restored, new Date("2026-01-02"), new Date("2026-01-03"));
+  expect(parseChartEquationRequest(request)).toEqual(request);
+  expect(request.offsetSeconds).toBe(3600);
+  expect(request.inputs.map(({ offsetSeconds }) => offsetSeconds)).toEqual([undefined, 86400]);
+  const frames = equationResponseToFrames({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId: query.namespaceId! },
+    from: request.from, to: request.to, bucketSeconds: 30, series: [{ labels: {}, points: [{ bucket: request.from, value: 10 }] }] }, restored);
+  expect(frames[0]!.name).toBe("A - C (C 1d ago) · 1h ago");
+  expect(frames[0]!.fields[0]!.values).toEqual([Date.parse(request.from)]);
+});

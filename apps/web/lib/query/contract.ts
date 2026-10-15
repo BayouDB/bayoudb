@@ -1,3 +1,4 @@
+import { validOffsetSeconds, OFFSET_ERROR } from "./offset";
 export const MAX_QUERY_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 export const MAX_QUERY_SERIES = 1_000;
 export const MAX_QUERY_POINTS = 50_000;
@@ -45,6 +46,8 @@ export type DerivedMetricQuerySource = {
 export type QuerySource = MetricQuerySource | DerivedMetricQuerySource;
 
 export type QueryRequest = {
+  /** Fixed duration into the past; timestamps remain on the requested timeline. */
+  offsetSeconds?: number;
   /**
    * The namespace the source is expected to live in. It is required and always
    * checked against Postgres, so a caller holding a definition UUID from another
@@ -181,6 +184,10 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   if (!Number.isFinite(toMs)) fields.to = ["must be an ISO-8601 UTC timestamp ending in Z"];
   if (Number.isFinite(fromMs) && Number.isFinite(toMs) && (toMs <= fromMs || toMs - fromMs > MAX_QUERY_RANGE_MS)) fields.range = ["must be non-empty and no longer than 31 days"];
 
+  const offsetSeconds = body.offsetSeconds;
+  if (offsetSeconds !== undefined && !validOffsetSeconds(offsetSeconds)) fields.offsetSeconds = [OFFSET_ERROR];
+  if (validOffsetSeconds(offsetSeconds) && Number.isFinite(fromMs) && fromMs - offsetSeconds * 1000 < 0) fields.offsetSeconds = ["shifted range must not precede the Unix epoch"];
+
   let bucketSeconds: number | undefined;
   const timeMode = body.timeMode === undefined ? "series" : body.timeMode;
   if (timeMode !== "series" && timeMode !== "range") fields.timeMode = ["must be series or range"];
@@ -224,5 +231,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

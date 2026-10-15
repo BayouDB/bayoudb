@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatOffset } from "@/lib/query/offset";
 import { validateDerivedDraftShape } from "@/lib/derived/draft";
 import {
   alignmentOf,
@@ -172,6 +173,7 @@ export function DerivedReviewStep({
                 <TableHead>Input</TableHead>
                 <TableHead>Pinned version</TableHead>
                 <TableHead>Aggregate</TableHead>
+                <TableHead>Time offset</TableHead>
                 <TableHead>Filters</TableHead>
                 <TableHead>Missing value</TableHead>
                 <TableHead>Alignment</TableHead>
@@ -188,6 +190,7 @@ export function DerivedReviewStep({
                       {AGGREGATION_LABELS[input.aggregation]}
                       {input.percentileLevel === null ? "" : ` ${input.percentileLevel}`}
                     </TableCell>
+                    <TableCell>{input.offsetSeconds ? `${formatOffset(input.offsetSeconds)} ago` : "none"}</TableCell>
                     <TableCell>
                       {input.filters.length
                         ? input.filters.map((filter) => `${filter.label} ${filter.op} ${filter.values.join("/")}`).join("; ")

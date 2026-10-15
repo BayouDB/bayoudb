@@ -1,3 +1,4 @@
+import { parseOffsetDuration } from "../../web/lib/query/offset";
 import type { BayouApiRequest, BayouDerivedVersion, BayouFilter, BayouFunction, BayouQuery, BayouSourceKind } from "./types";
 import { bucketSeconds } from "./interval";
 
@@ -66,6 +67,7 @@ export function completeFilters(target: BayouQuery): BayouFilter[] {
 
 function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: string[], excludeInProgress: boolean) {
   const shared = {
+    ...(target.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(target.offsetSeconds) }),
     from: from.toISOString(),
     to: to.toISOString(),
     groupBy,

@@ -1,3 +1,4 @@
+import { parseOffsetDuration } from "../../web/lib/query/offset";
 import { hasTemplate } from "./templating";
 import { isConfiguredTarget } from "./contract";
 import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
@@ -78,6 +79,7 @@ function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | un
   const input = query.equation?.inputs.find((item) => item.slot === slot);
   if (!input?.definitionId || !input.version) return undefined;
   return { refId: query.refId, namespaceId: query.namespaceId, sourceKind: "metric",
+    ...(input.offsetSeconds === undefined ? {} : { offsetSeconds: input.offsetSeconds }),
     definitionId: input.definitionId, version: { mode: "number", number: input.version }, filters: input.filters };
 }
 
@@ -85,7 +87,7 @@ function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | un
 export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number): string {
   const target = labelDiscoveryTarget(query, slot);
   return JSON.stringify([target?.namespaceId, target?.sourceKind ?? "metric", target?.definitionId,
-    target?.version ?? { mode: "current" }, label,
+    target?.version ?? { mode: "current" }, query.offsetSeconds, target?.offsetSeconds, label,
     (target?.filters ?? []).filter((filter) => filter.label !== label && filter.values.length > 0)]);
 }
 
@@ -373,7 +375,17 @@ export class EditorSession {
     labelErrors.delete(key);
     this.set({ loadingLabels: new Set(this.state.loadingLabels).add(key), labelErrors });
     const { from, to } = this.host.range();
-    void this.host.datasource.getLabelValues(query, label, discovery.valueType, from, to)
+    const discover = () => {
+      try {
+        if (slot !== undefined) {
+          const resolveOffset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.resolved(value) : value) ?? 0;
+          const offsetSeconds = resolveOffset(this.query().offsetSeconds) + resolveOffset(query.offsetSeconds);
+          if (offsetSeconds) query.offsetSeconds = offsetSeconds;
+        }
+        return this.host.datasource.getLabelValues(query, label, discovery.valueType, from, to);
+      } catch (cause) { return Promise.reject(cause); }
+    };
+    void discover()
       .then((values) => {
         // Values discovered in the namespace the operator left behind describe
         // labels the current namespace may not even declare.

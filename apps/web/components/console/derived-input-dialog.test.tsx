@@ -463,3 +463,26 @@ test("the editor value of a configured input round-trips through the dialog unch
   await user.click(screen.getByRole("button", { name: "Save input" }));
   expect(values).toEqual([value]);
 });
+
+test("input offsets save fixed durations and invalid edits cannot save the previous value", async () => {
+  const user = userEvent.setup();
+  const confirmed = mock((_value: DerivedInputEditorValue) => {});
+  const value: DerivedInputEditorValue = { source: sources[0]!, alias: "yesterday", aggregation: "sum", percentileLevel: null, filters: [], missingPolicy: "omit", offsetSeconds: 86400 };
+  render(<Harness value={value} onConfirm={confirmed} />);
+  const offset = screen.getByRole("textbox", { name: "Time offset" });
+  expect((offset as HTMLInputElement).value).toBe("1d");
+  await user.clear(offset);
+  await user.type(offset, "1w");
+  await user.click(saveButton());
+  expect(confirmed.mock.calls[0]![0].offsetSeconds).toBe(604800);
+  await user.clear(offset);
+  await user.type(offset, "1s");
+  expect(saveButton().disabled).toBe(true);
+  await user.clear(offset);
+  await user.type(offset, "invalid");
+  expect(saveButton().disabled).toBe(true);
+  await user.clear(offset);
+  expect(saveButton().disabled).toBe(false);
+  await user.click(saveButton());
+  expect(confirmed.mock.calls.at(-1)![0].offsetSeconds).toBeUndefined();
+});

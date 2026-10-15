@@ -190,6 +190,13 @@
       "when": 1791780218669,
       "tag": "0026_array_source_expressions",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1792032219298,
+      "tag": "0027_query_time_offsets",
+      "breakpoints": true
     }
   ]
 }

@@ -29,6 +29,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/components/console/api";
+import { parseOffsetDuration, formatOffset } from "@/lib/query/offset";
 import { DERIVED_ALIAS } from "@/lib/derived/draft";
 import { MAX_DERIVED_INPUTS, type DerivedAggregation, type DerivedStoredFilter } from "@/lib/db/metadata-types";
 import { MAX_LABEL_FILTERS, MAX_FILTER_VALUES } from "@/lib/query/contract";
@@ -107,6 +108,7 @@ function DerivedInputFilterRow({
   filter,
   filters,
   valueDiscoveryRange,
+  offsetSeconds,
   onChange,
   onRemove,
 }: {
@@ -115,6 +117,7 @@ function DerivedInputFilterRow({
   filter: DerivedStoredFilter;
   filters: readonly DerivedStoredFilter[];
   valueDiscoveryRange: LabelValueDiscoveryRange;
+  offsetSeconds?: number;
   onChange: (filter: DerivedStoredFilter) => void;
   onRemove: () => void;
 }): React.ReactNode {
@@ -125,7 +128,7 @@ function DerivedInputFilterRow({
   const key = JSON.stringify({
     version: source.version,
     label: filter.label,
-    range: valueDiscoveryRange,
+    range: valueDiscoveryRange, offsetSeconds,
     filters: filters.filter((item) => item.label !== filter.label),
   });
   const requestKey = useRef<string | null>(null);
@@ -136,7 +139,7 @@ function DerivedInputFilterRow({
     setFailure(false);
     void api<QueryResponse>("/api/query/v1", {
       method: "POST",
-      body: JSON.stringify(buildLabelValueDiscoveryQuery(source, filter.label, filters, discoveryRange(valueDiscoveryRange))),
+      body: JSON.stringify({ ...buildLabelValueDiscoveryQuery(source, filter.label, filters, discoveryRange(valueDiscoveryRange)), offsetSeconds }),
     }).then((response) => {
       if (requestKey.current === activeKey) setSuggestions(labelValuesFromQueryResponse(response, filter.label));
     }).catch(() => {
@@ -256,6 +259,7 @@ export function DerivedInputDialog({
   onConfirm: (value: DerivedInputEditorValue) => void;
 }) {
   const [draft, setDraft] = useState<DerivedInputEditorValue | null>(value);
+  const [offsetText, setOffsetText] = useState(value?.offsetSeconds ? formatOffset(value.offsetSeconds) : "");
   const [aliasEdited, setAliasEdited] = useState(mode === "edit");
   const [sourceQuery, setSourceQuery] = useState("");
 
@@ -266,6 +270,7 @@ export function DerivedInputDialog({
     if (!open) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- external dialog transaction reset
     setDraft(value);
+    setOffsetText(value?.offsetSeconds ? formatOffset(value.offsetSeconds) : "");
     setAliasEdited(mode === "edit");
     setSourceQuery("");
   }, [open, value, mode]);
@@ -289,7 +294,12 @@ export function DerivedInputDialog({
     && (draft.percentileLevel === null || !(draft.percentileLevel > 0 && draft.percentileLevel < 1)),
   );
   const filtersIncomplete = Boolean(draft?.filters.some((filter) => !filter.values.length));
-  const blocked = !draft || aliasTaken || aliasMalformed || percentileInvalid || filtersIncomplete
+  let offsetError: string | undefined;
+  try {
+    const seconds = parseOffsetDuration(offsetText) ?? 0;
+    if (source && seconds % source.granularitySeconds !== 0) offsetError = `Use a multiple of ${source.granularitySeconds}s.`;
+  } catch (error) { offsetError = error instanceof Error ? error.message : "Invalid time offset"; }
+  const blocked = !!offsetError || !draft || aliasTaken || aliasMalformed || percentileInvalid || filtersIncomplete
     || filterBudget > MAX_LABEL_FILTERS;
 
   function chooseSource(next: DerivedSourceVersion) {
@@ -305,6 +315,7 @@ export function DerivedInputDialog({
         // Filters name this source's own labels, so a different source cannot
         // inherit them.
         filters: current && current.source.sourceMetricVersionId === next.sourceMetricVersionId ? current.filters : [],
+        offsetSeconds: current?.offsetSeconds,
         missingPolicy: current?.missingPolicy ?? "omit",
       };
     });
@@ -385,6 +396,15 @@ export function DerivedInputDialog({
 
           {draft ? (
             <>
+              <Field>
+                <FieldLabel htmlFor="derived-input-offset">Time offset</FieldLabel>
+                <Input id="derived-input-offset" value={offsetText} placeholder="None · e.g. 1d or 1w" aria-invalid={!!offsetError}
+                  onChange={(event) => {
+                    setOffsetText(event.target.value);
+                    try { setDraft({ ...draft, offsetSeconds: parseOffsetDuration(event.target.value) }); } catch { /* Invalid text blocks Save. */ }
+                  }} />
+                {offsetError ? <FieldError>{offsetError}</FieldError> : <FieldDescription>Read earlier data at the same time. 1d means 24 hours; 1w means 7 days.</FieldDescription>}
+              </Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field className="gap-1" data-invalid={aliasTaken || aliasMalformed || undefined}>
                   <FieldLabel htmlFor="derived-input-alias" className="text-xs">Name in the formula</FieldLabel>
@@ -485,12 +505,13 @@ export function DerivedInputDialog({
                   <div className="grid gap-2.5 pt-2">
                     {draft.filters.map((filter, index) => (
                       <DerivedInputFilterRow
-                        key={filter.label}
+                        key={`${filter.label}:${draft.offsetSeconds ?? 0}`}
                         index={index}
                         source={draft.source}
                         filter={filter}
                         filters={draft.filters}
                         valueDiscoveryRange={valueDiscoveryRange}
+                        offsetSeconds={draft.offsetSeconds}
                         onChange={(next) => setDraft({
                           ...draft,
                           filters: draft.filters.map((existing, position) => position === index ? next : existing),
@@ -679,7 +700,7 @@ export function DerivedInputsStep({
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="truncate font-mono text-sm font-medium">{input.alias}</div>
+                  <div className="truncate font-mono text-sm font-medium">{input.alias}{input.offsetSeconds ? <span className="ml-2 text-xs text-muted-foreground">{formatOffset(input.offsetSeconds)} ago</span> : null}</div>
                   <div className="text-muted-foreground truncate">{source ? `${source.definitionName} v${source.version}${source.isCurrent ? "" : " (historical)"}` : "Pinned version unavailable"}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">

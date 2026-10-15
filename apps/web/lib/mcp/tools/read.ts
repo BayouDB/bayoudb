@@ -198,7 +198,7 @@ export function registerReadTools(server: Server): void {
     "query_metric",
     {
       title: "Query metric",
-      description: "Query a base metric or equation. request is the canonical shape documented by get_catalog_operator_guide: namespaceId, source, UTC from/to, optional bucketSeconds, groupBy, filters, limits, and excludeInProgress. Base sources choose aggregation; equations do not. MCP limits are 50 series and 10,000 theoretical cells.",
+      description: "Query a base metric or equation. request is the canonical shape documented by get_catalog_operator_guide: namespaceId, source, UTC from/to, optional bucketSeconds and offsetSeconds, groupBy, filters, limits, and excludeInProgress. Base sources choose aggregation; equations do not. MCP limits are 50 series and 10,000 theoretical cells.",
       inputSchema: z.object({ request: z.record(z.string(), z.unknown()) }),
       outputSchema,
       annotations: annotations(),

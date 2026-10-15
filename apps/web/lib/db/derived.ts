@@ -67,6 +67,7 @@ export type DerivedInputView = {
   filters: DerivedStoredFilter[];
   labelMappings: DerivedLabelMapping[];
   missingPolicy: DerivedMissingPolicy;
+  offsetSeconds?: number;
 };
 
 export type DerivedMetricVersionView = {
@@ -349,6 +350,7 @@ type InputRow = {
   filters: DerivedStoredFilter[];
   labelMappings: DerivedLabelMapping[];
   missingPolicy: DerivedMissingPolicy;
+  offsetSeconds?: number;
 };
 
 const VERSION_COLUMNS = {
@@ -374,6 +376,7 @@ const INPUT_COLUMNS = {
   filters: derivedMetricInputs.filters,
   labelMappings: derivedMetricInputs.labelMappings,
   missingPolicy: derivedMetricInputs.missingPolicy,
+  offsetSeconds: derivedMetricInputs.offsetSeconds,
 } as const;
 
 function inputView(row: InputRow): DerivedInputView {
@@ -389,6 +392,7 @@ function inputView(row: InputRow): DerivedInputView {
     filters: row.filters,
     labelMappings: row.labelMappings,
     missingPolicy: row.missingPolicy,
+    offsetSeconds: row.offsetSeconds,
   };
 }
 
@@ -761,6 +765,7 @@ export function validateDraftAgainstSources(
           : `slot ${input.slot} is a numeric metric, which does not support approx_distinct`,
       );
     }
+    if ((input.offsetSeconds ?? 0) % source.granularitySeconds !== 0) push("inputs", `slot ${input.slot}: offset must be a multiple of stored granularity ${source.granularitySeconds}s`);
     granularities.push(source.granularitySeconds);
 
     const declared = new Set(source.labels.map((label) => label.name));
@@ -854,6 +859,7 @@ async function insertVersion(
       filters: input.filters,
       labelMappings: input.labelMappings,
       missingPolicy: input.missingPolicy,
+      offsetSeconds: input.offsetSeconds ?? 0,
     })),
   );
   return versionId;
@@ -932,6 +938,7 @@ export function derivedVersionSignature(
         input.aggregation,
         input.percentileLevel,
         input.missingPolicy,
+        input.offsetSeconds ?? 0,
         input.filters.map((filter) => [filter.label, filter.op, [...filter.values].sort()]),
         [...input.labelMappings]
           .sort((a, b) => (a.outputDimensionId < b.outputDimensionId ? -1 : 1))

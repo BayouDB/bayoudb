@@ -30,6 +30,7 @@
  * silently point the driver or a formula reference at the wrong input.
  */
 
+import { validateOffset, shiftedTimestamp } from "./offset";
 import type { ClickHouseParameter } from "../clickhouse/client";
 import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
 import type { DerivedAggregation, DerivedFormulaNode } from "../db/metadata-types";
@@ -46,6 +47,7 @@ export type DerivedQueryExecutionRequest = {
   from: string;
   to: string;
   timeMode?: QueryTimeMode;
+  offsetSeconds?: number;
   bucketSeconds?: number;
   groupBy: string[];
   filters: LabelFilter[];
@@ -259,12 +261,22 @@ export function buildDerivedQuery(
   const slots = [...bySlot.keys()].sort((a, b) => a - b);
   const ctes = slots.map((slot) => {
     const input = bySlot.get(slot)!;
+    const offset = (request.offsetSeconds ?? 0) + (input.offsetSeconds ?? 0);
+    validateOffset(offset, input.granularitySeconds, request.from);
+    const shiftedFrom = offset ? bag.bind("DateTime64(3, 'UTC')", shiftedTimestamp(request.from, offset).replace("T", " ").replace(/Z$/, "")) : from;
+    const shiftedTo = offset ? bag.bind("DateTime64(3, 'UTC')", shiftedTimestamp(request.to, offset).replace("T", " ").replace(/Z$/, "")) : to;
+    const inputRange = offset ? `bucket_ts >= ${shiftedFrom} AND bucket_ts < ${shiftedTo}` : timeRange;
+    const shift = offset ? bag.bind("UInt32", String(offset)) : undefined;
+    const inputBucket = !range && shift ? `toStartOfInterval(bucket_ts + toIntervalSecond(${shift}), INTERVAL ${bucketSeconds} SECOND, 'UTC')` : outputBucket;
     const positions = mappedPositions(input);
     const dimensionColumns = positions.map((position) => {
       const label = bag.bind("String", sourceLabelFor(input, active[position]!.id)!);
       return `labels[${label}] AS d_${position}`;
     });
     const predicates = input.filters.map((filter) => labelPredicate(bag, filter.label, filter));
+    if (!range && request.excludeInProgress && (request.offsetSeconds || version.inputs.some((candidate) => candidate.offsetSeconds))) {
+      predicates.push(`${inputBucket} + INTERVAL ${bucketSeconds} SECOND${shift ? ` - toIntervalSecond(${shift})` : ""} <= now64(3)`);
+    }
     if (range && request.excludeInProgress) {
       predicates.push(`bucket_ts + INTERVAL ${input.granularitySeconds} SECOND <= now64(3)`);
     }
@@ -286,12 +298,12 @@ export function buildDerivedQuery(
     return (
       `input_${slot} AS (\n` +
       `  SELECT\n` +
-      `    ${outputBucket} AS output_bucket,\n` +
+      `    ${inputBucket} AS output_bucket,\n` +
       (dimensionColumns.length ? `    ${dimensionColumns.join(",\n    ")},\n` : "") +
       `    ${aggregateSql(input)} AS value\n` +
       `  FROM metrics\n` +
       `  PREWHERE tenant_id = ${tenant} AND metric_id = ${metricId}\n` +
-      `  WHERE ${timeRange}` +
+      `  WHERE ${inputRange}` +
       (predicates.length ? `\n    AND ${predicates.join("\n    AND ")}` : "") +
       `\n  GROUP BY ${["output_bucket", ...positions.map((position) => `d_${position}`)].join(", ")}\n` +
       // A constant-only grouping may be optimized to an empty-key aggregate.
@@ -326,7 +338,7 @@ export function buildDerivedQuery(
   // check their alignment before a formula exists, so touching the AST here
   // would defeat the whole projection.
   const value = () => compileFormula(version.formulaAst, bag, valueRef);
-  const inProgress = request.excludeInProgress && !range
+  const inProgress = request.excludeInProgress && !range && !request.offsetSeconds && !version.inputs.some((input) => input.offsetSeconds)
     ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= ${to}`
     : "";
   const rawInputColumns = slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);

@@ -153,7 +153,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
             method: "POST",
             data,
           });
-          return responseToFrames(response.data, target.refId, target.timeMode);
+          return responseToFrames(response.data, target.refId, target.timeMode, data.offsetSeconds);
         });
       }));
     } catch (cause) {

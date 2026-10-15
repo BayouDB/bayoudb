@@ -142,6 +142,7 @@ export async function resolveDraftForPreviewUsing(
       filters: input.filters,
       labelMappings: input.labelMappings,
       missingPolicy: input.missingPolicy,
+      offsetSeconds: input.offsetSeconds,
       valueType: source.valueType,
       granularitySeconds: source.granularitySeconds,
       sourceLabels: source.labels,

@@ -110,3 +110,16 @@ test("range stats and inactive query drafts ignore granularity variables", () =>
   expect(() => template.query({ ...target, timeMode: "series", bucketSeconds: 60 })).not.toThrow();
   expect(() => template.query({ ...target, timeMode: "series", sourceKind: "inline_equation", equation: { ...target.equation!, bucketSeconds: 60 } })).not.toThrow();
 });
+
+test("time offsets resolve scalar variables for targets and inputs without altering saved text", () => {
+  const template = new BayouTemplating(templateService({ offset: "1d" }));
+  const query: BayouQuery = { refId: "A", offsetSeconds: "$offset", sourceKind: "inline_equation", equation: { expression: "A", inputs: [
+    { slot: 0, aggregation: { kind: "sum" }, groupBy: [], filters: [], offsetSeconds: "$offset" },
+  ] } };
+  const result = template.query(query);
+  expect(result.offsetSeconds).toBe(86400);
+  expect(result.equation!.inputs[0]!.offsetSeconds).toBe(86400);
+  expect(query.offsetSeconds).toBe("$offset");
+  expect(query.equation!.inputs[0]!.offsetSeconds).toBe("$offset");
+  expect(() => new BayouTemplating(templateService({ offset: ["1d", "1w"] })).query(query)).toThrow();
+});

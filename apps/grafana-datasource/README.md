@@ -175,3 +175,20 @@ It also selects entire-range mode in real metric and formula Stat panels and
 verifies save/reload, with screenshots in `grafana-range-stat.png` and
 `grafana-range-formula-stat.png`. Chromium loads the just-built local bundle;
 discovery and query requests pass through Grafana's real authenticated proxy.
+
+### Compare with an earlier period
+
+In **Metrics → Advanced → Time offset**, choose `1d`, `1w`, or a custom duration.
+Duplicate a target and offset one copy to overlay yesterday or last week. Shifted
+series include the offset in their legend and keep the panel's time axis.
+
+In **Formula**, each input has its own **Time offset**. Select CCU twice, leave A
+unshifted, set B to `1d`, and enter `A - B`. Choose **Entire range (stat)** to show
+one difference per group; use `last` for both inputs to compare closing readings.
+Offsets also work on saved equations and accept single-valued dashboard variables.
+The Advanced offset on a formula adds to every input offset.
+
+Durations use fixed UTC seconds (`1d` = 24 hours, `1w` = 7 days), up to 366 days,
+and must be multiples of the stored metric resolution. Missing history produces
+gaps in chart equations. BayouDB aligns timestamps and evaluates the formula on
+the server, before Grafana receives the result.

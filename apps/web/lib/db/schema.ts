@@ -1014,6 +1014,7 @@ export const derivedMetricInputs = pgTable(
       .$type<DerivedLabelMapping[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    offsetSeconds: integer("offset_seconds").notNull().default(0),
     missingPolicy: derivedMetricMissingPolicy("missing_policy").notNull().default("omit"),
   },
   (table) => [
@@ -1030,6 +1031,7 @@ export const derivedMetricInputs = pgTable(
       columns: [table.sourceMetricVersionId, table.sourceDefinitionId],
       foreignColumns: [metricDefinitionVersions.id, metricDefinitionVersions.definitionId],
     }).onDelete("restrict"),
+    check("derived_metric_inputs_offset_check", sql`${table.offsetSeconds} >= 0 AND ${table.offsetSeconds} <= 31622400`),
     check("derived_metric_inputs_slot_range_check", sql`${table.slot} >= 0 AND ${table.slot} <= 7`),
     check("derived_metric_inputs_alias_present_check", sql`length(btrim(${table.alias})) > 0`),
     check(

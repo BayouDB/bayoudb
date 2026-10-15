@@ -1,4 +1,6 @@
 "use client";
+
+import { formatOffset } from "@/lib/query/offset";
 import { BackfillStatus } from "./backfill-status";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -965,6 +967,7 @@ function MetricDetail({
                       return (
                         <li key={input.slot} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-xs">
                           <code className="break-words">{input.alias} = {formula}</code>
+                          {input.offsetSeconds ? <span className="text-muted-foreground">{formatOffset(input.offsetSeconds)} ago</span> : null}
                           {input.slot === row.derived!.currentVersion.driverSlot ? <Badge variant="info">Base metric</Badge> : null}
                           {input.filters.length ? <span className="text-muted-foreground">{input.filters.length} {input.filters.length === 1 ? "filter" : "filters"}</span> : null}
                           {input.slot !== row.derived!.currentVersion.driverSlot ? <span className="text-muted-foreground">missing → {input.missingPolicy}</span> : null}

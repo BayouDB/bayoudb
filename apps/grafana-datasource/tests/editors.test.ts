@@ -210,7 +210,7 @@ test("query builder exposes discovery-backed controls without manual query field
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "bayou-version", "offset-Time-offset"]);
   expect(rendered).toContain("sum(*)");
   expect(rendered).not.toContain("Group by none");
 });
@@ -591,7 +591,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-version", "offset-Time-offset"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");
@@ -939,4 +939,22 @@ test("formula intervals validate the resolved width while preserving the saved v
   expect(view.patches.at(-1)?.equation?.bucketSeconds).toBe("${granularity}");
   const incompatible = await render({ query, resolvedQuery: { ...query, equation: { ...query.equation!, bucketSeconds: 90 } } });
   expect(control(incompatible.tree, "Apply equation")?.props.disabled).toBe(true);
+});
+
+test("time offset controls persist per-input choices and reject invalid offsets before Apply", async () => {
+  const catalog = await render({ query: baseQuery });
+  choose(dropdown(catalog.tree, "offset-Time-offset"), "1d");
+  expect(catalog.patches.at(-1)).toEqual({ offsetSeconds: "1d" });
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A - B", inputs: [0, 1].map((slot) => ({
+    slot, definitionId: definitions[0]!.definitionId, version: 1, aggregation: { kind: "sum" }, groupBy: [], filters: [],
+  })) } };
+  const rendered = await render({ query });
+  choose(dropdown(rendered.tree, "offset-B-time-offset"), "1w");
+  expect(rendered.patches.at(-1)!.equation!.inputs.map(({ offsetSeconds }) => offsetSeconds)).toEqual([undefined, "1w"]);
+  for (const offsetSeconds of ["1s", "-1d", "367d", "invalid"]) {
+    const invalid = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds })) } } });
+    expect(control(invalid.tree, "Apply equation")!.props.disabled).toBe(true);
+  }
+  const history = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds: "1d" })) } } });
+  expect(control(history.tree, "Apply equation")!.props.disabled).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import { compileFormulaExpression } from "../../web/lib/derived/expression";
 import { minimumBucketSeconds } from "../../web/lib/derived/formula";
 import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
@@ -41,9 +42,11 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
   if (!compiled.ast) throw new Error(`${target.refId}: ${compiled.error}`);
   return {
     namespaceId: target.namespaceId,
+    ...(target.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(target.offsetSeconds) }),
     inputs: target.equation.inputs.map((input) => ({
       slot: input.slot, definitionId: input.definitionId!, version: { mode: "number", number: input.version! },
       aggregation: input.aggregation,
+      ...(input.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(input.offsetSeconds) }),
       filters: input.filters.filter((filter) => filter.label && filter.values.length > 0),
       groupBy: input.groupBy,
     })),
@@ -55,7 +58,8 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
 }
 
 export function equationResponseToFrames(response: ChartEquationResponse, target: BayouQuery): GrafanaFrame[] {
-  const title = target.equation?.name?.trim() || target.equation?.expression || "Equation";
+  const offsets = target.equation?.inputs.filter((input) => parseOffsetDuration(input.offsetSeconds)).map((input) => `${inputLetter(input.slot)} ${formatOffset(parseOffsetDuration(input.offsetSeconds)!)} ago`).join(", ");
+  const title = (target.equation?.name?.trim() || `${target.equation?.expression || "Equation"}${offsets ? ` (${offsets})` : ""}`) + (parseOffsetDuration(target.offsetSeconds) ? ` · ${formatOffset(parseOffsetDuration(target.offsetSeconds)!)} ago` : "");
   const range = target.timeMode === "range";
   const width = (response.bucketSeconds ?? NaN) * 1000;
   if (!range && (!Number.isFinite(width) || width <= 0)) throw new Error("BayouDB returned an invalid equation interval");

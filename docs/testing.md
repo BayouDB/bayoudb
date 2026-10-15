@@ -803,6 +803,14 @@ per-row expiry; it intentionally does not wait for background merges.
 
 ## CI
 
+`cd apps/web && bun test ./integration/query-offset.live.ts` checks time offsets
+through authenticated base, chart-equation, saved-equation, and draft-preview
+requests against isolated Postgres and ClickHouse databases. It covers shifted
+half-open bounds, alignment before coarsening, range stats, missing history,
+combined offsets, stored-resolution validation, and historical bucket completion.
+It runs in `test:integration`; Grafana tests cover duration controls, persistence,
+variables, legends, and offset-aware label discovery.
+
 `cd apps/web && bun test ./integration/query-range.live.ts` exercises whole-range
 stats with isolated databases and the real authenticated Query API. It verifies
 unequal-population averages, merged percentiles and distinct counts, non-aligned

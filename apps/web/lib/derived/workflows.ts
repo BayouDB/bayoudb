@@ -190,6 +190,7 @@ async function reviewDerivedMetricSourcesFromViewUsing(
           .filter((dimension) => !mapped.has(dimension.id))
           .map((dimension) => dimension.id),
       missingPolicy: input.missingPolicy,
+      offsetSeconds: input.offsetSeconds,
     };
   });
 
