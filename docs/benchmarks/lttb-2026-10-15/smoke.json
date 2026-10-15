@@ -1,0 +1,770 @@
+{
+  "timestamp": "2026-10-15T19:20:46.234Z",
+  "version": "26.9.19.9",
+  "node": "v26.7.0",
+  "browser": "151.0.7922.34",
+  "cpu": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+  "logicalCpus": 12,
+  "totalMemory": 33564508160,
+  "samples": 3,
+  "hours": 3,
+  "smoke": true,
+  "budget": {
+    "max_memory_usage": 268435456,
+    "max_bytes_before_external_group_by": 134217728,
+    "max_bytes_before_external_sort": 134217728,
+    "max_execution_time": 10,
+    "max_rows_to_read": 5000000,
+    "max_result_rows": 1300000,
+    "max_result_bytes": 402653184,
+    "result_overflow_mode": "throw",
+    "use_query_cache": 0,
+    "log_queries": 1,
+    "log_queries_probability": 1
+  },
+  "discovery": {
+    "tables": [
+      {
+        "name": "metrics",
+        "engine": "AggregatingMergeTree",
+        "total_rows": 0,
+        "sorting_key": "tenant_id, metric_id, bucket_ts, label_hash",
+        "primary_key": "tenant_id, metric_id, bucket_ts, label_hash",
+        "partition_key": "toYYYYMM(bucket_ts)"
+      },
+      {
+        "name": "metrics_ingest",
+        "engine": "Null",
+        "total_rows": 0,
+        "sorting_key": "",
+        "primary_key": "",
+        "partition_key": ""
+      },
+      {
+        "name": "mv_metrics_ingest",
+        "engine": "MaterializedView",
+        "total_rows": null,
+        "sorting_key": "",
+        "primary_key": "",
+        "partition_key": ""
+      }
+    ],
+    "columns": [
+      {
+        "name": "tenant_id",
+        "type": "LowCardinality(String)",
+        "comment": ""
+      },
+      {
+        "name": "metric_id",
+        "type": "UUID",
+        "comment": ""
+      },
+      {
+        "name": "bucket_ts",
+        "type": "DateTime('UTC')",
+        "comment": ""
+      },
+      {
+        "name": "label_hash",
+        "type": "UInt128",
+        "comment": ""
+      },
+      {
+        "name": "granularity_s",
+        "type": "SimpleAggregateFunction(max, UInt32)",
+        "comment": ""
+      },
+      {
+        "name": "labels",
+        "type": "SimpleAggregateFunction(any, Map(String, String))",
+        "comment": ""
+      },
+      {
+        "name": "num_min",
+        "type": "AggregateFunction(min, Float64)",
+        "comment": ""
+      },
+      {
+        "name": "num_max",
+        "type": "AggregateFunction(max, Float64)",
+        "comment": ""
+      },
+      {
+        "name": "num_sum",
+        "type": "AggregateFunction(sum, Float64)",
+        "comment": ""
+      },
+      {
+        "name": "num_count",
+        "type": "AggregateFunction(count)",
+        "comment": ""
+      },
+      {
+        "name": "num_avg",
+        "type": "AggregateFunction(avg, Float64)",
+        "comment": ""
+      },
+      {
+        "name": "num_quantiles",
+        "type": "AggregateFunction(quantilesDD(0.01, 0.5), Float64)",
+        "comment": ""
+      },
+      {
+        "name": "num_first",
+        "type": "AggregateFunction(argMin, Float64, Tuple(DateTime('UTC'), Float64))",
+        "comment": ""
+      },
+      {
+        "name": "num_last",
+        "type": "AggregateFunction(argMax, Float64, Tuple(DateTime('UTC'), Float64))",
+        "comment": ""
+      },
+      {
+        "name": "num_var",
+        "type": "AggregateFunction(varPop, Float64)",
+        "comment": ""
+      },
+      {
+        "name": "str_uniq",
+        "type": "AggregateFunction(uniqCombined(14), String)",
+        "comment": ""
+      }
+    ],
+    "indexes": [
+      {
+        "name": "idx_label_keys",
+        "type_full": "bloom_filter(0.01)",
+        "expr": "mapKeys(labels)",
+        "granularity": 1
+      },
+      {
+        "name": "idx_label_values",
+        "type_full": "bloom_filter(0.01)",
+        "expr": "mapValues(labels)",
+        "granularity": 1
+      },
+      {
+        "name": "idx_label_pairs",
+        "type_full": "bloom_filter(0.01)",
+        "expr": "arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels))",
+        "granularity": 1
+      }
+    ],
+    "parts": [
+      {
+        "parts": 7,
+        "rows": 45360,
+        "bytes": 2999734
+      }
+    ],
+    "sample": [
+      {
+        "bucket_ts": "2026-09-01 00:00:00",
+        "labels": {
+          "series": "0"
+        },
+        "value": 601
+      },
+      {
+        "bucket_ts": "2026-09-01 00:00:05",
+        "labels": {
+          "series": "0"
+        },
+        "value": 201.64503895447027
+      },
+      {
+        "bucket_ts": "2026-09-01 00:00:10",
+        "labels": {
+          "series": "0"
+        },
+        "value": 202.28804413621143
+      }
+    ]
+  },
+  "limitations": [
+    "Synthetic dense single-node warm-cache workload; no concurrent clients",
+    "API point/byte ceilings bypassed only in harness; no authenticated HTTP endpoint timing",
+    "Browser timing is JSON parse and frame preparation, not Grafana rendering",
+    "No gap preservation or equations in this prototype",
+    "512MiB diagnostic raises memory only in the harness; primary cases retain 256MiB"
+  ],
+  "failures": [],
+  "errorLogs": [],
+  "evidence": [
+    {
+      "scenario": "3h-1-series-p99-smoke",
+      "variant": "full",
+      "measurements": [
+        {
+          "queryId": "60133856-df2c-4603-802d-b46cf5085239",
+          "wallMs": 26.130810999999994,
+          "fetchMs": 16.867893000000095,
+          "normalizeMs": 8.960712999999942,
+          "serializeMs": 0.3022049999999581,
+          "upstreamBytes": 341213,
+          "responseBytes": 140718,
+          "points": 2160,
+          "server": {
+            "durationMs": 12,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 11285572,
+            "cpuMicros": 12490
+          }
+        },
+        {
+          "queryId": "8733aae0-1aee-4558-99bc-3e27d7d6c4fb",
+          "wallMs": 21.29513800000018,
+          "fetchMs": 13.516343000000006,
+          "normalizeMs": 7.499164000000064,
+          "serializeMs": 0.27963100000010854,
+          "upstreamBytes": 341213,
+          "responseBytes": 140718,
+          "points": 2160,
+          "server": {
+            "durationMs": 10,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 11285572,
+            "cpuMicros": 10028
+          }
+        },
+        {
+          "queryId": "96d67237-69a9-431b-bf4b-af2866474e31",
+          "wallMs": 19.352664000000004,
+          "fetchMs": 11.748821000000135,
+          "normalizeMs": 7.334303999999975,
+          "serializeMs": 0.26953899999989517,
+          "upstreamBytes": 341213,
+          "responseBytes": 140718,
+          "points": 2160,
+          "server": {
+            "durationMs": 8,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 10595047,
+            "cpuMicros": 8476
+          }
+        }
+      ],
+      "nullQueries": [
+        "20ccdad6-4e1a-4ee9-b36b-b20437bdf61e",
+        "59a005f1-70f8-4f5c-a4f7-79fdb43f09f9",
+        "2b9acc78-b254-42b3-8aaf-257166874dd6"
+      ],
+      "gzipBytes": 7324,
+      "browserMs": [
+        1,
+        1,
+        1.5999999940395355,
+        0.800000011920929,
+        1
+      ],
+      "browserHeapBytes": [
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000
+      ],
+      "summary": {
+        "wallMs": 21.29513800000018,
+        "fetchMs": 13.516343000000006,
+        "normalizeMs": 7.499164000000064,
+        "serializeMs": 0.27963100000010854,
+        "serverMs": 10,
+        "serverCpuMs": 10.028,
+        "peakMemoryBytes": 11285572,
+        "nullServerMs": 7,
+        "nullCpuMs": 6.955,
+        "browserMs": 1,
+        "upstreamBytes": 341213,
+        "responseBytes": 140718,
+        "gzipBytes": 7324,
+        "points": 2160,
+        "readRows": 2160
+      }
+    },
+    {
+      "scenario": "3h-1-series-p99-smoke",
+      "variant": "lttb-1500",
+      "measurements": [
+        {
+          "queryId": "52d5fc2d-8ac9-4e41-b53d-59e1094ac2db",
+          "wallMs": 19.210098000000016,
+          "fetchMs": 13.839825000000019,
+          "normalizeMs": 5.201565999999957,
+          "serializeMs": 0.16870700000004035,
+          "upstreamBytes": 236953,
+          "responseBytes": 97838,
+          "points": 1500,
+          "server": {
+            "durationMs": 10,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 11137160,
+            "cpuMicros": 10826
+          }
+        },
+        {
+          "queryId": "77158cfa-b04d-4025-bee3-1b434ff1cf96",
+          "wallMs": 21.264770999999882,
+          "fetchMs": 15.937355999999909,
+          "normalizeMs": 5.1464240000000245,
+          "serializeMs": 0.18099099999994905,
+          "upstreamBytes": 236953,
+          "responseBytes": 97838,
+          "points": 1500,
+          "server": {
+            "durationMs": 13,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 11137160,
+            "cpuMicros": 13072
+          }
+        },
+        {
+          "queryId": "3c9c04bd-9549-4bd0-b6f9-91b1a2577733",
+          "wallMs": 19.21976399999994,
+          "fetchMs": 13.797234000000117,
+          "normalizeMs": 5.250688999999966,
+          "serializeMs": 0.17184099999985847,
+          "upstreamBytes": 236953,
+          "responseBytes": 97838,
+          "points": 1500,
+          "server": {
+            "durationMs": 10,
+            "readRows": 2160,
+            "readBytes": 233310,
+            "memoryBytes": 11137160,
+            "cpuMicros": 10955
+          }
+        }
+      ],
+      "nullQueries": [
+        "7796d2b4-0a27-407c-9f98-5d25e0068661",
+        "80d1ca2a-1cc1-4ff8-8afe-675d21a49265",
+        "d96ed6cc-f083-4ef7-bfb1-ff76b5127412"
+      ],
+      "gzipBytes": 5637,
+      "browserMs": [
+        0.5,
+        0.5,
+        0.5999999940395355,
+        0.5999999940395355,
+        1.4000000059604645
+      ],
+      "browserHeapBytes": [
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000
+      ],
+      "summary": {
+        "wallMs": 19.21976399999994,
+        "fetchMs": 13.839825000000019,
+        "normalizeMs": 5.201565999999957,
+        "serializeMs": 0.17184099999985847,
+        "serverMs": 10,
+        "serverCpuMs": 10.955,
+        "peakMemoryBytes": 11137160,
+        "nullServerMs": 10,
+        "nullCpuMs": 10.491,
+        "browserMs": 0.5999999940395355,
+        "upstreamBytes": 236953,
+        "responseBytes": 97838,
+        "gzipBytes": 5637,
+        "points": 1500,
+        "readRows": 2160
+      }
+    },
+    {
+      "scenario": "3h-10-series-sum-smoke",
+      "variant": "full",
+      "measurements": [
+        {
+          "queryId": "db67b1b2-d690-49de-abac-4c79a8408f4d",
+          "wallMs": 110.420752,
+          "fetchMs": 39.62117900000021,
+          "normalizeMs": 65.38357799999994,
+          "serializeMs": 5.415994999999839,
+          "upstreamBytes": 3335247,
+          "responseBytes": 1393087,
+          "points": 21600,
+          "server": {
+            "durationMs": 28,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 21558925,
+            "cpuMicros": 46587
+          }
+        },
+        {
+          "queryId": "3c1791e6-a998-4f33-a22e-93964c5b83d8",
+          "wallMs": 109.65766399999984,
+          "fetchMs": 39.16456500000004,
+          "normalizeMs": 64.88559200000009,
+          "serializeMs": 5.607506999999714,
+          "upstreamBytes": 3335247,
+          "responseBytes": 1393087,
+          "points": 21600,
+          "server": {
+            "durationMs": 29,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 17245071,
+            "cpuMicros": 47522
+          }
+        },
+        {
+          "queryId": "85b8a6e7-9420-451c-b05d-b1a5e6fe8b2c",
+          "wallMs": 104.86707699999988,
+          "fetchMs": 42.28503299999966,
+          "normalizeMs": 57.1169060000002,
+          "serializeMs": 5.4651380000000245,
+          "upstreamBytes": 3335247,
+          "responseBytes": 1393087,
+          "points": 21600,
+          "server": {
+            "durationMs": 32,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 17253355,
+            "cpuMicros": 51968
+          }
+        }
+      ],
+      "nullQueries": [
+        "32ab4c05-febc-4a49-8024-237c37988a82",
+        "53755a75-c232-43b9-afb4-dfe3b28185d1",
+        "2e4a349e-c255-460a-bb4d-5ad09a5daf7e"
+      ],
+      "gzipBytes": 272044,
+      "browserMs": [
+        9.100000023841858,
+        11.199999988079071,
+        7.4000000059604645,
+        8.599999994039536,
+        9.300000011920929
+      ],
+      "browserHeapBytes": [
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000
+      ],
+      "summary": {
+        "wallMs": 109.65766399999984,
+        "fetchMs": 39.62117900000021,
+        "normalizeMs": 64.88559200000009,
+        "serializeMs": 5.4651380000000245,
+        "serverMs": 29,
+        "serverCpuMs": 47.522,
+        "peakMemoryBytes": 21558925,
+        "nullServerMs": 18,
+        "nullCpuMs": 39.35,
+        "browserMs": 9.100000023841858,
+        "upstreamBytes": 3335247,
+        "responseBytes": 1393087,
+        "gzipBytes": 272044,
+        "points": 21600,
+        "readRows": 43200
+      }
+    },
+    {
+      "scenario": "3h-10-series-sum-smoke",
+      "variant": "lttb-1500",
+      "measurements": [
+        {
+          "queryId": "65842d6e-5d1e-4e59-975c-32646703803d",
+          "wallMs": 85.35232099999985,
+          "fetchMs": 35.757554999999684,
+          "normalizeMs": 46.00120400000014,
+          "serializeMs": 3.59356200000002,
+          "upstreamBytes": 2316062,
+          "responseBytes": 967902,
+          "points": 15000,
+          "server": {
+            "durationMs": 27,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 16842350,
+            "cpuMicros": 50438
+          }
+        },
+        {
+          "queryId": "24b177d0-365e-473b-a922-c845fc0a6d15",
+          "wallMs": 95.66147799999999,
+          "fetchMs": 36.76056400000016,
+          "normalizeMs": 53.968941000000086,
+          "serializeMs": 4.9319729999997435,
+          "upstreamBytes": 2316062,
+          "responseBytes": 967902,
+          "points": 15000,
+          "server": {
+            "durationMs": 29,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 17121338,
+            "cpuMicros": 53104
+          }
+        },
+        {
+          "queryId": "cddb15d0-937e-4352-9b3e-efc7eed79b17",
+          "wallMs": 84.4145169999997,
+          "fetchMs": 36.426086999999825,
+          "normalizeMs": 44.10410200000024,
+          "serializeMs": 3.884327999999641,
+          "upstreamBytes": 2316062,
+          "responseBytes": 967902,
+          "points": 15000,
+          "server": {
+            "durationMs": 29,
+            "readRows": 43200,
+            "readBytes": 2937780,
+            "memoryBytes": 17002474,
+            "cpuMicros": 54079
+          }
+        }
+      ],
+      "nullQueries": [
+        "ee19d063-c6ac-4b90-bd9b-6bb503cf0e15",
+        "2c10c2f5-32fa-45bb-88a7-2a059b157632",
+        "f88a16af-a5e9-42da-bc0a-5bb2778d4dc4"
+      ],
+      "gzipBytes": 192057,
+      "browserMs": [
+        5.9000000059604645,
+        5.800000011920929,
+        6.0999999940395355,
+        5.4000000059604645,
+        5.4000000059604645
+      ],
+      "browserHeapBytes": [
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000,
+        10000000
+      ],
+      "summary": {
+        "wallMs": 85.35232099999985,
+        "fetchMs": 36.426086999999825,
+        "normalizeMs": 46.00120400000014,
+        "serializeMs": 3.884327999999641,
+        "serverMs": 29,
+        "serverCpuMs": 53.104,
+        "peakMemoryBytes": 17121338,
+        "nullServerMs": 17,
+        "nullCpuMs": 42.99,
+        "browserMs": 5.800000011920929,
+        "upstreamBytes": 2316062,
+        "responseBytes": 967902,
+        "gzipBytes": 192057,
+        "points": 15000,
+        "readRows": 43200
+      }
+    }
+  ],
+  "logs": [
+    {
+      "query_id": "60133856-df2c-4603-802d-b46cf5085239",
+      "durationMs": 12,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11285572,
+      "cpuMicros": 12490
+    },
+    {
+      "query_id": "20ccdad6-4e1a-4ee9-b36b-b20437bdf61e",
+      "durationMs": 7,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 10584015,
+      "cpuMicros": 6986
+    },
+    {
+      "query_id": "52d5fc2d-8ac9-4e41-b53d-59e1094ac2db",
+      "durationMs": 10,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 10826
+    },
+    {
+      "query_id": "7796d2b4-0a27-407c-9f98-5d25e0068661",
+      "durationMs": 10,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 10469
+    },
+    {
+      "query_id": "77158cfa-b04d-4025-bee3-1b434ff1cf96",
+      "durationMs": 13,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 13072
+    },
+    {
+      "query_id": "80d1ca2a-1cc1-4ff8-8afe-675d21a49265",
+      "durationMs": 11,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 11519
+    },
+    {
+      "query_id": "8733aae0-1aee-4558-99bc-3e27d7d6c4fb",
+      "durationMs": 10,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11285572,
+      "cpuMicros": 10028
+    },
+    {
+      "query_id": "59a005f1-70f8-4f5c-a4f7-79fdb43f09f9",
+      "durationMs": 7,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 10584015,
+      "cpuMicros": 6955
+    },
+    {
+      "query_id": "96d67237-69a9-431b-bf4b-af2866474e31",
+      "durationMs": 8,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 10595047,
+      "cpuMicros": 8476
+    },
+    {
+      "query_id": "2b9acc78-b254-42b3-8aaf-257166874dd6",
+      "durationMs": 6,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 10584015,
+      "cpuMicros": 6091
+    },
+    {
+      "query_id": "3c9c04bd-9549-4bd0-b6f9-91b1a2577733",
+      "durationMs": 10,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 10955
+    },
+    {
+      "query_id": "d96ed6cc-f083-4ef7-bfb1-ff76b5127412",
+      "durationMs": 10,
+      "readRows": 2160,
+      "readBytes": 233310,
+      "memoryBytes": 11137160,
+      "cpuMicros": 10491
+    },
+    {
+      "query_id": "db67b1b2-d690-49de-abac-4c79a8408f4d",
+      "durationMs": 28,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 21558925,
+      "cpuMicros": 46587
+    },
+    {
+      "query_id": "32ab4c05-febc-4a49-8024-237c37988a82",
+      "durationMs": 18,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 18448172,
+      "cpuMicros": 40165
+    },
+    {
+      "query_id": "65842d6e-5d1e-4e59-975c-32646703803d",
+      "durationMs": 27,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 16842350,
+      "cpuMicros": 50438
+    },
+    {
+      "query_id": "ee19d063-c6ac-4b90-bd9b-6bb503cf0e15",
+      "durationMs": 16,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 13903487,
+      "cpuMicros": 42990
+    },
+    {
+      "query_id": "24b177d0-365e-473b-a922-c845fc0a6d15",
+      "durationMs": 29,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 17121338,
+      "cpuMicros": 53104
+    },
+    {
+      "query_id": "2c10c2f5-32fa-45bb-88a7-2a059b157632",
+      "durationMs": 17,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 17496898,
+      "cpuMicros": 42617
+    },
+    {
+      "query_id": "3c1791e6-a998-4f33-a22e-93964c5b83d8",
+      "durationMs": 29,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 17245071,
+      "cpuMicros": 47522
+    },
+    {
+      "query_id": "53755a75-c232-43b9-afb4-dfe3b28185d1",
+      "durationMs": 19,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 13818375,
+      "cpuMicros": 39350
+    },
+    {
+      "query_id": "85b8a6e7-9420-451c-b05d-b1a5e6fe8b2c",
+      "durationMs": 32,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 17253355,
+      "cpuMicros": 51968
+    },
+    {
+      "query_id": "2e4a349e-c255-460a-bb4d-5ad09a5daf7e",
+      "durationMs": 14,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 13335211,
+      "cpuMicros": 32679
+    },
+    {
+      "query_id": "cddb15d0-937e-4352-9b3e-efc7eed79b17",
+      "durationMs": 29,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 17002474,
+      "cpuMicros": 54079
+    },
+    {
+      "query_id": "f88a16af-a5e9-42da-bc0a-5bb2778d4dc4",
+      "durationMs": 17,
+      "readRows": 43200,
+      "readBytes": 2937780,
+      "memoryBytes": 14939771,
+      "cpuMicros": 45027
+    }
+  ]
+}
