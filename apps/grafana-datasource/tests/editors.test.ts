@@ -949,8 +949,17 @@ test("time offset controls persist per-input choices and reject invalid offsets 
     slot, definitionId: definitions[0]!.definitionId, version: 1, aggregation: { kind: "sum" }, groupBy: [], filters: [],
   })) } };
   const rendered = await render({ query });
-  choose(dropdown(rendered.tree, "offset-B-time-offset"), "1w");
-  expect(rendered.patches.at(-1)!.equation!.inputs.map(({ offsetSeconds }) => offsetSeconds)).toEqual([undefined, "1w"]);
+  expect(elements(rendered.tree, "combobox").some((element) => element.props.id === "offset-B-time-offset")).toBe(false);
+  (control(rendered.tree, "Add time offset to B")!.props.onClick as () => void)();
+  const editing = await render({ query: { ...query, ...rendered.patches.at(-1) } });
+  choose(dropdown(editing.tree, "offset-B-time-offset"), "1w");
+  expect(editing.patches.at(-1)!.equation!.inputs.map(({ offsetSeconds }) => offsetSeconds)).toEqual([undefined, "1w"]);
+  const configured = await render({ query: { ...query, ...editing.patches.at(-1) } });
+  expect(dropdown(configured.tree, "offset-B-time-offset").props.value).toBe("1w");
+  (control(configured.tree, "Remove time offset from B")!.props.onClick as () => void)();
+  const removed = await render({ query: { ...query, ...configured.patches.at(-1) } });
+  expect(control(removed.tree, "Add time offset to B")).toBeDefined();
+  expect(elements(removed.tree, "combobox").some((element) => element.props.id === "offset-B-time-offset")).toBe(false);
   for (const offsetSeconds of ["1s", "-1d", "367d", "invalid"]) {
     const invalid = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds })) } } });
     expect(control(invalid.tree, "Apply equation")!.props.disabled).toBe(true);

@@ -964,7 +964,7 @@ export function QueryEditorForm({
   );
 }
 
-function TimeOffset({ value, label = "Time offset", onChange }: { value?: number | string; label?: string; onChange(value: string | undefined): void }) {
+function TimeOffset({ value, label = "Time offset", disabled, onChange }: { value?: number | string; label?: string; disabled?: boolean; onChange(value: string | undefined): void }) {
   const selected = typeof value === "number" ? formatOffset(value) : value ?? "";
   const presets = [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }];
   // Grafana 12.4 seeds the keyboard highlight from the selected option's index,
@@ -973,7 +973,7 @@ function TimeOffset({ value, label = "Time offset", onChange }: { value?: number
     ...presets.filter((option) => option.value !== selected)];
   return h("div", { style: STYLES.field },
     h(Dropdown, { id: `offset-${label.replaceAll(" ", "-")}`, label, stacked: true, width: 30, createCustomValue: true,
-      value: selected, options,
+      value: selected, options, disabled,
       onChange: (option) => onChange(option.value || undefined) }),
     h("p", { style: STYLES.muted }, "Earlier data, aligned to this period (1d = 24h)"));
 }
@@ -1063,6 +1063,9 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
             h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled || !metadata?.labels.length ? 0.4 : 0.8, padding: "3px 6px" },
               "aria-label": `+ Filter ${letter}`, title: `Filter input ${letter}`, disabled: disabled || !metadata?.labels.length,
               onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, "+ Filter"),
+            input.offsetSeconds === undefined ? h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled ? 0.4 : 0.8, padding: "3px 6px" },
+              "aria-label": `Add time offset to ${letter}`, title: `Compare input ${letter} with earlier data`, disabled,
+              onClick: () => patchInput(input.slot, { offsetSeconds: "" }) }, "+ Time offset") : null,
             h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
               onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
@@ -1083,7 +1086,10 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
             h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
               : input.groupBy.length === 0 ? query.timeMode === "range" ? "One range total, shared across chart groups" : "One total per bucket, shared across chart groups"
               : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
-          h(TimeOffset, { label: `${letter} time offset`, value: input.offsetSeconds, onChange: (offsetSeconds) => patchInput(input.slot, { offsetSeconds }) }),
+          input.offsetSeconds !== undefined ? h("div", { style: { ...STYLES.row, alignItems: "flex-start", marginLeft: 32 } },
+            h(TimeOffset, { label: `${letter} time offset`, value: input.offsetSeconds, disabled, onChange: (offsetSeconds) => patchInput(input.slot, { offsetSeconds }) }),
+            h("button", { type: "button", style: { ...STYLES.textAction, marginTop: 22 }, "aria-label": `Remove time offset from ${letter}`, title: "Remove time offset", disabled,
+              onClick: () => patchInput(input.slot, { offsetSeconds: undefined }) }, "×")) : null,
           ...filters.map((filter, index) => {
             const key = labelDiscoveryKey(query, filter.label, input.slot);
             return h("div", { key: `${index}:${filter.label}`, style: { ...STYLES.row, marginLeft: 28, paddingLeft: 12, borderLeft: `2px solid ${BORDER}` } },
