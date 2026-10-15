@@ -2,6 +2,7 @@ import { validateOffset, shiftedTimestamp } from "./offset";
 import type { ClickHouseParameter } from "../clickhouse/client";
 import type { MetricQueryRequest } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
+import { samplingSql } from "./sampling";
 
 export type BuiltMetricQuery = { sql: string; parameters: Record<string, ClickHouseParameter> };
 
@@ -84,8 +85,7 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
     aggregate = `${functions[aggregation.kind]} AS value`;
   }
 
-  return {
-    sql: `WITH
+  const core = `WITH
   mapFilter((k, v) -> has({group_by:Array(String)}, k), labels) AS projected_labels,
   ${range ? (offset ? "{display_from:DateTime64(3, 'UTC')}" : "{from:DateTime64(3, 'UTC')}") : `toStartOfInterval(${offset ? "bucket_ts + toIntervalSecond({offset:UInt32})" : "bucket_ts"}, INTERVAL ${bucketSeconds} SECOND, 'UTC')`} AS output_bucket
 SELECT
@@ -96,7 +96,19 @@ SELECT
 FROM metrics
 PREWHERE tenant_id = {tenant:String} AND metric_id IN (${metricParameters})
 WHERE bucket_ts >= {from:DateTime64(3, 'UTC')} AND bucket_ts < {to:DateTime64(3, 'UTC')}${predicates.length ? `\n  AND ${predicates.join("\n  AND ")}` : ""}
-GROUP BY metric_id, output_bucket, projected_labels
+GROUP BY metric_id, output_bucket, projected_labels`;
+  if (request.downsample && !range) {
+    const completed = request.excludeInProgress ? ` HAVING output_bucket + INTERVAL ${bucketSeconds - offset} SECOND <= now64(3)` : "";
+    const percentile = aggregation.kind === "percentiles";
+    return { parameters, sql: samplingSql(`SELECT selected_metric_id AS identity, projected_labels AS labels,
+      ${percentile ? "measurement_index" : "toUInt8(0) AS measurement_index"},
+      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts,
+      ${percentile ? "values[measurement_index + 1]" : "value"} AS value
+      FROM (${core}${completed})${percentile ? " ARRAY JOIN arrayMap(i -> i - 1, arrayEnumerate(values)) AS measurement_index" : ""}`,
+      request, bucketSeconds, aggregation.kind === "count" || aggregation.kind === "approx_distinct") };
+  }
+  return {
+    sql: `${core}
 ORDER BY metric_id ASC, output_bucket ASC, projected_labels ASC
 LIMIT ${request.pointLimit + 1}
 FORMAT JSONEachRow`,

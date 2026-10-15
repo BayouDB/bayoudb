@@ -377,6 +377,7 @@ FORMAT JSONEachRow`,
 
     const live = buildDerivedQuery(version(), request({ excludeInProgress: true }), "result", "default");
     expect(live.sql.match(/driver\.output_bucket \+ INTERVAL 90 SECOND <=/g)?.length).toBe(1);
+    expect(live.sql).toContain("driver.output_bucket + INTERVAL 90 SECOND <= now64(3)");
   });
 
   test("join keys are length-prefixed nowhere, because dimensions join as typed columns", () => {

@@ -467,6 +467,16 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
   ));
 }
 
+function SamplingOptions({ query, onPatch }: Pick<QueryEditorFormProps, "query" | "onPatch">) {
+  return h("div", { style: STYLES.field },
+    h(Dropdown, { id: `bayou-${query.refId}-sampling`, label: "Sampling", stacked: true, width: 30,
+      value: query.sampling ?? "auto", disabled: query.timeMode === "range",
+      options: [{ value: "auto", label: "Auto · panel Max data points" }, { value: "off", label: "Off · all points" }],
+      onChange: (option) => onPatch({ sampling: option.value as "auto" | "off" }) }),
+    h("p", { style: STYLES.muted }, query.timeMode === "range" ? "Entire-range stats are never sampled."
+      : "Auto preserves the aggregation interval. Use Off for calculations, stacks, or bands that need full, aligned points."));
+}
+
 export function QueryEditorForm({
   query,
   templateError,
@@ -938,6 +948,7 @@ export function QueryEditorForm({
         version.mode === "number" ? ` · pinned to v${version.number}` : version.mode === "all" ? " · all versions" : ""),
       // Restore Grafana's inherited box sizing across the browser's details content wrapper.
       h("div", { style: { ...STYLES.section, boxSizing: "border-box", gap: 16, paddingTop: 12 } },
+        h(SamplingOptions, { query, onPatch }),
         h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }) }),
         h("div", { style: STYLES.field },
           h(Dropdown, {
@@ -1166,6 +1177,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
           return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
         })),
       h("div", { style: { ...STYLES.section, boxSizing: "border-box", gap: 10, paddingTop: 12 } },
+        h(SamplingOptions, { query, onPatch }),
         h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }, false) }),
         h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
         h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {

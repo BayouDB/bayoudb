@@ -1,4 +1,5 @@
 import { validOffsetSeconds, OFFSET_ERROR } from "./offset";
+import type { Downsample } from "./sampling";
 export const MAX_QUERY_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 export const MAX_QUERY_SERIES = 1_000;
 export const MAX_QUERY_POINTS = 50_000;
@@ -46,6 +47,7 @@ export type DerivedMetricQuerySource = {
 export type QuerySource = MetricQuerySource | DerivedMetricQuerySource;
 
 export type QueryRequest = {
+  downsample?: Downsample;
   /** Fixed duration into the past; timestamps remain on the requested timeline. */
   offsetSeconds?: number;
   /**
@@ -191,6 +193,16 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   let bucketSeconds: number | undefined;
   const timeMode = body.timeMode === undefined ? "series" : body.timeMode;
   if (timeMode !== "series" && timeMode !== "range") fields.timeMode = ["must be series or range"];
+  let downsample: Downsample | undefined;
+  if (body.downsample !== undefined) {
+    const candidate = object(body.downsample);
+    if (!candidate || candidate.method !== "lttb" || !Number.isSafeInteger(candidate.maxPointsPerSeries)
+      || Number(candidate.maxPointsPerSeries) < 1 || Number(candidate.maxPointsPerSeries) > MAX_QUERY_POINTS
+      || Object.keys(candidate).some(key => key !== "method" && key !== "maxPointsPerSeries")) {
+      fields.downsample = ["must specify method lttb and maxPointsPerSeries from 1 through 50000"];
+    } else downsample = { method: "lttb", maxPointsPerSeries: Number(candidate.maxPointsPerSeries) };
+    if (timeMode === "range") fields.downsample = ["must be omitted for an entire-range query"];
+  }
   if (body.bucketSeconds !== undefined) {
     if (!Number.isSafeInteger(body.bucketSeconds) || Number(body.bucketSeconds) <= 0 || Number(body.bucketSeconds) > MAX_QUERY_RANGE_MS / 1000) fields.bucketSeconds = ["must be a positive whole number no larger than 31 days"];
     else bucketSeconds = Number(body.bucketSeconds);
@@ -231,5 +243,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { ...(downsample ? { downsample } : {}), ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

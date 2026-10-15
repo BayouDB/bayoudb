@@ -1,4 +1,5 @@
 import type { DerivedFormulaNode } from "../db/metadata-types";
+import type { SampledPoint, SamplingMetadata } from "./sampling";
 import { walkFormula } from "../derived/formula";
 import { MAX_LABEL_FILTERS, parseQueryRequest, QueryValidationError, type LabelFilter, type MetricQuerySource, type QueryRequest } from "./contract";
 
@@ -20,14 +21,14 @@ export type ChartEquationResponse = {
   from: string;
   to: string;
   bucketSeconds?: number;
-  series: { labels: Record<string, string>; points: { bucket: string; value: number }[] }[];
+  series: { labels: Record<string, string>; points: SampledPoint[]; sampling?: SamplingMetadata }[];
 };
 
 export function parseChartEquationRequest(value: unknown): ChartEquationRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new QueryValidationError({ body: ["must be an object"] });
   const body = value as Record<string, unknown>;
   if (body.source !== undefined || body.filters !== undefined) throw new QueryValidationError({ inputs: ["choose metrics and filters on each input"] });
-  const allowed = new Set(["namespaceId", "from", "to", "timeMode", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "offsetSeconds", "inputs", "formulaAst"]);
+  const allowed = new Set(["namespaceId", "from", "to", "timeMode", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "offsetSeconds", "inputs", "formulaAst", "downsample"]);
   if (Object.keys(body).some((key) => !allowed.has(key))) throw new QueryValidationError({ body: ["contains unsupported chart equation fields"] });
   if (!Array.isArray(body.inputs) || body.inputs.length < 1 || body.inputs.length > MAX_CHART_INPUTS) {
     throw new QueryValidationError({ inputs: ["choose one through four metric inputs"] });
@@ -84,7 +85,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   }
   const top = parseQueryRequest({ ...body, source: { kind: "metric", definitionId: inputs[0]!.definitionId, aggregation: inputs[0]!.aggregation } });
   const { namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress } = shared!;
-  return { ...(top.offsetSeconds === undefined ? {} : { offsetSeconds: top.offsetSeconds }), namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
+  return { ...(top.downsample ? { downsample: top.downsample } : {}), ...(top.offsetSeconds === undefined ? {} : { offsetSeconds: top.offsetSeconds }), namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
 }
 
 /** Array order owns the output shape; stable slots only identify formula operands. */

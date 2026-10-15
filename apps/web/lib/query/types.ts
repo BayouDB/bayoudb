@@ -1,4 +1,5 @@
 import type { LabelDeclaration } from "../db/metadata-types";
+import type { SamplingMetadata } from "./sampling";
 /** Query metadata intentionally excludes base extraction label scope. */
 export type QueryLabelDeclaration = Pick<LabelDeclaration, "name" | "path">;
 
@@ -22,8 +23,9 @@ export type Measurement =
   | { kind: "aggregate"; aggregation: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
   | { kind: "percentile"; level: number };
 
-export type QueryPoint = { bucket: string; value: number };
+export type QueryPoint = { bucket: string; value: number; breakBefore?: boolean };
 export type QuerySeries = {
+  sampling?: SamplingMetadata;
   /**
    * The immutable version row this series came from: a metric version UUID for
    * a base source, a derived version UUID for a derived one.

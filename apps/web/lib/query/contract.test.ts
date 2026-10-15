@@ -21,6 +21,18 @@ function metricSource(overrides: Record<string, unknown>) {
 }
 
 describe("query v1 contract", () => {
+  test("sampling is explicit, strictly bounded and forbidden for range statistics", () => {
+    for (const body of [valid, derived]) {
+      expect(parseQueryRequest(body)).not.toHaveProperty("downsample");
+      const downsample = { method: "lttb" as const, maxPointsPerSeries: 1000 };
+      expect(parseQueryRequest({ ...body, downsample }).downsample).toEqual(downsample);
+      expect(() => parseQueryRequest({ ...body, downsample, timeMode: "range" })).toThrow(QueryValidationError);
+      for (const bad of [null, {}, { ...downsample, method: "avg" }, { ...downsample, extra: true },
+        ...[0, -1, 1.5, "1000", Infinity, 50_001].map(maxPointsPerSeries => ({ ...downsample, maxPointsPerSeries }))]) {
+        expect(() => parseQueryRequest({ ...body, downsample: bad })).toThrow(QueryValidationError);
+      }
+    }
+  });
   test("range mode excludes bucket width and rejects unknown modes for either source kind", () => {
     for (const body of [valid, derived]) {
       expect(parseQueryRequest(body).timeMode).toBe("series");

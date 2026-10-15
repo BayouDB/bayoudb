@@ -65,7 +65,13 @@ export function completeFilters(target: BayouQuery): BayouFilter[] {
   return (target.filters ?? []).filter((filter) => filter.label.length > 0 && filter.values.length > 0);
 }
 
-function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: string[], excludeInProgress: boolean) {
+export function chartSampling(target: BayouQuery, maxDataPoints?: number) {
+  if (target.timeMode === "range" || target.sampling === "off" || maxDataPoints === undefined) return {};
+  const count = Number.isFinite(maxDataPoints) && maxDataPoints >= 1 ? Math.floor(maxDataPoints) : 1000;
+  return { downsample: { method: "lttb" as const, maxPointsPerSeries: Math.min(50_000, count) } };
+}
+
+function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: string[], excludeInProgress: boolean, maxDataPoints?: number) {
   const shared = {
     ...(target.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(target.offsetSeconds) }),
     from: from.toISOString(),
@@ -76,6 +82,7 @@ function sharedRequestFields(target: BayouQuery, from: Date, to: Date, groupBy: 
     pointLimit: 50_000,
   };
   return {
+    ...chartSampling(target, maxDataPoints),
     ...shared,
     ...(target.timeMode === "range" ? { timeMode: "range" as const } : target.bucketSeconds !== undefined ? { bucketSeconds: bucketSeconds(target.bucketSeconds) } : {}),
     ...(excludeInProgress ? { excludeInProgress: true } : {}),
@@ -99,7 +106,7 @@ function requireScope(target: BayouQuery): { namespaceId: string; definitionId: 
  * an aggregation for a derived source is rejected by the API, which is the
  * behavior we want — the version decides, not the panel.
  */
-export function buildDerivedApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false): BayouApiRequest {
+export function buildDerivedApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false, maxDataPoints?: number): BayouApiRequest {
   const { namespaceId, definitionId } = requireScope(target);
   const version = target.version && target.version.mode !== "all"
     ? (target.version as BayouDerivedVersion)
@@ -107,11 +114,11 @@ export function buildDerivedApiRequest(target: BayouQuery, from: Date, to: Date,
   return {
     namespaceId,
     source: { kind: "derived_metric", definitionId, version },
-    ...sharedRequestFields(target, from, to, target.groupBy ?? [], excludeInProgress),
+    ...sharedRequestFields(target, from, to, target.groupBy ?? [], excludeInProgress, maxDataPoints),
   };
 }
 
-export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date, excludeInProgress = false): BayouApiRequest {
+export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from: Date, to: Date, excludeInProgress = false, maxDataPoints?: number): BayouApiRequest {
   const { namespaceId, definitionId } = requireScope(target);
   return {
     namespaceId,
@@ -123,6 +130,6 @@ export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from
       // projection becomes this request's `groupBy`.
       aggregation: charted.kind === "percentiles" ? { kind: "percentiles", values: charted.values } : { kind: charted.kind },
     },
-    ...sharedRequestFields(target, from, to, charted.groupBy ?? [], excludeInProgress),
+    ...sharedRequestFields(target, from, to, charted.groupBy ?? [], excludeInProgress, maxDataPoints),
   };
 }

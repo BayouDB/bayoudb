@@ -8,6 +8,7 @@ import { executeDerivedQuery } from "./derived-service";
 import { resolveMetricVersions } from "./metadata";
 import { buildMetricVersionsQuery } from "./sql";
 import type { Measurement, QueryResponse, QuerySeries, ResolvedMetricVersion } from "./types";
+import { parseSampledSeries } from "./sampling";
 
 type QueryRow = { selected_metric_id: string; bucket: string; projected_labels: Record<string, string>; value?: number | string; values?: Array<number | string> };
 export const MAX_QUERY_VERSIONS = 64;
@@ -93,6 +94,14 @@ async function executeBaseMetricQuery(
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }
   let rows: QueryRow[];
+  if (request.downsample) {
+    return parseSampledSeries(text, request).map((series): QuerySeries => {
+      const metric = metricsById.get(series.identity.toLowerCase());
+      const measurement = measurements[series.measurementIndex];
+      if (!metric || !measurement) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+      return { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement, labels: series.labels, points: series.points, sampling: series.sampling };
+    }).sort((a, b) => a.version - b.version || utf8Compare(measurementOrder(a.measurement), measurementOrder(b.measurement)) || utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)));
+  }
   try {
     rows = text.trim() ? text.trimEnd().split("\n").map((line) => JSON.parse(line) as QueryRow) : [];
   } catch {
@@ -161,6 +170,7 @@ export async function executeQueryUsing(
   };
   if (request.source.kind === "derived_metric") {
     const derived = await dependencies.executeDerived({
+      ...(request.downsample ? { downsample: request.downsample } : {}),
       namespaceId: request.namespaceId,
       definitionId: request.source.definitionId,
       version: request.source.version,
@@ -183,6 +193,7 @@ export async function executeQueryUsing(
         measurement: { kind: "derived" as const },
         labels: series.labels,
         points: series.points,
+        ...(series.sampling ? { sampling: series.sampling } : {}),
       })),
     };
   }

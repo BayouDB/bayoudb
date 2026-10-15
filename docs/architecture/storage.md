@@ -2,6 +2,10 @@
 
 See [Runtime storage connections](storage-connections.md) for connection ownership, setup, and runtime distribution.
 
+See [Chart sampling](chart-sampling.md) for Grafana point budgets and optional
+final-result LTTB. Sampling preserves stored resolution and state merges;
+its cardinality discovery evaluates each input again within the same statement.
+
 ### Database — Metadata Store (Postgres)
 
 System of record for metric definitions, data descriptors, hashed ingestion API keys, and the config the engine needs to build its in-memory index.

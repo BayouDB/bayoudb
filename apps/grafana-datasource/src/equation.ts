@@ -4,6 +4,8 @@ import { minimumBucketSeconds } from "../../web/lib/derived/formula";
 import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
 import type { GrafanaFrame } from "./mapping";
+import { samplingFrameMeta } from "./mapping";
+import { chartSampling } from "./contract";
 import { bucketSeconds } from "./interval";
 
 export type { ChartEquationResponse };
@@ -36,11 +38,12 @@ export function equationShape(inputs: BayouEquationInput[], definitions: BayouDe
   };
 }
 
-export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false): ChartEquationRequest {
+export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date, excludeInProgress = false, maxDataPoints?: number): ChartEquationRequest {
   if (!target.namespaceId || !target.equation) throw new Error(`${target.refId}: choose a namespace and equation inputs`);
   const compiled = compileChartEquation(target.equation);
   if (!compiled.ast) throw new Error(`${target.refId}: ${compiled.error}`);
   return {
+    ...chartSampling(target, maxDataPoints),
     namespaceId: target.namespaceId,
     ...(target.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(target.offsetSeconds) }),
     inputs: target.equation.inputs.map((input) => ({
@@ -73,8 +76,8 @@ export function equationResponseToFrames(response: ChartEquationResponse, target
       const previous = times.at(-1);
       // One null marker breaks a missing interval without expanding a sparse
       // month into millions of synthetic points. No arithmetic on input series.
-      if (!range && previous !== undefined && time - previous > width) {
-        times.push(previous + width);
+      if (!range && previous !== undefined && (point.breakBefore || (!series.sampling && time - previous > width))) {
+        times.push(series.sampling ? previous + (time - previous) / 2 : previous + width);
         values.push(null);
       }
       times.push(time);
@@ -83,6 +86,7 @@ export function equationResponseToFrames(response: ChartEquationResponse, target
     const labels = Object.entries(series.labels).map(([key, value]) => `${key}=${value}`).join(", ");
     const name = labels ? `${title} ${labels}` : title;
     return {
+      ...samplingFrameMeta(series.sampling),
       name, refId: target.refId, length: times.length,
       fields: [
         ...(range ? [] : [{ name: "Time", type: "time" as const, values: times, config: {} }]),

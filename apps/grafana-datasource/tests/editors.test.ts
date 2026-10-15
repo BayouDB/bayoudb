@@ -213,7 +213,7 @@ test("query builder exposes discovery-backed controls without manual query field
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "offset-Time-offset", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
   expect(rendered).toContain("sum(*)");
   expect(rendered).not.toContain("Group by none");
 });
@@ -594,7 +594,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "offset-Time-offset", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");
@@ -974,4 +974,20 @@ test("time offset controls persist per-input choices and pause updates for inval
   }
   const history = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds: "1d" })) } } });
   expect(control(history.tree, "Run equation")!.props.disabled).toBe(false);
+});
+
+test("sampling is an advanced per-query Auto/Off choice and disabled for range stats", async () => {
+  const equation: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
+    expression: "A", inputs: [{ slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: [] }],
+  } };
+  for (const query of [baseQuery, derivedQuery, equation]) {
+    const initial = await render({ query, definitions: mixedDefinitions });
+    expect(dropdown(initial.tree, "bayou-A-sampling").props.value).toBe("auto");
+    choose(dropdown(initial.tree, "bayou-A-sampling"), "off");
+    expect(initial.patches.at(-1)).toEqual({ sampling: "off" });
+    const restored = await render({ query: JSON.parse(JSON.stringify({ ...query, sampling: "off" })), definitions: mixedDefinitions });
+    expect(dropdown(restored.tree, "bayou-A-sampling").props.value).toBe("off");
+    const range = await render({ query: { ...query, timeMode: "range" }, definitions: mixedDefinitions });
+    expect(dropdown(range.tree, "bayou-A-sampling").props.disabled).toBe(true);
+  }
 });

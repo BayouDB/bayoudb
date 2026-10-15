@@ -28,6 +28,8 @@
  * Inputs are addressed through a slot-keyed map, never `inputs[slot]`: a draft
  * that survived edits has sparse, reordered slots, and array position would
  * silently point the driver or a formula reference at the wrong input.
+ * Optional final-result sampling evaluates this core twice to discover run
+ * budgets before LTTB; previews and unsampled requests retain one scan per input.
  */
 
 import { validateOffset, shiftedTimestamp } from "./offset";
@@ -38,8 +40,10 @@ import { minimumBucketSeconds } from "../derived/formula";
 import { validationError } from "../errors/application-error";
 import type { LabelFilter, QueryTimeMode } from "./contract";
 import { MAX_QUERY_RANGE_MS } from "./contract";
+import { samplingSql, type Downsample } from "./sampling";
 
 export type DerivedQueryExecutionRequest = {
+  downsample?: Downsample;
   /** Proven in Postgres before any SQL is built; never a predicate in the SQL. */
   namespaceId: string;
   definitionId: string;
@@ -60,7 +64,7 @@ export type BuiltDerivedQuery = {
   sql: string;
   parameters: Readonly<Record<string, ClickHouseParameter>>;
   bucketSeconds?: number;
-  /** `FROM metrics` scans the statement performs: exactly one per pinned input. */
+  /** One scan per pinned input, or two when sampling also discovers run budgets. */
   physicalScans: number;
 };
 
@@ -339,7 +343,7 @@ export function buildDerivedQuery(
   // would defeat the whole projection.
   const value = () => compileFormula(version.formulaAst, bag, valueRef);
   const inProgress = request.excludeInProgress && !range && !request.offsetSeconds && !version.inputs.some((input) => input.offsetSeconds)
-    ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= ${to}`
+    ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= now64(3)`
     : "";
   const rawInputColumns = slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);
 
@@ -364,7 +368,7 @@ export function buildDerivedQuery(
               .join(" OR ") || "0"} AS missing_input`,
           ].join(",\n");
 
-  const sql =
+  const core =
     `WITH\n${ctes.join(",\n")}\n` +
     `SELECT\n` +
     `  formatDateTime(driver.output_bucket, '${range ? "%Y-%m-%dT%H:%i:%S.%fZ" : "%Y-%m-%dT%H:%i:%SZ"}', 'UTC') AS bucket,\n` +
@@ -374,8 +378,13 @@ export function buildDerivedQuery(
     (joins.length ? `${joins.join("\n")}\n` : "") +
     // `result` emits only finite, non-null rows; `preview` retains a driver row
     // whatever the formula produced, because the omission itself is the answer.
-    `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}\n` +
-    `ORDER BY bucket ASC, labels ASC\n` +
+    `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}`;
+  if (request.downsample && !range && projection === "result") {
+    return { sql: samplingSql(`SELECT '' AS identity, labels, toUInt8(0) AS measurement_index,
+      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts, value FROM (${core})`, request, bucketSeconds!),
+      parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length * 2 };
+  }
+  const sql = core + `\nORDER BY bucket ASC, labels ASC\n` +
     `LIMIT ${request.pointLimit + 1}\n` +
     `FORMAT JSONEachRow`;
 

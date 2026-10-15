@@ -1,5 +1,6 @@
 import { formatOffset } from "../../web/lib/query/offset";
 import type { BayouApiResponse, BayouMeasurement, BayouTimeMode } from "./types";
+import type { SamplingMetadata } from "../../web/lib/query/sampling";
 
 export type GrafanaField = {
   name: string;
@@ -12,7 +13,16 @@ export type GrafanaField = {
   config: { displayName?: string };
   labels?: Record<string, string>;
 };
-export type GrafanaFrame = { name: string; refId: string; fields: GrafanaField[]; length: number };
+export type GrafanaFrame = { name: string; refId: string; fields: GrafanaField[]; length: number;
+  meta?: { notices: { severity: "info"; text: string }[]; custom: { sampling: SamplingMetadata } } };
+
+export function samplingFrameMeta(sampling?: SamplingMetadata): Pick<GrafanaFrame, "meta"> {
+  if (!sampling) return {};
+  const notices: { severity: "info"; text: string }[] = [];
+  if (sampling.applied) notices.push({ severity: "info", text: `Chart sampled: ${sampling.returnedPoints.toLocaleString()} of ${sampling.originalPoints.toLocaleString()} points. Use Sampling Off for calculations on full series.` });
+  if (sampling.effectiveMaxPoints < sampling.requestedMaxPoints) notices.push({ severity: "info", text: `Display budget reduced from ${sampling.requestedMaxPoints} to ${sampling.effectiveMaxPoints} to preserve gaps and fit the query point limit.` });
+  return { meta: { notices, custom: { sampling } } };
+}
 
 function labelName(labels: Record<string, string>): string {
   const entries = Object.entries(labels);
@@ -37,13 +47,18 @@ function measurementName(measurement: BayouMeasurement): string {
 export function responseToFrames(response: BayouApiResponse, refId: string, timeMode: BayouTimeMode = "series", offsetSeconds = 0): GrafanaFrame[] {
   return response.series.map((series) => {
     const display = measurementName(series.measurement);
-    const points = series.points.map((point) => ({ time: Date.parse(point.bucket), value: point.value }));
-    if (timeMode === "range" && points.length !== 1) throw new Error("BayouDB returned an invalid range stat");
-    if (points.some(({ time, value }) => !Number.isFinite(time) || !Number.isFinite(value))) {
-      throw new Error("BayouDB returned a non-finite point");
+    const points: { time: number; value: number | null }[] = [];
+    for (const point of series.points) {
+      const time = Date.parse(point.bucket);
+      if (!Number.isFinite(time) || !Number.isFinite(point.value)) throw new Error("BayouDB returned a non-finite point");
+      const previous = points.at(-1)?.time;
+      if (point.breakBefore && previous !== undefined) points.push({ time: previous + (time - previous) / 2, value: null });
+      points.push({ time, value: point.value });
     }
+    if (timeMode === "range" && points.length !== 1) throw new Error("BayouDB returned an invalid range stat");
     const name = `${display} v${series.version} ${labelName(series.labels)}${offsetSeconds ? ` · ${formatOffset(offsetSeconds)} ago` : ""}`;
     return {
+      ...samplingFrameMeta(series.sampling),
       name,
       refId,
       length: points.length,

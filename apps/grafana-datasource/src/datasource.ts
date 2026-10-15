@@ -113,7 +113,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     return values.map((value) => ({ text: value, value }));
   }
 
-  async query(request: { scopedVars?: ScopedVars; targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<BayouQueryResult> {
+  async query(request: { maxDataPoints?: number; scopedVars?: ScopedVars; targets: BayouQuery[]; range: { from: { toDate(): Date }; to: { toDate(): Date } } }): Promise<BayouQueryResult> {
     const from = request.range.from.toDate();
     const to = request.range.to.toDate();
     let active: BayouQuery[];
@@ -138,15 +138,15 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     try {
       frames = await Promise.all(valid.flatMap((target) => {
         if (target.sourceKind === "inline_equation") {
-          const data = buildEquationApiRequest(target, from, to, this.excludeInProgress);
+          const data = buildEquationApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000);
           return [this.backend.datasourceRequest<ChartEquationResponse>({ url: `${queryProxyPath(this.uid)}/equation`, method: "POST", data })
             .then((response) => equationResponseToFrames(response.data, target))];
         }
         // One request for a derived target; one per selected function for a base
         // metric, because the API accepts exactly one aggregation per request.
         const bodies = isDerivedTarget(target)
-          ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress)]
-          : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress));
+          ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000)]
+          : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000));
         return bodies.map(async (data) => {
           const response = await this.backend.datasourceRequest<BayouApiResponse>({
             url: queryProxyPath(this.uid),

@@ -82,3 +82,14 @@ test("input time offsets survive panel persistence and reach the API with distin
   expect(frames[0]!.name).toBe("A - C (C 1d ago) · 1h ago");
   expect(frames[0]!.fields[0]!.values).toEqual([Date.parse(request.from)]);
 });
+
+test("sampled equations use explicit gaps rather than treating selection spacing as missing data", () => {
+  const request = buildEquationApiRequest(query, new Date("2026-01-01"), new Date("2026-01-02"), false, 1000);
+  expect(parseChartEquationRequest(request).downsample).toEqual({ method: "lttb", maxPointsPerSeries: 1000 });
+  const frame = equationResponseToFrames({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId: query.namespaceId! }, from: "", to: "", bucketSeconds: 5,
+    series: [{ labels: {}, sampling: { method: "lttb", applied: true, originalPoints: 1000, returnedPoints: 3, requestedMaxPoints: 1000, effectiveMaxPoints: 1000 },
+      points: [{ bucket: "2026-01-01T00:00:00Z", value: 1 }, { bucket: "2026-01-01T00:10:00Z", value: 2 }, { bucket: "2026-01-01T01:00:00Z", value: 3, breakBefore: true }] }] }, query)[0]!;
+  expect(frame.fields[1]!.values).toEqual([1, 2, null, 3]);
+  expect(frame.meta?.notices).toHaveLength(1);
+  expect(buildEquationApiRequest({ ...query, sampling: "off" }, new Date(), new Date(), false, 100)).not.toHaveProperty("downsample");
+});

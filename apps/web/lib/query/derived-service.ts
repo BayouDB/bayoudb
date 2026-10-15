@@ -8,10 +8,12 @@ import {
 import { resolveDerivedMetricVersion, type ResolvedDerivedMetricVersion } from "../db/derived";
 import { ApplicationError, notFound, validationError } from "../errors/application-error";
 import { buildDerivedQuery, type DerivedQueryExecutionRequest } from "./derived-sql";
+import { parseSampledSeries, type SamplingMetadata, type SampledPoint } from "./sampling";
 
 export type DerivedQuerySeries = {
+  sampling?: SamplingMetadata;
   labels: Record<string, string>;
-  points: { bucket: string; value: number }[];
+  points: SampledPoint[];
 };
 
 export type DerivedQueryExecutionResult = {
@@ -111,6 +113,18 @@ export async function executeDerivedQueryUsing(
   }
 
   let rows: DerivedRow[];
+  if (request.downsample && request.timeMode !== "range") {
+    let series: DerivedQuerySeries[];
+    try {
+      series = parseSampledSeries(text, request).map(({ labels, points, sampling }) => ({ labels, points, sampling }));
+    } catch (error) {
+      observe("failed", 0, error instanceof ApplicationError && error.code === "validation" ? "limit_exceeded" : "upstream_invalid");
+      throw error;
+    }
+    observe("completed", series.reduce((count, item) => count + item.points.length, 0));
+    return { sourceVersionId: version.sourceVersionId, version: version.version,
+      series: series.sort((a, b) => utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels))) };
+  }
   try {
     rows = text.trim() ? text.trimEnd().split("\n").map((line) => JSON.parse(line) as DerivedRow) : [];
   } catch {

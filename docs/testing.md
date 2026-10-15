@@ -803,6 +803,15 @@ per-row expiry; it intentionally does not wait for background merges.
 
 ## CI
 
+`cd apps/web && bun test ./integration/query-sampling.live.ts` checks opt-in
+LTTB through authenticated requests against isolated databases. It covers
+results larger than the unsampled point limit, total/per-series budgets, gaps,
+endpoints, small-result passthrough, percentile identity, offsets, and saved/
+ad-hoc equations. It is included in `test:integration`. Grafana tests cover
+Max data points propagation, Auto/Off persistence, range exclusion, explicit
+gap markers, and sampling notices. Production-path benchmark results are in
+[`benchmarks/chart-sampling-2026-10-15.md`](benchmarks/chart-sampling-2026-10-15.md).
+
 `cd apps/web && bun test ./integration/query-offset.live.ts` checks time offsets
 through authenticated base, chart-equation, saved-equation, and draft-preview
 requests against isolated Postgres and ClickHouse databases. It covers shifted

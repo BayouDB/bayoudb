@@ -40,6 +40,27 @@ A filter is set membership: pick `in` or `not in`, then build a value set from t
 
 Selecting several functions charts several lines from one target: the frozen Query API takes one aggregation per request, so the target issues one bounded request per function and the function leads each frame's pinned display name (`sum v3 region=us`, `p99 v3 region=us`). Each BayouDB series — and each requested percentile — becomes its own Grafana time-series frame with labels on the numeric field.
 
+## Chart sampling
+
+**Query options → Max data points** sets the display budget per returned series.
+Targets default to **Advanced → Sampling → Auto**, which sends that budget to
+BayouDB for LTTB sampling. This works for metrics, saved equations, and chart
+formulas. It keeps the selected Rollup/Interval: five-second buckets remain
+five-second calculations even when viewing a week. If Grafana supplies no
+budget, the plugin uses 1,000; budgets above 50,000 are capped at the API limit.
+
+Small results return every point. Larger results retain selected original
+points and real gaps, with sampling details in frame notices and Query
+Inspector metadata. The API can reduce the allowance further to fit its total
+50,000-point limit; gap markers consume that allowance. A budget too small to
+preserve all series, gaps, and endpoints produces an error.
+
+Choose **Sampling → Off** when Grafana calculations or transformations need
+the full series, or when stacks and bands need aligned timestamps. Independent
+LTTB selections can have different timestamps. Entire-range stats and variable
+discovery are always unsampled. Sampling reduces result transfer and browser
+work; it does not remove the server's aggregation or memory limits.
+
 ## Dashboard variables
 
 In **Dashboard settings → Variables**, add a **Query** variable and choose the

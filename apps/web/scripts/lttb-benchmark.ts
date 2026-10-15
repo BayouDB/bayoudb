@@ -16,6 +16,7 @@ import { buildLttbPrototype } from "./lttb-prototype";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const output = process.env.LTTB_OUTPUT ?? `${root}/target/benchmark-results/lttb`;
 const smoke = process.env.LTTB_SMOKE === "1";
+const production = process.env.LTTB_IMPLEMENTATION === "production";
 const hours = smoke ? 3 : 168;
 const samples = Number(process.env.LTTB_SAMPLES ?? 5);
 assert(Number.isInteger(samples) && samples >= 3 && samples <= 20);
@@ -156,14 +157,15 @@ FROM (SELECT number % ${series} AS s, intDiv(number, ${series}) + ${block * 720}
     for (const scenario of cases) {
       memoryLimit = scenario.name.includes("512MiB") ? 512 * 1024 * 1024 : budget.max_memory_usage;
       const req = request(scenario.index, scenario.percentile);
-      const variants = [{ name: "full", built: buildMetricVersionsQuery(req, [metric(scenario.index)], tenant) },
-        { name: "lttb-1500", built: buildLttbPrototype(req, [metric(scenario.index)], tenant, 1500) }];
+      const sampledRequest: MetricQueryRequest = production ? { ...req, pointLimit: 50_000, downsample: { method: "lttb", maxPointsPerSeries: 1500 } } : req;
+      const variants = [{ name: "full", request: req, built: buildMetricVersionsQuery(req, [metric(scenario.index)], tenant) },
+        { name: "lttb-1500", request: sampledRequest, built: production ? buildMetricVersionsQuery(sampledRequest, [metric(scenario.index)], tenant) : buildLttbPrototype(req, [metric(scenario.index)], tenant, 1500) }];
       const validation = new Map<string, QueryResponse>();
       for (const variant of variants) {
         try {
         await writeFile(`${output}/${scenario.name}-${variant.name}.sql`, variant.built.sql);
         await writeFile(`${output}/${scenario.name}-${variant.name}-explain.txt`, await sql(`EXPLAIN indexes = 1 ${variant.built.sql.replace(/\nFORMAT JSONEachRow$/, "")}`, variant.built.parameters));
-        const warm = await measure(variant.built, req, scenario.index);
+        const warm = await measure(variant.built, variant.request, scenario.index);
         validation.set(variant.name, warm.result);
         const expected = scenario.series * (variant.name === "full" ? buckets : Math.min(buckets, 1500));
         assert.equal(warm.measurement.points, expected);
@@ -211,7 +213,7 @@ FROM (SELECT number % ${series} AS s, intDiv(number, ${series}) + ${block * 720}
           const cell = evidence.find(e => e.scenario === scenario.name && e.variant === variant.name);
           if (!cell || failures.some(f => f.scenario === scenario.name && f.variant === variant.name)) continue;
           try {
-          const measured = await measure(variant.built, req, scenario.index);
+          const measured = await measure(variant.built, variant.request, scenario.index);
           cell.measurements.push(measured.measurement);
           const queryId = randomUUID();
           await sql(variant.built.sql.replace(/FORMAT JSONEachRow$/, "FORMAT Null"), variant.built.parameters, queryId);
@@ -253,9 +255,9 @@ FROM (SELECT number % ${series} AS s, intDiv(number, ${series}) + ${block * 720}
         gzipBytes: cell.gzipBytes, points: cell.measurements[0]!.points, readRows: median(cell.measurements.map(m => m.server!.readRows!)) };
     }
     const report = { timestamp: new Date().toISOString(), version, node: process.version, browser: browser.version(),
-      cpu: os.cpus()[0]?.model, logicalCpus: os.cpus().length, totalMemory: os.totalmem(), samples, hours, smoke, budget, discovery,
+      cpu: os.cpus()[0]?.model, logicalCpus: os.cpus().length, totalMemory: os.totalmem(), samples, hours, smoke, implementation: production ? "production" : "prototype", budget, discovery,
       limitations: ["Synthetic dense single-node warm-cache workload; no concurrent clients", "API point/byte ceilings bypassed only in harness; no authenticated HTTP endpoint timing",
-        "Browser timing is JSON parse and frame preparation, not Grafana rendering", "No gap preservation or equations in this prototype",
+        "Browser timing is JSON parse and frame preparation, not Grafana rendering", "Dense benchmark; gap and equation correctness covered separately by live integration tests",
         "512MiB diagnostic raises memory only in the harness; primary cases retain 256MiB"], failures, errorLogs, evidence, logs };
     await writeFile(`${output}/results.json`, JSON.stringify(report, null, 2));
     console.log(JSON.stringify(evidence.map(({ scenario, variant, summary }) => ({ scenario, variant, ...summary })), null, 2));

@@ -72,6 +72,36 @@ Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `las
 
 `groupBy: []` requests a global rollup. A subset collapses full stored series by the exact projected Map. Output buckets must be no finer than every selected version and exact multiples of stored granularity.
 
+### Chart sampling
+
+Time-series requests may opt into `"downsample": {"method":"lttb",
+"maxPointsPerSeries":1500}`. The integer budget is 1–50,000. This field works
+for base metrics, saved equations, and `/api/query/v1/equation`; range requests
+reject it. Omission returns the full series under the existing result limits.
+
+Sampling selects original points after aggregation, percentile extraction,
+offsets, completed-bucket filtering, and equation evaluation. It does not change
+`bucketSeconds`. Each version/measurement/label group has its own budget, with
+`pointLimit` additionally bounding the whole response. Small results pass through
+unchanged. Large inputs may exceed `pointLimit` before sampling; only the final
+display points count against that limit. Storage scan, memory, time, and byte
+limits still apply.
+
+Each opted-in series includes `sampling: {method, applied, originalPoints,
+returnedPoints, requestedMaxPoints, effectiveMaxPoints}`. `applied` means points
+were removed. A point with `breakBefore: true` starts a new contiguous run;
+render a gap before it. Do not infer missing data from spacing between sampled
+timestamps. One gap marker counts against both display budgets, but not
+`returnedPoints`, which counts numeric points only. Allocation can reduce the
+effective per-series budget to fit the total limit and preserve gaps/endpoints.
+An insufficient budget returns 400 rather than dropping a series or gap.
+
+LTTB output is for charts. Calculations over its selected values can differ from
+calculations over the complete series. Use unsampled requests for those
+calculations, or entire-range mode for statistics over original observations.
+See [the sampling design](architecture/chart-sampling.md) for allocation and
+execution costs.
+
 ### Entire-range stats
 
 Set `timeMode: "range"` and omit `bucketSeconds` to return one value per

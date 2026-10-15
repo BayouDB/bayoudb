@@ -38,6 +38,11 @@ Consequences worth stating plainly: derived metrics cannot be inputs to other de
 
 ## Chart equations in Grafana
 
+Optional [chart sampling](chart-sampling.md) runs after alignment, arithmetic,
+and completed-bucket filtering. It preserves undefined-value gaps. Budget
+discovery re-evaluates each input, so sampled queries perform two scans per
+pinned input; unsampled queries and previews keep the original statement shape.
+
 Queries and equation inputs support an optional `offsetSeconds`: a non-negative
 whole number, at most 366 days, defaulting to zero. Positive offsets read the
 earlier half-open window `[from-offset,to-offset)`. These are fixed UTC durations,

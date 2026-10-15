@@ -684,3 +684,29 @@ test("invalid granularity stops panel requests while label suggestions remain av
   expect(recorded.requests[0]!.data).toMatchObject({ timeMode: "range", groupBy: ["region"] });
   expect(recorded.requests[0]!.data).not.toHaveProperty("bucketSeconds");
 });
+
+test("panel max data points reaches every chart request, with Off and range opt-outs", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const recorder = recordingBackend();
+  const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, recorder.backend);
+  const target = { refId: "A", namespaceId: PLATFORM, definitionId: "definition", bucketSeconds: 5, aggregations: [{ kind: "sum" as const }] };
+  const range = { from: { toDate: () => from }, to: { toDate: () => to } };
+  await datasource.query({ maxDataPoints: 777, targets: [target, { ...target, refId: "B", sourceKind: "derived_metric" },
+    { ...target, refId: "C", sourceKind: "inline_equation", equation: { expression: "A", inputs: [{ slot: 0, definitionId: "definition", version: 1, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] } }], range });
+  const bodies = recorder.requests.filter(r => r.method === "POST").map(r => r.data as BayouApiRequest);
+  expect(bodies).toHaveLength(3);
+  for (const body of bodies) expect(body.downsample).toEqual({ method: "lttb", maxPointsPerSeries: 777 });
+  expect(bodies[0]!.bucketSeconds).toBe(5);
+  recorder.requests.length = 0;
+  await datasource.query({ maxDataPoints: 20, targets: [{ ...target, sampling: "off" }, { ...target, timeMode: "range" }], range });
+  for (const entry of recorder.requests.filter(r => r.method === "POST")) expect(entry.data).not.toHaveProperty("downsample");
+});
+
+test("sampled metric frames carry real gaps and sampling notices", () => {
+  const response = envelope([{ sourceVersionId: "v", version: 1, measurement: { kind: "aggregate", aggregation: "sum" }, labels: {},
+    sampling: { method: "lttb", applied: true, originalPoints: 1000, returnedPoints: 3, requestedMaxPoints: 50, effectiveMaxPoints: 4 },
+    points: [{ bucket: "2026-01-01T00:00:00Z", value: 1 }, { bucket: "2026-01-01T00:10:00Z", value: 2 }, { bucket: "2026-01-01T01:00:00Z", value: 3, breakBefore: true }] }]);
+  const frame = responseToFrames(response, "A")[0]!;
+  expect(frame.fields[1]!.values).toEqual([1, 2, null, 3]);
+  expect(frame.meta?.notices).toHaveLength(2);
+});

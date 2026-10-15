@@ -1,3 +1,4 @@
+import type { Downsample, SamplingMetadata } from "../../web/lib/query/sampling";
 export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; number: number };
 export type BayouDerivedVersion = { mode: "current" } | { mode: "number"; number: number };
 export type BayouAggregation =
@@ -16,6 +17,7 @@ export type BayouSourceKind = "metric" | "derived_metric";
 export type BayouTimeMode = "series" | "range";
 
 export type BayouQuery = {
+  sampling?: "auto" | "off";
   refId: string;
   hide?: boolean;
   /**
@@ -152,8 +154,9 @@ export type BayouMeasurement =
   | { kind: "derived" }
   | { kind: "aggregate"; aggregation: string }
   | { kind: "percentile"; level: number };
-export type BayouApiPoint = { bucket: string; value: number };
+export type BayouApiPoint = { bucket: string; value: number; breakBefore?: boolean };
 export type BayouApiSeries = {
+  sampling?: SamplingMetadata;
   sourceVersionId: string;
   version: number;
   measurement: BayouMeasurement;
@@ -181,6 +184,7 @@ export type BayouDerivedRequestSource = {
 };
 
 export type BayouApiRequest = {
+  downsample?: Downsample;
   /**
    * The namespace the source is proven to belong to. Top level, not inside
    * `source`: the API resolves membership in Postgres before it resolves the
