@@ -773,7 +773,7 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Rollup",
-        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: "Stored resolution" }, ...rollups]), ...templateOptions],
+        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: metadata || derived ? `Stored resolution · ${formatDuration(granularitySeconds)}` : "Stored resolution" }, ...rollups]), ...templateOptions],
         createCustomValue: true,
         title: "Choose a rollup or a variable containing seconds or a duration such as 5m.",
         value: rollupValue,

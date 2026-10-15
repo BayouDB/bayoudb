@@ -201,7 +201,7 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).toContain("Version 1");
   expect(rendered).toContain("All compatible history");
   expect(rendered).toContain("sum(*)");
-  expect(rendered).toContain("Stored resolution");
+  expect(rendered).toContain("Stored resolution · 1m");
   expect(rendered).not.toContain("UUID");
   expect(rendered).not.toContain("comma-separated");
   expect(rendered).not.toContain("JSON array");
