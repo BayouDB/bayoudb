@@ -933,21 +933,20 @@ export function QueryEditorForm({
     h("details", { key: "catalog-advanced", "data-testid": "bayou-metric-advanced" },
       h("summary", { style: STYLES.advancedSummary, title: "Advanced query options" }, "Advanced",
         version.mode === "number" ? ` · pinned to v${version.number}` : version.mode === "all" ? " · all versions" : ""),
-      h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
-        h(Dropdown, {
-          id: "bayou-version",
-          label: "Version",
-          inline: true,
-          options: versionOptions,
-          value: versionValue,
-          disabled: !definition,
-          width: "auto",
-          minWidth: 16,
-          maxWidth: 28,
-          onChange: (option) => changeVersion(option.value),
-        }),
+      h("div", { style: { ...STYLES.section, gap: 16, paddingTop: 12 } },
         h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }) }),
-        h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition."))),
+        h("div", { style: STYLES.field },
+          h(Dropdown, {
+            id: "bayou-version",
+            label: "Version",
+            stacked: true,
+            options: versionOptions,
+            value: versionValue,
+            disabled: !definition,
+            width: 30,
+            onChange: (option) => changeVersion(option.value),
+          }),
+          h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition.")))),
     h("p", { style: { ...STYLES.expression, background: "transparent", border: 0, borderTop: `1px solid ${BORDER}`, borderRadius: 0, padding: "12px 0 0", opacity: 0.65 }, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
       definitions: catalog,
@@ -965,12 +964,12 @@ export function QueryEditorForm({
 }
 
 function TimeOffset({ value, label = "Time offset", onChange }: { value?: number | string; label?: string; onChange(value: string | undefined): void }) {
-  return h("label", { style: STYLES.row }, h("span", { style: STYLES.fieldLabel }, label),
-    h(Dropdown, { id: `offset-${label.replaceAll(" ", "-")}`, label, width: 20, createCustomValue: true,
+  return h("div", { style: STYLES.field },
+    h(Dropdown, { id: `offset-${label.replaceAll(" ", "-")}`, label, stacked: true, width: 30, createCustomValue: true,
       value: typeof value === "number" ? formatOffset(value) : value ?? "",
       options: [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }],
       onChange: (option) => onChange(option.value || undefined) }),
-    h("span", { style: STYLES.equationHint }, "Earlier data, aligned to this period (1d = 24h)"));
+    h("p", { style: STYLES.muted }, "Earlier data, aligned to this period (1d = 24h)"));
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */

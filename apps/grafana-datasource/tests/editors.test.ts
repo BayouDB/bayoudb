@@ -210,7 +210,7 @@ test("query builder exposes discovery-backed controls without manual query field
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "bayou-version", "offset-Time-offset"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-add-function", "offset-Time-offset", "bayou-version"]);
   expect(rendered).toContain("sum(*)");
   expect(rendered).not.toContain("Group by none");
 });
@@ -591,7 +591,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-version", "offset-Time-offset"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "offset-Time-offset", "bayou-version"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");
