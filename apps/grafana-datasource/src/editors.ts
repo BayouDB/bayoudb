@@ -933,7 +933,8 @@ export function QueryEditorForm({
     h("details", { key: "catalog-advanced", "data-testid": "bayou-metric-advanced" },
       h("summary", { style: STYLES.advancedSummary, title: "Advanced query options" }, "Advanced",
         version.mode === "number" ? ` · pinned to v${version.number}` : version.mode === "all" ? " · all versions" : ""),
-      h("div", { style: { ...STYLES.section, gap: 16, paddingTop: 12 } },
+      // Restore Grafana's inherited box sizing across the browser's details content wrapper.
+      h("div", { style: { ...STYLES.section, boxSizing: "border-box", gap: 16, paddingTop: 12 } },
         h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }) }),
         h("div", { style: STYLES.field },
           h(Dropdown, {
@@ -1135,7 +1136,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
           const definition = catalog.find((item) => item.definitionId === resolveTemplate(input.definitionId ?? ""));
           return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
         })),
-      h("div", { style: { ...STYLES.section, gap: 10, paddingTop: 12 } },
+      h("div", { style: { ...STYLES.section, boxSizing: "border-box", gap: 10, paddingTop: 12 } },
         h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }, false) }),
         h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
         h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {
