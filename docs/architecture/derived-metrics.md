@@ -93,7 +93,7 @@ each joined input unique at its join key. There is no Cartesian alignment,
 label renaming, nested equation input, all-version read, or missing-as-zero option.
 Every input must appear in the formula. Missing matched or broadcast values omit
 the corresponding base-metric point. Changing or removing an input never silently
-rewrites another input's grouping: invalid subsets stay visible and block Apply.
+rewrites another input's grouping: invalid subsets stay visible and pause automatic updates.
 The editor offers only the base input's selected labels that a later input owns,
 plus any invalid saved selections so the operator can remove them.
 
@@ -112,7 +112,8 @@ rendering shows a gap without expanding all absent buckets.
 
 The editor offers **Metrics** for catalog sources and **Formula** for a chart
 equation, selected with underlined text controls. Compact lettered rows keep filters beside
-their inputs, and Apply sits beside the formula. Text examples offer percentage,
+their inputs. A compact multiline formula editor updates automatically after a
+400 ms pause in editing; Run now (Ctrl/Cmd+Enter) can bypass that delay. Text examples offer percentage,
 ratio, difference, and sum formulas. Per-input split controls include an explicit
 total choice and explain which input defines the chart groups. A compatible
 interval and an optional legend name follow below.
@@ -124,8 +125,11 @@ range. Saved rows preload suggestions; stale responses cannot replace newer
 discovery, and a failed row offers an explicit retry.
 Versions are pinned on selection. Manual version controls live in a collapsed
 **Advanced** section; an input pinned to an older version is named in its summary.
-Switching versions is explicit. Formula edits are saved immediately but run only
-on Apply or Enter, so typing does not produce repeated queries. Removing an input
+Switching versions is explicit. Formula edits are saved immediately. Valid changes
+to the expression, inputs, filters, offsets, grouping, interval, or legend run after
+the debounce. Invalid or incomplete equations cancel pending runs and show their
+validation issue without requesting replacement results. Newer edits replace pending
+runs; leaving the formula editor cancels them. Enter inserts a newline. Removing an input
 never renumbers its peers. Namespace changes clear the equation's inputs.
 
 ## 2. Dependency status and review UX

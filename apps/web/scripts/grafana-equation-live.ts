@@ -151,9 +151,8 @@ try {
   await advancedEquation.click();
   await expect(page.getByLabel("A version", { exact: true })).not.toBeVisible();
   await page.getByRole("button", { name: "Group B by region", exact: true }).click();
-  await page.getByRole("textbox", { name: "Legend", exact: true }).fill("Error rate");
   const applied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  await page.getByRole("textbox", { name: "Legend", exact: true }).fill("Error rate");
   const appliedResponse = await applied;
   expect(appliedResponse.status()).toBe(200);
   expect((await appliedResponse.json()).series).toEqual(result.series);
@@ -168,12 +167,11 @@ try {
   await expect(page.getByText("eu", { exact: true })).toBeVisible();
   await expect(page.getByText("ap", { exact: true })).toHaveCount(0); // A has ap; B does not.
   await page.getByLabel("B filter value", { exact: true }).press("Escape");
-  await page.getByRole("button", { name: "Remove B filter 1", exact: true }).click();
   const filtered = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  await page.getByRole("button", { name: "Remove B filter 1", exact: true }).click();
   expect((await (await filtered).json()).series).toEqual(result.series);
   await page.getByLabel("Formula", { exact: true }).fill("A /");
-  await expect(page.getByRole("button", { name: "Apply equation", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run equation", exact: true })).toBeDisabled();
   await page.getByLabel("Formula", { exact: true }).fill("A / B * 100");
   await page.getByRole("button", { name: "Formula", exact: true }).scrollIntoViewIfNeeded();
   await page.getByTestId("bayou-equation-editor").screenshot({ path: path.join(evidence, "grafana-chart-equation-editor.png") });
@@ -268,12 +266,12 @@ try {
   await page.getByRole("button", { name: "Group A by platform", exact: true }).click();
   await page.getByRole("button", { name: "Group B by region", exact: true }).click();
   const partialApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  await page.getByRole("button", { name: "Run equation", exact: true }).click();
   expect((await (await partialApplied).json()).series).toEqual(partialResult.series);
   await page.getByRole("button", { name: "B total", exact: true }).click();
   await page.getByRole("button", { name: "Ungroup A by platform", exact: true }).click();
   const totalApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  await page.getByRole("button", { name: "Run equation", exact: true }).click();
   expect((await (await totalApplied).json()).series).toEqual(populationResult.series);
   await page.getByRole("button", { name: "Save dashboard", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: /^Save(?: dashboard)?$/ }).click();
@@ -313,7 +311,7 @@ try {
   await page.getByLabel("Interval", { exact: true }).click();
   await page.getByText("Entire range (stat)", { exact: true }).click();
   const formulaStatApplied = page.waitForResponse((response) => response.url().endsWith("/equation") && response.request().method() === "POST" && response.request().postDataJSON().timeMode === "range");
-  await page.getByRole("button", { name: "Apply equation", exact: true }).click();
+  await page.getByRole("button", { name: "Run equation", exact: true }).click();
   const formulaStatResult = await (await formulaStatApplied).json();
   expect(formulaStatResult.bucketSeconds).toBeUndefined();
   expect(formulaStatResult.series[0].points).toEqual([{ bucket: from.toISOString(), value: 100 }]);

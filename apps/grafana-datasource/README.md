@@ -106,7 +106,7 @@ removes its fixture resources, and writes `target/benchmark-results/grafana-temp
 
 Choose Grafana's **Stat** visualization, then **Rollup → Entire range (stat)**
 in a Metrics query. For a Formula query, choose **Interval → Entire range (stat)**
-and press **Apply**. Select `sum`, `avg`, `percentiles` (for example p99), or
+and the chart updates automatically. Select `sum`, `avg`, `percentiles` (for example p99), or
 `approx_distinct` for unique users stored as a string metric. With no grouping,
 each selected function produces one stat; grouping produces one stat per group.
 
@@ -133,8 +133,10 @@ The harness builds the plugin for an isolated control-plane fixture, force-recre
 
 Choose **Formula** in a BayouDB query to calculate a value just for that
 panel. **Metrics** browses existing metrics and saved equations. Pick metrics for **A** and **B**, choose an aggregate for each, then write
-`A / B * 100` or select a Percentage, Ratio, Difference, or Sum example. Press
-**Apply** beside the formula or Enter in the formula. The optional **Legend**
+`A / B * 100` or select a Percentage, Ratio, Difference, or Sum example. Valid
+changes update the chart automatically after a 400 ms pause. Incomplete formulas
+pause updates until repaired. Enter adds a line; **Run now** or Ctrl/Cmd+Enter
+runs immediately. The optional **Legend**
 field names the result. Save the dashboard to keep the equation; it creates no BayouDB
 catalog object and requires only the datasource's existing query credential.
 
@@ -182,7 +184,7 @@ In **Metrics → Advanced → Time offset**, choose `1d`, `1w`, or a custom dura
 Duplicate a target and offset one copy to overlay yesterday or last week. Shifted
 series include the offset in their legend and keep the panel's time axis.
 
-In **Formula**, each input has its own **Time offset**. Select CCU twice, leave A
+In **Formula**, choose **+ Time offset** on an input to compare it with earlier data. Select CCU twice, leave A
 unshifted, set B to `1d`, and enter `A - B`. Choose **Entire range (stat)** to show
 one difference per group; use `last` for both inputs to compare closing readings.
 Offsets also work on saved equations and accept single-valued dashboard variables.

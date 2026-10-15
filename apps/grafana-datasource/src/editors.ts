@@ -1,5 +1,6 @@
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
+import { FormulaAutoRun } from "./auto-run";
 import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
@@ -37,6 +38,7 @@ type QueryEditorProps = {
   onRunQuery(): void;
 };
 type QueryEditorFormProps = {
+  templateError?: string;
   templateOptions?: Option[];
   resolveTemplate?: (value: string) => string;
   resolvedQuery?: BayouQuery;
@@ -467,6 +469,7 @@ function MetricCatalog({ definitions, namespaceName, selectedId, search, onSearc
 
 export function QueryEditorForm({
   query,
+  templateError,
   templateOptions = [],
   resolveTemplate = (value) => value,
   resolvedQuery = query,
@@ -585,7 +588,7 @@ export function QueryEditorForm({
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
       h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
     namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
-    h(ChartEquationEditor, { query, resolvedQuery, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
+    h(ChartEquationEditor, { query, resolvedQuery, templateError, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
   );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
@@ -979,7 +982,8 @@ function TimeOffset({ value, label = "Time offset", disabled, onChange }: { valu
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
-export function ChartEquationEditor({ query, resolvedQuery = query, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
+export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
+  templateError?: string;
   query: BayouQuery; resolvedQuery?: BayouQuery; templateOptions?: Option[]; resolveTemplate?: (value: string) => string; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
   labelValues: ReadonlyMap<string, string[]>; loadingLabels: ReadonlySet<string>; labelErrors: ReadonlyMap<string, string>;
   onLoadLabelValues(label: string, slot?: number): void;
@@ -1021,7 +1025,17 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
     || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
   const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
-  const apply = () => { if (!problem && !disabled) onPatch({}, true); };
+  const ready = !problem && !disabled && !loading && !templateError;
+  const refreshKey = JSON.stringify([query.namespaceId, query.timeMode, query.offsetSeconds, equation,
+    resolvedQuery.namespaceId, resolvedQuery.offsetSeconds, resolvedQuery.equation]);
+  const [autoRun] = React.useState(() => new FormulaAutoRun(refreshKey));
+  const latestPatch = React.useRef(onPatch);
+  latestPatch.current = onPatch;
+  React.useEffect(() => {
+    autoRun.update(refreshKey, ready, () => latestPatch.current({}, true));
+    return () => autoRun.cancel();
+  }, [autoRun, refreshKey, ready]);
+  const runNow = () => { if (ready) autoRun.runNow(refreshKey, () => onPatch({}, true)); };
   return h("div", { style: { ...STYLES.root, gap: 12 } },
     h("div", { style: STYLES.section },
       ...equation.inputs.map((input) => {
@@ -1114,16 +1128,20 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
           patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] });
         } }, "+ Add input"),
     ),
-    h("div", { style: STYLES.section },
-      h("div", { style: { ...STYLES.row, alignItems: "flex-end" } },
-        h("label", { style: { ...STYLES.field, flex: "1 1 200px" } }, h("span", { style: STYLES.fieldLabel }, "Formula"),
-          h("input", { style: { ...STYLES.input, fontFamily: "monospace" }, value: equation.expression,
-            placeholder: "A / B * 100", maxLength: 2048, "aria-invalid": !!compilation.error,
-            onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
-            onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === "Enter") { event.preventDefault(); apply(); } } })),
-        h("button", { type: "button", "aria-label": "Apply equation", title: "Run equation (Enter)",
-          style: { ...STYLES.textAction, background: ACCENT, color: "#16171d", fontWeight: 600, height: 30, padding: "0 16px", opacity: disabled || problem ? 0.4 : 1 },
-          disabled: disabled || !!problem, onClick: apply }, "Apply")),
+    h("div", { style: { ...STYLES.section, gap: 10, maxWidth: 640, width: "100%", boxSizing: "border-box" } },
+      h("div", { style: { ...STYLES.row, justifyContent: "space-between" } },
+        h("label", { htmlFor: `equation-${query.refId}-expression`, style: STYLES.fieldLabel }, "Formula"),
+        h("div", { style: STYLES.row },
+          h("span", { style: STYLES.equationHint }, ready ? "Updates automatically" : "Auto-update paused"),
+          h("button", { type: "button", "aria-label": "Run equation", title: "Run now (Ctrl/Cmd+Enter)",
+            style: { ...STYLES.textAction, fontSize: 11, opacity: ready ? 0.8 : 0.4 }, disabled: !ready, onClick: runNow }, "Run now"))),
+      h("textarea", { id: `equation-${query.refId}-expression`, style: { ...STYLES.input, boxSizing: "border-box", fontFamily: "monospace", fontSize: 14, lineHeight: 1.6, height: 82, minHeight: 82, maxHeight: 240, resize: "vertical", padding: "10px 12px" },
+        value: equation.expression, rows: 2, spellCheck: false, placeholder: "A / B * 100", maxLength: 2048,
+        "aria-invalid": !!compilation.error, "aria-describedby": `equation-${query.refId}-help`,
+        onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
+        onKeyDown: (event: { key: string; ctrlKey?: boolean; metaKey?: boolean; preventDefault(): void }) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runNow(); }
+        } }),
       h("div", { style: { ...STYLES.row, gap: 12 } }, h("span", { style: STYLES.equationHint }, "Examples"),
         ...[{ name: "Percentage", text: "A / B * 100" }, { name: "Ratio", text: "A / B" }, { name: "Difference", text: "A - B" }, { name: "Sum", text: "A + B" }].map((example) =>
           h("button", { key: example.name, type: "button", style: { ...STYLES.textAction, fontSize: 11, textDecoration: "underline", textUnderlineOffset: 3, opacity: 0.85 }, title: example.text, onClick: () => {
@@ -1131,8 +1149,8 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateOpti
             for (const slot of [0, 1]) if (!inputs.some((input) => input.slot === slot)) inputs.push({ slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] });
             patchEquation({ expression: example.text, inputs });
           } }, example.name))),
-      h("p", { style: STYLES.equationHint }, "Use input letters, numbers, numeric $variables, + − * / and parentheses.")),
-    problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
+      h("p", { id: `equation-${query.refId}-help`, style: STYLES.equationHint }, "Use input letters, numbers, numeric $variables, + − * / and parentheses."),
+      problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null),
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
         options: [{ value: "range", label: "Entire range (stat)" }, { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...(shape.minimum ? rollupOptions(shape.minimum) : []), ...templateOptions],
@@ -1214,7 +1232,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(QueryEditorForm, {
     query: target,
-    templateOptions, resolveTemplate, resolvedQuery,
+    templateOptions, resolveTemplate, resolvedQuery, templateError,
     namespaces: state.namespaces,
     namespacesLoading: state.namespacesLoading,
     namespacesError: state.namespacesError,

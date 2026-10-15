@@ -6,6 +6,9 @@ import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuer
 type ElementNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 mock.module("react", () => ({
   default: {
+    useState: (initial: unknown) => [typeof initial === "function" ? initial() : initial, () => {}],
+    useRef: (current: unknown) => ({ current }),
+    useEffect: () => {},
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): unknown => {
       const flattened = children.flat(Number.POSITIVE_INFINITY);
       if (typeof type === "function") return type({ ...(props ?? {}), children: flattened });
@@ -182,7 +185,7 @@ test("formula interval offers range stats and removes incompatible bucket settin
   choose(dropdown(initial.tree, "equation-A-interval"), "range");
   expect(initial.patches.at(-1)).toMatchObject({ timeMode: "range", equation: { bucketSeconds: undefined } });
   const range = await render({ query: { ...query, ...initial.patches.at(-1) } });
-  expect(control(range.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(control(range.tree, "Run equation")!.props.disabled).toBe(false);
   expect(dropdown(range.tree, "equation-A-interval").props.value).toBe("range");
   choose(dropdown(range.tree, "equation-A-interval"), "");
   expect(range.patches.at(-1)).toMatchObject({ timeMode: "series", equation: { bucketSeconds: undefined } });
@@ -778,7 +781,7 @@ test("datasource settings expose an editable API origin without disturbing crede
   }]);
 });
 
-test("chart equations use lettered metric inputs, per-input splits, and explicit Apply", async () => {
+test("chart equations use lettered metric inputs, per-input splits, and a multiline automatic editor", async () => {
   const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: {
     expression: "A / B * 100", inputs: [0, 1].map((slot) => ({ slot, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] })),
   } };
@@ -786,16 +789,21 @@ test("chart equations use lettered metric inputs, per-input splits, and explicit
   const { tree } = await render({ query, definitions: mixedDefinitions, onPatch: (patch, run) => commits.push({ patch, run }) });
   expect(text(tree)).toContain("Saved with this panel");
   expect(text(tree)).toContain("Missing inputs or division by zero leave gaps");
+  expect(text(tree)).toContain("Updates automatically");
   expect(dropdown(tree, "equation-A-A-metric").props.options.some((option: { value: string }) => option.value === derivedDefinition.definitionId)).toBe(false);
-  const formula = elements(tree, "input").find((element) => element.props.value === "A / B * 100")!;
+  const formula = elements(tree, "textarea").find((element) => element.props.value === "A / B * 100")!;
+  let prevented = false;
+  (formula.props.onKeyDown as (event: unknown) => void)({ key: "Enter", preventDefault: () => { prevented = true; } });
+  expect(prevented).toBe(false);
+  expect(commits).toHaveLength(0);
   (formula.props.onChange as (event: unknown) => void)({ target: { value: "A /" } });
   expect(commits[0]!.run).toBe(false);
   expect(commits[0]!.patch.equation!.expression).toBe("A /");
-  const apply = elements(tree, "button").find((element) => element.props["aria-label"] === "Apply equation")!;
+  const apply = elements(tree, "button").find((element) => element.props["aria-label"] === "Run equation")!;
   (apply.props.onClick as () => void)();
   expect(commits.at(-1)).toEqual({ patch: {}, run: true });
   const invalid = await render({ query: { ...query, equation: { ...query.equation!, expression: "A /" } } });
-  expect(elements(invalid.tree, "button").find((element) => element.props["aria-label"] === "Apply equation")!.props.disabled).toBe(true);
+  expect(elements(invalid.tree, "button").find((element) => element.props["aria-label"] === "Run equation")!.props.disabled).toBe(true);
   const remove = elements(tree, "button").find((element) => element.props["aria-label"] === "Remove input A")!;
   (remove.props.onClick as () => void)();
   expect(commits.at(-1)!.patch.equation!.inputs.map((input) => input.slot)).toEqual([1]);
@@ -811,7 +819,7 @@ test("changing equation inputs never silently drops a split or accepts an incomp
   expect(elements(tree, "button").find((element) => text(element) === "region")!.props["aria-pressed"]).toBe(true);
   const unsplit = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, groupBy: [] })) } } });
   expect(text(unsplit.tree)).toContain("Choose Auto or an interval compatible");
-  expect(elements(unsplit.tree, "button").find((element) => element.props["aria-label"] === "Apply equation")!.props.disabled).toBe(true);
+  expect(elements(unsplit.tree, "button").find((element) => element.props["aria-label"] === "Run equation")!.props.disabled).toBe(true);
 });
 
 test("equation filters offer input-scoped autocomplete, selected chips, and discovery retries", async () => {
@@ -852,7 +860,7 @@ test("equation grouping offers per-input totals and only dimensions selected on 
   } };
   const partial = await render({ query });
   expect(text(partial.tree)).toContain("Shared across platform within each region");
-  expect(control(partial.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(control(partial.tree, "Run equation")!.props.disabled).toBe(false);
   (control(partial.tree, "B total")!.props.onClick as () => void)();
   const total = partial.patches.at(-1)!.equation!;
   expect(total.inputs[0]).toEqual(query.equation!.inputs[0]);
@@ -868,7 +876,7 @@ test("equation grouping offers per-input totals and only dimensions selected on 
   // A label-less source is a valid global denominator.
   choose(dropdown(global.tree, "equation-A-B-metric"), definitions[1]!.definitionId);
   const labelLess = await render({ query: { ...query, equation: global.patches.at(-1)!.equation! } });
-  expect(control(labelLess.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(control(labelLess.tree, "Run equation")!.props.disabled).toBe(false);
 });
 
 test("changing the base grouping or removing the base preserves invalid selections for repair", async () => {
@@ -882,16 +890,16 @@ test("changing the base grouping or removing the base preserves invalid selectio
   expect(changed.inputs[2]!.groupBy).toEqual(["region"]);
   const invalid = await render({ query: { ...query, equation: changed } });
   expect(text(invalid.tree)).toContain("must also be selected on A");
-  expect(control(invalid.tree, "Apply equation")!.props.disabled).toBe(true);
+  expect(control(invalid.tree, "Run equation")!.props.disabled).toBe(true);
   (control(invalid.tree, "Ungroup C by region")!.props.onClick as () => void)();
   const repaired = await render({ query: { ...query, equation: invalid.patches.at(-1)!.equation! } });
-  expect(control(repaired.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(control(repaired.tree, "Run equation")!.props.disabled).toBe(false);
 
   (control(before.tree, "Remove input A")!.props.onClick as () => void)();
   const removed = before.patches.at(-1)!.equation!;
   const afterRemoval = await render({ query: { ...query, equation: { ...removed, expression: "B + C" } } });
   expect(text(afterRemoval.tree)).toContain("must also be selected on B");
-  expect(control(afterRemoval.tree, "Apply equation")!.props.disabled).toBe(true);
+  expect(control(afterRemoval.tree, "Run equation")!.props.disabled).toBe(true);
 });
 
 test("templates stay editable in namespace, metric, and filter choices without being replaced by resolved IDs", async () => {
@@ -934,14 +942,14 @@ test("formula intervals validate the resolved width while preserving the saved v
     templateOptions: [{ value: "$granularity", label: "$granularity", group: "Dashboard variables" }] });
   const interval = dropdown(view.tree, "equation-A-interval");
   expect(interval.props.value).toBe("$granularity");
-  expect(control(view.tree, "Apply equation")?.props.disabled).toBe(false);
+  expect(control(view.tree, "Run equation")?.props.disabled).toBe(false);
   choose(interval, "${granularity}");
   expect(view.patches.at(-1)?.equation?.bucketSeconds).toBe("${granularity}");
   const incompatible = await render({ query, resolvedQuery: { ...query, equation: { ...query.equation!, bucketSeconds: 90 } } });
-  expect(control(incompatible.tree, "Apply equation")?.props.disabled).toBe(true);
+  expect(control(incompatible.tree, "Run equation")?.props.disabled).toBe(true);
 });
 
-test("time offset controls persist per-input choices and reject invalid offsets before Apply", async () => {
+test("time offset controls persist per-input choices and pause updates for invalid offsets", async () => {
   const catalog = await render({ query: baseQuery });
   choose(dropdown(catalog.tree, "offset-Time-offset"), "1d");
   expect(catalog.patches.at(-1)).toEqual({ offsetSeconds: "1d" });
@@ -962,8 +970,8 @@ test("time offset controls persist per-input choices and reject invalid offsets 
   expect(elements(removed.tree, "combobox").some((element) => element.props.id === "offset-B-time-offset")).toBe(false);
   for (const offsetSeconds of ["1s", "-1d", "367d", "invalid"]) {
     const invalid = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds })) } } });
-    expect(control(invalid.tree, "Apply equation")!.props.disabled).toBe(true);
+    expect(control(invalid.tree, "Run equation")!.props.disabled).toBe(true);
   }
   const history = await render({ query: { ...query, equation: { ...query.equation!, inputs: query.equation!.inputs.map((input) => ({ ...input, offsetSeconds: "1d" })) } } });
-  expect(control(history.tree, "Apply equation")!.props.disabled).toBe(false);
+  expect(control(history.tree, "Run equation")!.props.disabled).toBe(false);
 });
