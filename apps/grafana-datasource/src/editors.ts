@@ -965,10 +965,15 @@ export function QueryEditorForm({
 }
 
 function TimeOffset({ value, label = "Time offset", onChange }: { value?: number | string; label?: string; onChange(value: string | undefined): void }) {
+  const selected = typeof value === "number" ? formatOffset(value) : value ?? "";
+  const presets = [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }];
+  // Grafana 12.4 seeds the keyboard highlight from the selected option's index,
+  // even after filtering. Keep it at zero so Enter selects a lone custom value.
+  const options = [presets.find((option) => option.value === selected) ?? { value: selected, label: selected },
+    ...presets.filter((option) => option.value !== selected)];
   return h("div", { style: STYLES.field },
     h(Dropdown, { id: `offset-${label.replaceAll(" ", "-")}`, label, stacked: true, width: 30, createCustomValue: true,
-      value: typeof value === "number" ? formatOffset(value) : value ?? "",
-      options: [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }],
+      value: selected, options,
       onChange: (option) => onChange(option.value || undefined) }),
     h("p", { style: STYLES.muted }, "Earlier data, aligned to this period (1d = 24h)"));
 }
