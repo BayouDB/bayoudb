@@ -28,7 +28,7 @@ The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version
 
 The demo Compose stack provisions `jsonData.apiUrl` from `BAYOU_GRAFANA_API_URL`, defaulting to `http://host.docker.internal:3100`. The datasource remains editable in Grafana, so an administrator can override that origin without rebuilding the plugin.
 
-Each panel target selects a metric definition by name, a current/specific/all-history version, any number of aggregation functions, an optional output rollup, and label filters — all through dropdowns and toggles, with the resulting query shown as a one-line expression. Every dropdown is a `Combobox`: it filters as you type, virtualizes its menu, and carries a description under each option. The `+ function` picker stays pinned beside the row label and the selected functions sit on the row beneath it, flowing left to right. Grafana's dashboard time range supplies the Query API's half-open UTC bounds.
+Each panel target selects a metric definition by name, a current/specific/all-history version, any number of aggregation functions, an optional output granularity, and label filters — all through dropdowns and toggles, with the resulting query shown as a one-line expression. Every dropdown is a `Combobox`: it filters as you type, virtualizes its menu, and carries a description under each option. The `+ function` picker stays pinned beside the row label and the selected functions sit on the row beneath it, flowing left to right. Grafana's dashboard time range supplies the Query API's half-open UTC bounds.
 
 Picking a metric has two paths, because a dropdown menu is not a reading surface — its menu is only as wide as the longest metric name and each option's description is one ellipsized line. The dropdown is the fast path, and its option description leads with the definition's shape (`v3 · numeric · 1m · region platform`) so the part that distinguishes two similarly named metrics always reads, with the prose description trailing it. The **search button beside the metric dropdown** opens the catalog drawer: half the viewport wide, searching name *and* description, giving every definition a name line, a full wrapped description, and its shape. The drawer renders at most 200 matches and reports how many it withheld, so a catalog of thousands is searched rather than scrolled.
 
@@ -83,7 +83,7 @@ results are written under `target/benchmark-results/grafana-ranking*`.
 **Query options → Max data points** sets the display budget per returned series.
 Targets default to **Advanced → Sampling → Auto**, which sends that budget to
 BayouDB for LTTB sampling. This works for metrics, saved equations, and chart
-formulas. It keeps the selected Rollup/Interval: five-second buckets remain
+formulas. It keeps the selected Granularity/Interval: five-second buckets remain
 five-second calculations even when viewing a week. If Grafana supplies no
 budget, the plugin uses 1,000; budgets above 50,000 are capped at the API limit.
 
@@ -142,7 +142,7 @@ error. The existing query budgets also apply to variable discovery. Versions,
 aggregation kinds, and percentiles remain explicit controls; ad hoc filters are
 not supported.
 
-Rollup and formula Interval controls also accept a single dashboard variable,
+Granularity and formula Interval controls also accept a single dashboard variable,
 such as `$granularity`. Use a Grafana **Interval** variable with values such as
 `30s,1m,5m,15m,1h`, or a custom variable containing seconds. Durations accept
 `s`, `m`, `h`, `d`, or `w` and must resolve to a positive whole number of seconds
@@ -163,7 +163,7 @@ removes its fixture resources, and writes `target/benchmark-results/grafana-temp
 
 ## Stat panels
 
-Choose Grafana's **Stat** visualization, then **Rollup → Entire range (stat)**
+Choose Grafana's **Stat** visualization, then **Granularity → Entire range (stat)**
 in a Metrics query. For a Formula query, choose **Interval → Entire range (stat)**
 and the chart updates automatically. Select `sum`, `avg`, `percentiles` (for example p99), or
 `approx_distinct` for unique users stored as a string metric. With no grouping,

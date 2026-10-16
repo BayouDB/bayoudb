@@ -166,7 +166,7 @@ const baseQuery: BayouQuery = {
   filters: [],
 };
 
-test("catalog rollups switch between entire-range stats and time series", async () => {
+test("catalog granularity switches between entire-range stats and time series", async () => {
   for (const query of [baseQuery, derivedQuery]) {
     const initial = await render({ query: { ...query, bucketSeconds: 300 }, definitions: mixedDefinitions });
     choose(dropdown(initial.tree, "bayou-rollup"), "range");

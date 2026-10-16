@@ -289,7 +289,7 @@ try {
     aggregations: [{ kind: "approx_distinct" }] };
   expect((await grafana("/api/dashboards/db", { method: "POST", body: JSON.stringify(dashboard(statTarget, "stat")) })).ok).toBe(true);
   await page.reload();
-  await page.getByLabel("Rollup", { exact: true }).click();
+  await page.getByLabel("Granularity", { exact: true }).click();
   const statApplied = page.waitForResponse((response) => response.url().endsWith("/api/query/v1") && response.request().method() === "POST" && response.request().postDataJSON().timeMode === "range");
   await page.getByText("Entire range (stat)", { exact: true }).click();
   expect((await (await statApplied).json()).series[0].points).toEqual([{ bucket: from.toISOString(), value: 12 }]);
