@@ -116,7 +116,7 @@ const STYLES: Record<string, Style> = {
   equationHint: { fontSize: 11, margin: 0, opacity: 0.65 },
   advancedSummary: { cursor: "pointer", fontSize: 12, opacity: 0.7, padding: "3px 0", width: "fit-content" },
   row: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0 },
-  rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 72 },
+  rowLabel: { flex: "0 0 auto", fontSize: 11, fontWeight: 600, letterSpacing: ".03em", opacity: 0.6, textTransform: "uppercase", width: 96 },
   chip: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOn: { background: "rgba(255,120,73,.18)", border: `1px solid ${ACCENT}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 12, height: 26, padding: "0 8px" },
   chipOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 26, opacity: 0.75, padding: "0 8px" },
@@ -135,7 +135,7 @@ const STYLES: Record<string, Style> = {
   tagOff: { background: "transparent", border: `1px dashed ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", fontFamily: "monospace", fontSize: 11, height: 22, opacity: 0.75, padding: "0 6px" },
   // A continuation of the row above it, indented past the row label so its
   // contents line up under that row's first control: function chips, filter rows.
-  subRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0, paddingLeft: 82 },
+  subRow: { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0, paddingLeft: 106 },
   picker: { alignItems: "center", display: "inline-flex" },
   srOnly: { border: 0, clip: "rect(0 0 0 0)", height: 1, margin: -1, overflow: "hidden", padding: 0, position: "absolute", whiteSpace: "nowrap", width: 1 },
   remove: { background: "transparent", border: `1px solid ${BORDER}`, borderRadius: 3, color: "inherit", cursor: "pointer", height: 26, lineHeight: "24px", opacity: 0.7, padding: 0, width: 26 },
