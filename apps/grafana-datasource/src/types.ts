@@ -1,3 +1,4 @@
+import type { SeriesRanking } from "../../web/lib/query/ranking";
 import type { Downsample, SamplingMetadata } from "../../web/lib/query/sampling";
 export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; number: number };
 export type BayouDerivedVersion = { mode: "current" } | { mode: "number"; number: number };
@@ -10,13 +11,14 @@ export type BayouAggregation =
  * `max` across everything beside `p99` split by region. The extra field never
  * reaches the wire — `buildApiRequest` lifts it into the request's `groupBy`.
  */
-export type BayouFunction = BayouAggregation & { groupBy?: string[] };
+export type BayouFunction = BayouAggregation & { groupBy?: string[]; ranking?: SeriesRanking };
 export type BayouFilter = { label: string; op: "in" | "not_in" | "not_like"; values: string[] };
 
 export type BayouSourceKind = "metric" | "derived_metric";
 export type BayouTimeMode = "series" | "range";
 
 export type BayouQuery = {
+  ranking?: SeriesRanking;
   sampling?: "auto" | "off";
   refId: string;
   hide?: boolean;
@@ -184,6 +186,7 @@ export type BayouDerivedRequestSource = {
 };
 
 export type BayouApiRequest = {
+  ranking?: SeriesRanking;
   downsample?: Downsample;
   /**
    * The namespace the source is proven to belong to. Top level, not inside

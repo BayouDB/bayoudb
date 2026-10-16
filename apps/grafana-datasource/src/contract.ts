@@ -1,3 +1,4 @@
+import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration } from "../../web/lib/query/offset";
 import type { BayouApiRequest, BayouDerivedVersion, BayouFilter, BayouFunction, BayouQuery, BayouSourceKind } from "./types";
 import { bucketSeconds } from "./interval";
@@ -113,6 +114,7 @@ export function buildDerivedApiRequest(target: BayouQuery, from: Date, to: Date,
     : ({ mode: "current" } as const);
   return {
     namespaceId,
+    ...chartRanking(target.ranking, target),
     source: { kind: "derived_metric", definitionId, version },
     ...sharedRequestFields(target, from, to, target.groupBy ?? [], excludeInProgress, maxDataPoints),
   };
@@ -122,6 +124,7 @@ export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from
   const { namespaceId, definitionId } = requireScope(target);
   return {
     namespaceId,
+    ...chartRanking(charted.ranking, target),
     source: {
       kind: "metric",
       definitionId,
@@ -132,4 +135,9 @@ export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from
     },
     ...sharedRequestFields(target, from, to, charted.groupBy ?? [], excludeInProgress, maxDataPoints),
   };
+}
+
+/** Range stats have one value; retain the chart's ranking preference in its draft. */
+export function chartRanking(ranking: SeriesRanking | undefined, target: BayouQuery) {
+  return ranking ? { ranking: { ...ranking, ...(target.timeMode === "range" ? { by: "range" as const } : {}) } } : {};
 }

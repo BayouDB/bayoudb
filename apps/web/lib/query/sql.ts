@@ -2,6 +2,7 @@ import { validateOffset, shiftedTimestamp } from "./offset";
 import type { ClickHouseParameter } from "../clickhouse/client";
 import type { MetricQueryRequest } from "./contract";
 import type { ResolvedMetricVersion } from "./types";
+import { rankingSql } from "./ranking";
 import { samplingSql } from "./sampling";
 
 export type BuiltMetricQuery = { sql: string; parameters: Record<string, ClickHouseParameter> };
@@ -13,7 +14,7 @@ function pairExpression(label: string, value: string): string {
   return `concat(toString(length(${label})), ':', ${label}, toString(length(${value})), ':', ${value})`;
 }
 
-export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string): BuiltMetricQuery {
+function metricCore(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string, rankingBucketSeconds?: number): BuiltMetricQuery {
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
   const range = request.timeMode === "range";
@@ -32,7 +33,9 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   metrics.forEach((metric, index) => { parameters[`metric_id_${index}`] = { type: "UUID", value: metric.sourceVersionId }; });
   const metricParameters = metrics.map((_, index) => `{metric_id_${index}:UUID}`).join(", ");
   const predicates: string[] = [];
-  if (range && request.excludeInProgress) {
+  if (range && request.excludeInProgress && rankingBucketSeconds) {
+    predicates.push(`toStartOfInterval(bucket_ts + INTERVAL ${offset} SECOND, INTERVAL ${rankingBucketSeconds} SECOND, 'UTC') + INTERVAL ${rankingBucketSeconds - offset} SECOND <= now64(3)`);
+  } else if (range && request.excludeInProgress) {
     // Filter states before merging; the synthetic range point has no interval.
     predicates.push(`(${metrics.map((metric, index) => `(metric_id = {metric_id_${index}:UUID} AND bucket_ts + INTERVAL ${metric.granularitySeconds} SECOND <= now64(3))`).join(" OR ")})`);
   }
@@ -97,19 +100,36 @@ FROM metrics
 PREWHERE tenant_id = {tenant:String} AND metric_id IN (${metricParameters})
 WHERE bucket_ts >= {from:DateTime64(3, 'UTC')} AND bucket_ts < {to:DateTime64(3, 'UTC')}${predicates.length ? `\n  AND ${predicates.join("\n  AND ")}` : ""}
 GROUP BY metric_id, output_bucket, projected_labels`;
+  return { sql: core, parameters };
+}
+
+export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string): BuiltMetricQuery {
+  const built = metricCore(request, metrics, tenantId);
+  const parameters = built.parameters;
+  const range = request.timeMode === "range";
+  const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
+  const offset = request.offsetSeconds ?? 0;
+  const aggregation = request.source.aggregation;
+  const completed = request.excludeInProgress && !range ? ` HAVING output_bucket + INTERVAL ${bucketSeconds - offset} SECOND <= now64(3)` : "";
+  let core = built.sql + ((request.ranking || request.downsample) ? completed : "");
+  if (request.ranking) {
+    const scores = request.ranking.by === "range" && !range
+      ? metricCore({ ...request, timeMode: "range" }, metrics, tenantId, bucketSeconds).sql : core;
+    const index = aggregation.kind === "percentiles" ? aggregation.values.indexOf(request.ranking.percentile!) + 1 : 0;
+    core = rankingSql(core, scores, request.ranking, { identity: "selected_metric_id", labels: "projected_labels", value: index ? `values[${index}]` : "value" });
+  }
   if (request.downsample && !range) {
-    const completed = request.excludeInProgress ? ` HAVING output_bucket + INTERVAL ${bucketSeconds - offset} SECOND <= now64(3)` : "";
     const percentile = aggregation.kind === "percentiles";
     return { parameters, sql: samplingSql(`SELECT selected_metric_id AS identity, projected_labels AS labels,
       ${percentile ? "measurement_index" : "toUInt8(0) AS measurement_index"},
       toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts,
       ${percentile ? "values[measurement_index + 1]" : "value"} AS value
-      FROM (${core}${completed})${percentile ? " ARRAY JOIN arrayMap(i -> i - 1, arrayEnumerate(values)) AS measurement_index" : ""}`,
+      FROM (${core})${percentile ? " ARRAY JOIN arrayMap(i -> i - 1, arrayEnumerate(values)) AS measurement_index" : ""}`,
       request, bucketSeconds, aggregation.kind === "count" || aggregation.kind === "approx_distinct") };
   }
   return {
     sql: `${core}
-ORDER BY metric_id ASC, output_bucket ASC, projected_labels ASC
+ORDER BY ${request.ranking ? "selected_metric_id ASC, bucket ASC" : "metric_id ASC, output_bucket ASC"}, projected_labels ASC
 LIMIT ${request.pointLimit + 1}
 FORMAT JSONEachRow`,
     parameters,

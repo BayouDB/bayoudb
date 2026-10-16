@@ -141,3 +141,22 @@ describe("query v1 contract", () => {
     ]) expect(() => parseQueryRequest(body)).toThrow(QueryValidationError);
   });
 });
+
+
+test("ranking contract rejects ambiguous percentile scores, invalid counts, and incompatible limits", () => {
+  const ranking = { direction: "top", limit: 10, by: "range" } as const;
+  for (const body of [valid, derived]) {
+    expect(parseQueryRequest({ ...body, ranking }).ranking).toEqual(ranking);
+    for (const bad of [null, {}, { ...ranking, direction: ["top"] }, { ...ranking, by: ["range"] }, { ...ranking, limit: "10" }, { ...ranking, limit: 0 }, { ...ranking, limit: 1001 },
+      { ...ranking, limit: 1.5 }, { ...ranking, direction: "head" }, { ...ranking, by: "avg" }, { ...ranking, extra: true }, { ...ranking, percentile: 0.99 }]) {
+      expect(() => parseQueryRequest({ ...body, ranking: bad })).toThrow(QueryValidationError);
+    }
+    expect(() => parseQueryRequest({ ...body, ranking, seriesLimit: 5 })).toThrow(QueryValidationError);
+    expect(() => parseQueryRequest({ ...body, ranking: { ...ranking, by: "peak" }, timeMode: "range" })).toThrow(QueryValidationError);
+  }
+  const percentiles = metricSource({ aggregation: { kind: "percentiles", values: [0.5, 0.99] } });
+  expect(() => parseQueryRequest({ ...percentiles, ranking })).toThrow(QueryValidationError);
+  expect(() => parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.95 } })).toThrow(QueryValidationError);
+  expect(parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.99 } }).ranking?.percentile).toBe(0.99);
+  expect(() => parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.99 }, seriesLimit: 15 })).toThrow(QueryValidationError);
+});

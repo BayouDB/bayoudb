@@ -1,3 +1,4 @@
+import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { formatOffset } from "../../web/lib/query/offset";
 import type { BayouApiResponse, BayouMeasurement, BayouTimeMode } from "./types";
 import type { SamplingMetadata } from "../../web/lib/query/sampling";
@@ -14,7 +15,7 @@ export type GrafanaField = {
   labels?: Record<string, string>;
 };
 export type GrafanaFrame = { name: string; refId: string; fields: GrafanaField[]; length: number;
-  meta?: { notices: { severity: "info"; text: string }[]; custom: { sampling: SamplingMetadata } } };
+  meta?: { notices: { severity: "info"; text: string }[]; custom: { sampling?: SamplingMetadata; ranking?: SeriesRanking } } };
 
 export function samplingFrameMeta(sampling?: SamplingMetadata): Pick<GrafanaFrame, "meta"> {
   if (!sampling) return {};
@@ -68,4 +69,16 @@ export function responseToFrames(response: BayouApiResponse, refId: string, time
       ],
     };
   });
+}
+
+
+/** Make deliberate group selection visible in Query Inspector and panel notices. */
+export function rankedFrames(frames: GrafanaFrame[], ranking?: SeriesRanking): GrafanaFrame[] {
+  if (!ranking) return frames;
+  const basis = ranking.by === "range" ? "entire-range value" : ranking.by === "peak" ? "peak value" : "last present value";
+  const text = `${ranking.direction === "top" ? "Top" : "Bottom"} ${ranking.limit} groups selected by ${ranking.percentile ? `p${ranking.percentile * 100} ${basis}` : basis}. Other groups are omitted.`;
+  return frames.map(frame => ({ ...frame, meta: {
+    notices: [...frame.meta?.notices ?? [], { severity: "info" as const, text }],
+    custom: { ...frame.meta?.custom, ranking },
+  } }));
 }

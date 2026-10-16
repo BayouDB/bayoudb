@@ -171,6 +171,7 @@ export async function executeQueryUsing(
   if (request.source.kind === "derived_metric") {
     const derived = await dependencies.executeDerived({
       ...(request.downsample ? { downsample: request.downsample } : {}),
+      ...(request.ranking ? { ranking: request.ranking } : {}),
       namespaceId: request.namespaceId,
       definitionId: request.source.definitionId,
       version: request.source.version,

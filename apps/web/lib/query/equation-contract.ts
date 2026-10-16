@@ -28,7 +28,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new QueryValidationError({ body: ["must be an object"] });
   const body = value as Record<string, unknown>;
   if (body.source !== undefined || body.filters !== undefined) throw new QueryValidationError({ inputs: ["choose metrics and filters on each input"] });
-  const allowed = new Set(["namespaceId", "from", "to", "timeMode", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "offsetSeconds", "inputs", "formulaAst", "downsample"]);
+  const allowed = new Set(["namespaceId", "from", "to", "timeMode", "bucketSeconds", "seriesLimit", "pointLimit", "excludeInProgress", "offsetSeconds", "inputs", "formulaAst", "downsample", "ranking"]);
   if (Object.keys(body).some((key) => !allowed.has(key))) throw new QueryValidationError({ body: ["contains unsupported chart equation fields"] });
   if (!Array.isArray(body.inputs) || body.inputs.length < 1 || body.inputs.length > MAX_CHART_INPUTS) {
     throw new QueryValidationError({ inputs: ["choose one through four metric inputs"] });
@@ -47,7 +47,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
     }
     slots.add(slot);
     if (!Array.isArray(input.groupBy)) throw new QueryValidationError({ inputs: ["choose groupBy explicitly for each input; [] means a total per bucket"] });
-    const parsed = parseQueryRequest({ ...body, offsetSeconds: input.offsetSeconds, source: { kind: "metric", definitionId: input.definitionId, version: input.version, aggregation: input.aggregation }, filters: input.filters ?? [], groupBy: input.groupBy });
+    const parsed = parseQueryRequest({ ...body, ranking: undefined, offsetSeconds: input.offsetSeconds, source: { kind: "metric", definitionId: input.definitionId, version: input.version, aggregation: input.aggregation }, filters: input.filters ?? [], groupBy: input.groupBy });
     if (parsed.source.kind !== "metric" || parsed.source.version.mode !== "number") {
       throw new QueryValidationError({ inputs: ["pin a specific metric version for every input"] });
     }
@@ -83,9 +83,9 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
   } catch (error) {
     throw new QueryValidationError({ formulaAst: [error instanceof Error ? error.message : "invalid formula"] });
   }
-  const top = parseQueryRequest({ ...body, source: { kind: "metric", definitionId: inputs[0]!.definitionId, aggregation: inputs[0]!.aggregation } });
+  const top = parseQueryRequest({ ...body, source: { kind: "metric", definitionId: inputs[0]!.definitionId, aggregation: { kind: "sum" } } });
   const { namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress } = shared!;
-  return { ...(top.downsample ? { downsample: top.downsample } : {}), ...(top.offsetSeconds === undefined ? {} : { offsetSeconds: top.offsetSeconds }), namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
+  return { ...(top.ranking ? { ranking: top.ranking } : {}), ...(top.downsample ? { downsample: top.downsample } : {}), ...(top.offsetSeconds === undefined ? {} : { offsetSeconds: top.offsetSeconds }), namespaceId, from, to, timeMode, bucketSeconds, seriesLimit, pointLimit, excludeInProgress, inputs, formulaAst: body.formulaAst as DerivedFormulaNode };
 }
 
 /** Array order owns the output shape; stable slots only identify formula operands. */

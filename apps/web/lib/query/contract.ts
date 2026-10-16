@@ -1,4 +1,5 @@
 import { validOffsetSeconds, OFFSET_ERROR } from "./offset";
+import type { SeriesRanking } from "./ranking";
 import type { Downsample } from "./sampling";
 export const MAX_QUERY_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 export const MAX_QUERY_SERIES = 1_000;
@@ -47,6 +48,7 @@ export type DerivedMetricQuerySource = {
 export type QuerySource = MetricQuerySource | DerivedMetricQuerySource;
 
 export type QueryRequest = {
+  ranking?: SeriesRanking;
   downsample?: Downsample;
   /** Fixed duration into the past; timestamps remain on the requested timeline. */
   offsetSeconds?: number;
@@ -236,6 +238,26 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   if (!Number.isSafeInteger(seriesLimit) || seriesLimit < 1 || seriesLimit > MAX_QUERY_SERIES) fields.seriesLimit = ["must be from 1 through 1000"];
   if (!Number.isSafeInteger(pointLimit) || pointLimit < 1 || pointLimit > MAX_QUERY_POINTS) fields.pointLimit = ["must be from 1 through 50000"];
 
+  let ranking: SeriesRanking | undefined;
+  if (body.ranking !== undefined) {
+    const candidate = object(body.ranking);
+    if (!candidate || (candidate.direction !== "top" && candidate.direction !== "bottom")
+      || (candidate.by !== "range" && candidate.by !== "peak" && candidate.by !== "latest")
+      || !Number.isSafeInteger(candidate.limit) || Number(candidate.limit) < 1 || Number(candidate.limit) > MAX_QUERY_SERIES
+      || Object.keys(candidate).some(key => !["direction", "limit", "by", "percentile"].includes(key))) {
+      fields.ranking = ["choose top or bottom, a whole group count from 1 through 1000, and range, peak, or latest"];
+    } else {
+      ranking = { direction: candidate.direction as SeriesRanking["direction"], limit: Number(candidate.limit), by: candidate.by as SeriesRanking["by"] };
+      if (source.kind === "metric" && source.aggregation.kind === "percentiles") {
+        if (typeof candidate.percentile !== "number" || !source.aggregation.values.includes(candidate.percentile)) fields.ranking = ["choose a ranking percentile from the requested percentile levels"];
+        else ranking.percentile = candidate.percentile;
+      } else if (candidate.percentile !== undefined) fields.ranking = ["percentile is only supported for percentile functions"];
+      if (timeMode === "range" && ranking.by !== "range") fields.ranking = ["entire-range stats must rank by range"];
+      const measurements = source.kind === "metric" && source.aggregation.kind === "percentiles" ? source.aggregation.values.length : 1;
+      if (ranking.limit * measurements > seriesLimit) fields.ranking = [`group count times ${measurements} measurement(s) must not exceed seriesLimit (${seriesLimit})`];
+    }
+  }
+
   let excludeInProgress = false;
   if (body.excludeInProgress !== undefined) {
     if (typeof body.excludeInProgress !== "boolean") fields.excludeInProgress = ["must be a boolean"];
@@ -243,5 +265,5 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   }
 
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
-  return { ...(downsample ? { downsample } : {}), ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { ...(ranking ? { ranking } : {}), ...(downsample ? { downsample } : {}), ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

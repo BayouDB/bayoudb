@@ -12,7 +12,7 @@ import {
   targetAggregations,
 } from "./contract";
 import type { GrafanaFrame } from "./mapping";
-import { responseToFrames } from "./mapping";
+import { responseToFrames, rankedFrames } from "./mapping";
 import { buildEquationApiRequest, equationResponseToFrames, type ChartEquationResponse } from "./equation";
 import type {
   BayouApiResponse,
@@ -140,7 +140,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         if (target.sourceKind === "inline_equation") {
           const data = buildEquationApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000);
           return [this.backend.datasourceRequest<ChartEquationResponse>({ url: `${queryProxyPath(this.uid)}/equation`, method: "POST", data })
-            .then((response) => equationResponseToFrames(response.data, target))];
+            .then((response) => rankedFrames(equationResponseToFrames(response.data, target), data.ranking))];
         }
         // One request for a derived target; one per selected function for a base
         // metric, because the API accepts exactly one aggregation per request.
@@ -153,7 +153,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
             method: "POST",
             data,
           });
-          return responseToFrames(response.data, target.refId, target.timeMode, data.offsetSeconds);
+          return rankedFrames(responseToFrames(response.data, target.refId, target.timeMode, data.offsetSeconds), data.ranking);
         });
       }));
     } catch (cause) {

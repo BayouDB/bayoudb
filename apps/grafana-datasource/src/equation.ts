@@ -5,7 +5,7 @@ import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquati
 import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
 import type { GrafanaFrame } from "./mapping";
 import { samplingFrameMeta } from "./mapping";
-import { chartSampling } from "./contract";
+import { chartSampling, chartRanking } from "./contract";
 import { bucketSeconds } from "./interval";
 
 export type { ChartEquationResponse };
@@ -44,6 +44,7 @@ export function buildEquationApiRequest(target: BayouQuery, from: Date, to: Date
   if (!compiled.ast) throw new Error(`${target.refId}: ${compiled.error}`);
   return {
     ...chartSampling(target, maxDataPoints),
+    ...chartRanking(target.ranking, target),
     namespaceId: target.namespaceId,
     ...(target.offsetSeconds === undefined ? {} : { offsetSeconds: parseOffsetDuration(target.offsetSeconds) }),
     inputs: target.equation.inputs.map((input) => ({

@@ -40,6 +40,42 @@ A filter is set membership: pick `in` or `not in`, then build a value set from t
 
 Selecting several functions charts several lines from one target: the frozen Query API takes one aggregation per request, so the target issues one bounded request per function and the function leads each frame's pinned display name (`sum v3 region=us`, `p99 v3 region=us`). Each BayouDB series — and each requested percentile — becomes its own Grafana time-series frame with labels on the numeric field.
 
+## Top / Bottom groups
+
+Click a function chip, choose **Group by**, then set **Show → Top** or **Bottom**.
+Enter a whole group count and press Enter or leave the field to apply. **All groups** is
+unchanged by default. Active ranking stays visible in the function chip.
+Saved equations show the same controls beside grouping; formulas rank their
+calculated output using the controls below the formula.
+
+**Rank by → Entire range** ranks the selected function over the full range:
+weighted averages and merged percentiles, not averages of bucket averages or
+percentiles. **Peak** finds the largest chart value; **Latest** uses each group's
+last present point. One set of groups stays on the chart across the requested
+range, and refreshing may change the winners. Entire-range stats always rank
+by their stat value. Missing values never become zero for Bottom-N.
+
+For multiple percentiles, **Rank percentile** chooses the score (initially the
+highest selected percentile). All selected percentiles for each winning group
+stay together. The count is groups, so Top 10 with p50 and p99 can return 20
+lines. Each function selects independently. Panel notices and Query Inspector
+identify active ranking and that other groups are omitted.
+
+Ranking happens on the server before chart sampling and response limits. It
+supports more than 1,000 candidate groups while returning a bounded selection;
+existing execution and output budgets still apply.
+
+Runtime acceptance, with the database stack and Grafana running:
+
+```sh
+(cd apps/grafana-datasource && bun run build)
+(cd apps/web && bun --env-file ../../.env ../grafana-datasource/scripts/ranking-live.mjs)
+```
+
+The isolated fixture checks real controls, custom/invalid counts, Top and Bottom
+results, formula automatic updates, and dashboard save/reload. Screenshots and
+results are written under `target/benchmark-results/grafana-ranking*`.
+
 ## Chart sampling
 
 **Query options → Max data points** sets the display budget per returned series.

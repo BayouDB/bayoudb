@@ -594,7 +594,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "ranking-A-show", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");
@@ -990,4 +990,36 @@ test("sampling is an advanced per-query Auto/Off choice and disabled for range s
     const range = await render({ query: { ...query, timeMode: "range" }, definitions: mixedDefinitions });
     expect(dropdown(range.tree, "bayou-A-sampling").props.disabled).toBe(true);
   }
+});
+
+
+test("function ranking is visible, bounded, and survives grouping/percentile edits", async () => {
+  const query: BayouQuery = { ...baseQuery, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }] };
+  const all = await render({ query, editing: "percentiles" });
+  dropdown(all.tree, "ranking-A-percentiles-show").props.onChange({ value: "top" });
+  expect(all.patches.at(-1)?.aggregations?.[0]?.ranking).toEqual({ direction: "top", limit: 10, by: "range", percentile: 0.99 });
+  const ranked = await render({ query: { ...query, ...all.patches.at(-1) }, editing: "percentiles" });
+  expect(text(ranked.tree)).toContain("Top 10 by p99 · entire range");
+  expect(text(ranked.tree)).toContain("All selected percentiles stay together.");
+  const count = elements(ranked.tree, "input").find(node => node.props.id === "ranking-A-percentiles-count")!;
+  (count.props.onBlur as (event: { target: { value: string } }) => void)({ target: { value: "501" } });
+  expect(ranked.patches).toHaveLength(0);
+  (count.props.onBlur as (event: { target: { value: string } }) => void)({ target: { value: "7" } });
+  expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.limit).toBe(7);
+  dropdown(ranked.tree, "ranking-A-percentiles-percentile").props.onChange({ value: "0.5" });
+  expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.percentile).toBe(0.5);
+  (elements(ranked.tree, "button").find(node => node.props["aria-label"] === "Group percentiles by platform")!.props.onClick as () => void)();
+  expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.limit).toBe(10);
+  (elements(ranked.tree, "button").find(node => node.props["aria-label"] === "Remove percentile 0.99")!.props.onClick as () => void)();
+  expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.percentile).toBe(0.5);
+  dropdown(ranked.tree, "ranking-A-percentiles-show").props.onChange({ value: "all" });
+  expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking).toBeUndefined();
+});
+
+test("saved equation ranking sits next to grouping and range stats hide bucket reducers", async () => {
+  const ranking = { direction: "bottom" as const, limit: 5, by: "latest" as const };
+  const rendered = await render({ query: { ...derivedQuery, groupBy: ["region"], ranking, timeMode: "range" }, definitions: mixedDefinitions });
+  expect(dropdown(rendered.tree, "ranking-A-show").props.value).toBe("bottom");
+  expect(elements(rendered.tree, "combobox").some(node => node.props.id === "ranking-A-by")).toBe(false);
+  expect(text(rendered.tree)).toContain("Ranks each group's entire-range value.");
 });

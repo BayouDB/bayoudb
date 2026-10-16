@@ -28,8 +28,9 @@
  * Inputs are addressed through a slot-keyed map, never `inputs[slot]`: a draft
  * that survived edits has sparse, reordered slots, and array position would
  * silently point the driver or a formula reference at the wrong input.
- * Optional final-result sampling evaluates this core twice to discover run
- * budgets before LTTB; previews and unsampled requests retain one scan per input.
+ * Optional ranking evaluates a scoring core plus the chart core. Sampling
+ * evaluates its selected input twice to discover run budgets before LTTB.
+ * Previews and unranked, unsampled requests retain one scan per input.
  */
 
 import { validateOffset, shiftedTimestamp } from "./offset";
@@ -40,9 +41,11 @@ import { minimumBucketSeconds } from "../derived/formula";
 import { validationError } from "../errors/application-error";
 import type { LabelFilter, QueryTimeMode } from "./contract";
 import { MAX_QUERY_RANGE_MS } from "./contract";
+import { rankingSql, type SeriesRanking } from "./ranking";
 import { samplingSql, type Downsample } from "./sampling";
 
 export type DerivedQueryExecutionRequest = {
+  ranking?: SeriesRanking;
   downsample?: Downsample;
   /** Proven in Postgres before any SQL is built; never a predicate in the SQL. */
   namespaceId: string;
@@ -64,7 +67,7 @@ export type BuiltDerivedQuery = {
   sql: string;
   parameters: Readonly<Record<string, ClickHouseParameter>>;
   bucketSeconds?: number;
-  /** One scan per pinned input, or two when sampling also discovers run budgets. */
+  /** Logical source scan references, including ranking and sampling expansion. */
   physicalScans: number;
 };
 
@@ -213,11 +216,12 @@ function compileFormula(
  */
 export type DerivedQueryProjection = "result" | "preview" | "alignment_preview";
 
-export function buildDerivedQuery(
+function derivedCore(
   version: ResolvedDerivedMetricVersion,
   request: DerivedQueryExecutionRequest,
   projection: DerivedQueryProjection = "result",
   tenantId: string,
+  rankingBucketSeconds?: number,
 ): BuiltDerivedQuery {
   // Slot-keyed, never positional: a draft that survived edits has sparse and
   // reordered slots, and array position would address the wrong input.
@@ -281,7 +285,9 @@ export function buildDerivedQuery(
     if (!range && request.excludeInProgress && (request.offsetSeconds || version.inputs.some((candidate) => candidate.offsetSeconds))) {
       predicates.push(`${inputBucket} + INTERVAL ${bucketSeconds} SECOND${shift ? ` - toIntervalSecond(${shift})` : ""} <= now64(3)`);
     }
-    if (range && request.excludeInProgress) {
+    if (range && request.excludeInProgress && rankingBucketSeconds) {
+      predicates.push(`toStartOfInterval(bucket_ts + INTERVAL ${offset} SECOND, INTERVAL ${rankingBucketSeconds} SECOND, 'UTC') + INTERVAL ${rankingBucketSeconds - offset} SECOND <= now64(3)`);
+    } else if (range && request.excludeInProgress) {
       predicates.push(`bucket_ts + INTERVAL ${input.granularitySeconds} SECOND <= now64(3)`);
     }
     for (const dimension of version.outputDimensions) {
@@ -379,14 +385,37 @@ export function buildDerivedQuery(
     // `result` emits only finite, non-null rows; `preview` retains a driver row
     // whatever the formula produced, because the omission itself is the answer.
     `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}`;
+  return { sql: core, parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length };
+}
+
+export function buildDerivedQuery(
+  version: ResolvedDerivedMetricVersion,
+  request: DerivedQueryExecutionRequest,
+  projection: DerivedQueryProjection = "result",
+  tenantId: string,
+): BuiltDerivedQuery {
+  const built = derivedCore(version, request, projection, tenantId);
+  const range = request.timeMode === "range";
+  let core = built.sql;
+  let parameters = built.parameters;
+  let physicalScans = built.physicalScans;
+  if (request.ranking && projection === "result") {
+    let scores = core;
+    if (request.ranking.by === "range" && !range) {
+      const ranked = derivedCore(version, { ...request, timeMode: "range" }, projection, tenantId, built.bucketSeconds);
+      // Range compilation binds different expressions: give its parameters an
+      // independent namespace rather than accidentally reusing chart bindings.
+      scores = ranked.sql.replace(/\{p(\d+):/g, "{ranking_p$1:");
+      parameters = { ...parameters, ...Object.fromEntries(Object.entries(ranked.parameters).map(([key, value]) => [`ranking_${key}`, value])) };
+    }
+    core = rankingSql(core, scores, request.ranking, { labels: "labels", value: "value" });
+    physicalScans *= 2;
+  }
   if (request.downsample && !range && projection === "result") {
     return { sql: samplingSql(`SELECT '' AS identity, labels, toUInt8(0) AS measurement_index,
-      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts, value FROM (${core})`, request, bucketSeconds!),
-      parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length * 2 };
+      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts, value FROM (${core})`, request, built.bucketSeconds!),
+      parameters, bucketSeconds: built.bucketSeconds, physicalScans: physicalScans * 2 };
   }
-  const sql = core + `\nORDER BY bucket ASC, labels ASC\n` +
-    `LIMIT ${request.pointLimit + 1}\n` +
-    `FORMAT JSONEachRow`;
-
-  return { sql, parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length };
+  return { sql: core + `\nORDER BY bucket ASC, labels ASC\nLIMIT ${request.pointLimit + 1}\nFORMAT JSONEachRow`,
+    parameters, bucketSeconds: built.bucketSeconds, physicalScans };
 }

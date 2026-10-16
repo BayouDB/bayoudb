@@ -1,3 +1,4 @@
+import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
 import { FormulaAutoRun } from "./auto-run";
@@ -125,7 +126,7 @@ const STYLES: Record<string, Style> = {
   backdrop: { inset: 0, position: "fixed", zIndex: 1035 },
   popover: {
     background: "var(--background-primary, #16171d)", border: `1px solid ${BORDER}`, borderRadius: 4, boxShadow: "0 10px 30px rgba(0,0,0,.45)",
-    display: "grid", gap: 9, left: 0, minWidth: 210, padding: "9px 10px", position: "absolute", textAlign: "left", top: "calc(100% + 5px)", zIndex: 1040,
+    display: "grid", gap: 9, left: 0, minWidth: 210, width: 420, maxWidth: "calc(100vw - 64px)", boxSizing: "border-box", padding: "9px 10px", position: "absolute", textAlign: "left", top: "calc(100% + 5px)", zIndex: 1040,
   },
   section: { display: "grid", gap: 5 },
   sectionLabel: { fontSize: 10, fontWeight: 600, letterSpacing: ".05em", opacity: 0.55, textTransform: "uppercase" },
@@ -257,10 +258,11 @@ function orderedAggregations(aggregations: BayouFunction[], options: Option[]): 
  * projection. An absent projection rolls every series into the wildcard.
  * Percentiles retain their selected levels as their primary arguments.
  */
-function functionLabel(charted: BayouFunction): string {
+function functionLabel(charted: BayouFunction, timeMode?: "series" | "range"): string {
   const keys = charted.groupBy ?? [];
-  if (charted.kind !== "percentiles") return `${charted.kind}(${keys.length ? keys.join(", ") : "*"})`;
-  return `percentiles(${charted.values.join(", ")}${keys.length ? `; ${keys.join(", ")}` : ""})`;
+  const call = charted.kind !== "percentiles" ? `${charted.kind}(${keys.length ? keys.join(", ") : "*"})`
+    : `percentiles(${charted.values.join(", ")}${keys.length ? `; ${keys.join(", ")}` : ""})`;
+  return call + (charted.ranking ? ` · ${rankingLabel(charted.ranking, timeMode)}` : "");
 }
 
 /** Absent rather than empty grouping keeps an ungrouped target minimal in the saved dashboard. */
@@ -276,8 +278,10 @@ function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: st
  * one — an empty selection charts nothing, which is a state the editor names
  * rather than a click it refuses.
  */
-function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, onChange, onRemove }: {
+function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], open, onToggle, onChange, onRemove }: {
+  id: string;
   charted: BayouFunction;
+  timeMode?: "series" | "range";
   labels: string[];
   templateOptions?: Option[];
   open: boolean;
@@ -285,8 +289,27 @@ function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, 
   onChange(next: BayouFunction): void;
   onRemove(): void;
 }) {
+  const anchor = React.useRef<HTMLButtonElement | null>(null);
+  const [placement, setPlacement] = React.useState<{ above: boolean; height: number; left: number }>({ above: false, height: 480, left: 0 });
+  const toggle = () => {
+    const rect = anchor.current?.getBoundingClientRect();
+    if (rect && typeof window !== "undefined") {
+      const below = window.innerHeight - rect.bottom - 20;
+      const above = rect.top - 20;
+      setPlacement({ left: Math.min(0, window.innerWidth - rect.left - 440), above: below < 380 && above > below, height: Math.min(480, Math.max(180, below < 380 && above > below ? above : below)) });
+    }
+    onToggle();
+  };
   const keys = charted.groupBy ?? [];
   const values = charted.kind === "percentiles" ? charted.values : [];
+  const changeArguments = (next: BayouFunction) => {
+    const nextValues = next.kind === "percentiles" ? next.values : [];
+    const ranking = next.groupBy?.length && charted.ranking ? { ...charted.ranking,
+      limit: Math.min(charted.ranking.limit, Math.floor(1000 / Math.max(1, nextValues.length))),
+      ...(nextValues.length ? { percentile: nextValues.includes(charted.ranking.percentile!) ? charted.ranking.percentile : nextValues.at(-1)! } : {}),
+    } : undefined;
+    onChange({ ...next, ranking });
+  };
   const tag = (text: string, selected: boolean, ariaLabel: string, disabled: boolean, onClick: () => void) => h("button", {
     key: text,
     type: "button",
@@ -298,13 +321,14 @@ function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, 
   }, text);
   return h("span", { style: STYLES.smart },
     h("button", {
+      ref: anchor,
       type: "button",
       style: { ...STYLES.smartLabel, position: "relative", zIndex: open ? 1040 : undefined },
       "aria-label": `Edit ${charted.kind}`,
       "aria-expanded": open,
-      title: charted.kind === "percentiles" ? "Choose percentiles and grouping labels" : "Choose grouping labels",
-      onClick: onToggle,
-    }, functionLabel(charted)),
+      title: charted.kind === "percentiles" ? "Choose percentiles, grouping, and Top/Bottom groups" : "Choose grouping and Top/Bottom groups",
+      onClick: toggle,
+    }, functionLabel(charted, timeMode)),
     h("button", {
       type: "button",
       style: STYLES.smartRemove,
@@ -313,12 +337,12 @@ function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, 
       onClick: onRemove,
     }, "×"),
     open ? h("span", { style: STYLES.backdrop, "aria-hidden": true, onClick: onToggle }) : null,
-    open ? h("div", { style: STYLES.popover, role: "group", "aria-label": `${charted.kind} arguments` },
+    open ? h("div", { style: { ...STYLES.popover, left: placement.left, top: placement.above ? "auto" : "calc(100% + 5px)", bottom: placement.above ? "calc(100% + 5px)" : undefined, maxHeight: placement.height, overflowY: "auto" }, role: "group", "aria-label": `${charted.kind} arguments` },
       charted.kind === "percentiles" ? h("div", { style: STYLES.section },
         h("span", { style: STYLES.sectionLabel }, "Percentiles"),
         h("div", { style: STYLES.tags }, PERCENTILES.map((percentile) => {
           const selected = values.includes(percentile);
-          return tag(`p${percentile * 100}`, selected, `${selected ? "Remove" : "Add"} percentile ${percentile}`, selected && values.length === 1, () => onChange(chartedFunction(
+          return tag(`p${percentile * 100}`, selected, `${selected ? "Remove" : "Add"} percentile ${percentile}`, selected && values.length === 1, () => changeArguments(chartedFunction(
             charted.kind,
             (selected ? values.filter((value) => value !== percentile) : [...values, percentile]).sort((left, right) => left - right),
             keys,
@@ -331,7 +355,7 @@ function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, 
           ? h("span", { style: STYLES.muted }, "Metric declares no labels")
           : h("div", { style: STYLES.tags }, labels.map((label) => {
             const selected = keys.includes(label);
-            return tag(label, selected, `${selected ? "Ungroup" : "Group"} ${charted.kind} by ${label}`, false, () => onChange(chartedFunction(
+            return tag(label, selected, `${selected ? "Ungroup" : "Group"} ${charted.kind} by ${label}`, false, () => changeArguments(chartedFunction(
               charted.kind,
               values,
               [...labels.filter((name) => name === label ? !selected : keys.includes(name)), ...keys.filter(hasTemplate)],
@@ -339,11 +363,14 @@ function SmartFunction({ charted, labels, templateOptions = [], open, onToggle, 
           })),
         templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
           values: keys.filter(hasTemplate), discovered: [], loading: false, templateOptions,
-          onChange: (variables) => onChange(chartedFunction(charted.kind, values, [...keys.filter((key) => !hasTemplate(key)), ...variables])), onRetry: () => {} }) : null,
+          onChange: (variables) => changeArguments(chartedFunction(charted.kind, values, [...keys.filter((key) => !hasTemplate(key)), ...variables])), onRetry: () => {} }) : null,
         labels.length > 0 && keys.length === 0
           ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
           : null,
       ),
+      h(RankingEditor, { id: `ranking-${id}-${charted.kind}`, ranking: charted.ranking, timeMode,
+        grouped: keys.length > 0, percentiles: values,
+        onChange: (ranking) => onChange({ ...charted, ranking }) }),
     ) : null,
   );
 }
@@ -634,9 +661,10 @@ export function QueryEditorForm({
     `v${version.mode === "number" ? version.number : derived?.currentVersion ?? "?"}`,
     groupBy.length ? `by ${groupBy.join(", ")}` : "",
     filterText,
+    query.ranking ? rankingLabel(query.ranking, query.timeMode) : "",
     query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
   ] : [
-    aggregations.length ? aggregations.map(functionLabel).join(", ") : "«choose a function»",
+    aggregations.length ? aggregations.map(item => functionLabel(item, query.timeMode)).join(", ") : "«choose a function»",
     definition ? `"${definition.name}"` : "«choose a metric»",
     version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
     filterText,
@@ -840,6 +868,8 @@ export function QueryEditorForm({
         ? h("span", { style: STYLES.muted }, query.timeMode === "range" ? "One stat across every series" : "Charts one line across every series")
         : null,
     ) : null,
+    derivedTarget ? h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
+      grouped: groupBy.length > 0, onChange: (ranking) => onPatch({ ranking }) }) : null,
     derivedTarget ? null : h("div", { style: { ...STYLES.row, borderTop: `1px solid ${BORDER}`, paddingTop: 16 } },
       h("span", { style: STYLES.rowLabel }, "Functions"),
       // The picker owns this row alone and the selection flows left to right on
@@ -875,7 +905,7 @@ export function QueryEditorForm({
     !derivedTarget && aggregations.length ? h("div", { style: STYLES.subRow },
       ...aggregations.map((charted) => h(SmartFunction, {
         key: charted.kind,
-        charted,
+        id: query.refId, charted, timeMode: query.timeMode,
         labels: labels.map(({ name }) => name), templateOptions,
         open: editing === charted.kind,
         onToggle: () => onEditing(editing === charted.kind ? null : charted.kind),
@@ -978,6 +1008,71 @@ export function QueryEditorForm({
   );
 }
 
+function rankingLabel(ranking: SeriesRanking, timeMode?: "series" | "range"): string {
+  const basis = timeMode === "range" || ranking.by === "range" ? "entire range" : ranking.by === "peak" ? "peak" : "latest";
+  return `${ranking.direction === "top" ? "Top" : "Bottom"} ${ranking.limit} by ${ranking.percentile ? `p${ranking.percentile * 100} · ` : ""}${basis}`;
+}
+
+/** Visible beside grouping/results, never buried in Advanced. Custom counts
+ * commit on blur/Enter, so half-typed numbers cannot run a query. */
+function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disabled, onChange }: {
+  id: string; ranking?: SeriesRanking; grouped: boolean; timeMode?: "series" | "range";
+  percentiles?: number[]; disabled?: boolean; onChange(ranking: SeriesRanking | undefined): void;
+}) {
+  const [error, setError] = React.useState<string | undefined>(undefined);
+  const [count, setCount] = React.useState(String(ranking?.limit ?? 10));
+  React.useEffect(() => { setCount(String(ranking?.limit ?? 10)); setError(undefined); }, [ranking?.limit]);
+  // Grafana seeds keyboard focus from the selected option's index, even in
+  // filtered menus. Keep that index at zero for reliable Enter selection.
+  const selectedFirst = (options: Option[], selected: string) => [
+    ...options.filter(option => option.value === selected), ...options.filter(option => option.value !== selected),
+  ];
+  const maximum = Math.floor(1000 / Math.max(1, percentiles.length));
+  const commitCount = (text: string) => {
+    const value = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
+      setError(`Enter a whole group count from 1 to ${maximum}.`); return;
+    }
+    setError(undefined);
+    if (ranking && value !== ranking.limit) onChange({ ...ranking, limit: value });
+  };
+  return h("div", { style: { ...STYLES.section, borderTop: `1px solid ${BORDER}`, paddingTop: 9 }, role: "group", "aria-label": "Group ranking" },
+    h("div", { style: STYLES.row },
+      h(Dropdown, { id: `${id}-show`, label: "Show", stacked: true, width: 16,
+        options: selectedFirst([{ value: "all", label: "All groups" }, { value: "top", label: "Top" }, { value: "bottom", label: "Bottom" }], ranking?.direction ?? "all"),
+        value: ranking?.direction ?? "all", disabled: disabled || (!grouped && !ranking),
+        onChange: (option) => { setError(undefined); onChange(option.value === "all" ? undefined : {
+          direction: option.value as "top" | "bottom", limit: ranking?.limit ?? 10, by: ranking?.by ?? "range",
+          ...(percentiles.length ? { percentile: ranking?.percentile ?? percentiles.at(-1)! } : {}),
+        }); } }),
+      ranking ? h("div", { style: STYLES.field },
+        h("label", { htmlFor: `${id}-count`, style: STYLES.fieldLabel }, "Groups"),
+        h("input", { id: `${id}-count`, type: "number", min: 1, max: maximum, step: 1,
+          value: count, disabled, style: { ...STYLES.input, width: 96, boxSizing: "border-box" },
+          title: `Enter a whole number from 1 to ${maximum}. Press Enter or leave the field to apply.`,
+          "aria-invalid": !!error, "aria-describedby": error ? `${id}-error` : undefined,
+          onChange: (event: InputEvent) => { setCount(event.target.value); setError(undefined); },
+          onBlur: (event: InputEvent) => commitCount(event.target.value),
+          onKeyDown: (event: { key: string; currentTarget: { value: string }; preventDefault(): void }) => {
+            if (event.key === "Enter") { event.preventDefault(); commitCount(event.currentTarget.value); }
+          } })) : null,
+      ranking && timeMode !== "range" ? h(Dropdown, { id: `${id}-by`, label: "Rank by", stacked: true, width: 24,
+        value: ranking.by, disabled,
+        options: selectedFirst([{ value: "range", label: "Entire range", description: "Aggregate over the full range" },
+          { value: "peak", label: "Peak", description: "Highest chart value" },
+          { value: "latest", label: "Latest", description: "Last present chart value" }], ranking.by),
+        onChange: (option) => onChange({ ...ranking, by: option.value as SeriesRanking["by"] }) }) : null,
+      ranking && percentiles.length > 1 ? h(Dropdown, { id: `${id}-percentile`, label: "Rank percentile", stacked: true, width: 18,
+        value: String(ranking.percentile), disabled,
+        options: selectedFirst(percentiles.map(p => ({ value: String(p), label: `p${p * 100}` })), String(ranking.percentile)),
+        onChange: (option) => onChange({ ...ranking, percentile: Number(option.value) }) }) : null),
+    error ? h("p", { id: `${id}-error`, role: "alert", style: STYLES.warning }, error) : null,
+    h("p", { style: STYLES.muted }, !grouped ? "Choose grouping labels to rank groups."
+      : !ranking ? "Limit busy charts to the groups you want to see."
+      : timeMode === "range" ? "Ranks each group's entire-range value."
+      : `Keeps the same groups across this time range.${percentiles.length > 1 ? " All selected percentiles stay together." : ""}${ranking.by === "latest" ? " Missing values are not zero." : ""}`));
+}
+
 function TimeOffset({ value, label = "Time offset", disabled, onChange }: { value?: number | string; label?: string; disabled?: boolean; onChange(value: string | undefined): void }) {
   const selected = typeof value === "number" ? formatOffset(value) : value ?? "";
   const presets = [{ value: "", label: "None" }, { value: "1h", label: "1 hour ago" }, { value: "1d", label: "1 day ago" }, { value: "1w", label: "1 week ago" }];
@@ -1037,7 +1132,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
   const ready = !problem && !disabled && !loading && !templateError;
-  const refreshKey = JSON.stringify([query.namespaceId, query.timeMode, query.offsetSeconds, equation,
+  const refreshKey = JSON.stringify([query.namespaceId, query.timeMode, query.offsetSeconds, query.ranking, equation,
     resolvedQuery.namespaceId, resolvedQuery.offsetSeconds, resolvedQuery.equation]);
   const [autoRun] = React.useState(() => new FormulaAutoRun(refreshKey));
   const latestPatch = React.useRef(onPatch);
@@ -1170,6 +1265,9 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
         onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
+    h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
+      grouped: (baseInput?.groupBy.length ?? 0) > 0, disabled,
+      onChange: (ranking) => onPatch({ ranking }, false) }),
     h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },
       h("summary", { style: STYLES.advancedSummary, title: "Advanced equation options" }, "Advanced",
         ...equation.inputs.flatMap((input) => {

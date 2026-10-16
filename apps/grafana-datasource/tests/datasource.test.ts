@@ -6,7 +6,7 @@ mock.module("@grafana/runtime", () => ({ getTemplateSrv: () => ({ replace: (valu
 
 import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, metadataProxyPath, queryProxyPath, targetAggregations } from "../src/contract";
 import type { GrafanaFrame } from "../src/mapping";
-import { responseToFrames } from "../src/mapping";
+import { responseToFrames, rankedFrames } from "../src/mapping";
 import type { BayouApiRequest, BayouApiResponse, BayouApiSeries, BayouNamespaceSummary, BayouSourceKind } from "../src/types";
 
 const from = new Date("2027-01-15T08:00:00Z");
@@ -709,4 +709,26 @@ test("sampled metric frames carry real gaps and sampling notices", () => {
   const frame = responseToFrames(response, "A")[0]!;
   expect(frame.fields[1]!.values).toEqual([1, 2, null, 3]);
   expect(frame.meta?.notices).toHaveLength(2);
+});
+
+
+test("ranking stays per function, persists, and normalizes entire-range stats", () => {
+  const ranking = { direction: "bottom" as const, limit: 5, by: "latest" as const };
+  const target = JSON.parse(JSON.stringify({ refId: "A", namespaceId: PLATFORM, definitionId: "definition", ranking }));
+  const charted = { kind: "sum" as const, groupBy: ["host"], ranking };
+  expect(buildApiRequest(target, charted, from, to).ranking).toEqual(ranking);
+  expect(buildApiRequest(target, { kind: "avg" }, from, to).ranking).toBeUndefined();
+  expect(buildDerivedApiRequest({ ...target, timeMode: "range" }, from, to).ranking).toEqual({ ...ranking, by: "range" });
+  expect(target.ranking.by).toBe("latest");
+});
+
+
+test("ranked panels disclose group selection without losing sampling notices", () => {
+  const frames = [{ name: "sum", refId: "A", fields: [], length: 0,
+    meta: { notices: [{ severity: "info" as const, text: "Chart sampled" }], custom: {} } }];
+  const ranking = { direction: "bottom" as const, limit: 3, by: "latest" as const };
+  const ranked = rankedFrames(frames, ranking);
+  expect(ranked[0]!.meta!.notices.map(n => n.text)).toEqual(["Chart sampled", "Bottom 3 groups selected by last present value. Other groups are omitted."]);
+  expect(ranked[0]!.meta!.custom.ranking).toEqual(ranking);
+  expect(rankedFrames(frames)).toBe(frames);
 });

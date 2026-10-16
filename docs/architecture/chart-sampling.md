@@ -6,6 +6,10 @@ definitions and requested aggregation intervals do not change. Range queries,
 variable discovery, and previews remain unsampled. Direct API callers opt in
 with `downsample: {method: "lttb", maxPointsPerSeries: integer}` (1–50,000).
 
+Optional [series ranking](series-ranking.md) selects whole groups before sampling
+and its cardinality checks. Candidate groups may exceed the returned-series
+limit; only deliberately selected groups enter the sampling budget.
+
 Sampling runs after state merges, label projection, percentile extraction,
 offsets, completed-bucket filtering, and equation arithmetic. Completion uses
 the query clock, not the requested range end (which

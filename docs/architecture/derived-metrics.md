@@ -38,10 +38,16 @@ Consequences worth stating plainly: derived metrics cannot be inputs to other de
 
 ## Chart equations in Grafana
 
+Optional [series ranking](series-ranking.md) selects final output groups before
+sampling; range scores evaluate merged inputs once, while peak/latest score the
+unsampled formula values. Ranking adds a scoring evaluation to the chart read.
+
 Optional [chart sampling](chart-sampling.md) runs after alignment, arithmetic,
 and completed-bucket filtering. It preserves undefined-value gaps. Budget
 discovery re-evaluates each input, so sampled queries perform two scans per
-pinned input; unsampled queries and previews keep the original statement shape.
+pinned input for unranked requests; unranked unsampled queries and previews keep
+the original statement shape. Ranked sampled requests can evaluate each input
+four times (score plus chart for each sampling evaluation).
 
 Queries and equation inputs support an optional `offsetSeconds`: a non-negative
 whole number, at most 366 days, defaulting to zero. Positive offsets read the

@@ -151,3 +151,13 @@ test("one-input equations, empty results and limits reuse stored-equation result
   expect(empty.series).toEqual([]);
   await expect(executeChartEquationUsing({ ...request, pointLimit: 1 }, { resolve: async () => [metric], execute: async () => [1, 2].map((value) => JSON.stringify({ bucket: request.from, labels: {}, value })).join("\n") }, "default")).rejects.toThrow();
 });
+
+
+test("equations rank outputs even when inputs are percentiles and reject input-local ranking", () => {
+  const ranking = { direction: "bottom", limit: 5, by: "peak" } as const;
+  const request = { ...body(), ranking, inputs: [{ ...input(0), aggregation: { kind: "percentiles", values: [0.99] } }, input(2)] };
+  expect(parseChartEquationRequest(request).ranking).toEqual(ranking);
+  expect(parseChartEquationRequest(request).inputs[0]).not.toHaveProperty("ranking");
+  expect(() => parseChartEquationRequest({ ...request, ranking: { ...ranking, percentile: 0.99 } })).toThrow();
+  expect(() => parseChartEquationRequest({ ...body(), inputs: [{ ...input(0), ranking }, input(2)] })).toThrow();
+});

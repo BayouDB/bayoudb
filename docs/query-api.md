@@ -2,6 +2,33 @@
 
 `POST /api/query/v1` reads aggregate states from ClickHouse after resolving a **source** within a **namespace** in Postgres. A source is either a base `metric` — a logical definition and the versions it permits — or a `derived_metric`, whose aggregation, alignment, missing-value handling, and arithmetic are part of its published version and are performed in one bounded ClickHouse statement. Responses and errors always carry `Cache-Control: private, no-store`.
 
+## Top / Bottom groups
+
+Both query endpoints accept optional `ranking`, for example:
+
+```json
+"ranking": { "direction": "top", "limit": 10, "by": "range" }
+```
+
+Omit it to return all groups subject to the safety limits. `direction` is `top`
+or `bottom`; `limit` is an integer from 1 to 1,000; `by` is `range`, `peak`, or
+`latest`. `range` merges original states over the selected window (weighted
+averages, merged percentile sketches, and deduplicated distinct counts).
+Equations evaluate their merged inputs once. `peak` uses the highest unsampled
+chart point; `latest` uses each group's last present point. Entire-range stats
+accept only `range`. Missing/undefined scores never become zero.
+
+Selection is fixed across the requested window, after grouping and formula
+arithmetic, before sampling and output limits. A group is version plus projected
+labels; ties use sorted label pairs then version identity. Multiple percentiles
+require `ranking.percentile` to name one requested level. All requested levels
+of a winning group are returned, so `limit × number of levels` must fit
+`seriesLimit`. Other queries require `limit <= seriesLimit` and omit `percentile`.
+
+Existing memory, time, point, and series limits still apply. Ranking limits the
+returned groups; it does not promise reduced scanning. See
+[series ranking](architecture/series-ranking.md) for completion and execution details.
+
 ## Authentication
 
 Use either a Better Auth browser session that resolves to an active Bayou `UserPrincipal` with a role grant containing `queries:read` for the requested namespace, or a dedicated machine bearer key. Browser metadata and query access are filtered to the principal's authorized namespaces; an explicit inaccessible namespace or definition returns 404. Machine keys have format `byq_` plus 32 random base64url bytes. Create them in the console Keys page (or `POST /api/control/query-keys` with an organization administrator session). Only their SHA-256 digest is stored in Postgres. A valid key has read-only access to all namespaces in its owning organization. Revoking it with `DELETE /api/control/query-keys` takes effect on the next request without reloading the process. Query keys are deliberately not accepted for ingestion or engine snapshot sync. OAuth access tokens issued for the hosted MCP resource are accepted only by `/api/mcp` and are never accepted by this REST API. Authentication and permission checks occur before request parsing, metadata reads, or ClickHouse/storage access.

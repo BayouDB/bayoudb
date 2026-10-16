@@ -801,6 +801,18 @@ objective is missed. Do not enable `ttl_only_drop_parts`: one part can contain
 several scopes and expiry times. CI verifies the table TTL expression and exact
 per-row expiry; it intentionally does not wait for background merges.
 
+## Series ranking
+
+`cd apps/web && bun test ./integration/query-ranking.live.ts` exercises Top/Bottom
+selection through authenticated APIs against isolated databases. It covers 1,200
+candidates, full histories and sampling, percentile group preservation, weighted
+range scores, ties, missing formula values, saved/ad-hoc equations, filters,
+offsets, empty results, and limits. It is included in `test:integration`.
+
+The Grafana [runtime acceptance](../apps/grafana-datasource/README.md#top--bottom-groups)
+checks controls, invalid/custom counts, automatic formula updates, actual selected
+values, and save/reload, using the just-built plugin in real Grafana.
+
 ## CI
 
 `cd apps/web && bun test ./integration/query-sampling.live.ts` checks opt-in
