@@ -33,7 +33,8 @@ and pre-aggregation remain intact. Ranking needs set membership, not enrichment;
 no join algorithm or index changes are justified.
 
 Grafana exposes Limit groups (All groups/Top/Bottom), group count, and Rank by
-beside grouping. The label makes the purpose discoverable before opening it.
+beside grouping, only when at least one output grouping key is selected.
+The label makes the purpose discoverable before opening it.
 Default is All; enabling ranking selects Top/Bottom 10 by Entire range. A
 multi-percentile function shows its ranking percentile explicitly. Function
 chips summarize active selection so closing the editor never hides it. Formula

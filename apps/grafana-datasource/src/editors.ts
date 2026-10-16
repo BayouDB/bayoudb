@@ -1022,6 +1022,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
   const [error, setError] = React.useState<string | undefined>(undefined);
   const [count, setCount] = React.useState(String(ranking?.limit ?? 10));
   React.useEffect(() => { setCount(String(ranking?.limit ?? 10)); setError(undefined); }, [ranking?.limit]);
+  if (!grouped) return null;
   // Grafana seeds keyboard focus from the selected option's index, even in
   // filtered menus. Keep that index at zero for reliable Enter selection.
   const selectedFirst = (options: Option[], selected: string) => [
@@ -1040,7 +1041,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `${id}-show`, label: "Limit groups", stacked: true, width: 16,
         options: selectedFirst([{ value: "all", label: "All groups" }, { value: "top", label: "Top" }, { value: "bottom", label: "Bottom" }], ranking?.direction ?? "all"),
-        value: ranking?.direction ?? "all", disabled: disabled || (!grouped && !ranking),
+        value: ranking?.direction ?? "all", disabled,
         onChange: (option) => { setError(undefined); onChange(option.value === "all" ? undefined : {
           direction: option.value as "top" | "bottom", limit: ranking?.limit ?? 10, by: ranking?.by ?? "range",
           ...(percentiles.length ? { percentile: ranking?.percentile ?? percentiles.at(-1)! } : {}),
@@ -1067,8 +1068,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
         options: selectedFirst(percentiles.map(p => ({ value: String(p), label: `p${p * 100}` })), String(ranking.percentile)),
         onChange: (option) => onChange({ ...ranking, percentile: Number(option.value) }) }) : null),
     error ? h("p", { id: `${id}-error`, role: "alert", style: STYLES.warning }, error) : null,
-    h("p", { style: STYLES.muted }, !grouped ? "Choose grouping labels to rank groups."
-      : !ranking ? "Limit busy charts to the groups you want to see."
+    h("p", { style: STYLES.muted }, !ranking ? "Limit busy charts to the groups you want to see."
       : timeMode === "range" ? "Ranks each group's entire-range value."
       : `Keeps the same groups across this time range.${percentiles.length > 1 ? " All selected percentiles stay together." : ""}${ranking.by === "latest" ? " Missing values are not zero." : ""}`));
 }

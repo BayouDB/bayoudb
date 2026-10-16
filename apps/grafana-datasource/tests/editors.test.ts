@@ -594,7 +594,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   // Nothing offers an aggregation: the published version owns them, and the API
   // rejects a caller that sends one.
   expect(elements(tree, "combobox").map((element) => element.props.id))
-    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "ranking-A-show", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
+    .toEqual(["bayou-namespace", "bayou-metric", "bayou-rollup", "bayou-A-sampling", "offset-Time-offset", "bayou-version"]);
   expect(rendered).not.toContain("+ function");
   expect(rendered).not.toContain("Functions");
   expect(rendered).not.toContain("Percentiles");
