@@ -1,5 +1,6 @@
+import * as databaseClient from "../lib/db/client";
 import { withTenantUsing, type Database } from "../lib/db/client";
-import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   POST as post,
   createMcpTransportHandler,
@@ -164,6 +165,64 @@ describe("POST /api/mcp perimeter", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('"protocolVersion":"2025-06-18"');
+  });
+
+  test("keeps a legacy multi-query tool inside its tenant transaction until completion", async () => {
+    let transactionOpen = false;
+    let queries = 0;
+    const definitionId = "00000000-0000-4000-8000-000000000001";
+    const namespaceId = "00000000-0000-4000-8000-000000000002";
+    const database = {
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+        transactionOpen = true;
+        try {
+          return await run({
+            execute: async () => [],
+            select: () => {
+              const query: Record<string, unknown> = {};
+              for (const method of ["from", "innerJoin", "leftJoin", "where", "orderBy", "limit"]) {
+                query[method] = () => query;
+              }
+              query.then = async (resolve: (rows: unknown[]) => void, reject: (error: Error) => void) => {
+                await new Promise((done) => setTimeout(done, 10));
+                if (!transactionOpen) return reject(new Error("query after transaction committed"));
+                queries++;
+                resolve(queries === 1 ? [{ id: definitionId, name: "events" }] : [{
+                  id: definitionId, namespaceId, name: "events", description: null,
+                  enabled: true, revision: 1, metricId: definitionId, version: 1,
+                  rowSourceKind: "event", rowSourceExpression: null,
+                  descriptorId: null, descriptorName: null, descriptorEnabled: null,
+                }]);
+              };
+              return query;
+            },
+          });
+        } finally {
+          transactionOpen = false;
+        }
+      },
+    } as unknown as Database;
+    spyOn(databaseClient, "getSystemDb").mockReturnValue(database);
+    const legacyRequest = new Request("http://127.0.0.1:3000/api/mcp", {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: {
+        name: "list_metrics", arguments: { namespaceId, kind: "base" },
+      } }),
+    });
+    const response = await createMcpTransportHandler("stateless").fetch(
+      legacyRequest,
+      { authInfo: { ...authInfo, scopes: ["queries:read"] } },
+    );
+    const body = await response.text();
+    expect(body).toContain('"definitionId":"' + definitionId + '"');
+    expect(body).not.toContain('"isError":true');
+    expect(queries).toBe(2);
+    expect(transactionOpen).toBeFalse();
   });
 
   test("keeps deployments strict about the 2025 protocol", async () => {

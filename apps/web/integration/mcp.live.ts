@@ -532,6 +532,48 @@ describe("hosted MCP auth foundation", () => {
         `Namespace page returned.\n${JSON.stringify(namespacesBody.result.structuredContent)}`,
       );
 
+      // Real Postgres regression: legacy SSE returns headers before a
+      // multi-query catalog operation has completed. Its transaction must be
+      // owned by the tool, not the lifetime of transport.fetch().
+      const [metricNamespace] = await database.insert(schema.namespaces).values({
+        tenantId: "default", name: `mcp-transaction-${runId}`,
+      }).returning();
+      const [metric] = await database.insert(schema.metricDefinitions).values({
+        tenantId: "default", namespaceId: metricNamespace!.id, name: "test_events",
+      }).returning();
+      await database.insert(schema.metricDefinitionVersions).values({
+        tenantId: "default", definitionId: metric!.id, version: 1,
+        valueExpression: "1", valueType: "numeric", granularitySeconds: 5,
+        rowSourceKind: "event",
+      });
+      const { createMcpTransportHandler } = await import("../app/api/mcp/route");
+      const toolPrincipal = await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie } }));
+      const legacyCatalog = await createMcpTransportHandler("stateless").fetch(new Request(`${endpointOrigin}/api/mcp`, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 50, method: "tools/call",
+          params: { name: "list_metrics", arguments: { namespaceId: metricNamespace!.id } },
+        }),
+        signal: AbortSignal.timeout(5000),
+      }), { authInfo: {
+        token: firstToken.access_token, clientId, scopes: ["queries:read"],
+        extra: { principal: toolPrincipal },
+      } });
+      const legacyCatalogBody = await legacyCatalog.text();
+      expect(legacyCatalogBody).toContain(`"definitionId":"${metric!.id}"`);
+      expect(legacyCatalogBody).not.toContain('"isError":true');
+      const modernCatalog = await modernRequest(firstToken.access_token, "tools/call", {
+        name: "list_metrics", arguments: { namespaceId: metricNamespace!.id },
+      }, 51);
+      expect(await modernCatalog.json()).toMatchObject({ result: { structuredContent: {
+        page: { items: [{ definitionId: metric!.id, name: "test_events" }], nextCursor: null },
+      } } });
+
       const secondOrg = await createOrganizationUsing(database, { name: "MCP second organization" }, "deployment-admin");
       await database.insert(schema.namespaces).values({ tenantId: secondOrg.id, name: "only-in-second-organization" });
       const principal = await getSession(new Request(`${endpointOrigin}/`, { headers: { cookie } }));

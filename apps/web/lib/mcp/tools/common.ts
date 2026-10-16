@@ -4,6 +4,7 @@ import { createInsufficientScopeError } from "@better-auth/core/oauth2";
 
 import { requirePermission, type ControlPermission } from "../../auth/authorization";
 import { type UserPrincipal } from "../../auth/session";
+import { withTenant } from "../../db/client";
 import { ApplicationError, validationError } from "../../errors/application-error";
 import { QueryValidationError } from "../../query/contract";
 export const MAX_MCP_RESULT_BYTES = 512 * 1024;
@@ -91,7 +92,11 @@ export async function runMcpTool(
       throw new ApplicationError("unauthenticated", "MCP principal is missing");
     }
     requirePermission(principal, permission);
-    return boundedResult(await operation(principal), summary);
+    // A streaming transport can return before this callback finishes. Own the
+    // transaction here, not around transport.fetch(), so every query completes
+    // before commit and before a successful result is sent to the client.
+    const output = await withTenant(principal.tenantId, async () => operation(principal));
+    return boundedResult(output, summary);
   } catch (error) {
     if (error instanceof QueryValidationError) {
       return errorResult(validationError(error.fields));

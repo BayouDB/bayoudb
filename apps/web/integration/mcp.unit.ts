@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as databaseClient from "../lib/db/client";
+import type { Database } from "../lib/db/client";
 import { mcp } from "@better-auth/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -64,7 +66,14 @@ const EXPECTED_TOOLS = [
 ].sort();
 
 let closeCurrent: (() => Promise<void>) | undefined;
+let databaseSpy: ReturnType<typeof spyOn<typeof databaseClient, "getSystemDb">>;
+beforeEach(() => {
+  databaseSpy = spyOn(databaseClient, "getSystemDb").mockReturnValue({
+    transaction: async (run: (tx: unknown) => Promise<unknown>) => run({ execute: async () => [] }),
+  } as unknown as Database);
+});
 afterEach(async () => {
+  databaseSpy.mockRestore();
   await closeCurrent?.();
   closeCurrent = undefined;
 });

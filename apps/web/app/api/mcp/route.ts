@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { getAuth } from "@/lib/auth/runtime";
 import { ALL_MCP_SCOPES, readBayouAuthConfig } from "@/lib/auth/better-auth";
 import { loadUserPrincipalUsing } from "@/lib/db/access-control";
-import { withTenant, getSystemDb } from "@/lib/db/client";
+import { getSystemDb } from "@/lib/db/client";
 import { member, user } from "@/lib/db/schema";
 import { createBayouMcpServer } from "@/lib/mcp/server";
 import { requiredMcpToolScope } from "@/lib/mcp/tools/scopes";
@@ -141,7 +141,7 @@ function createProtectedMcpEndpoint() {
         resource,
         extra: { subject, principal },
       };
-      return withTenant(tenantId, () => mcpHandler.fetch(request, { authInfo }));
+      return mcpHandler.fetch(request, { authInfo });
     },
     {
       resource: config.resource,
