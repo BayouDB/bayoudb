@@ -73,7 +73,7 @@ try {
   await page.goto(`${url}?editPanel=1`);
   await expect(page.getByTestId("bayou-metric-editor")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Edit sum", exact: true }).click();
-  await choose("Show", "Top");
+  await choose("Limit groups", "Top");
   await choose("Groups", "1");
   await expect.poll(() => results.some(r => r.request.ranking?.limit === 1 && r.request.ranking.direction === "top" && r.body.series.length === 1 && r.body.series[0].labels.region === "eu"), { timeout: 30_000 }).toBe(true);
   await mkdir(evidence, { recursive: true });
@@ -83,7 +83,7 @@ try {
   await expect(page.getByRole("alert").filter({ hasText: "whole group count" })).toBeVisible();
   expect(results.slice(before).some(r => r.request.ranking?.limit === 0)).toBe(false);
   await choose("Groups", "1");
-  await choose("Show", "Bottom");
+  await choose("Limit groups", "Bottom");
   await expect.poll(() => results.some(r => r.request.ranking?.direction === "bottom" && r.body.series.length === 1 && r.body.series[0].labels.region === "us,east"), { timeout: 30_000 }).toBe(true);
   await page.getByRole("button", { name: "Edit sum", exact: true }).click();
   await expect(page.getByRole("button", { name: "Edit sum", exact: true })).toContainText("Bottom 1");
@@ -94,13 +94,13 @@ try {
   expect(persisted.dashboard.panels[0].targets[0].aggregations[0].ranking).toEqual({ direction: "bottom", limit: 1, by: "range" });
   await page.goto(`${url}?editPanel=2`);
   await expect(page.getByLabel("Formula", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await choose("Show", "Top");
+  await choose("Limit groups", "Top");
   await choose("Groups", "1");
   await expect.poll(() => results.some(r => r.request.formulaAst && r.request.ranking?.limit === 1 && r.body.series[0]?.labels.region === "us,east"), { timeout: 30_000 }).toBe(true);
   await page.screenshot({ path: path.join(evidence, "grafana-ranking-formula.png") });
   await save();
   await page.reload();
-  await expect(page.getByLabel("Show", { exact: true })).toHaveValue("Top", { timeout: 30_000 });
+  await expect(page.getByLabel("Limit groups", { exact: true })).toHaveValue("Top", { timeout: 30_000 });
   await expect(page.getByLabel("Groups", { exact: true })).toHaveValue("1");
   await page.goto(`${url}?editPanel=3`);
   await expect(page.getByRole("button", { name: "Edit percentiles", exact: true })).toBeVisible({ timeout: 30_000 });

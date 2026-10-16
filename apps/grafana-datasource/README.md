@@ -42,7 +42,7 @@ Selecting several functions charts several lines from one target: the frozen Que
 
 ## Top / Bottom groups
 
-Click a function chip, choose **Group by**, then set **Show → Top** or **Bottom**.
+Click a function chip, choose **Group by**, then set **Limit groups → Top** or **Bottom**.
 Enter a whole group count and press Enter or leave the field to apply. **All groups** is
 unchanged by default. Active ranking stays visible in the function chip.
 Saved equations show the same controls beside grouping; formulas rank their

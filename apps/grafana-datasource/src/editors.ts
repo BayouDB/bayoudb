@@ -1038,7 +1038,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
   };
   return h("div", { style: { ...STYLES.section, borderTop: `1px solid ${BORDER}`, paddingTop: 9 }, role: "group", "aria-label": "Group ranking" },
     h("div", { style: STYLES.row },
-      h(Dropdown, { id: `${id}-show`, label: "Show", stacked: true, width: 16,
+      h(Dropdown, { id: `${id}-show`, label: "Limit groups", stacked: true, width: 16,
         options: selectedFirst([{ value: "all", label: "All groups" }, { value: "top", label: "Top" }, { value: "bottom", label: "Bottom" }], ranking?.direction ?? "all"),
         value: ranking?.direction ?? "all", disabled: disabled || (!grouped && !ranking),
         onChange: (option) => { setError(undefined); onChange(option.value === "all" ? undefined : {

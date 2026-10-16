@@ -32,7 +32,8 @@ Per `schema-pk-filter-on-orderby` and `query-join-filter-before`, source predica
 and pre-aggregation remain intact. Ranking needs set membership, not enrichment;
 no join algorithm or index changes are justified.
 
-Grafana exposes Show All/Top/Bottom, group count, and Rank by beside grouping.
+Grafana exposes Limit groups (All groups/Top/Bottom), group count, and Rank by
+beside grouping. The label makes the purpose discoverable before opening it.
 Default is All; enabling ranking selects Top/Bottom 10 by Entire range. A
 multi-percentile function shows its ranking percentile explicitly. Function
 chips summarize active selection so closing the editor never hides it. Formula
