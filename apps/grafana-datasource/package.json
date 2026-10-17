@@ -6,7 +6,8 @@
     "build": "bun run scripts/build.mjs",
     "test": "bun test",
     "typecheck": "../../apps/web/node_modules/.bin/tsc --noEmit",
-    "check": "bun run typecheck && bun run test && bun run build"
+    "check": "bun run typecheck && bun run test:backend && bun run test && bun run build",
+    "test:backend": "go test ./... && go vet ./..."
   },
   "devDependencies": {
     "rollup": "^4.62.3",

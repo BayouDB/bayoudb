@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, test } from "bun:test";
@@ -20,8 +20,17 @@ test("generated plugin uses the datasource-configured origin and secure authoriz
       version: string;
       logos: { small: string; large: string };
     };
+    backend: boolean; alerting: boolean; executable: string;
     routes: Array<{ path: string; url: string; headers: Array<{ name: string; content: string }> }>;
   };
+  expect(plugin.backend).toBe(true);
+  expect(plugin.alerting).toBe(true);
+  expect(plugin.executable).toBe("gpx_bayoudb");
+  for (const arch of ["amd64", "arm64"]) {
+    const binary = await readFile(path.join(dist, `gpx_bayoudb_linux_${arch}`));
+    expect(binary.subarray(0, 4).toString()).toBe("\x7fELF");
+    expect((await stat(path.join(dist, `gpx_bayoudb_linux_${arch}`))).mode & 0o111).not.toBe(0);
+  }
   expect(plugin.routes.find(({ path: routePath }) => routePath === "bayou")).toEqual({
     path: "bayou",
     url: "{{ .JsonData.apiUrl }}",

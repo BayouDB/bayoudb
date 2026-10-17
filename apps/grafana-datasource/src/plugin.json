@@ -4,10 +4,10 @@
   "name": "BayouDB",
   "id": "bayoudb-datasource",
   "metrics": true,
-  "alerting": false,
+  "alerting": true,
   "annotations": false,
-  "backend": false,
-  "executable": "",
+  "backend": true,
+  "executable": "gpx_bayoudb",
   "routes": [
     {
       "path": "bayou",

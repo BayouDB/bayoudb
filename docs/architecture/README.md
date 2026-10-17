@@ -18,6 +18,7 @@ This directory is the durable source for the system's design decisions and contr
 | Derived metrics: driver-shaped alignment and query-time evaluation | [Derived metrics](derived-metrics.md) |
 | Top / Bottom group selection | [Series ranking](series-ranking.md) |
 | Chart display sampling | [Chart sampling](chart-sampling.md) |
+| Grafana-managed alert evaluation | [Grafana alerting](grafana-alerting.md) |
 | Grafana variables and typed substitutions | [Grafana templating](grafana-templating.md) |
 | Performance, observability, and open risks | [Operations](operations.md) |
 

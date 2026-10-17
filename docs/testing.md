@@ -886,3 +886,23 @@ that they agree — check both.
   storage: their successful response proves only ClickHouse buffering.
 - Never `--test-threads=1` to fix a flake. A flake under parallelism means two
   tests are sharing state they should not be; find the shared thing.
+
+## Grafana alerting
+
+`cd apps/grafana-datasource && bun run check` includes Go backend tests and vet,
+the existing TypeScript suites, and native backend packaging for Linux amd64
+and arm64. Install the version in `apps/grafana-datasource/.go-version`. The web
+suite tests the authenticated Grafana adapter, target validation, shared request
+semantics, unsampled evaluation, and unique measurement/version labels.
+
+For real scheduled evaluation, build the plugin, unpack Grafana 12.4.6, then run
+from `apps/web`:
+
+```sh
+GRAFANA_HOME=/path/to/grafana-12.4.6 bun ../grafana-datasource/scripts/alerting-live.mjs
+```
+
+This uses `FullStackFixture` databases and isolated Grafana paths/port. It checks
+queries through Grafana's native `QueryData` RPC and observes scheduled firing
+and resolution at a local webhook, with no browser or existing Grafana changes.
+Evidence: `target/benchmark-results/grafana-alerting.json`.

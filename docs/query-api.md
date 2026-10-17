@@ -369,3 +369,15 @@ input's offset creates a new immutable equation version.
 For offset series, `excludeInProgress` checks whether each input's actual source
 bucket has finished, so completed historical data remains visible even when
 aligned to the present. Range mode checks stored buckets before merging.
+
+## Grafana backend adapter
+
+`POST /api/query/v1/grafana` accepts `{ query, from, to, excludeInProgress? }`,
+where `query` is the datasource's saved target and the bounds are absolute UTC
+timestamps supplied by Grafana. It uses the same tenant, `queries:read`, request
+size, namespace, and execution boundaries as other query endpoints. The adapter
+returns `{ frames }` for the native plugin, reusing the dashboard request builders
+and ordinary metric/equation services. Backend reads are unsampled and reject
+dashboard variables. See [Grafana alert evaluation](architecture/grafana-alerting.md)
+for frame identity and [plugin setup](../apps/grafana-datasource/README.md#grafana-alerting)
+for rule authoring and runtime acceptance.

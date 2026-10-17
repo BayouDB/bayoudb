@@ -2,6 +2,8 @@ import { cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { rollup } from "rollup";
 
+if (!Bun.which("go")) throw new Error("Install Go 1.27.2 (see .go-version) to build the Grafana backend");
+
 const root = path.resolve(import.meta.dirname, "..");
 const outdir = path.join(root, "dist");
 const intermediate = path.join(root, ".module.esm.js");
@@ -33,6 +35,18 @@ try {
   await bundle.close();
 } finally {
   await rm(intermediate, { force: true });
+}
+// Grafana containers run Linux on either architecture. Build static executables
+// so the dist directory is the complete installable plugin on both hosts.
+const platforms = (process.env.BAYOU_GRAFANA_PLATFORMS ?? "linux_amd64,linux_arm64").split(",");
+for (const platform of platforms) {
+  if (!/^(linux|darwin|windows)_(amd64|arm64)$/.test(platform)) throw new Error(`Unsupported backend platform: ${platform}`);
+  const [GOOS, GOARCH] = platform.split("_");
+  const result = Bun.spawnSync(["go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w -buildid=", "-o",
+    path.join(outdir, `gpx_bayoudb_${platform}${GOOS === "windows" ? ".exe" : ""}`), "./pkg"], {
+    cwd: root, env: { ...process.env, CGO_ENABLED: "0", GOOS, GOARCH }, stdout: "inherit", stderr: "inherit",
+  });
+  if (result.exitCode !== 0) throw new Error(`Go backend build failed for ${platform}; install the Go version in .go-version`);
 }
 await Promise.all([
   cp(path.join(root, "src/logo.png"), path.join(outdir, "img/logo.png")),

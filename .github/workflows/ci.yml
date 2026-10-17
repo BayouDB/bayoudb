@@ -125,6 +125,11 @@ jobs:
       - name: Grafana datasource dependency audit
         run: cd ../grafana-datasource && bun audit --audit-level=low
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/grafana-datasource/.go-version
+          cache-dependency-path: apps/grafana-datasource/go.sum
+
       - name: Grafana datasource (typecheck, test, build)
         run: cd ../grafana-datasource && bun run check
 

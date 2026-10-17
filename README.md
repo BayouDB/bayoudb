@@ -41,13 +41,14 @@ See [the architecture overview](./docs/architecture/overview.md#architecture) fo
 
 ### Prerequisites
 
-Install these yourself — the bootstrap checks for them but will not install them.
+Install these yourself — bootstrap does not install toolchains.
 
 | Tool | Version | Notes |
 | --- | --- | --- |
 | Docker + Compose v2 | any recent | Daemon must be running; `just` uses `sudo docker` on Linux |
 | Rust | pinned in [`rust-toolchain.toml`](./rust-toolchain.toml) (1.97.1) | Install via [rustup](https://rustup.rs); it reads the pin automatically |
 | Bun | pinned in [`.bun-version`](./.bun-version) (1.3.14) | [bun.sh](https://bun.sh); add `~/.bun/bin` to your `PATH` |
+| Go | pinned in [`apps/grafana-datasource/.go-version`](./apps/grafana-datasource/.go-version) (1.27.2) | Required for Grafana plugin builds, including the demo |
 | Node | pinned in [`.nvmrc`](./.nvmrc) (22) | `nvm use` / `fnm use` / `asdf install` read the pin. Next.js 16 requires ≥ 20.9 |
 | just | any recent | [just.systems](https://just.systems) — `brew install just`, `cargo install just` |
 

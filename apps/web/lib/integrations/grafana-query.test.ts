@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test";
+import { parseGrafanaQuery, executeGrafanaQuery } from "./grafana-query";
+import type { QueryRequest } from "../query/contract";
+import type { QueryResponse } from "../query/types";
+
+const namespaceId = "11111111-1111-4111-8111-111111111111", definitionId = "22222222-2222-4222-8222-222222222222";
+const bounds = { from: "2026-01-01T00:00:00Z", to: "2026-01-01T01:00:00Z" };
+const query = { refId: "A", namespaceId, definitionId, aggregations: [{ kind: "sum" }] };
+const response = (request: QueryRequest): QueryResponse => ({ apiVersion: "v1", source: request.source.kind === "metric" ? { namespaceId, kind: "metric", definitionId } : { namespaceId, kind: "derived_metric", definitionId }, ...bounds,
+  series: [1, 2].flatMap(version => (request.source.kind === "metric" && request.source.aggregation.kind === "percentiles" ? request.source.aggregation.values : [null]).map(level => ({ sourceVersionId: `${version}`, version,
+    measurement: level !== null ? { kind: "percentile" as const, level } : request.source.kind === "derived_metric" ? { kind: "derived" as const } : { kind: "aggregate" as const, aggregation: "sum" as const },
+    labels: { region: "us" }, points: [{ bucket: bounds.from, value: version }] }))) });
+
+test("backend queries share dashboard builders, disable sampling and retain per-function semantics", async () => {
+  const evaluation = parseGrafanaQuery({ ...bounds, excludeInProgress: true, query: { ...query, sampling: "auto", version: { mode: "all" }, bucketSeconds: "5m", offsetSeconds: "1d",
+    aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"], ranking: { direction: "top", limit: 2, by: "latest", percentile: 0.99 } }],
+    filters: [{ label: "region", op: "in", values: ["us", "eu"] }] } });
+  if (evaluation.kind !== "metric") throw new Error("metric expected");
+  for (const request of evaluation.requests) {
+    expect(request.downsample).toBeUndefined();
+    expect(request).toMatchObject({ namespaceId, bucketSeconds: 300, offsetSeconds: 86400, excludeInProgress: true, groupBy: ["region"], source: { version: { mode: "all" } } });
+  }
+  expect(evaluation.requests[0]!.ranking).toBeUndefined();
+  expect(evaluation.requests[1]!.ranking?.percentile).toBe(0.99);
+  const { frames } = await executeGrafanaQuery(evaluation, { execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
+  const labels = frames.map(frame => frame.fields.at(-1)!.labels!);
+  expect(labels).toHaveLength(6);
+  expect(new Set(labels.map(label => JSON.stringify(label))).size).toBe(6);
+  expect(labels[0]).toEqual({ region: "us", bayou_function: "0", bayou_measurement: "sum", bayou_version: "1" });
+});
+
+test("range and derived queries ignore inactive drafts and range intervals", async () => {
+  const evaluation = parseGrafanaQuery({ ...bounds, query: { ...query, sourceKind: "derived_metric", aggregations: "$inactive", equation: {}, timeMode: "range", bucketSeconds: "$unused", ranking: { direction: "bottom", by: "latest", limit: 1 } } });
+  if (evaluation.kind !== "metric") throw new Error("metric expected");
+  expect(evaluation.requests[0]).toMatchObject({ source: { kind: "derived_metric" }, timeMode: "range", ranking: { by: "range" } });
+  expect(evaluation.requests[0]!.bucketSeconds).toBeUndefined();
+  const { frames } = await executeGrafanaQuery(evaluation, { execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
+  expect(frames[0]!.fields).toHaveLength(1);
+});
+
+const formula = { ...query, sourceKind: "inline_equation", equation: { expression: "A / B * 100", bucketSeconds: "1m", inputs: [0, 1].map(slot => ({ slot, definitionId, version: 1, aggregation: { kind: "sum" }, groupBy: ["region"], filters: [], offsetSeconds: slot ? "1d" : undefined })) } };
+test("formula evaluation uses the same compiler, offsets, gap handling and group labels", async () => {
+  const evaluation = parseGrafanaQuery({ ...bounds, query: { ...formula, aggregations: "inactive" } });
+  expect(evaluation.kind).toBe("equation");
+  if (evaluation.kind !== "equation") return;
+  expect(evaluation.request).toMatchObject({ bucketSeconds: 60, inputs: [{ slot: 0 }, { slot: 1, offsetSeconds: 86400 }] });
+  expect(evaluation.request.downsample).toBeUndefined();
+  const { frames } = await executeGrafanaQuery(evaluation, { execute: async () => { throw new Error("unexpected"); }, executeEquation: async () => ({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId }, ...bounds, bucketSeconds: 60,
+    series: [{ labels: { region: "eu" }, points: [{ bucket: bounds.from, value: 2 }, { bucket: "2026-01-01T00:03:00Z", value: 3 }] }] }) });
+  expect(frames[0]!.fields[1]!.values).toEqual([2, null, 3]);
+  expect(frames[0]!.fields[1]!.labels).toMatchObject({ region: "eu", bayou_function: "0" });
+});
+
+test("active variables, invalid formula/filter shapes, missing functions and invalid ranges fail closed", () => {
+  for (const target of [
+    { ...query, namespaceId: "$namespace" }, { ...query, filters: [{ label: "region", op: "in", values: ["$region"] }] },
+    { ...query, bucketSeconds: "$interval" }, { ...query, aggregations: [] }, { ...query, aggregations: Array(12).fill({ kind: "sum" }) },
+    { ...query, filters: [{ values: "bad" }] }, { ...query, sourceKind: "unknown" },
+    { ...formula, equation: { ...formula.equation, expression: "A /" } },
+    { ...formula, equation: { ...formula.equation, inputs: [{ ...formula.equation.inputs[0], definitionId: "$metric" }] } },
+  ]) expect(() => parseGrafanaQuery({ ...bounds, query: target })).toThrow();
+  expect(() => parseGrafanaQuery({ ...bounds, from: "invalid", query })).toThrow();
+  expect(() => parseGrafanaQuery({ ...bounds, to: bounds.from, query })).toThrow();
+});
+
+test("empty results stay empty, errors propagate, reserved labels and combined budgets fail", async () => {
+  const evaluation = parseGrafanaQuery({ ...bounds, query });
+  const unexpected = async (): Promise<never> => { throw new Error("upstream unavailable"); };
+  expect(await executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: [] }), executeEquation: unexpected })).toEqual({ frames: [] });
+  await expect(executeGrafanaQuery(evaluation, { execute: unexpected, executeEquation: unexpected })).rejects.toThrow("upstream unavailable");
+  await expect(executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: [{ ...response(req).series[0]!, labels: { bayou_version: "user label" } }] }), executeEquation: unexpected })).rejects.toThrow();
+  await expect(executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: Array(1001).fill(response(req).series[0]!) }), executeEquation: unexpected })).rejects.toThrow();
+});
+
+test("inactive metric projections and unfinished filter rows cannot break scheduled evaluation", () => {
+  expect(() => parseGrafanaQuery({ ...bounds, query: { ...query, groupBy: ["$unused"], ranking: {},
+    filters: [{ label: "$unfinished", op: "in", values: [] }] } })).not.toThrow();
+});

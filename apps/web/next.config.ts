@@ -6,12 +6,13 @@ const nextConfig: NextConfig = {
   // directory prevents Next's build lock and generated files from colliding.
   distDir: process.env.BAYOU_NEXT_DIST_DIR ?? ".next",
   ...(process.env.BAYOU_DEMO_MODE === "1" ? { devIndicators: false } : {}),
-  // Pin the workspace root to this app; without it Next.js may infer an
-  // unrelated ancestor directory as the root when a stray lockfile exists
-  // elsewhere on disk.
+  // The backend adapter shares pure query builders with the sibling Grafana
+  // plugin. Pin their common apps directory rather than inferring a root from
+  // an unrelated ancestor lockfile.
   turbopack: {
-    root: path.resolve(__dirname),
+    root: path.resolve(__dirname, ".."),
   },
+  outputFileTracingRoot: path.resolve(__dirname, ".."),
   // The Zen 0.55 Node binding loads its platform-specific native binary at
   // runtime; bundling it into a Turbopack ESM chunk is unsupported.
   serverExternalPackages: ["@gorules/zen-engine"],

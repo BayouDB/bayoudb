@@ -4,7 +4,7 @@ A Grafana datasource for BayouDB Query API v1. Requests go through Grafana's dat
 
 ## Build and test
 
-From the repository root:
+Install the Go version in `.go-version` (Go 1.27.2) and Bun 1.3.14. From the repository root:
 
 ```sh
 cd apps/grafana-datasource
@@ -12,7 +12,7 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-The reproducible build writes `dist/module.js`, `dist/plugin.json`, the logo, source map, and this README. Grafana supplies `react`, `@grafana/data`, `@grafana/runtime`, `@grafana/ui`, and `rxjs` at runtime through its SystemJS import map, so they remain external rather than being bundled — the editor's dropdowns are Grafana's own `Combobox` and cost the bundle nothing. `plugin.json` therefore pins `grafanaDependency: ">=12.4.0"`, the version whose `Combobox` API this editor targets.
+The build writes `dist/module.js`, `dist/plugin.json`, the logo, source map, this README, and static Go backend executables for Linux amd64 and arm64. Keep the executable permission bits when copying `dist`. For another host, set `BAYOU_GRAFANA_PLATFORMS=darwin_arm64` (or a comma-separated platform list) when building. Backend tests run with `bun run test:backend`. Grafana supplies `react`, `@grafana/data`, `@grafana/runtime`, `@grafana/ui`, and `rxjs` at runtime through its SystemJS import map, so they remain external rather than being bundled — the editor's dropdowns are Grafana's own `Combobox` and cost the bundle nothing. `plugin.json` therefore pins `grafanaDependency: ">=12.4.0"`, the version whose `Combobox` API this editor targets.
 
 The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version` as semver build metadata (`0.1.0+9565fd7471ec`). Grafana busts its plugin-module cache with `module.js?_cache=<info.version>` and serves that asset with `Cache-Control: max-age=3600`, so a fixed version keeps loading a stale editor after a rebuild. The digest makes the URL change exactly when the bundle changes, and identical input still yields an identical version.
 
@@ -39,6 +39,57 @@ Choosing a metric seeds a default function — `sum`, or `approx_distinct` for a
 A filter is set membership: pick `in` or `not in`, then build a value set from the values discovered in the panel time range. Chosen values are removable chips and the picker offers only the ones not yet chosen; a row with no values is ignored rather than sent. The editor does not offer `not_like`, because a discovered literal containing `%` or `_` would silently widen into a wildcard — author pattern filters through the Query API or the control-plane console.
 
 Selecting several functions charts several lines from one target: the frozen Query API takes one aggregation per request, so the target issues one bounded request per function and the function leads each frame's pinned display name (`sum v3 region=us`, `p99 v3 region=us`). Each BayouDB series — and each requested percentile — becomes its own Grafana time-series frame with labels on the numeric field.
+
+## Grafana alerting
+
+The plugin supports **Grafana-managed alert rules** for metric functions,
+saved equations, and chart formulas. Install the complete rebuilt `dist`
+directory and restart Grafana to load the native backend. The configured API
+origin must be reachable from the Grafana server; the backend uses the encrypted
+query key already configured on the datasource. Deploy the matching BayouDB web
+build, which provides `/api/query/v1/grafana`.
+
+1. Open **Alerting → Alert rules → New alert rule** and select the BayouDB datasource,
+   or choose **New alert rule** from an existing panel.
+2. Select an explicit namespace, metric/equation, functions, and filters. Replace
+   dashboard variables with fixed selections; scheduled rules have no dashboard
+   variable context.
+3. For a statistic over the evaluation window, choose **Entire range (stat)**.
+   BayouDB merges aggregate states before calculating averages or percentiles.
+   For per-bucket evaluation, choose a granularity and add Grafana **Reduce**
+   (for example Last or Max), followed by a **Threshold** expression.
+4. Set the threshold expression as the alert condition. Configure the lookback,
+   evaluation interval, pending period, and **No Data / Error** behavior, then
+   select a contact point and save the rule.
+
+Grouping creates one alert instance per returned group. Alert field labels retain
+metric labels (for example `region`) and add `bayou_function`,
+`bayou_measurement`, and `bayou_version` for catalog sources so multiple functions,
+percentiles, and versions stay distinct. These three label names are reserved
+for backend evaluations. A formula has no catalog version label. Top/Bottom
+ranking limits monitoring to the returned groups and may change the selected
+instances each evaluation; use All groups to monitor every group.
+
+Backend evaluation always uses **unsampled** results, regardless of a panel's
+Sampling or Max data points settings. Query limits produce errors instead of
+silently reducing the data used by the condition. Empty results remain No Data;
+failed queries and revoked keys remain Error. The datasource's
+`excludeInProgress` setting also applies to alert queries. Grafana owns
+scheduling and notification delivery, even with every browser closed.
+
+Isolated runtime acceptance, with the shared databases running and Grafana
+12.4.6 unpacked locally:
+
+```sh
+(cd apps/grafana-datasource && bun run build)
+(cd apps/web && GRAFANA_HOME=/path/to/grafana-12.4.6 bun ../grafana-datasource/scripts/alerting-live.mjs)
+```
+
+This starts a separate Grafana instance and isolated BayouDB databases, verifies
+backend health, real metric/formula queries, distinct percentile identities,
+and scheduled firing/recovery through a local webhook. It also checks No Data
+and credential revocation, removes all fixtures, and writes evidence to
+`target/benchmark-results/grafana-alerting.json`.
 
 ## Top / Bottom groups
 
