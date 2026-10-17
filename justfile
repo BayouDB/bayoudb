@@ -89,6 +89,19 @@ check-tools:
     if ! command -v cargo >/dev/null 2>&1; then
         echo "  MISSING  cargo/rustc   https://rustup.rs  (rust-toolchain.toml pins the version; rustup fetches it)"; missing=1
     fi
+    want_go=$(cat apps/grafana-datasource/.go-version)
+    if ! command -v go >/dev/null 2>&1; then
+        echo "  MISSING  go            https://go.dev/dl/  (need $want_go for the Grafana backend)"
+        echo "           With mise: mise use --global --pin go@$want_go"
+        missing=1
+    elif ! have_go=$(go env GOVERSION); then
+        echo "  ERROR    go is installed but cannot run — install Go $want_go for the Grafana backend"
+        missing=1
+    else
+        if [ "go$want_go" != "$have_go" ]; then
+            echo "  WARN     $have_go installed, apps/grafana-datasource/.go-version pins $want_go"
+        fi
+    fi
     if ! command -v bun >/dev/null 2>&1; then
         echo "  MISSING  bun           https://bun.sh  (need $(cat .bun-version); add ~/.bun/bin to PATH)"; missing=1
     else
@@ -120,7 +133,7 @@ check-tools:
         echo "Install the tools listed above, then re-run 'just bootstrap'."
         exit 1
     fi
-    echo "==> Toolchains OK (docker, cargo, bun, node)"
+    echo "==> Toolchains OK (docker, cargo, go, bun, node)"
 
 # Bring up the databases and dependencies (no application processes)
 bootstrap: check-tools
