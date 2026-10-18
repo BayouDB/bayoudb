@@ -117,6 +117,12 @@ authors four unseeded scalar/array/filtered metrics, and verifies that ordinary
 live ticks populate them without producer changes. Evidence goes to
 `target/benchmark-results/game-demo/`.
 
+The same acceptance seeds matching hour windows one, three, and seven real days
+earlier and compares analysis intersection counts and ratios with the exact
+generated identity sets. Generator tests also cover UTC-day membership, cohort
+aging, stable attributes, recurring absences, replay order, and month/year/leap-day
+boundaries. Daily population sizes remain fixed; multi-day unions grow with churn.
+
 `storage-migration.live.ts` reproduces the demo's schema-v1 snapshot rejection,
 then exercises fresh and interrupted upgrades, data preservation, idempotence, and
 the actual demo seed script's ingestion/Query API/Grafana provisioning path.

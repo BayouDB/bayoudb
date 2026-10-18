@@ -6,7 +6,7 @@ import { chromium, expect } from "../../web/node_modules/@playwright/test/index.
 import { FullStackFixture } from "../../web/integration/full-stack-fixture.ts";
 import { control, ensureDemoCatalog, ensureIngestionKey, seedDemoHistory, verifyDemoCatalog, waitForDemoSnapshot, postDemoTick } from "../../../scripts/demo.mjs";
 import { buildDemoDashboards } from "../../../scripts/demo-dashboards.mjs";
-import { TICK_MS, REGIONS, PLATFORMS, gameEvents, metricDraft } from "../../../scripts/demo-game.mjs";
+import { TICK_MS, PLAYER_DAY_MS, REGIONS, PLATFORMS, gameEvents, metricDraft } from "../../../scripts/demo-game.mjs";
 import { buildApiRequest, buildDerivedApiRequest, targetAggregations } from "../src/contract.ts";
 import { buildEquationApiRequest } from "../src/equation.ts";
 import { buildAnalysisApiRequest } from "../src/analysis.ts";
@@ -68,6 +68,27 @@ try {
       for (const body of requests) { await query(body, target.sourceKind === "analysis" ? "analysis" : target.sourceKind === "inline_equation" ? "equation" : ""); requestsChecked++; }
     }
   }
+  // Use the original stream as the oracle, including windows crossing UTC
+  // midnight where member turnover can exceed a single day's roster size.
+  let sessions = 0, results = 0, crashFree = 0;
+  const offers = {};
+  const activeByRegion = Object.fromEntries(REGIONS.map(region => [region, new Set()]));
+  const activeByPlatform = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
+  const payersByRegion = Object.fromEntries(REGIONS.map(region => [region, new Set()]));
+  const activePlayers = new Set();
+  for (let at = from.getTime(); at < now; at += TICK_MS) for (const event of gameEvents(at)) {
+    if (event.eventName === "session_ended") {
+      sessions++; if (!event.session.crashed) crashFree++;
+      activePlayers.add(event.player.id);
+      activeByRegion[event.region].add(event.player.id);
+      activeByPlatform[event.platform].add(event.player.id);
+    }
+    if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") {
+      offers[event.commerce.offer] = (offers[event.commerce.offer] ?? 0) + 1;
+      payersByRegion[event.region].add(event.player.id);
+    }
+    results += event.results?.length ?? 0;
+  }
   // Reproduce the Active players regression: keep Region=All and vary Platform.
   const populationCounts = {};
   const activeTarget = dashboards[0].panels.find(panel => panel.title === "Active players").targets[0];
@@ -81,12 +102,12 @@ try {
     assert(Math.abs(value - expected) < expected * 0.05, `${region}/${platform}: expected approximately ${expected} active players, got ${value}`);
     return value;
   };
-  for (const [platform, expected] of Object.entries({ all: 1720, pc: 690, console: 460, mobile: 830 })) {
+  for (const [platform, expected] of Object.entries({ all: activePlayers, ...activeByPlatform }).map(([platform, players]) => [platform, players.size])) {
     populationCounts[platform] = await readPopulation(REGIONS, platform === "all" ? PLATFORMS : [platform], expected);
   }
   assert(populationCounts.all > populationCounts.mobile && populationCounts.mobile > populationCounts.pc && populationCounts.pc > populationCounts.console);
   const regionalPopulationCounts = {};
-  for (const [region, expected] of Object.entries({ "us-east": 560, "eu-west": 360, "ap-south": 800 })) {
+  for (const [region, expected] of Object.entries(activeByRegion).map(([region, players]) => [region, players.size])) {
     regionalPopulationCounts[region] = await readPopulation([region], PLATFORMS, expected);
   }
   const concurrencyTarget = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: PLATFORMS, granularity: "1m" }))
@@ -98,14 +119,6 @@ try {
     assert(Math.max(...values) > Math.min(...values) * 1.5, "every shard must show daily activity variation");
   }
   assert.equal(new Set(concurrency.series.map(series => JSON.stringify(series.points))).size, 9, "shards must not share identical concurrency curves");
-  // Verify event vs array-row accounting against the original payload stream.
-  let sessions = 0, results = 0, crashFree = 0;
-  const offers = {};
-  for (let at = from.getTime(); at < now; at += TICK_MS) for (const event of gameEvents(at)) {
-    if (event.eventName === "session_ended") { sessions++; if (!event.session.crashed) crashFree++; }
-    if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") offers[event.commerce.offer] = (offers[event.commerce.offer] ?? 0) + 1;
-    results += event.results?.length ?? 0;
-  }
   const all = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: PLATFORMS, granularity: "1m" }));
   const readPanel = async (dashboard, id) => {
     const target = all.query(dashboards[dashboard].panels.find(panel => panel.id === id).targets[0]);
@@ -116,10 +129,10 @@ try {
   for (const series of topOffers.series) assert.equal(series.points[0].value, offers[series.measurement.value]);
   assert.equal(topOffers.series.length, Object.keys(offers).length);
   const nonPayers = await readPanel(0, 20), payers = await readPanel(0, 21);
-  for (const [region, population] of Object.entries({ "us-east": 560, "eu-west": 360, "ap-south": 800 })) {
+  for (const [region, population] of Object.entries(activeByRegion).map(([region, players]) => [region, players.size])) {
     const value = response => response.series.find(series => series.labels.region === region).points[0].value;
-    assert(Math.abs(value(nonPayers) - population * .8) < population * .02);
-    assert(Math.abs(value(payers) - population * .2) < population * .02);
+    assert(Math.abs(value(nonPayers) - (population - payersByRegion[region].size)) < population * .02);
+    assert(Math.abs(value(payers) - payersByRegion[region].size) < population * .02);
   }
   assert(Math.abs((await readPanel(2, 20)).series[0].points[0].value - crashFree / sessions) < 1e-9);
   assert(Math.abs((await readPanel(2, 21)).series[0].points[0].value - (1 - crashFree / sessions) / .05) < 1e-9);
@@ -131,6 +144,35 @@ try {
     assert.equal(response.series[0].points[0].value, expected);
   }
   console.log(`All ${requestsChecked} generated panel requests passed, including filtered 5m rollups, audience sets, offer counts, and SLO outcomes`);
+  // Compare identical hour windows several real days apart through the actual
+  // ingestion and analysis paths. The generator's exact sets are the oracle.
+  const retention = {};
+  for (const day of [1, 3, 7]) {
+    const previousEnd = now - day * PLAYER_DAY_MS;
+    await seedDemoHistory(key.apiKey, { history: { next: previousEnd - historyMillis, end: previousEnd, complete: false } }, async () => {}, 1, previousEnd);
+    const previous = new Set();
+    for (let at = previousEnd - historyMillis; at < previousEnd; at += TICK_MS) {
+      for (const event of gameEvents(at)) if (event.eventName === "session_ended") previous.add(event.player.id);
+    }
+    const shared = [...previous].filter(id => activePlayers.has(id)).length;
+    const target = { refId: "A", namespaceId, sourceKind: "analysis", timeMode: "range", analysis: {
+      operation: { kind: "set", output: "intersection_ratio" },
+      inputs: [0, 1].map(slot => ({ slot, definitionId: catalog.metrics.active_players.id, version: catalog.metrics.active_players.version,
+        aggregation: { kind: "approx_distinct" }, groupBy: [], filters: [], offsetSeconds: slot * day * 86400 })),
+    } };
+    const request = buildAnalysisApiRequest(target, from, to);
+    const ratio = await query(request, "analysis");
+    const intersection = await query({ ...request, operation: { kind: "set", output: "intersection" } }, "analysis");
+    assert.equal(ratio.unit, "percentunit");
+    assert.equal(ratio.series.length, 1);
+    assert.equal(ratio.series[0].points.length, 1);
+    const actual = ratio.series[0].points[0].value;
+    assert(Math.abs(actual - shared / previous.size) < .02);
+    assert(Math.abs(intersection.series[0].points[0].value - shared) < previous.size * .02);
+    assert(actual > .05 && actual < .85, `D${day} must show meaningful partial overlap`);
+    retention[`D${day}`] = { expected: shared / previous.size, actual, returning: shared, reference: previous.size };
+  }
+  console.log(`Synthetic return rates: ${JSON.stringify(retention)}`);
   relay = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/query/v1")) return new Response(null, { status: 404 });
@@ -252,7 +294,7 @@ try {
     assert.equal(result.series.length, 9, "newly authored metric must collect in every segment");
   }
   console.log("Four new metrics collected from unchanged traffic using retained catalog samples");
-  await writeFile(path.join(evidence, "result.json"), JSON.stringify({ passed: true, events: count, requestsChecked, populationCounts, regionalPopulationCounts, checks: ["all panel requests", "all and filtered rollups", "active player region/platform filtering in API and Grafana", "distinct daily concurrency curves for nine shards", "range equations", "source/version idempotence", "history reuse", "event/array accounting", "three rendered dashboards", "cross-dashboard filter links", "sample-backed live authoring from unchanged events"], errors, failures }, null, 2));
+  await writeFile(path.join(evidence, "result.json"), JSON.stringify({ passed: true, events: count, requestsChecked, populationCounts, regionalPopulationCounts, retention, checks: ["all panel requests", "all and filtered rollups", "active player region/platform filtering in API and Grafana", "D1/D3/D7 set counts and ratios", "distinct daily concurrency curves for nine shards", "range equations", "source/version idempotence", "history reuse", "event/array accounting", "three rendered dashboards", "cross-dashboard filter links", "sample-backed live authoring from unchanged events"], errors, failures }, null, 2));
   console.log("Game demo acceptance passed");
 } catch (error) {
   if (browser) {

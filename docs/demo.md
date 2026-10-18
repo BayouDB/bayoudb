@@ -109,8 +109,18 @@ Regional populations and platform preferences are deliberately unequal:
 | EU West | 360 | 210 | 120 | 90 | 30 |
 | AP South | 800 | 180 | 120 | 620 | 60 |
 
-These are full-hour population sizes, before approximate-counting error, not
-concurrent users. One simulated day takes one real hour. Fictional local clocks
+These are daily roster sizes, before approximate-counting error, not concurrent
+users. A full hour within one UTC day visits the roster. Membership changes on
+actual UTC days: players have short, medium, or long participation lifetimes,
+while a smaller recurring population takes weekly breaks and returns with the
+same IDs. Eligible purchasers tend to stay longer. New arrivals replace departed
+members, preserving traffic volume and the regional/platform mix. Shared players
+keep the same identity across platforms. Acquisition and battle-pass ownership
+stay fixed per identity; level and new/returning/veteran cohort follow its age.
+This creates illustrative D1/D3/D7 overlap, not an empirical retention benchmark.
+Ranges crossing UTC midnight can contain more than one day's roster.
+
+The activity clock is separate: one simulated activity day takes one real hour. Fictional local clocks
 (UTC−5, UTC+1, UTC+5:30) stagger evening peaks across regions, with smaller smooth
 fluctuations per platform. Concurrency drives session departures, match volume,
 purchase opportunities, requests, CPU, memory, and bandwidth. Mobile sessions
@@ -122,7 +132,8 @@ minutes 5–10 degrade eu-west/mobile (queues, crashes, CPU, frame time, packet 
 minutes 11–17 activate double XP (more sessions and event-bundle purchases).
 Every initial day contains 72 complete cycles, regardless of launch time.
 The traffic is illustrative rather than a balanced game or production capacity
-benchmark. It does not claim retention, DAU, or concurrent users from session IDs.
+benchmark. Session IDs measure observed activity; concurrent-player gauges are
+generated separately.
 
 ## Walkthrough
 
@@ -230,14 +241,15 @@ not labels, to avoid manufacturing huge series cardinality.
 ## Reading the numbers correctly
 
 - **Active players** means distinct IDs on completed-session events within the
-  chosen range, not concurrent users (CCU). Over a complete simulated hour, all
+  chosen range, not concurrent users (CCU). Over a complete hour within one UTC day, all
   regions contain 1,720 distinct players, versus 690 on PC, 460 on console, and
   830 on mobile, before approximate counting error. Region and platform filters
   select different populations. Grouped distinct totals cannot be summed because
   shared players would be counted more than once.
   Approximate population shares need not sum to 100%.
-- Purchasers are drawn from a fixed subset of session players in the same tick
-  (20% of each regional/platform pool), keeping whole-range conversion meaningful. Revenue is USD,
+- Purchasers are drawn from an eligible subset of session players in the same tick
+  (20% of each daily regional/platform roster). Multi-day conversion can differ
+  because purchasers and non-purchasers have different turnover. Revenue is USD,
   after discount and a 30% fee, and excludes declined purchases. The gross and
   discount fields remain available for new metrics.
 - Crashed sessions and hero wins are numeric 0/1 values. Crash rate uses sum/count;
@@ -253,6 +265,16 @@ not labels, to avoid manufacturing huge series cardinality.
 - The catalog retains bounded examples, not a replayable event log. New metrics
   start collecting after publication. Existing history cannot produce a new
   metric retroactively.
+
+For day-over-day set analysis, compare `active_players` with itself using a
+whole-range window and independent offsets (`1d`, `3d`, `7d`). Intersection gives
+returning-player counts; Intersection / B gives the share of the earlier active
+population present in the later window. Clear cohort grouping for overall
+retention: a new player may become returning or veteran between windows. This is
+active-player return, not signup-cohort retention. The default seed covers only
+24 hours; complete D1 comparisons need two days of collected history, and D7
+needs eight. Short windows show sampled activity and may differ from full-day
+overlap. Existing history is not rewritten when the simulator changes.
 
 ## Restart and recovery
 
@@ -275,8 +297,9 @@ Recreated or changed individual metrics collect subsequent traffic (including
 newly simulated downtime); already-sent history is not replayed to fill them.
 Deleting the entire demo database and its state starts a fresh history window.
 Simulator changes affect subsequent events; restarting does not rewrite already
-recorded populations. After updating an older simulator, use a time range wholly
-after the restart to inspect the new population model.
+recorded populations. After updating an older simulator, use comparison windows
+wholly after the restart to inspect the new population model; old fixed IDs and
+new lifecycle IDs cannot form a meaningful cross-model retention comparison.
 
 A data POST is never automatically retried. A partial write, lost response, or
 interrupted checkpoint may have already committed some rows. An unfinished

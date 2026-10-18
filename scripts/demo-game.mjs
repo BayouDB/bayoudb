@@ -2,7 +2,8 @@
 // IDs are synthetic. Player IDs are values, never high-cardinality labels.
 export const GAME = "starfall_arena";
 export const TICK_MS = 5_000;
-export const HISTORY_MS = 24 * 60 * 60_000;
+export const PLAYER_DAY_MS = 24 * 60 * 60_000;
+export const HISTORY_MS = PLAYER_DAY_MS;
 export const GRANULARITY_SECONDS = 30;
 export const TIMESTAMP_SOURCE = { kind: "field", path: "timestamp", encoding: "epochMillis", onFailure: "rejectOutput" };
 export const REGIONS = ["us-east", "eu-west", "ap-south"];
@@ -31,7 +32,7 @@ const REGION_PROFILES = [
   { utcOffset: 5.5, shared: 60, exclusive: [120, 60, 560] }, // AP South: mobile
 ];
 const SESSION_SECONDS = [24 * 60, 30 * 60, 14 * 60];
-// Stable disjoint ID ranges, with 20% eligible payers in each pool. Shared IDs
+// Stable disjoint roster slots, with 20% eligible payers in each pool. Shared IDs
 // keep distinct-state merging interesting without equalizing every platform.
 const POPULATIONS = REGION_PROFILES.map(profile => {
   let cursor = 0;
@@ -43,7 +44,46 @@ const POPULATIONS = REGION_PROFILES.map(profile => {
   };
   return { shared: allocate(profile.shared), platforms: profile.exclusive.map(allocate) };
 });
-function playerId(region, platform, tick, index) {
+const modulo = (value, divisor) => ((value % divisor) + divisor) % divisor;
+
+function rosterPlayer(region, slot, payer, day) {
+  const seed = Math.imul(region + 1, 0x45d9f3b) ^ Math.imul(slot + 1, 0x119de1f3);
+  const profile = random(seed);
+  const recurring = profile() < 0.15;
+  const draw = profile();
+  // Payers skew toward longer stays. These are illustrative synthetic habits,
+  // not industry retention targets. Lifetimes vary to avoid lockstep turnover.
+  const thresholds = payer ? [0.12, 0.37, 0.70] : [0.40, 0.70, 0.90];
+  const lifetime = draw < thresholds[0] ? 1 : draw < thresholds[1] ? 2 + Math.floor(profile() * 3)
+    : draw < thresholds[2] ? 5 + Math.floor(profile() * 5) : 21 + Math.floor(profile() * 15);
+  const phase = Math.floor(profile() * (recurring ? 7 : lifetime));
+  const age = recurring ? 30 : modulo(day + phase, lifetime);
+  // Recurring members take staggered weekly breaks (five days on / two off).
+  // Another member fills the slot during the break; both keep their IDs on return.
+  const generation = recurring ? (modulo(day + phase, 7) < 5 ? 0 : 1) : day - age;
+  const traits = random(seed ^ Math.imul(generation + 1, 0x27d4eb2d));
+  return {
+    id: `player-${region}-${slot}-${recurring ? `regular-${generation}` : generation}`,
+    level: Math.min(60, 1 + Math.floor(traits() * 10) + age * 2),
+    cohort: age === 0 ? "new" : age < 7 ? "returning" : "veteran",
+    acquisition: pick(traits, ["organic", "creator", "paid_social"]), battle_pass: traits() < 0.4,
+  };
+}
+
+// Cache only one day's small roster. Rebuilding for an earlier timestamp is
+// deterministic, so history, live traffic, restarts, and out-of-order calls agree.
+let rosterDay, roster;
+function playerRoster(timestamp) {
+  const day = Math.floor(timestamp / PLAYER_DAY_MS);
+  if (day !== rosterDay) {
+    roster = POPULATIONS.map((population, region) => [population.shared, ...population.platforms].flatMap(pool =>
+      Array.from({ length: pool.size }, (_, index) => rosterPlayer(region, pool.payers.start + index, index < pool.payers.size, day))));
+    rosterDay = day;
+  }
+  return roster;
+}
+
+function playerSlot(region, platform, tick, index) {
   const shared = (tick + index) % 4 === 0;
   const payer = index === 0;
   const population = shared ? POPULATIONS[region].shared : POPULATIONS[region].platforms[platform];
@@ -52,13 +92,14 @@ function playerId(region, platform, tick, index) {
   // Count positions within each pool so a large match cannot repeat an ID.
   const sharedSlots = Math.floor((index + tick % 4) / 4);
   const position = shared ? sharedSlots : index - sharedSlots;
-  return `player-${region}-${pool.start + (sequence + platform * 7 + position) % pool.size}`;
+  return pool.start + (sequence + platform * 7 + position) % pool.size;
 }
 
 /** A complete tick is also the replay unit. History and live use this same model. */
 export function gameEvents(timestamp = Date.now(), scale = 1) {
   const at = Math.floor(timestamp / TICK_MS) * TICK_MS;
   const tick = at / TICK_MS;
+  const activeRoster = playerRoster(at);
   const minute = (tick % 240) / 12;
   const festival = minute >= 11 && minute < 17;
   const events = [];
@@ -78,11 +119,7 @@ export function gameEvents(timestamp = Date.now(), scale = 1) {
     const sessionCount = Math.max(3, Math.floor(concurrent * gameSecondsPerTick / SESSION_SECONDS[p] + rng()));
     const context = { game: GAME, timestamp: at, region, platform, build: "1.8.2", season: "eclipse", live_event: festival ? "double_xp" : "standard" };
     const base = (eventName) => ({ ...context, eventName });
-    const players = Array.from({ length: sessionCount }, (_, i) => ({
-      id: playerId(r, p, tick, i),
-      level: 1 + Math.floor(rng() * 60), cohort: pick(rng, ["new", "returning", "veteran"]),
-      acquisition: pick(rng, ["organic", "creator", "paid_social"]), battle_pass: rng() < 0.4,
-    }));
+    const players = Array.from({ length: sessionCount }, (_, i) => ({ ...activeRoster[r][playerSlot(r, p, tick, i)] }));
     for (const player of players) events.push({
       ...base("session_ended"), player,
       session: { duration_seconds: round(SESSION_SECONDS[p] * (0.6 + rng() * 0.8)), crashed: rng() < (incident ? 0.24 : 0.025),

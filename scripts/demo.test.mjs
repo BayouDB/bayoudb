@@ -15,7 +15,7 @@ import {
 
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { GAME, METRICS, EQUATIONS, REGIONS, PLATFORMS, TICK_MS, HISTORY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
+import { GAME, METRICS, EQUATIONS, REGIONS, PLATFORMS, TICK_MS, HISTORY_MS, PLAYER_DAY_MS, gameEvents, metricDraft, equationDraft } from "./demo-game.mjs";
 import { buildDemoDashboards } from "./demo-dashboards.mjs";
 import { parseDerivedMetricDraft, validateDerivedDraftShape } from "../apps/web/lib/derived/draft.ts";
 import { compileChartEquation } from "../apps/grafana-datasource/src/equation.ts";
@@ -250,11 +250,11 @@ describe("Starfall Arena workload", () => {
     }
   });
 
-  test.each([0, 23 * 60_000])("regional and platform populations remain distinct over the history window shifted by %i ms", shift => {
+  test.each([0, 23 * 60_000])("regional and platform populations remain distinct within a day's roster, shifted by %i ms", shift => {
     const active = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
     const payers = Object.fromEntries(PLATFORMS.map(platform => [platform, new Set()]));
     const regions = Object.fromEntries(REGIONS.map(region => [region, new Set()]));
-    for (let at = start + shift; at < start + shift + HISTORY_MS; at += TICK_MS) for (const event of gameEvents(at)) {
+    for (let at = start + shift; at < start + shift + 3_600_000; at += TICK_MS) for (const event of gameEvents(at)) {
       if (event.eventName === "session_ended") {
         active[event.platform].add(event.player.id);
         regions[event.region].add(event.player.id);
@@ -272,6 +272,66 @@ describe("Starfall Arena workload", () => {
         expect([...active[platform]].filter(id => active[other].has(id)).length).toBe(130);
       }
     }
+  });
+
+  function populationAt(at, duration = 3_600_000) {
+    const players = new Map(), payers = new Set();
+    for (let timestamp = at; timestamp < at + duration; timestamp += TICK_MS) for (const event of gameEvents(timestamp)) {
+      if (event.eventName === "session_ended") players.set(event.player.id, event.player);
+      if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") payers.add(event.player.id);
+    }
+    return { players, payers };
+  }
+
+  test.each([Date.UTC(2026, 9, 10), Date.UTC(2026, 11, 31), Date.UTC(2028, 1, 28)])("daily membership has declining multi-day overlap and returning lapsed players from %i", at => {
+    const base = populationAt(at);
+    const overlap = (reference, current) => [...reference.keys()].filter(id => current.has(id)).length / reference.size;
+    const rates = [];
+    const populations = new Map();
+    for (const day of [1, 3, 7, 14]) {
+      const next = populationAt(at + day * PLAYER_DAY_MS);
+      populations.set(day, next);
+      expect(next.players.size).toBe(1720);
+      expect(next.payers.size).toBe(344);
+      const rate = overlap(base.players, next.players);
+      rates.push(rate);
+      expect(overlap(base.payers, next.payers)).toBeGreaterThan(rate);
+    }
+    expect(rates[0]).toBeGreaterThan(0.4);
+    expect(rates[0]).toBeLessThan(0.7);
+    expect(rates[1]).toBeLessThan(rates[0]);
+    expect(rates[2]).toBeLessThan(rates[1]);
+    expect(rates[2]).toBeGreaterThan(0.15);
+    expect(rates[2]).toBeLessThan(0.35);
+    expect(rates[3]).toBeLessThan(rates[2]);
+    expect([...base.players.keys()].some(id => !populations.get(1).players.has(id) && populations.get(7).players.has(id))).toBe(true);
+    for (const [id, player] of base.players) {
+      const returned = populations.get(1).players.get(id);
+      if (!returned) continue;
+      expect(returned.acquisition).toBe(player.acquisition);
+      expect(returned.battle_pass).toBe(player.battle_pass);
+      expect(returned.level).toBeGreaterThanOrEqual(player.level);
+      if (player.cohort === "new") expect(returned.cohort).toBe("returning");
+    }
+  });
+
+  test("membership follows UTC days, not accelerated activity cycles, and is independent of replay order", () => {
+    const at = Date.UTC(2026, 9, 10);
+    const morning = populationAt(at), evening = populationAt(at + 12 * 3_600_000);
+    expect([...morning.players].sort()).toEqual([...evening.players].sort());
+    // The full day must have the same identities as its complete hourly roster.
+    expect([...populationAt(at, PLAYER_DAY_MS).players].sort()).toEqual([...morning.players].sort());
+    const previous = populationAt(at - PLAYER_DAY_MS);
+    const crossingMidnight = populationAt(at - 3_600_000, 2 * 3_600_000);
+    const union = new Set([...previous.players.keys(), ...morning.players.keys()]);
+    expect([...crossingMidnight.players.keys()].sort()).toEqual([...union].sort());
+    expect(union.size).toBeGreaterThan(morning.players.size);
+    const original = gameEvents(at);
+    gameEvents(at + 7 * PLAYER_DAY_MS);
+    expect(gameEvents(at)).toEqual(original);
+    const mutated = gameEvents(at);
+    mutated.find(event => event.eventName === "session_ended").player.id = "changed-by-caller";
+    expect(gameEvents(at)).toEqual(original);
   });
 
   test("regional evening peaks drive concurrency, sessions, requests, and CPU at different times", () => {
