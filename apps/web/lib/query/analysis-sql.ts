@@ -57,7 +57,9 @@ export function buildAnalysisQuery(request: AnalysisRequest, metrics: ResolvedMe
       const union = "finalizeAggregation(uniqThetaUnion(a.sketch, b.sketch))";
       const intersection = "finalizeAggregation(uniqThetaIntersect(a.sketch, b.sketch))";
       const value = operation.output === "union" ? union : operation.output === "intersection" ? intersection
-        : operation.output === "difference" ? "finalizeAggregation(uniqThetaNot(a.sketch, b.sketch))" : `${intersection} / nullIf(${union}, 0)`;
+        : operation.output === "difference" ? "finalizeAggregation(uniqThetaNot(a.sketch, b.sketch))"
+        : operation.output === "intersection_ratio" ? `${intersection} / nullIf(finalizeAggregation(b.sketch), 0)`
+        : `${intersection} / nullIf(${union}, 0)`;
       select = `SELECT a.labels AS labels, a.bucket AS bucket, ${value} AS value, least(a.complete, b.complete) AS complete, toUInt8(0) AS invalid ${joined}`;
     }
   }

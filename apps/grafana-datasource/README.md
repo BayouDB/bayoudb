@@ -321,13 +321,20 @@ runs immediately. Save the dashboard to preserve the inputs and options.
   Objective is a fraction such as `0.999`. Compliance and budget remaining use
   Grafana percent units; burn rate is a multiple of the allowed error rate.
   Budget remaining describes this query window and can be negative.
-- **Set comparison:** choose two string metrics extracting the same type of ID,
-  then name their **Shared identity domain** (for example `customer_id`). Union,
-  intersection, A-minus-B, and Jaccard use approximate Theta sketches. The domain
-  declaration is an operator assertion; Bayou does not normalize different IDs.
+- **Set comparison:** choose two string metric inputs extracting the same type of
+  ID. Union, intersection, A-minus-B, Jaccard (intersection / union), and
+  **Intersection / B** (the fraction of B also present in A) use approximate Theta
+  sketches. Jaccard and Intersection / B use Grafana percent units. Bayou does not
+  normalize different IDs. Use **Legend** to name the result.
 
 Both inputs share grouping names; filters and time offsets remain independent.
-SLO and sets support **Entire range (stat)**. Analysis always uses unsampled data.
+SLO and sets support **Entire range (stat)** in **Interval**. Each input's full
+window is merged before the operation, producing one stat per group; choose
+**None · total** for one overall stat. Both inputs may use the same metric with
+different filters or offsets. For example, A with no offset and B with `1d`
+compare the selected window against the same window 24 hours earlier. Intersection
+returns the shared-member count; Intersection / B returns its share of B.
+An empty reference set yields no ratio. Analysis always uses unsampled data.
 Missing counterparts leave gaps. Metric/filter/grouping/interval/offset variables
 work as in formulas; operation, objective, and threshold use explicit controls.
 Backend alerts use the same contract and require explicit values instead of

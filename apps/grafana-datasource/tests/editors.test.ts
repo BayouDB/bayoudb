@@ -1052,3 +1052,21 @@ test("analysis and TopK dropdowns keep selected values first for Grafana keyboar
   const sets = await render({ query: { ...query, ...form.patches.at(-1) } });
   expect(dropdown(sets.tree, "analysis-kind").props.options[0]!.value).toBe("set");
 });
+
+test("set outputs preserve whole-range stats and explain the ratio denominator", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "analysis", timeMode: "range", analysis: { operation: { kind: "set", output: "intersection" },
+    inputs: [0, 1].map(slot => ({ slot, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "approx_distinct" }, groupBy: [], filters: [], offsetSeconds: slot ? "1d" : "0s" })) } };
+  const form = await render({ query });
+  expect(dropdown(form.tree, "equation-A-interval").props.value).toBe("range");
+  expect(text(form.tree)).toContain("Intersection / B is the fraction of B also present in A");
+  choose(dropdown(form.tree, "analysis-output"), "intersection_ratio");
+  expect(form.patches.at(-1)!.analysis!.operation).toEqual({ kind: "set", output: "intersection_ratio" });
+  expect(form.patches.at(-1)!.analysis!.inputs).toEqual(query.analysis!.inputs);
+  choose(dropdown(form.tree, "analysis-kind"), "slo");
+  expect(form.patches.at(-1)!.timeMode).toBe("range");
+  choose(dropdown(form.tree, "analysis-kind"), "trend");
+  expect(form.patches.at(-1)!.timeMode).toBe("series");
+  const metrics = await render({ query: { ...query, sourceKind: "metric" } });
+  (elements(metrics.tree, "button").find(node => text(node) === "Analysis")!.props.onClick as () => void)();
+  expect(metrics.patches.at(-1)!.timeMode).toBe("range");
+});

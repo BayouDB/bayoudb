@@ -428,7 +428,7 @@ Example of a slope query:
 | `trend` | One numeric metric, scalar aggregate or one percentile | `slope` (units/second), `line`, `time_to_threshold` (requires finite `threshold`, seconds to an upper threshold) |
 | `correlation` | Two numeric metrics | Pearson correlation over paired buckets |
 | `slo` | A = good, B = total, using `count` or `sum`; `objective` strictly between 0 and 1 | `compliance`, `burn_rate`, `budget_remaining` |
-| `set` | Two string metrics using `approx_distinct` and the same identifiers; optional descriptive `identityDomain` alias | `union`, `intersection`, `difference` (A minus B), `jaccard` |
+| `set` | Two string metrics using `approx_distinct` and the same identifiers; optional descriptive `identityDomain` alias | `union`, `intersection`, `difference` (A minus B), `jaccard` (intersection / union), `intersection_ratio` (intersection / B) |
 
 For sets, `identityDomain` is an optional identity alias (up to 128 characters,
 trimmed; blank is allowed). It is echoed in operation metadata and does not select
@@ -440,6 +440,23 @@ selects the same grouping names; each has its own filters and optional
 granularities. SLO and set requests may use `timeMode: "range"` to merge the whole
 window first. Trend and correlation require bucketed inputs. Sampling, ranking,
 outer filters, and an outer offset are rejected.
+
+Whole-range set operations return one stat per selected group; use `groupBy: []`
+on both inputs for a single overall stat. The same metric version can be used
+twice with different filters or offsets. `intersection_ratio` returns the
+fraction of B also present in A, using merged Theta states for both numerator and
+denominator. Like Jaccard, it returns `percentunit` values (0.5 means 50%). A zero
+denominator or absent input yields no point; disjoint observed sets yield zero.
+
+For example, compare active players across two days by selecting the current
+day's bounds, using the same player-ID metric in A and B, and setting B's
+`offsetSeconds` to `86400`. Use `intersection` for the returning-player count or
+`intersection_ratio` for the share of the previous day's players who returned.
+The offset shifts both bounds by a fixed 24 hours. A partial-day query compares
+matching partial windows; it does not automatically compare against all of
+yesterday. Calendar days across daylight-saving changes need different bounds
+than a fixed 24-hour shift. This measures return among active players; signup
+cohort retention requires a cohort-defining reference input.
 
 Trend needs at least three observations; correlation needs at least three paired
 buckets. Constant correlation inputs, missing counterparts, and zero SLO

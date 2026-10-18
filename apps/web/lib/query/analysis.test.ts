@@ -29,7 +29,7 @@ test("analysis rejects ambiguous, non-scalar, unpinned, and sampled requests", (
 
 test("set identity aliases are optional descriptive metadata", () => {
   const inputs = [0, 1].map(slot => ({ ...input(slot), aggregation: { kind: "approx_distinct" } }));
-  for (const output of ["union", "intersection", "difference", "jaccard"] as const) {
+  for (const output of ["union", "intersection", "difference", "jaccard", "intersection_ratio"] as const) {
     const operation = { kind: "set", output } as const;
     expect(parseAnalysisRequest({ ...body, inputs, operation }).operation).toEqual(operation);
     for (const identityDomain of ["", "   ", " Players ", "a".repeat(128)]) {

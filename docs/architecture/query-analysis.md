@@ -59,6 +59,16 @@ operation metadata and does not affect computation; omitted or blank aliases are
 valid. This is set membership, not ordered funnels.
 Results are approximate; small intersections can have substantial relative error.
 
+Set outputs also include `intersection_ratio`: `|A ∩ B| / |B|`, the fraction of
+the reference set B also present in A. Both numerator and denominator use the
+merged Theta states, with no scalar distinct-count substitution. A zero
+denominator or missing counterpart produces no point; disjoint observed sets
+produce zero. Like Jaccard, the ratio uses `percentunit` (a fraction, not 0–100).
+The operator is generic and works in both series and whole-range modes. Whole-range
+mode returns one stat per selected label group, merging each input's entire
+shifted window before applying the set operation. With no grouping it returns
+one stat for the selection. Input offsets are fixed durations, not calendar shifts.
+
 ## Integration and limits
 
 The analysis endpoint uses the existing authentication-before-parse and namespace

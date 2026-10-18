@@ -7,7 +7,7 @@ export const analysisOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("trend"), output: z.enum(["slope", "line", "time_to_threshold"]), threshold: z.number().finite().optional() }).strict(),
   z.object({ kind: z.literal("correlation") }).strict(),
   z.object({ kind: z.literal("slo"), output: z.enum(["compliance", "burn_rate", "budget_remaining"]), objective: z.number().gt(0).lt(1) }).strict(),
-  z.object({ kind: z.literal("set"), output: z.enum(["union", "intersection", "difference", "jaccard"]), identityDomain: z.string().trim().max(128, "Identity alias must be 128 characters or fewer.").optional() }).strict(),
+  z.object({ kind: z.literal("set"), output: z.enum(["union", "intersection", "difference", "jaccard", "intersection_ratio"]), identityDomain: z.string().trim().max(128, "Identity alias must be 128 characters or fewer.").optional() }).strict(),
 ]);
 export type AnalysisOperation = z.infer<typeof analysisOperationSchema>;
 export type AnalysisInput = ChartEquationInput;

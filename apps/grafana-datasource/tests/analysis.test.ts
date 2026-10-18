@@ -30,6 +30,18 @@ test("analysis frames honor response shape, units, notices and sparse gaps", () 
   const line = analysisResponseToFrames({ ...response, timeMode: "series", bucketSeconds: 60, series: [{ labels: {}, points: [{ bucket: from.toISOString(), value: 1 }, { bucket: "2026-01-01T00:03:00Z", value: 2 }] }] }, target)[0]!;
   expect(line.fields[1]!.values).toEqual([1,null,2]);
 });
+
+test("whole-range set stats keep independent offsets and ignore an inactive bucket variable", () => {
+  for (const output of ["intersection", "intersection_ratio"] as const) {
+    const query: BayouQuery = { ...target, timeMode: "range", analysis: { ...target.analysis!, operation: { kind: "set", output },
+      inputs: [0, 1].map(slot => ({ slot, definitionId, version: 1, aggregation: { kind: "approx_distinct" }, groupBy: [], filters: [], offsetSeconds: slot ? "1d" : "0s" })) } };
+    const request = buildAnalysisApiRequest(query, from, to);
+    expect(request.timeMode).toBe("range");
+    expect(request.bucketSeconds).toBeUndefined();
+    expect(request.inputs.map(input => input.offsetSeconds)).toEqual([0, 86400]);
+    expect(request.operation).toEqual({ kind: "set", output });
+  }
+});
 test("TopK disables sampling and carries category identity, bounds and missing membership to Grafana", () => {
   const aggregation = { kind: "top_values" as const, limit: 5, groupBy: ["region"] };
   expect(buildApiRequest({ refId: "A", namespaceId, definitionId, sampling: "auto" }, aggregation, from, to, false, 100)).not.toHaveProperty("downsample");

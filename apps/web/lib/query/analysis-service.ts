@@ -58,7 +58,7 @@ export async function executeAnalysisUsing(request: AnalysisRequest, dependencie
     : op.kind === "trend" ? ["Linear fit over unsampled bucket aggregates; extrapolation is a trend estimate."]
     : op.kind === "correlation" ? ["Pearson correlation over paired, unsampled buckets; correlation does not establish causation."] : [];
   const unit = op.kind === "trend" && op.output === "time_to_threshold" ? "s"
-    : (op.kind === "slo" && op.output !== "burn_rate") || (op.kind === "set" && op.output === "jaccard") ? "percentunit" : undefined;
+    : (op.kind === "slo" && op.output !== "burn_rate") || (op.kind === "set" && ["jaccard", "intersection_ratio"].includes(op.output)) ? "percentunit" : undefined;
   return { apiVersion: "v1", source: { kind: "analysis", namespaceId: request.namespaceId }, operation: op,
     from: new Date(request.from).toISOString(), to: new Date(request.to).toISOString(), timeMode: scalar ? "range" : "series",
     ...(!scalar ? { bucketSeconds: width } : {}), ...(unit ? { unit } : {}), notices, series: [...series.values()] };

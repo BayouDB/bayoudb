@@ -57,6 +57,22 @@ test("single percentile and fixed offsets retain their units", () => {
   expect(request.inputs[0]!.aggregation).toEqual({ kind: "percentiles", values: [0.95] });
 });
 
+test("whole-range set stats allow the same metric with independent windows", () => {
+  const source = { ...catalog[0]!, valueType: "string" as const };
+  let state = blankDerivedState(namespace);
+  for (const [alias, offsetSeconds] of [["current", 0], ["reference", 86400]] as const) {
+    state = addConfiguredInput(state, { source, alias, offsetSeconds, aggregation: "approx_distinct", percentileLevel: null, missingPolicy: "omit", filters: [] });
+  }
+  for (const output of ["intersection", "intersection_ratio"] as const) {
+    const request = buildConsoleAnalysis(state.draft, [source], { ...query, bucketSeconds: "invalid" }, { kind: "set", output }, [0, 1], [], "range");
+    expect(request.inputs.map(input => input.definitionId)).toEqual([source.definitionId, source.definitionId]);
+    expect(request.inputs.map(input => input.offsetSeconds)).toEqual([0, 86400]);
+    expect(request.inputs.map(input => input.groupBy)).toEqual([[], []]);
+    expect(request.bucketSeconds).toBeUndefined();
+    expect(request.operation).toEqual({ kind: "set", output });
+  }
+});
+
 
 test("trend and correlation reject string counts before requesting results", () => {
   const strings = catalog.map((source) => ({ ...source, valueType: "string" as const }));

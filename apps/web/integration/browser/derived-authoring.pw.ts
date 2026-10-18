@@ -352,7 +352,7 @@ test("the composer runs trend, correlation and whole-range SLO analysis without 
   await page.getByRole("combobox", { name: "Analysis", exact: true }).click();
   await page.getByRole("option", { name: "SLO", exact: true }).click();
   await page.getByRole("combobox", { name: "Analysis time mode", exact: true }).click();
-  await page.getByRole("option", { name: "Whole range", exact: true }).click();
+  await page.getByRole("option", { name: "Whole range (single stat)", exact: true }).click();
   await page.getByRole("button", { name: "Run analysis", exact: true }).click();
   await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("0.25");
   await page.screenshot({ path: "/tmp/equation-analysis-desktop.png" });
@@ -364,4 +364,59 @@ test("the composer runs trend, correlation and whole-range SLO analysis without 
   await page.getByRole("option", { name: "Set comparison", exact: true }).click();
   await expect(page.getByRole("button", { name: "Run analysis", exact: true })).toBeDisabled();
   await expect(page.getByText("Set comparison requires string metrics that extract the same identity domain.")).toBeVisible();
+});
+
+test("the composer compares whole-range sets with independent offsets", async ({ page }) => {
+  const cookie = await fixture.login();
+  const descriptor = await fixture.mutate<{ value: { descriptorId: string } }>(cookie, "/api/control/descriptors", {
+    name: "Set analysis events", selectors: [{ path: "setAnalysis", expected: { type: "boolean", value: true } }], timestampSource: { kind: "wallClock" },
+  });
+  const metric = await fixture.mutate<{ value: { metricId: string } }>(cookie, "/api/control/definitions", {
+    namespaceId: defaultNamespaceId, name: "acceptance_members", enabled: true, descriptors: [{ descriptorId: descriptor.value.descriptorId }],
+    valueExpression: "member", filterExpression: null, valueType: "string", granularitySeconds: 30, rowSource: { kind: "event" }, labels: [], timestampSource: { kind: "wallClock" },
+  });
+  await fixture.clickhouse(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value) VALUES
+    ('default','${metric.value.metricId}','2027-02-09 09:00:00',30,1,map(),'a'),
+    ('default','${metric.value.metricId}','2027-02-09 09:00:30',30,1,map(),'b'),
+    ('default','${metric.value.metricId}','2027-02-10 09:00:00',30,1,map(),'b'),
+    ('default','${metric.value.metricId}','2027-02-10 09:00:30',30,1,map(),'c')`, fixture.clickhouseDatabase);
+  await page.goto(`${fixture.controlOrigin}/login`);
+  await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
+  for (const [alias, offset] of [["current", "0s"], ["reference", "1d"]]) {
+    await page.getByRole("button", { name: "Add input", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Add input" });
+    await editor.getByLabel("Metric version").click();
+    await editor.getByLabel("Metric version").pressSequentially("acceptance_members");
+    await page.getByRole("option", { name: /^acceptance_members v1\b/ }).click();
+    await editor.getByLabel("Name in the formula").fill(alias!);
+    await editor.getByLabel("Time offset", { exact: true }).fill(offset!);
+    await editor.getByRole("button", { name: "Add input" }).click();
+    await expect(editor).toHaveCount(0);
+  }
+  await page.getByRole("tab", { name: "Deep analysis", exact: true }).click();
+  await page.getByLabel("From (local time)").fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await page.getByLabel("To (local time)").fill(await localInput(page, "2027-02-10T09:02:00Z"));
+  await page.getByRole("combobox", { name: "Analysis", exact: true }).click();
+  await page.getByRole("option", { name: "Set comparison", exact: true }).click();
+  for (const [letter, alias] of [["A", "current"], ["B", "reference"]]) {
+    await page.getByRole("combobox", { name: `Analysis input ${letter}`, exact: true }).click();
+    await page.getByRole("option", { name: `${alias} · approx_distinct`, exact: true }).click();
+    await expect(page.getByRole("combobox", { name: `Analysis input ${letter}`, exact: true })).toContainText(alias!);
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+  await page.getByRole("combobox", { name: "Analysis time mode", exact: true }).click();
+  await page.getByRole("option", { name: "Whole range (single stat)", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  const result = page.getByRole("table", { name: "Analysis results" });
+  await expect(result.getByRole("row")).toHaveCount(2);
+  await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("1");
+  await page.getByRole("combobox", { name: "Analysis output", exact: true }).click();
+  await page.getByRole("option", { name: "Intersection / B", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("0.5");
+  await expect(page.getByRole("combobox", { name: "Analysis time mode", exact: true })).toContainText("Whole range (single stat)");
 });

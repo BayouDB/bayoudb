@@ -45,11 +45,50 @@ test("trend, correlation, SLO, and set operations use original states", async ()
   expect((await analyze({ kind: "correlation" }, [input(a,0),input(b,1)])).series[0]!.points[0]!.value).toBeCloseTo(1);
   for (const timeMode of ["series", "range"]) {
     expect((await analyze({ kind: "slo", output: "compliance", objective: .99 }, [input(a,0,"sum"),input(b,1,"sum")], { timeMode })).series[0]!.points[0]!.value).toBe(.5);
-    for (const [output, value] of [["union",3],["intersection",1],["difference",1],["jaccard",1/3]] as const) {
+    for (const [output, value] of [["union",3],["intersection",1],["difference",1],["jaccard",1/3],["intersection_ratio",1/2]] as const) {
       const result = await analyze({ kind: "set", output, identityDomain: "users" }, [input(strings,0),input(other,1)], { timeMode });
       expect(result.series[0]!.points[0]!.value).toBeCloseTo(value);
     }
   }
+});
+
+test("whole-range sets compare the same metric across days after merging all buckets", async () => {
+  const players = metric("string"); metadata.push(players);
+  // Returning IDs occur in different buckets on each day. Per-bucket intersections
+  // or adding distinct counts would give the wrong whole-range answer.
+  const observations = [
+    ["2026-01-01 00:00:00", "a"], ["2026-01-01 00:00:00", "b"],
+    ["2026-01-01 12:00:00", "b"], ["2026-01-01 12:00:00", "c"],
+    ["2026-01-02 00:00:00", "c"], ["2026-01-02 00:00:00", "d"],
+    ["2026-01-02 12:00:00", "b"], ["2026-01-02 12:00:00", "e"],
+    ["2026-01-03 00:00:00", "z"],
+  ];
+  await ddl(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value) VALUES ${observations.map(([time, value]) => `('default','${players.sourceVersionId}','${time}',30,1,map('region','us'),'${value}')`).join(",")}`);
+  const bounds = { from: "2026-01-02T00:00:00Z", to: "2026-01-03T00:00:00Z", timeMode: "range" };
+  for (const groupBy of [[], ["region"]]) {
+    const inputs = [0, 1].map(slot => ({ ...input(players, slot), groupBy, offsetSeconds: slot * 86400 }));
+    for (const [output, expected] of [["intersection", 2], ["intersection_ratio", 2/3], ["jaccard", 2/5]] as const) {
+      const result = await analyze({ kind: "set", output }, inputs, bounds);
+      expect(result.timeMode).toBe("range");
+      expect(result.series).toHaveLength(1);
+      expect(result.series[0]!.points).toHaveLength(1);
+      expect(result.series[0]!.points[0]!.value).toBeCloseTo(expected);
+      expect(result.series[0]!.points[0]!.bucket).toBe("2026-01-02T00:00:00.000Z");
+      expect(result.unit).toBe(output === "intersection" ? undefined : "percentunit");
+    }
+    const reversed = inputs.map((value, slot) => ({ ...value, offsetSeconds: (1 - slot) * 86400 }));
+    expect((await analyze({ kind: "set", output: "intersection_ratio" }, reversed, bounds)).series[0]!.points[0]!.value).toBeCloseTo(.5);
+    const disjoint = await analyze({ kind: "set", output: "intersection_ratio" }, inputs, { ...bounds, from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z" });
+    expect(disjoint.series[0]!.points[0]!.value).toBe(0);
+    expect((await analyze({ kind: "set", output: "intersection_ratio" }, inputs.map(value => ({ ...value, offsetSeconds: 3 * 86400 })), bounds)).series).toEqual([]);
+  }
+});
+
+test("an empty reference sketch omits an intersection ratio", async () => {
+  const empty = metric("string"); metadata.push(empty);
+  await ddl(`INSERT INTO metrics (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,str_set,str_analytics_complete)
+    SELECT 'default','${empty.sourceVersionId}',toDateTime('2026-01-01 00:00:00','UTC'),30,1,map('region','us'),uniqThetaState(toString(number)),1 FROM numbers(0)`);
+  expect((await analyze({ kind: "set", output: "intersection_ratio" }, [input(strings,0),input(empty,1)], { timeMode: "range" })).series).toEqual([]);
 });
 test("TopK and string counts merge interleaved observations", async () => {
   const read = async (aggregation: unknown) => executeQueryUsing(parseQueryRequest({ ...shared, timeMode: "range", groupBy: ["region"], source: { kind: "metric", definitionId: strings.definitionId, aggregation } }), { resolve, execute, executeDerived: async () => { throw new Error("unused"); } }, "default");

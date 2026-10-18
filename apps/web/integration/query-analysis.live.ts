@@ -40,5 +40,16 @@ test("authenticated analysis and Grafana alert adapter agree against real catalo
     const sets = await read("/grafana", { ...bounds, query: setTarget });
     expect(sets.frames[0].fields[0].values).toEqual([1]);
     expect(sets.frames[0].meta.notices[0].text).toContain("Approximate");
+    await fixture.clickhouse(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value)
+      SELECT 'default','${strings.metricId}',toDateTime('2025-12-31 00:00:00','UTC'),30,1,map('region','us'),arrayJoin(['customer-a','customer-b'])`, fixture.clickhouseDatabase);
+    const ratioTarget: BayouQuery = { ...setTarget, analysis: { ...setTarget.analysis!, operation: { kind: "set", output: "intersection_ratio" },
+      inputs: setTarget.analysis!.inputs.map(input => ({ ...input, offsetSeconds: input.slot ? "1d" : "0s" })) } };
+    const ratioRequest = buildAnalysisApiRequest(ratioTarget, new Date(bounds.from), new Date(bounds.to));
+    const ratio = await read("/analysis", ratioRequest);
+    expect(ratio.series[0].points).toEqual([{ bucket: "2026-01-01T00:00:00.000Z", value: .5 }]);
+    const ratioAlert = await read("/grafana", { ...bounds, query: ratioTarget });
+    expect(ratioAlert.frames[0].fields).toHaveLength(1);
+    expect(ratioAlert.frames[0].fields[0].values).toEqual([.5]);
+    expect(ratioAlert.frames[0].fields[0].config.unit).toBe("percentunit");
   } finally { await fixture.stop(); }
 }, 180_000);

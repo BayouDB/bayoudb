@@ -616,7 +616,7 @@ export function QueryEditorForm({
         if ((["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value) return;
         if (mode.value === "catalog") { onPatch({ sourceKind: definition?.kind ?? "metric" }); return; }
         if (mode.value === "analysis") {
-          onPatch({ sourceKind: "analysis", timeMode: "series", analysis: query.analysis ?? {
+          onPatch({ sourceKind: "analysis", timeMode: query.analysis && ["slo", "set"].includes(query.analysis.operation.kind) ? query.timeMode : "series", analysis: query.analysis ?? {
             operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0,
               definitionId: metadata?.valueType === "numeric" ? base?.definitionId : undefined,
               version: metadata?.version, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } }, false);
@@ -1102,7 +1102,7 @@ function TimeOffset({ value, label = "Time offset", disabled, onChange }: { valu
     h("p", { style: STYLES.muted }, "Earlier data, aligned to this period (1d = 24h)"));
 }
 
-function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPatch(changes: Partial<BayouQuery>, run?: boolean): void }) {
+function AnalysisOptions({ analysis, timeMode, onPatch }: { analysis: BayouAnalysis; timeMode?: "series" | "range"; onPatch(changes: Partial<BayouQuery>, run?: boolean): void }) {
   const op = analysis.operation;
   const patch = (operation: AnalysisOperation) => onPatch({ analysis: { ...analysis, operation } }, false);
   const modes: { value: AnalysisOperation["kind"]; label: string; operation: AnalysisOperation }[] = [
@@ -1111,7 +1111,7 @@ function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPat
     { value: "slo", label: "SLO", operation: { kind: "slo", output: "compliance", objective: 0.99 } },
     { value: "set", label: "Set comparison", operation: { kind: "set", output: "intersection" } },
   ];
-  const outputs = op.kind === "trend" ? ["slope", "line", "time_to_threshold"] : op.kind === "slo" ? ["compliance", "burn_rate", "budget_remaining"] : op.kind === "set" ? ["union", "intersection", "difference", "jaccard"] : [];
+  const outputs = op.kind === "trend" ? ["slope", "line", "time_to_threshold"] : op.kind === "slo" ? ["compliance", "burn_rate", "budget_remaining"] : op.kind === "set" ? ["union", "intersection", "difference", "jaccard", "intersection_ratio"] : [];
   return h("div", { style: STYLES.section },
     h("div", { style: STYLES.row },
       h(Dropdown, { id: "analysis-kind", label: "Analysis", stacked: true, value: op.kind, options: selectedFirst(modes, op.kind), width: 24,
@@ -1121,21 +1121,21 @@ function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPat
             ...analysis.inputs[slot], slot, filters: analysis.inputs[slot]?.filters ?? [], groupBy: analysis.inputs[0]?.groupBy ?? [],
             aggregation: { kind: operation.kind === "set" ? "approx_distinct" : operation.kind === "slo" ? "count" : "avg" },
           }));
-          onPatch({ timeMode: "series", analysis: { ...analysis, operation, inputs } }, false);
+          onPatch({ timeMode: ["trend", "correlation"].includes(operation.kind) ? "series" : timeMode, analysis: { ...analysis, operation, inputs } }, false);
         } }),
       outputs.length ? h(Dropdown, { id: "analysis-output", label: "Output", stacked: true, value: op.kind === "correlation" ? "" : op.output,
-        options: selectedFirst(outputs.map(value => ({ value, label: value.replaceAll("_", " ") })), op.kind === "correlation" ? "" : op.output), width: 24,
+        options: selectedFirst(outputs.map(value => ({ value, label: value === "intersection_ratio" ? "Intersection / B" : value.replaceAll("_", " ") })), op.kind === "correlation" ? "" : op.output), width: 24,
         onChange: option => {
           if (op.kind === "trend") patch({ kind: "trend", output: option.value as "slope" | "line" | "time_to_threshold", ...(option.value === "time_to_threshold" ? { threshold: op.threshold ?? 100 } : {}) });
           else if (op.kind === "slo") patch({ ...op, output: option.value as "compliance" | "burn_rate" | "budget_remaining" });
-          else if (op.kind === "set") patch({ ...op, output: option.value as "union" | "intersection" | "difference" | "jaccard" });
+          else if (op.kind === "set") patch({ ...op, output: option.value as "union" | "intersection" | "difference" | "jaccard" | "intersection_ratio" });
         } }) : null,
       op.kind === "trend" && op.output === "time_to_threshold" ? h("label", { style: STYLES.field }, "Upper threshold",
         h("input", { type: "number", step: "any", style: STYLES.input, value: op.threshold ?? "", onChange: (event: InputEvent) => patch({ ...op, threshold: event.target.value === "" ? undefined : Number(event.target.value) }) })) : null,
       op.kind === "slo" ? h("label", { style: STYLES.field }, "Objective (0–1)",
         h("input", { type: "number", min: 0, max: 1, step: 0.001, style: STYLES.input, value: op.objective, onChange: (event: InputEvent) => patch({ ...op, objective: Number(event.target.value) }) })) : null),
     h("p", { style: STYLES.equationHint }, op.kind === "slo" ? "A = good observations; B = total observations. Use counts or summed counters. Budget remaining is the unused fraction of the allowed error rate for this window."
-      : op.kind === "set" ? "Both metrics must use the same identifiers, such as player IDs in both. Counts are approximate; difference means A minus B. Missing counterparts leave gaps."
+      : op.kind === "set" ? "Both metrics must use the same identifiers, such as player IDs in both. Results are approximate; difference means A minus B. Intersection / B is the fraction of B also present in A. Missing counterparts leave gaps."
       : op.kind === "correlation" ? "Pearson correlation of at least three paired buckets. Missing or constant series produce no value."
       : "Linear fit over at least three buckets. Slope is change per second; time to an upper threshold is estimated from the latest fitted point."));
 }
@@ -1215,7 +1215,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   }, [autoRun, refreshKey, ready]);
   const runNow = () => { if (ready) autoRun.runNow(refreshKey, () => onPatch({}, true)); };
   return h("div", { style: { ...STYLES.root, gap: 12 } },
-    analysis ? h(AnalysisOptions, { analysis, onPatch }) : null,
+    analysis ? h(AnalysisOptions, { analysis, timeMode: query.timeMode, onPatch }) : null,
     h("div", { style: STYLES.section },
       ...equation.inputs.map((input) => {
         const letter = inputLetter(input.slot);
@@ -1341,6 +1341,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
         onChange: (option) => commit({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: analysis ? "Analysis (default)" : "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
+    analysis && ["slo", "set"].includes(analysis.operation.kind) ? h("p", { style: STYLES.equationHint }, "Entire range (stat) merges each input’s full window before calculating one stat per group. Use input offsets to compare different windows.") : null,
     analysis ? null : h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
       grouped: (baseInput?.groupBy.length ?? 0) > 0, disabled,
       onChange: (ranking) => onPatch({ ranking }, false) }),

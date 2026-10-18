@@ -936,6 +936,11 @@ zero denominators, approximate-count metadata, and incomplete historical states
 before/after merge. Both files run in `test:integration`. The storage migration
 suite also verifies interrupted v4→v5 upgrades and preserved completeness.
 
+Whole-range set coverage includes the same metric with independent day offsets,
+cross-bucket membership, duplicate IDs, grouped and ungrouped stats, asymmetric
+intersection ratios, disjoint sets, absent inputs, empty reference sketches, and
+percentage units through the authenticated Grafana alert adapter.
+
 The plugin's `scripts/analysis-live.mjs` exercises real Grafana editor controls,
 five panel modes, automatic updates, and save/reload using the built local bundle.
 See the [plugin README](../apps/grafana-datasource/README.md#analysis-and-string-insights)
@@ -947,7 +952,9 @@ for its command and generated evidence location.
 `BAYOU_ACCEPTANCE_PHASE=derived-authoring bun run test:browser integration/browser/derived-authoring.pw.ts`
 checks the Compose/Review journey on desktop and phone widths, multiline-editor
 completion, source filters, alignment, publication, whole-range preview rollups,
-and live trend/correlation/SLO analysis. It uses isolated FullStackFixture databases.
+and live trend/correlation/SLO analysis. Set analysis verifies independent offsets,
+whole-range intersection counts, and intersection ratios through the composer.
+It uses isolated FullStackFixture databases.
 `lib/ui/equation-analysis.test.ts` covers input selection, pinned versions, per-input
 filters and offsets, grouping, aggregate/type compatibility, identity domains,
 thresholds and objectives. `components/console/use-equation-preview.test.tsx`
