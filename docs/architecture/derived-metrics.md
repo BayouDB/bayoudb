@@ -7,7 +7,7 @@ A **derived metric** is a named, versioned, query-time calculation over one thro
 
 **Base metric** is the operator-facing name for the internal `driver` contract. Internal fields such as `driverSlot`, database columns, AST nodes, and Query API values remain unchanged. The base metric decides which buckets and label combinations appear.
 
-For a new one-input equation, authoring defaults to every label from the base metric as an ordered output dimension with the same name and confirmed mapping; zero labels means global. Later inputs automatically map only labels with exactly the same name to those existing dimensions. Non-matches remain explicitly unanswered and are never broadcast. Align is skipped for the automatic one-input case unless the operator chooses to customize dimensions; adding a second input requires Align, and removing back to one restores the automatic state.
+For a new one-input equation, authoring defaults to every label from the base metric as an ordered output dimension with the same name and confirmed mapping; zero labels means global. Later inputs automatically map only labels with exactly the same name to those existing dimensions. Non-matches remain explicitly unanswered and are never broadcast. Alignment stays collapsed for the automatic one-input case unless the operator chooses to customize dimensions; additional inputs expose alignment decisions in the same workspace, and removing back to one restores the automatic state.
 
 
 ## 1. Semantic boundary
@@ -35,6 +35,18 @@ The boundary below is what makes the feature implementable in one bounded ClickH
 Consequences worth stating plainly: derived metrics cannot be inputs to other derived metrics; there are no recursive formulas or dependency graphs; and the existing 1,000-series, 50,000-point, 10-second, 256-MiB, 8-MiB, and `queries:read` boundaries all remain in force unchanged.
 
 **Namespace containment is a lifecycle rule, not a rewrite.** Its consequences fall out of pinning rather than being added to it. An unreferenced base definition may move between namespaces after creation. A base definition pinned by *any* historical `derived_metric_inputs.source_definition_id` — including a pin owned by a soft-deleted derived metric — may not, and the attempt is the lifecycle conflict 409 `Cannot move a metric that is pinned by a derived metric`. A **published** derived definition is therefore namespace-immutable: its retained pins make the one guarded, non-cascading move that policy allows unreachable, and `updateDerivedMetricUsing` answers a differing `namespaceId` with 409 `Published derived metrics cannot move between namespaces`. There is no cascading move, no partial move, and no pin rewriting — immutable versions and their pinned UUIDs are never touched, which is the same guarantee §1 already makes about source edits. `derived_metric_inputs` continues to pin `sourceDefinitionId` plus `sourceMetricVersionId`; a source is never resolved or persisted by name, so a rename in either catalog cannot move a pin.
+
+## Console composition and preview
+
+Compose keeps pinned inputs, multiline arithmetic, alignment, and bounded evidence
+in one workspace; Review owns publication. Formula text still compiles to the same
+AST. Draft previews support both series and whole-range evaluation through the
+production builder. Whole-range previews forbid an interval and merge each input
+before evaluating arithmetic, matching the catalog and chart-equation query semantics.
+Chart/table results preserve gaps, omission reasons, and their original label schema
+while edits mark them stale. Optional automatic refresh is cancellable and coalesced;
+invalid text never executes the previous AST. Exploratory analysis uses the separate
+analysis endpoint and cannot be published as equation evidence.
 
 ## Chart equations in Grafana
 

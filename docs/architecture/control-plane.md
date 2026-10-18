@@ -119,17 +119,21 @@ Descriptor authoring is **Define → Review** over shared identity fields, with 
 
 Normal authoring preserves the existing ordered selector list. New selectors append in authored order; changing examples cannot reorder them. Typed scalar editors and explicit ordering remain available for exact conditions and advanced edits. Sample payloads and draft examples stay in mounted client memory, never browser storage or URLs. Sample permissions remain independent of descriptor write permissions.
 
-**Derived-metric authoring is a separate conditional four-stage flow, and it never becomes a SQL editor.** Because
-a derived metric is assembled from existing catalog objects rather than a payload, there is no
-grounding event and no extraction pane. The stages are *Inputs* (pick metrics and scalar aggregates,
-alias each, choose which one drives the result), *Formula*, *Align* when the inputs create a join decision,
-and *Review and publish*. One input in automatic mode skips Align and states that its labels shape the
-result; Customize inserts Align only when the operator asks for it. Preview range, query cost, evidence,
-identity, unit, and publishing appear only on Review.
+**Equation authoring uses Compose → Review and publish.** Compose keeps pinned inputs,
+the multiline formula, and calculated evidence together. Alignment is a local disclosure
+for renamed labels, broadcasts, or custom dimensions. Review owns identity, unit, source
+review, and publication. Formula and analysis are reversible views over the same pinned
+inputs; analysis is exploratory and is never persisted as an arithmetic equation.
 
-Inputs are summarized as compact cards. Adding or editing one opens a centered transactional modal:
+Preview supports chart/table inspection, quick time ranges, grouping, filters, and optional
+automatic refresh after a pause. Charts show up to eight groups and 5,000 displayed
+points; the paginated table retains every returned row. Invalid edits cancel scheduled and in-flight work; old
+results remain explicitly out of date. Ctrl/Cmd+Enter runs immediately. Only current
+responses may replace evidence, and displayed rows keep their original label schema.
+
+Inputs are summarized as compact rows. Adding or editing one opens a centered transactional modal:
 Cancel or closing the modal discards its local edits, while Save applies the complete input atomically.
-The Add input affordance follows the configured cards but remains visually smaller than a configured input.
+The Add input affordance follows the configured rows but remains visually smaller than a configured input.
 Input filters are compact condition cards: available labels are added with one click, observed values are
 clickable suggestions, and a typed value has an explicit Add value action rather than an implicit Enter-only commit.
 
@@ -145,8 +149,8 @@ Two rules carry the design:
   non-driver carries an explicit omit-or-zero policy, and the choice is restated in the review
   summary. Divide-by-zero and missing inputs surface as omitted preview points, not query failures.
 
-Formulas are built from input chips, constants, and arithmetic operators — the operator never types
-an identifier or sees SQL — and are stored as a typed AST rather than executable text. Editing any
+Formulas are written as multiline arithmetic over input aliases, with completion and insertion
+shortcuts, and are stored as a typed AST rather than executable text. Editing any
 value-bearing field states plainly that it will mint a new version.
 
 

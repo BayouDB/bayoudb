@@ -4,13 +4,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { EquationAnalysisPanel } from "./equation-analysis-panel";
+import { useEquationPreview } from "./use-equation-preview";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { DerivedMetricStatus } from "@/lib/db/derived";
-import { normalizeDerivedDraft, type DerivedMetricDraft } from "@/lib/derived/draft";
+import { parseDerivedPreviewQuery, type DerivedMetricDraft } from "@/lib/derived/draft";
 import { useConfirmationDialog } from "./confirmation-dialog";
 import {
   blankDerivedState,
@@ -99,8 +103,10 @@ export function DerivedWizard({
   const [state, setState] = useState<DerivedAuthoringState>(() =>
     (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
   const [activeAlignmentSlot, setActiveAlignmentSlot] = useState<number | null>(null);
-  const [previewStatus, setPreviewStatus] = useState<PreviewStatus>({ kind: "idle" });
-  const [guidedStep, setGuidedStep] = useState<DerivedStepId>(definition ? "calculate" : "inputs");
+  const [automaticPreview, setAutomaticPreview] = useState(false);
+  const [mode, setMode] = useState("formula");
+  const [alignmentOpen, setAlignmentOpen] = useState(false);
+  const [guidedStep, setGuidedStep] = useState<DerivedStepId>("inputs");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewQuery, setPreviewQuery] = useState<DerivedPreviewQueryState>(() =>
@@ -167,7 +173,8 @@ export function DerivedWizard({
         outputUnit: state.draft.outputUnit,
       },
     });
-    setPreviewStatus({ kind: "idle" });
+    setGuidedStep("inputs");
+    setMode("formula");
     setActiveAlignmentSlot(null);
     router.replace(`/metrics/derived/new?namespace=${nextNamespaceId}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
   }
@@ -217,35 +224,11 @@ export function DerivedWizard({
     });
   }, [dimensionNames, groupEdited]);
 
-  /**
-   * What the currently shown preview would have to match to be current.
-   *
-   * The formula *text* is in here for the calculation stage because an edit
-   * that does not yet compile still changes what the operator is looking at,
-   * and the table must not claim to reflect it.
-   */
-  const fingerprint = useMemo(
-    () => JSON.stringify({
-      stage: "calculation",
-      draft: normalizeDerivedDraft(draft),
-      formulaText: state.formulaText,
-      query: previewQuery,
-    }),
-    [draft, state.formulaText, previewQuery],
-  );
-
   const validateMutation = useMutation({
     mutationFn: (candidate: DerivedMetricDraft) => api<ValidationResponse>("/api/control/derived/validate", {
       method: "POST",
       body: JSON.stringify({ draft: candidate }),
     }),
-  });
-  const previewMutation = useMutation({
-    mutationFn: (request: { draft: DerivedMetricDraft; stage: "alignment" | "calculation" }) =>
-      api<DerivedPreviewResponse>("/api/control/derived/preview", {
-        method: "POST",
-        body: JSON.stringify({ ...request, query: buildDerivedPreviewQuery(previewQuery) }),
-      }),
   });
   const publishMutation = useMutation({
     mutationFn: (candidate: DerivedMetricDraft) => (definition
@@ -277,45 +260,32 @@ export function DerivedWizard({
       diagnostics[step].map((message) => ({ step, field: step, message })));
   }, [state, catalog]);
 
-  // A live blocker outranks whatever the last request produced: the panel must
-  // not offer to re-run a draft that cannot execute.
-  const previousPreview = previewStatus.kind === "success"
-    ? previewStatus.result
-    : previewStatus.kind === "loading" || previewStatus.kind === "error"
-      ? previewStatus.previous
-      : previewStatus.kind === "blocked"
-        ? previewStatus.previous ?? null
-        : null;
-  const effectivePreviewStatus: PreviewStatus = previewBlockers.length
-    ? { kind: "blocked", reasons: previewBlockers, previous: previousPreview }
+  let previewRequest: { draft: DerivedMetricDraft; stage: "calculation"; query: ReturnType<typeof buildDerivedPreviewQuery> } | null = null;
+  let queryError: string | null = null;
+  if (!previewBlockers.length) {
+    try {
+      const query = parseDerivedPreviewQuery(buildDerivedPreviewQuery(previewQuery));
+      if (query.timeMode !== "range" && (!minimumBucket || !query.bucketSeconds || query.bucketSeconds % minimumBucket !== 0)) {
+        throw new Error(`Bucket must be a positive multiple of ${minimumBucket || "the input resolution"} seconds.`);
+      }
+      if (previewQuery.filters.some((filter) => !filter.values.trim())) throw new Error("Add a value to every preview filter or remove the unfinished filter.");
+      previewRequest = { draft: draftForExecution(state, "calculation_preview")!, stage: "calculation", query };
+    } catch (cause) { queryError = cause instanceof Error ? cause.message : "Check the preview range and interval."; }
+  }
+  const preview = useEquationPreview<DerivedPreviewResponse>("/api/control/derived/preview", previewRequest, automaticPreview, mode === "formula" || guidedStep === "review");
+  const fingerprint = JSON.stringify(previewRequest);
+  const previousPreview = preview.resultKey && JSON.parse(preview.resultKey).draft.namespaceId === namespaceId ? preview.result : null;
+  const previewStatus: PreviewStatus = preview.loading
+    ? { kind: "loading", previous: previousPreview }
+    : preview.error ? { kind: "error", message: preview.error.message, fields: preview.error instanceof ApiRequestError ? preview.error.fields : undefined, previous: previousPreview }
+    : previousPreview ? { kind: "success", result: previousPreview, fingerprint: preview.resultKey! }
+    : { kind: "idle" };
+  const effectivePreviewStatus: PreviewStatus = previewBlockers.length || queryError
+    ? { kind: "blocked", reasons: [...previewBlockers, ...(queryError ? [{ step: "calculate" as const, field: "query", message: queryError }] : [])], previous: previousPreview }
     : previewStatus;
 
-  async function runPreview() {
-    if (previewBlockers.length) return;
-    setMessage(null);
-    setError(null);
-    const candidate = draftForExecution(state, "calculation_preview");
-    if (!candidate) {
-      // The visible formula does not compile. Previewing the last valid tree
-      // would show numbers for an expression that is not on screen.
-      return;
-    }
-    const previous = previewStatus.kind === "success"
-      ? previewStatus.result
-      : previewStatus.kind === "loading" || previewStatus.kind === "error" ? previewStatus.previous : null;
-    setPreviewStatus({ kind: "loading", previous });
-    const requested = fingerprint;
-    try {
-      const result = await previewMutation.mutateAsync({ draft: candidate, stage: "calculation" });
-      setPreviewStatus({ kind: "success", result, fingerprint: requested });
-    } catch (cause) {
-      setPreviewStatus({
-        kind: "error",
-        message: cause instanceof Error ? cause.message : "Could not preview this draft.",
-        fields: cause instanceof ApiRequestError ? cause.fields : undefined,
-        previous,
-      });
-    }
+  function runPreview() {
+    if (previewRequest) preview.run();
   }
 
   async function publish() {
@@ -380,8 +350,10 @@ export function DerivedWizard({
 
   function editStep(step: DerivedStepId) {
     setGuidedStep(step);
+    if (step === "align") setAlignmentOpen(true);
+    if (step !== "review") setMode("formula");
   }
-  const pending = validateMutation.isPending || previewMutation.isPending || publishMutation.isPending;
+  const pending = validateMutation.isPending || publishMutation.isPending;
   const willMint = definition ? mintsNewVersion(definition.currentVersion, draft) : false;
 
   const previewPanel = (
@@ -398,7 +370,12 @@ export function DerivedWizard({
         if (JSON.stringify(next.groupBy) !== JSON.stringify(previewQuery.groupBy)) setGroupEdited(true);
         setPreviewQuery(next);
       }}
-      onRun={() => void runPreview()}
+      resultDraft={preview.resultKey ? JSON.parse(preview.resultKey).draft : undefined}
+      resultTimeMode={preview.resultKey ? JSON.parse(preview.resultKey).query.timeMode : undefined}
+      resultBucketSeconds={preview.resultKey ? JSON.parse(preview.resultKey).query.bucketSeconds : undefined}
+      autoPreview={automaticPreview}
+      onAutoPreviewChange={setAutomaticPreview}
+      onRun={runPreview}
       onEditStep={editStep}
     />
   );
@@ -407,20 +384,7 @@ export function DerivedWizard({
   const publishBlocked = (["inputs", "align", "calculate", "review"] as const)
     .flatMap((step) => publishDiagnostics[step])[0] ?? null;
 
-  useEffect(() => {
-    if (guidedStep !== "align" || showAlignment) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- removes a stage that no longer exists after an input edit
-    setGuidedStep("calculate");
-  }, [guidedStep, showAlignment]);
-
-  const guidedSteps: GuidedAuthoringStep[] = [
-    {
-      id: "derived-inputs",
-      label: "Inputs",
-      title: draft.inputs.length ? "Choose the metrics this equation reads" : "Add the first metric",
-      description: "Each input pins one published metric version. The Base metric shapes the result rows.",
-      blocked: publishDiagnostics.inputs[0] ?? null,
-      content: (
+  const inputsEditor = (
         <div className="grid max-w-4xl gap-4">
           {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
           <div className="grid max-w-sm gap-1">
@@ -450,28 +414,13 @@ export function DerivedWizard({
             <Alert variant="info">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                 <span>Result labels follow the Base metric automatically.</span>
-                <Button type="button" size="xs" variant="outline" onClick={() => { setState((currentState) => ({ ...currentState, alignmentMode: "custom" })); setGuidedStep("align"); }}>Customize dimensions</Button>
+                <Button type="button" size="xs" variant="outline" onClick={() => { setState((currentState) => ({ ...currentState, alignmentMode: "custom" })); setGuidedStep("align"); setAlignmentOpen(true); }}>Customize dimensions</Button>
               </AlertDescription>
             </Alert>
           ) : null}
         </div>
-      ),
-    },
-    {
-      id: "derived-calculate",
-      label: "Formula",
-      title: "Write the calculation",
-      description: "Use the input names as variables. The formula is compiled locally as you type.",
-      blocked: publishDiagnostics.calculate[0] ?? null,
-      content: <div className="max-w-4xl"><DerivedCalculateStep state={state} catalog={catalog} onChange={setState} /></div>,
-    },
-    ...(showAlignment ? [{
-      id: "derived-align",
-      label: "Align",
-      title: "Decide how input labels line up",
-      description: "Only the unresolved relationships are decisions; exact matches remain suggestions until confirmed.",
-      blocked: publishDiagnostics.align[0] ?? null,
-      content: (
+  );
+  const alignmentEditor = (
         <section aria-label="Input alignment" className="max-w-5xl">
           <DerivedAlignmentStep
             state={state}
@@ -481,13 +430,42 @@ export function DerivedWizard({
             onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
           />
         </section>
-      ),
-    } satisfies GuidedAuthoringStep] : []),
+  );
+  const composeSteps: GuidedAuthoringStep[] = [
+    {
+      id: "derived-compose", label: "Compose", title: "Compose an equation",
+      description: "Choose inputs, write arithmetic, and inspect results in one place.",
+      blocked: mode === "analysis" ? "Switch to Equation preview to review and publish the arithmetic equation." : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
+      content: <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 content-start gap-5">
+          {inputsEditor}
+          <div hidden={mode === "analysis"}><DerivedCalculateStep state={state} catalog={catalog} onChange={setState} /></div>
+          {showAlignment && mode === "formula" ? <Collapsible open={alignmentOpen} onOpenChange={setAlignmentOpen}>
+            <CollapsibleTrigger render={<Button type="button" size="sm" variant="outline" />}>
+              Alignment and dimensions{publishDiagnostics.align.length ? ` · ${publishDiagnostics.align.length} to resolve` : ""}
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-3">{alignmentEditor}</CollapsibleContent>
+          </Collapsible> : null}
+        </div>
+        <div className="grid min-w-0 content-start gap-3 rounded-lg border bg-card p-3">
+          <Tabs value={mode} onValueChange={setMode}>
+            <TabsList><TabsTrigger value="formula">Equation preview</TabsTrigger><TabsTrigger value="analysis">Deep analysis</TabsTrigger></TabsList>
+            <TabsContent value="formula">{previewPanel}</TabsContent>
+            <TabsContent value="analysis" keepMounted>
+              <div className="grid gap-3">
+                {mode === "analysis" ? <DerivedPreviewPanel step="inputs" stage="calculation" draft={draft} formulaText={state.formulaText} query={previewQuery} status={{ kind: "idle" }} currentFingerprint="" onQueryChange={(next) => { if (next.bucketSeconds !== previewQuery.bucketSeconds) setBucketEdited(true); setPreviewQuery(next); }} onRun={() => {}} onEditStep={editStep} controlsOnly /> : null}
+                <EquationAnalysisPanel key={namespaceId} draft={draft} catalog={catalog} query={previewQuery} active={mode === "analysis" && guidedStep !== "review"} />
+              </div>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>,
+    },
     {
       id: "derived-review",
       label: "Review",
       title: definition ? "Review and save this equation" : "Review and publish this equation",
-      description: "Run an exact calculation preview when you need it, then confirm the version that will be written.",
+      description: "Review the arithmetic equation and the version that will be written. Exploratory analysis is not published.",
       blocked: publishDiagnostics.review[0] ?? null,
       content: (
         <div className="grid max-w-5xl gap-3">
@@ -498,6 +476,7 @@ export function DerivedWizard({
             definition={definition ?? null}
             catalog={catalog}
             minimumBucketSeconds={minimumBucket}
+            currentFingerprint={fingerprint}
             previewStatus={effectivePreviewStatus}
             publishDiagnostics={publishDiagnostics}
             onChange={setState}
@@ -508,7 +487,7 @@ export function DerivedWizard({
       ),
     },
   ];
-  const guidedStepIndex = Math.max(0, guidedSteps.findIndex(({ id }) => id === `derived-${guidedStep}`));
+  const guidedStepIndex = guidedStep === "review" ? 1 : 0;
 
   return (
     <View hasToolbar={false}>
@@ -519,10 +498,17 @@ export function DerivedWizard({
           : "Combine published metrics with arithmetic"}
         actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to equations</Button>}
       />
+      <div className="h-full min-h-0 min-w-0" onKeyDown={(event) => {
+        if ((event.target as HTMLElement).closest('[role="dialog"]')) return;
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && (mode === "formula" || guidedStep === "review")) {
+          event.preventDefault(); runPreview();
+        }
+      }}>
       <GuidedAuthoringWorkspace
-        steps={guidedSteps}
+        wide
+        steps={composeSteps}
         currentStep={guidedStepIndex}
-        onStepChange={(index) => setGuidedStep(guidedSteps[index]!.id.replace("derived-", "") as DerivedStepId)}
+        onStepChange={(index) => setGuidedStep(index === 1 ? "review" : "inputs")}
         recipe={(
           <>
             <strong>{draft.inputs.length ? draft.inputs.map(({ alias }) => alias).join(" + ") : "No inputs"}</strong>
@@ -534,7 +520,7 @@ export function DerivedWizard({
             {willMint ? <Badge variant="warn">New version</Badge> : null}
           </>
         )}
-        status={message
+        status={guidedStep !== "review" ? message ?? "Ready to review equation." : message
           ?? publishBlocked
           ?? readinessQuery.error?.message
           ?? readinessDiagnostics[0]?.message
@@ -545,6 +531,7 @@ export function DerivedWizard({
           </Button>
         )}
       />
+      </div>
       {confirmationDialog}
     </View>
   );

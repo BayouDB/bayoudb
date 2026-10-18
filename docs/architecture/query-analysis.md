@@ -1,7 +1,7 @@
 # Query analysis and string insights
 
 Bayou exposes string heavy hitters through metric functions and trend, correlation,
-SLO, and set operations through a bounded analysis request. Grafana authors these
+SLO, and set operations through a bounded analysis request. Grafana and the console equation composer author these
 operations and renders ordinary numeric frames; the Query API owns their meaning.
 
 ## String states
@@ -70,3 +70,16 @@ This design is derived from ClickHouse's documented aggregate behavior. Per
 `schema-pk-filter-on-orderby`, source predicates retain tenant/metric/time filters.
 Validation must exercise interleaved inserts, rollups, incomplete history, missing
 inputs, constant series, sparse buckets, tenant isolation, and dashboard/alert parity.
+
+## Console exploration
+
+The equation composer exposes Trend, Correlation, SLO, and Set comparison over
+explicitly selected pinned inputs. Analysis uses its own shared grouping selection
+from labels present on every selected source, preserving per-input filters and
+offsets. It does not reinterpret equation label renames, broadcasts, or missing-as-zero
+policies. SLO uses count/sum inputs; sets require string distinct inputs and an
+explicit identity domain. Invalid selections remain visible and block requests.
+Series/range is available for SLO and sets; trend/correlation require buckets.
+Units, approximation notices, empty results, and stale evidence remain visible.
+Analysis is mounted client state, not a saved catalog definition. Publishing always
+reviews the arithmetic equation; analysis results never count as equation evidence.

@@ -664,6 +664,7 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
  * that has no identity yet.
  */
 export type DerivedPreviewQuery = {
+  timeMode?: "series" | "range";
   from: string;
   to: string;
   bucketSeconds?: number;
@@ -689,6 +690,9 @@ export function parseDerivedPreviewQuery(input: unknown): DerivedPreviewQuery {
     push(fields, "range", "must be non-empty and no longer than 31 days");
   }
 
+  const timeMode = body.timeMode;
+  if (timeMode !== undefined && timeMode !== "series" && timeMode !== "range") push(fields, "timeMode", "must be series or range");
+  if (timeMode === "range" && body.bucketSeconds !== undefined) push(fields, "bucketSeconds", "is not used for a whole-range preview");
   let bucketSeconds: number | undefined;
   if (body.bucketSeconds !== undefined) {
     const candidate = Number(body.bucketSeconds);
@@ -740,5 +744,5 @@ export function parseDerivedPreviewQuery(input: unknown): DerivedPreviewQuery {
   }
 
   if (Object.keys(fields).length) throw validationError(fields);
-  return { from, to, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
+  return { from, to, ...(timeMode === undefined ? {} : { timeMode: timeMode as "series" | "range" }), bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

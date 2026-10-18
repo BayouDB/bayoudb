@@ -255,3 +255,16 @@ test("one pinned input is enough to write the calculation", async () => {
   expect(screen.getByText("requests × 100")).toBeTruthy();
   expect(screen.queryByText("requests unused")).toBeNull();
 });
+
+test("an untouched formula is neutral, and Enter inserts a line without accepting completion", async () => {
+  const user = userEvent.setup();
+  render(<Editor />);
+  const input = formulaField();
+  expect(input.getAttribute("aria-invalid")).toBeNull();
+  await user.type(input, "errors");
+  await user.keyboard("{Enter}");
+  await user.type(input, "+ successes");
+  expect(input.value).toBe("errors\n+ successes");
+  expect(input.getAttribute("aria-invalid")).toBeNull();
+  expect(document.getElementById("derived-formula-parsed")?.textContent).toBe("errors + successes");
+});

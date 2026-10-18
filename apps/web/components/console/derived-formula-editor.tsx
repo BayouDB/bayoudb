@@ -6,14 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
+import { CompletionTextarea } from "@/components/ui/completion-textarea";
 import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MAX_DERIVED_FORMULA_NODES } from "@/lib/db/metadata-types";
@@ -45,13 +38,16 @@ import {
 
 /** A parser diagnostic rendered with a caret under the offending span. */
 function DiagnosticBlock({ source, start, end, message }: { source: string; start: number; end: number; message: string }) {
-  const column = Math.max(0, start);
+  const lineStart = source.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+  const lineEnd = source.indexOf("\n", start);
+  const line = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
+  const column = Math.max(0, start - lineStart);
   const width = Math.max(1, Math.min(end, source.length) - start);
   return (
     <div>
       <span className="text-destructive block text-xs">{message}</span>
       <pre className="text-muted-foreground mt-px font-mono text-xs leading-snug break-all whitespace-pre-wrap" aria-hidden="true">
-        <span>{source}</span>
+        <span>{line}</span>
         {"\n"}
         <span className="text-destructive">{" ".repeat(column)}{"^".repeat(width)}</span>
       </pre>
@@ -76,7 +72,7 @@ export function DerivedFormulaEditor({
 }) {
   const [open, setOpen] = useState(false);
   const [caret, setCaret] = useState<number>(value.length);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const errorId = "derived-formula-error";
   const parsedId = "derived-formula-parsed";
 
@@ -110,11 +106,15 @@ export function DerivedFormulaEditor({
     onChange(`${value.slice(0, fragment.start)}${alias}${value.slice(fragment.end)}`);
     setCaret(fragment.start + alias.length);
     setOpen(false);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(fragment.start + alias.length, fragment.start + alias.length);
+    });
   }
 
   function insert(text: string, replaceFragment = false) {
     const start = replaceFragment ? fragment.start : Math.min(caret, value.length);
-    const end = replaceFragment ? fragment.end : start;
+    const end = replaceFragment ? fragment.end : inputRef.current?.selectionEnd ?? start;
     const next = `${value.slice(0, start)}${text}${value.slice(end)}`;
     const position = start + text.length;
     onChange(next);
@@ -126,85 +126,45 @@ export function DerivedFormulaEditor({
     });
   }
 
+  const showError = Boolean(value.trim()) && !compilation.ok;
   const nodeCount = compilation.ok ? compilation.nodeCount : 0;
   const parsed = readableCompilation(compilation, inputs);
   const covered = compilation.ok ? new Set(compilation.usedSlots) : new Set<number>();
 
   return (
-    <Field className="gap-1" data-invalid={compilation.ok ? undefined : true}>
+    <Field className="gap-1" data-invalid={showError ? true : undefined}>
       <FieldLabel htmlFor="derived-formula" className="text-xs">Formula <span className="text-muted-foreground font-normal">Used for preview and publish</span></FieldLabel>
-      <Combobox<DerivedDraftInput>
-        items={matches}
-        filter={null}
-        inputValue={value}
-        open={open && matches.length > 0}
-        onOpenChange={(next) => { if (!next) setOpen(false); }}
-        onInputValueChange={(next, details) => {
-          if (details.reason !== "input-change") return;
-          onChange(next);
-          setOpen(true);
+      <CompletionTextarea
+        inputRef={inputRef}
+        id="derived-formula"
+        aria-label="Formula"
+        className="h-24 min-h-24 resize-y font-mono text-sm text-foreground"
+        value={value}
+        placeholder="100 * errors / (errors + successes)"
+        spellCheck={false}
+        aria-invalid={showError ? true : undefined}
+        aria-describedby={compilation.ok ? parsedId : showError ? errorId : undefined}
+        open={open}
+        onOpenChange={setOpen}
+        onComplete={commit}
+        options={matches.map((input) => {
+          const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
+          return { value: input.alias, label: <span className="grid gap-0.5"><span className="font-mono">{input.alias}</span><span className="text-muted-foreground">{source ? `${source.definitionName} v${source.version} · ${input.aggregation}` : input.aggregation}</span></span> };
+        })}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setCaret(event.target.selectionStart);
+          setOpen(/[A-Za-z0-9_]/.test(event.target.value[event.target.selectionStart - 1] ?? ""));
         }}
-        onValueChange={(match: DerivedDraftInput | null) => {
-          if (match) commit(match.alias);
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === " ") {
+            event.preventDefault(); setOpen(true);
+          }
         }}
-        itemToStringLabel={(match: DerivedDraftInput) => match.alias}
-        autoHighlight
-      >
-        <ComboboxInput
-          ref={inputRef}
-          id="derived-formula"
-          aria-label="Formula"
-          className="w-full font-mono"
-          placeholder="100 * errors / (errors + successes)"
-          spellCheck={false}
-          showTrigger={false}
-          aria-invalid={compilation.ok ? undefined : true}
-          aria-describedby={compilation.ok ? parsedId : errorId}
-          // `keydown` reports the caret *before* the character is inserted, so
-          // it cannot be the only source: `keyup` and `click` supply the
-          // settled position after typing, arrowing, and pointer placement.
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? value.length)}
-          onKeyUp={(event) => {
-            const position = event.currentTarget.selectionStart ?? value.length;
-            setCaret(position);
-            // A popup that remains open after an operator/bracket is modal in
-            // Base UI, making the preview controls invisible to assistive tech.
-            // There is no identifier fragment to complete there.
-            if (!/[A-Za-z0-9_]/.test(event.currentTarget.value[position - 1] ?? "")) setOpen(false);
-          }}
-          onClick={(event) => setCaret(event.currentTarget.selectionStart ?? value.length)}
-          onKeyDown={(event) => {
-            setCaret(event.currentTarget.selectionStart ?? value.length);
-            if ((event.ctrlKey || event.metaKey) && event.key === " ") {
-              event.preventDefault();
-              setOpen(true);
-              return;
-            }
-            if (event.key === "Tab" && open && matches.length) {
-              event.preventDefault();
-              commit(matches[0]!.alias);
-            }
-          }}
-        />
-        <ComboboxContent>
-          <ComboboxEmpty>No input matches.</ComboboxEmpty>
-          <ComboboxList>
-            {matches.map((input) => {
-              const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
-              return (
-                <ComboboxItem key={input.slot} value={input} className="grid gap-0.5 text-xs">
-                  <span className="font-mono">{input.alias}</span>
-                  <span className="text-muted-foreground">
-                    {source ? `${source.definitionName} v${source.version} · ${input.aggregation}` : input.aggregation}
-                  </span>
-                </ComboboxItem>
-              );
-            })}
-          </ComboboxList>
-        </ComboboxContent>
-      </Combobox>
+      />
 
-      <div className="flex flex-wrap items-center gap-1" aria-label="Formula insertion shortcuts">
+      <div className="flex flex-wrap items-center gap-1 text-foreground" aria-label="Formula insertion shortcuts">
         {inputs.map((input) => (
           <Button key={input.slot} type="button" variant="outline" size="xs" className="font-mono" onClick={() => insert(input.alias, Boolean(fragment.text))}>
             {input.alias}
@@ -224,18 +184,18 @@ export function DerivedFormulaEditor({
 
       {compilation.ok ? (
         <span id={parsedId} className="text-muted-foreground font-mono text-xs">{parsed}</span>
-      ) : (
+      ) : showError && !compilation.ok ? (
         <div id={errorId}>
           <DiagnosticBlock source={value} start={compilation.start} end={compilation.end} message={compilation.message} />
         </div>
-      )}
+      ) : null}
 
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      {value.trim() ? <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <span className="text-muted-foreground font-mono tabular-nums">{nodeCount}/{maxNodes}</span>
         {inputs.map((input) => <Badge key={input.slot} variant={covered.has(input.slot) ? "ok" : "warn"}>{input.alias}{covered.has(input.slot) ? "" : " unused"}</Badge>)}
-      </div>
+      </div> : null}
       <FieldDescription className="text-xs">
-        Write it with your input names, numbers, <code>+ - * /</code>, and brackets. Every input has to appear.
+        Tab completes an input; Enter adds a line; Ctrl/Cmd+Enter runs preview. Use <code>+ - * /</code>, and brackets. Every input has to appear.
       </FieldDescription>
     </Field>
   );

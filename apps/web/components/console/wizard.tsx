@@ -82,7 +82,9 @@ export function GuidedAuthoringWorkspace({
   recipe,
   status,
   actions,
+  wide = false,
 }: {
+  wide?: boolean;
   steps: readonly GuidedAuthoringStep[];
   currentStep: number;
   onStepChange: (step: number) => void;
@@ -130,7 +132,7 @@ export function GuidedAuthoringWorkspace({
         </div>
       ) : null}
       <section aria-labelledby={`${active.id}-title`} className="min-h-0 min-w-0 overflow-auto">
-        <div className="mx-auto grid min-w-0 max-w-5xl grid-cols-1 content-start gap-6 p-3 sm:p-6">
+        <div className={cn("mx-auto grid min-w-0 grid-cols-1 content-start gap-6 p-3 sm:p-6", wide ? "max-w-[1600px]" : "max-w-5xl")}>
           <header className="grid gap-1">
             <h2 id={`${active.id}-title`} ref={headingRef} tabIndex={-1} className="text-base font-semibold outline-none">
               {active.title}

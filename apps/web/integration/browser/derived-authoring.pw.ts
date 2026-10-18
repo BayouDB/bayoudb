@@ -41,7 +41,8 @@ test.beforeAll(async () => {
     await fixture.clickhouse(`INSERT INTO metrics_ingest
       (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
       ('default', '${definition.value.metricId}', '2027-02-10 09:00:00', '2027-02-10 09:00:05', 30, ${base * 100 + 1}, map('region','us'), ${base}),
-      ('default', '${definition.value.metricId}', '2027-02-10 09:00:30', '2027-02-10 09:00:35', 30, ${base * 100 + 2}, map('region','eu'), ${base * 2})`,
+      ('default', '${definition.value.metricId}', '2027-02-10 09:00:30', '2027-02-10 09:00:35', 30, ${base * 100 + 2}, map('region','eu'), ${base * 2}),
+      ('default', '${definition.value.metricId}', '2027-02-10 09:01:00', '2027-02-10 09:01:05', 30, ${base * 100 + 3}, map('region','us'), ${base * 3})`,
     fixture.clickhouseDatabase);
   }
 });
@@ -130,12 +131,8 @@ test("an administrator publishes an error share without writing SQL or an identi
   expect(firstCardBox).not.toBeNull();
   expect(secondCardBox).not.toBeNull();
   expect(addCardBox).not.toBeNull();
-  expect(Math.abs(firstCardBox!.y - secondCardBox!.y)).toBeLessThanOrEqual(2);
-  expect(addCardBox!.x).toBeGreaterThan(secondCardBox!.x);
   expect(addCardBox!.height).toBeLessThan(firstCardBox!.height);
-  expect(Math.abs(addCardBox!.y - firstCardBox!.y)).toBeLessThanOrEqual(2);
-  expect(Math.abs(addCardBox!.width - firstCardBox!.width)).toBeLessThanOrEqual(2);
-  await page.getByRole("button", { name: "Continue" }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   // Free text over the operator's own aliases, completed
   // from the caret; templates stay behind their disclosure, untouched.
@@ -149,8 +146,10 @@ test("an administrator publishes an error share without writing SQL or an identi
   await formula.pressSequentially(")");
   await expect(formula).toHaveValue("100 * acceptance_errors / (acceptance_errors + acceptance_successes)");
   await expect(page.locator("#derived-formula-parsed")).toHaveText("100 × acceptance_errors ÷ (acceptance_errors + acceptance_successes)");
+  await page.screenshot({ path: "/tmp/equation-composer-desktop.png" });
 
-  await page.getByRole("button", { name: "Continue" }).click();
+
+  await page.getByRole("button", { name: "Alignment and dimensions" }).click();
   await expect(page.getByLabel("Dimension name")).toHaveValue("region");
   await expect(page.getByLabel("Input alignment").getByText("region: matched on region", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /: unanswered$/ })).toHaveCount(0);
@@ -176,6 +175,7 @@ test("an administrator publishes an error share without writing SQL or an identi
   });
   expect(scrolling).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: "/tmp/equation-composer-mobile.png" });
 
   await page.getByRole("button", { name: "Continue" }).click();
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -193,6 +193,14 @@ test("an administrator publishes an error share without writing SQL or an identi
     calculated.getByRole("row").filter({ has: page.getByRole("cell", { name: region, exact: true }) });
   await expect(calculatedRow("us").getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "20"]);
   await expect(calculatedRow("eu").getByRole("cell")).toHaveText([/.+/, "eu", "4", "16", "20"]);
+  await page.getByRole("button", { name: "Whole range", exact: true }).click();
+  await expect(page.getByLabel("Bucket (seconds)")).toHaveCount(0);
+  await page.locator('label[for^="group-calculate-"]').click();
+  await page.getByRole("button", { name: "Run preview", exact: true }).click();
+  await expect(calculated.getByRole("row").nth(1).getByRole("cell")).toHaveText([/.+/, "6", "24", "20"]);
+  await page.getByRole("button", { name: "Time series", exact: true }).click();
+  await page.locator('label[for^="group-calculate-"]').click();
+
   await expect(page.getByText("Request validation failed")).toHaveCount(0);
   const equationName = page.getByLabel("Name", { exact: true });
   await equationName.fill("Checkout error share");
@@ -280,7 +288,6 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
 
   // One alias plus a constant is a complete formula, and
   // nothing asks for a second input.
-  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("Pin an input before writing the calculation.")).toHaveCount(0);
   const formula = page.getByLabel("Formula", { exact: true });
   await formula.click();
@@ -313,4 +320,48 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
 
   const metricsPane = page.locator('section[aria-label="Metrics"]');
   await expect(metricsPane.getByText("acceptance_doubled_errors", { exact: true })).toBeVisible();
+});
+
+
+test("the composer runs trend, correlation and whole-range SLO analysis without publishing", async ({ page }) => {
+  await page.goto(`${fixture.controlOrigin}/login`);
+  await page.getByLabel("Email or administrator username").fill(PHASE4_ADMIN.username);
+  await page.getByLabel("Password").fill(PHASE4_ADMIN.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
+  for (const name of ["acceptance_errors", "acceptance_successes"]) {
+    await page.getByRole("button", { name: "Add input", exact: true }).click();
+    await addInput(page, name, name);
+  }
+  await page.getByRole("tab", { name: "Deep analysis", exact: true }).click();
+  await page.getByLabel("From (local time)").fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await page.getByLabel("To (local time)").fill(await localInput(page, "2027-02-10T09:02:00Z"));
+  await page.getByRole("combobox", { name: "Analysis input A", exact: true }).click();
+  await page.getByRole("option", { name: "acceptance_errors · sum", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  const result = page.getByRole("table", { name: "Analysis results" });
+  await expect(result.getByRole("row")).toHaveCount(2);
+  await expect(result.getByRole("row").nth(1)).toContainText("0.066666");
+  await page.getByRole("combobox", { name: "Analysis", exact: true }).click();
+  await page.getByRole("option", { name: "Correlation", exact: true }).click();
+  await page.getByRole("combobox", { name: "Analysis input B", exact: true }).click();
+  await page.getByRole("option", { name: "acceptance_successes · sum", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("1");
+  await page.getByRole("combobox", { name: "Analysis", exact: true }).click();
+  await page.getByRole("option", { name: "SLO", exact: true }).click();
+  await page.getByRole("combobox", { name: "Analysis time mode", exact: true }).click();
+  await page.getByRole("option", { name: "Whole range", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("0.25");
+  await page.screenshot({ path: "/tmp/equation-analysis-desktop.png" });
+  await page.getByRole("tab", { name: "Equation preview", exact: true }).click();
+  await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("");
+  await page.getByRole("tab", { name: "Deep analysis", exact: true }).click();
+  await expect(result.getByRole("row").nth(1).getByRole("cell").last()).toHaveText("0.25");
+  await page.getByRole("combobox", { name: "Analysis", exact: true }).click();
+  await page.getByRole("option", { name: "Set comparison", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Run analysis", exact: true })).toBeDisabled();
+  await expect(page.getByText("Set comparison requires string metrics that extract the same identity domain.")).toBeVisible();
 });

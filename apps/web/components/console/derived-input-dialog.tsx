@@ -680,14 +680,14 @@ export function DerivedInputsStep({
             Add the first metric this equation reads.
           </p>
         ) : (
-          <p className="text-muted-foreground text-xs">Each card is one pinned metric version.</p>
+          <p className="text-muted-foreground text-xs">Each input pins one metric version.</p>
         )}
       </div>
 
       <div
         role={draft.inputs.length ? "radiogroup" : undefined}
         aria-label={draft.inputs.length ? "Input that shapes result rows" : undefined}
-        className="grid grid-cols-1 items-stretch gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+        className="grid grid-cols-1 items-stretch gap-2"
       >
         {draft.inputs.map((input) => {
           const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
@@ -696,7 +696,7 @@ export function DerivedInputsStep({
             <article
               key={input.slot}
               aria-label={`${input.alias} input`}
-              className={`flex min-h-40 min-w-0 flex-col rounded-lg border p-3 text-xs ${isDriver ? "border-primary/60 bg-primary/[0.04]" : "bg-card/30"}`}
+              className={`flex min-w-0 flex-col rounded-lg border p-3 text-xs ${isDriver ? "border-primary/60 bg-primary/[0.04]" : "bg-card/30"}`}
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -709,7 +709,7 @@ export function DerivedInputsStep({
                 </div>
               </div>
 
-              <dl className="mt-3 grid grid-cols-3 gap-2 border-y py-2">
+              <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1">
                 <div className="min-w-0">
                   <dt className="text-muted-foreground text-[10px] uppercase tracking-wide">Aggregate</dt>
                   <dd className="truncate font-medium">{AGGREGATION_LABELS[input.aggregation]}{input.percentileLevel === null ? "" : ` ${input.percentileLevel}`}</dd>
@@ -756,7 +756,7 @@ export function DerivedInputsStep({
           type="button"
           variant="outline"
           disabled={atCapacity}
-          className="min-h-24 w-full self-start flex-col gap-1 border-dashed bg-transparent"
+          className="h-8 w-full self-start gap-2 border-dashed bg-transparent"
           onClick={() => setEditing({ mode: "add" })}
         >
           <Plus className="size-4" />

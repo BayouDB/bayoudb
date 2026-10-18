@@ -1,17 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { DerivedMetricDraft } from "@/lib/derived/draft";
 import { omissionText, type DerivedPreviewQueryState, type DerivedStepId } from "@/lib/ui/derived-authoring-model";
 
+import { localDateTime } from "@/lib/ui/time";
+import { EquationResultChart, type ResultSeries } from "./equation-result-chart";
 import type { DerivedPreviewResponse, PreviewStatus } from "./derived-types";
 
 /**
@@ -24,19 +27,11 @@ import type { DerivedPreviewResponse, PreviewStatus } from "./derived-types";
  * comparison is what makes that judgement rather than a guess.
  */
 
-function StageColumns({ draft }: { draft: DerivedMetricDraft }) {
-  return (
-    <>
-      <TableHead>Bucket</TableHead>
-      {draft.outputDimensions.map((dimension) => <TableHead key={dimension.id}>{dimension.name}</TableHead>)}
-    </>
-  );
-}
-
 const DERIVED_PREVIEW_PAGE_SIZE = 25;
 
 function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft: DerivedMetricDraft }) {
   const [page, setPage] = useState(1);
+  const dimensions = [...new Set(result.rows.flatMap((row) => Object.keys(row.labels)))];
   const totalPages = Math.ceil(result.rows.length / DERIVED_PREVIEW_PAGE_SIZE);
   const activePage = Math.min(page, Math.max(totalPages, 1));
   const shownRows = result.rows.map((row, rowIndex) => ({ row, rowIndex })).slice((activePage - 1) * DERIVED_PREVIEW_PAGE_SIZE, activePage * DERIVED_PREVIEW_PAGE_SIZE);
@@ -65,7 +60,8 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
         <Table aria-label={result.stage === "alignment" ? "Aligned inputs" : "Equation preview"} className="text-xs">
           <TableHeader className="sticky top-0 bg-surface-raised">
             <TableRow>
-              <StageColumns draft={draft} />
+              <TableHead>Bucket</TableHead>
+              {dimensions.map((name) => <TableHead key={name}>{name}</TableHead>)}
               {result.columns.map((column) => {
                 // An empty alignment map means "no dimensions to align", which
                 // every input has when the metric declares none. Only the
@@ -91,8 +87,8 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
             {shownRows.map(({ row, rowIndex }) => (
               <TableRow key={`${row.bucket}-${rowIndex}`}>
                 <TableCell>{row.bucket}</TableCell>
-                {draft.outputDimensions.map((dimension) => (
-                  <TableCell key={dimension.id}>{row.labels[dimension.name] ?? "—"}</TableCell>
+                {dimensions.map((name) => (
+                  <TableCell key={name}>{row.labels[name] ?? "—"}</TableCell>
                 ))}
                 {result.columns.map((column) => {
                   const value = row.inputs.find((input) => input.slot === column.slot)?.value ?? null;
@@ -151,7 +147,21 @@ export function DerivedPreviewPanel({
   onQueryChange,
   onRun,
   onEditStep,
+  resultDraft,
+  resultBucketSeconds,
+  resultTimeMode,
+  autoPreview = false,
+  onAutoPreviewChange,
+  controlsOnly = false,
+  children,
 }: {
+  resultDraft?: DerivedMetricDraft;
+  resultBucketSeconds?: number;
+  resultTimeMode?: "series" | "range";
+  autoPreview?: boolean;
+  onAutoPreviewChange?: (enabled: boolean) => void;
+  controlsOnly?: boolean;
+  children?: ReactNode;
   step: DerivedStepId;
   stage: "alignment" | "calculation";
   draft: DerivedMetricDraft;
@@ -165,6 +175,7 @@ export function DerivedPreviewPanel({
   onRun: () => void;
   onEditStep: (step: DerivedStepId, focusTarget?: string) => void;
 }) {
+  const [showChart, setShowChart] = useState(true);
   const previous = status.kind === "loading" || status.kind === "error"
     ? status.previous
     : status.kind === "blocked"
@@ -173,15 +184,26 @@ export function DerivedPreviewPanel({
   const shown = status.kind === "success" ? status.result : previous;
   const stale = status.kind === "success" ? status.fingerprint !== currentFingerprint : shown !== null;
   const loading = status.kind === "loading";
+  const series: ResultSeries[] = [];
+  if (shown?.stage === "calculation") {
+    const grouped = new Map<string, ResultSeries>();
+    for (const row of shown.rows) {
+      const key = JSON.stringify(Object.entries(row.labels).sort(([a], [b]) => a.localeCompare(b)));
+      const item = grouped.get(key) ?? { labels: row.labels, points: [] };
+      item.points.push({ bucket: row.bucket, value: row.value }); grouped.set(key, item);
+    }
+    series.push(...grouped.values());
+  }
 
   return (
     <div className="grid content-start gap-2" aria-busy={loading || undefined}>
-      <div className="flex flex-wrap items-center gap-2">
+      {!controlsOnly ? <div className="flex flex-wrap items-center gap-2">
         <FieldTitle className="text-xs">
           {stage === "alignment" ? "Aligned inputs" : "Calculated preview"}
         </FieldTitle>
         {stale && shown ? <Badge variant="warn">Out of date</Badge> : null}
         <span className="ml-auto" />
+        {onAutoPreviewChange ? <span className="flex items-center gap-1"><Checkbox id="auto-equation-preview" checked={autoPreview} onCheckedChange={(value) => onAutoPreviewChange(Boolean(value))} /><FieldLabel htmlFor="auto-equation-preview" className="text-xs">Auto preview</FieldLabel></span> : null}
         <Button
           variant="outline"
           size="xs"
@@ -191,9 +213,19 @@ export function DerivedPreviewPanel({
         >
           {loading ? "Previewing…" : "Run preview"}
         </Button>
-      </div>
+      </div> : null}
 
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-wrap items-center gap-1" aria-label="Preview time shortcuts">
+        {[1, 6, 24].map((hours) => <Button key={hours} variant="ghost" size="xs" type="button" onClick={() => {
+          const now = new Date();
+          onQueryChange({ ...query, fromLocal: localDateTime(new Date(now.getTime() - hours * 3600000)), toLocal: localDateTime(now) });
+        }}>Last {hours}h</Button>)}
+      </div>
+      {!controlsOnly ? <ToggleGroup value={[query.timeMode ?? "series"]} onValueChange={(values) => { if (values[0]) onQueryChange({ ...query, timeMode: values[0] as "series" | "range" }); }} aria-label="Preview time mode">
+        <ToggleGroupItem value="series">Time series</ToggleGroupItem><ToggleGroupItem value="range">Whole range</ToggleGroupItem>
+      </ToggleGroup> : null}
+      {!controlsOnly && query.timeMode === "range" ? <p className="text-muted-foreground text-xs">Merge each input over the selected range before calculating the formula.</p> : null}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <Field className="gap-1">
           <FieldLabel htmlFor={`preview-from-${step}`} className="text-xs">From (local time)</FieldLabel>
           <Input
@@ -214,7 +246,7 @@ export function DerivedPreviewPanel({
             onChange={(event) => onQueryChange({ ...query, toLocal: event.target.value })}
           />
         </Field>
-        <Field className="gap-1">
+        {controlsOnly || query.timeMode !== "range" ? <Field className="gap-1">
           <FieldLabel htmlFor={`preview-bucket-${step}`} className="text-xs">Bucket (seconds)</FieldLabel>
           <Input
             id={`preview-bucket-${step}`}
@@ -223,9 +255,10 @@ export function DerivedPreviewPanel({
             value={query.bucketSeconds}
             onChange={(event) => onQueryChange({ ...query, bucketSeconds: event.target.value })}
           />
-        </Field>
+        </Field> : null}
       </div>
 
+      {!controlsOnly ? <>
       <div className="flex flex-wrap items-center gap-2">
         {draft.outputDimensions.map((dimension) => (
           <span key={dimension.id} className="flex items-center gap-1">
@@ -335,7 +368,11 @@ export function DerivedPreviewPanel({
             <span role="status" className="text-muted-foreground text-xs">Showing previous preview</span>
           ) : null}
           <Coverage result={shown} />
-          <PreviewTable result={shown} draft={draft} />
+          {shown.stage === "calculation" && resultTimeMode !== "range" && series.length ? <>
+            <Button type="button" variant="ghost" size="xs" className="justify-self-start" aria-expanded={showChart} onClick={() => setShowChart(!showChart)}>{showChart ? "Hide chart" : "Show chart"}</Button>
+            {showChart ? <EquationResultChart series={series} bucketSeconds={resultBucketSeconds} label="Equation preview chart" /> : null}
+          </> : null}
+          <PreviewTable result={shown} draft={resultDraft ?? draft} />
         </>
       ) : status.kind === "idle" ? (
         <Alert>
@@ -346,6 +383,8 @@ export function DerivedPreviewPanel({
           </AlertDescription>
         </Alert>
       ) : null}
+      </> : null}
+      {children}
     </div>
   );
 }

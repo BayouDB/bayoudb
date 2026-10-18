@@ -295,3 +295,12 @@ describe("parseDerivedPreviewQuery", () => {
     expect(fieldsOf(() => parseDerivedPreviewQuery(query(override)))[field]).toBeDefined();
   });
 });
+
+
+test("whole-range preview forbids an interval and validates the selected mode", () => {
+  const range = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T01:00:00.000Z", timeMode: "range" };
+  expect(parseDerivedPreviewQuery(range).timeMode).toBe("range");
+  expect(parseDerivedPreviewQuery(range).bucketSeconds).toBeUndefined();
+  expect(() => parseDerivedPreviewQuery({ ...range, bucketSeconds: 30 })).toThrow();
+  expect(() => parseDerivedPreviewQuery({ ...range, timeMode: "total" })).toThrow();
+});

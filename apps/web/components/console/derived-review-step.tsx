@@ -65,6 +65,7 @@ export function DerivedReviewStep({
   catalog,
   minimumBucketSeconds,
   previewStatus,
+  currentFingerprint,
   publishDiagnostics,
   onChange,
   onEditStep,
@@ -75,6 +76,7 @@ export function DerivedReviewStep({
   catalog: SourceCatalog;
   minimumBucketSeconds: number;
   previewStatus: PreviewStatus;
+  currentFingerprint: string;
   publishDiagnostics: Record<DerivedStepId, readonly string[]>;
   onChange: (state: DerivedAuthoringState) => void;
   onEditStep: (step: DerivedStepId, focusTarget?: string) => void;
@@ -84,7 +86,7 @@ export function DerivedReviewStep({
   const nameDiagnostic = validateDerivedDraftShape(draft, "publish").name?.[0];
   const willMint = definition ? mintsNewVersion(definition.currentVersion, draft) : false;
   const formula = readableFormula(draft);
-  const previewed = previewStatus.kind === "success" ? previewStatus.result : null;
+  const previewed = previewStatus.kind === "success" && previewStatus.fingerprint === currentFingerprint ? previewStatus.result : null;
   const blocking = (["inputs", "align", "calculate", "review"] as const)
     .flatMap((step) => publishDiagnostics[step].map((message) => ({ step, message })));
 

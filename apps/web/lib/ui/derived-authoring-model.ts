@@ -1024,6 +1024,7 @@ export function mintsNewVersion(current: DerivedMetricVersionView, draft: Derive
 // ---------------------------------------------------------------------------
 
 export type DerivedPreviewQueryState = {
+  timeMode?: "series" | "range";
   fromLocal: string;
   toLocal: string;
   bucketSeconds: string;
@@ -1053,10 +1054,11 @@ export function initialDerivedPreviewQuery(
 }
 
 export function buildDerivedPreviewQuery(state: DerivedPreviewQueryState): DerivedPreviewQuery {
+  if (!Number.isFinite(Date.parse(state.fromLocal)) || !Number.isFinite(Date.parse(state.toLocal))) throw new Error("Choose valid start and end times for the preview.");
   return {
     from: new Date(state.fromLocal).toISOString(),
     to: new Date(state.toLocal).toISOString(),
-    bucketSeconds: Number(state.bucketSeconds),
+    ...(state.timeMode === "range" ? { timeMode: "range" as const } : { bucketSeconds: Number(state.bucketSeconds) }),
     groupBy: state.groupBy,
     filters: state.filters
       .map(({ label, op, values }) => ({
