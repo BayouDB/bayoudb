@@ -475,3 +475,35 @@ queries return scalar frames (`timeMode: "range"`, point anchored at `from`).
 Fitted lines return only observed buckets. Grafana inserts gap markers and carries
 units and notices into dashboard and backend alert frames. See
 [analysis semantics](architecture/query-analysis.md) for storage and design details.
+
+## Saved equations with analysis inputs
+
+A saved equation may expose an analysis directly or use named analysis results in
+arithmetic. Read it with the ordinary `source.kind: "derived_metric"` query; no
+Grafana expression or separate analysis request is required. Source versions,
+filters, offsets, operation settings, and analysis dependencies are retained in
+immutable equation versions.
+
+Public catalog and version metadata optionally includes
+`analysis: {timeMode?: "series" | "range", notices: string[]}`. Set and SLO
+calculations accept either mode. Correlation, slope, and threshold-time equations
+require `timeMode: "range"`; they retain an explicit sampling interval for the
+underlying fit. Trend lines require series mode. Sampling and ranking requests
+are rejected for equations containing analyses. Grafana applies Sampling Off when
+selecting these catalog entries and displays their temporal requirements.
+
+Responses may include `unit` and `notices`; the Grafana dashboard and alert paths
+preserve these on numeric frames. Undefined analyses or missing counterparts omit
+points; invalid SLO counts and incomplete set states fail the query. Grouping and
+filters apply before state merging; an entire-range value is recalculated from
+source states, never a sum or average of finalized bucket results.
+
+Authoring drafts accept up to eight `calculations`, each with a stable `slot`
+(8–15), an `alias`, an analysis `operation`, and ordered `inputSlots` referring to
+base inputs (0–7). Scalar trend/correlation also require `bucketSeconds`.
+`formulaAst` input nodes can reference either slot range. Every configured
+calculation must be used, and every base source must be used directly or through
+an analysis. Analysis sources must map the same canonical dimensions; source label
+names may differ. Source review retains calculations while revalidating their pins
+and mappings. Recursive analysis/saved-equation sources and query-time parameter
+schemas are not part of this contract.

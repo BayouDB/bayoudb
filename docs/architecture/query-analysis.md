@@ -95,5 +95,6 @@ policies. SLO uses count/sum inputs; sets require string distinct inputs. The
 identity alias is optional. Invalid selections remain visible and block requests.
 Series/range is available for SLO and sets; trend/correlation require buckets.
 Units, approximation notices, empty results, and stale evidence remain visible.
-Analysis is mounted client state, not a saved catalog definition. Publishing always
-reviews the arithmetic equation; analysis results never count as equation evidence.
+Exploration remains client state until promoted into a named equation calculation.
+Published calculations retain their operation and pinned sources and execute through
+the equation planner; see [composable calculations](derived-metrics.md#composable-analysis-calculations).

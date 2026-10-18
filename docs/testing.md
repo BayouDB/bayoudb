@@ -966,3 +966,19 @@ filters and offsets, grouping, aggregate/type compatibility, identity domains,
 thresholds and objectives. `components/console/use-equation-preview.test.tsx`
 checks coalescing, cancellation, and stale-response rejection even when a transport
 ignores abort. Chart tests preserve gaps without fabricating values.
+
+### Saved analysis composition
+
+The query-analysis SQL suite also exercises composed set/SLO arithmetic in both
+modes, scalar trend/correlation at explicit sample intervals, trend lines, renamed
+dimensions, coarser broadcasts, query filters, offsets, tenant isolation, missing
+counterparts, preview evidence, invalid/incomplete states, and eight calculation
+nodes in one statement. The API suite publishes/reopens/updates definitions in
+Postgres, checks no-op saves and historical versions, source review, public
+metadata, and Query API/Grafana alert parity.
+
+The derived-authoring browser journey promotes a whole-range analysis, renames its
+operand, combines it with arithmetic, previews, publishes, and reopens it. It
+checks mobile overflow and that an untouched reopen does not announce a new
+version. Calculation unit tests cover strict transport, limits, type/group/shape
+validation, transitive source use, source removal, and JSONB-stable signatures.

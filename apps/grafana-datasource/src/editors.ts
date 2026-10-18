@@ -705,6 +705,7 @@ export function QueryEditorForm({
       onPatch({
         definitionId,
         sourceKind: "derived_metric",
+        ...(nextDefinition.analysis ? { sampling: "off", ranking: undefined, timeMode: nextDefinition.analysis.timeMode ?? query.timeMode } : {}),
         version: { mode: "current" },
         // The published version owns the aggregates, so a carried-over function
         // would name one the caller never chose — and the API rejects it.
@@ -855,6 +856,8 @@ export function QueryEditorForm({
       h("span", { style: STYLES.muted }, `minimum granularity ${formatDuration(derived.minimumGranularitySeconds)}${derived.outputUnit ? ` · unit ${derived.outputUnit}` : ""}`),
     ) : null,
     derived ? h("p", { style: STYLES.expression, "aria-label": "Formula summary" }, derived.formulaSummary) : null,
+    derived?.analysis ? h("p", { style: STYLES.muted, role: "status" },
+      `Contains saved analysis calculations. Sampling and ranking must be off.${derived.analysis.timeMode ? ` Requires ${derived.analysis.timeMode === "range" ? "Entire range (stat)" : "time series"}.` : ""} ${derived.analysis.notices.join(" ")}`) : null,
     derived && derived.dependencyIssues.length ? h("div", { style: STYLES.subRow },
       ...derived.dependencyIssues.map((issue) => h("span", {
         key: `${issue.slot}:${issue.alias}`,

@@ -1,3 +1,4 @@
+import { calculationMetadata } from "../derived/calculations";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { getDb, type Database } from "../db/client";
@@ -49,6 +50,7 @@ export type QueryDerivedVersionMetadata = {
   dimensions: { id: string; name: string }[];
   outputUnit: string | null;
   formulaSummary: string;
+  analysis?: { timeMode?: "series" | "range"; notices: string[] };
   dependencyIssues: DiscoveryDependencyIssue[];
 };
 
@@ -64,6 +66,7 @@ export type QueryDerivedCatalogItem = {
   dimensions: { id: string; name: string }[];
   outputUnit: string | null;
   formulaSummary: string;
+  analysis?: { timeMode?: "series" | "range"; notices: string[] };
   dependencyIssues: DiscoveryDependencyIssue[];
 };
 
@@ -191,6 +194,7 @@ async function listDerivedCatalogUsing(
     minimumGranularitySeconds: view.currentVersion.minimumGranularitySeconds,
     dimensions: view.currentVersion.outputDimensions.map(({ id, name }) => ({ id, name })),
     outputUnit: view.currentVersion.outputUnit,
+    ...calculationMetadata(view.currentVersion.calculations),
     formulaSummary: view.currentVersion.formulaSummary,
     dependencyIssues: view.dependencyIssues.map(publicIssue),
   }));
@@ -287,6 +291,7 @@ export async function listVersionMetadataUsing(
       minimumGranularitySeconds: view.minimumGranularitySeconds,
       dimensions: view.outputDimensions.map(({ id, name }) => ({ id, name })),
       outputUnit: view.outputUnit,
+      ...calculationMetadata(view.calculations),
       formulaSummary: view.formulaSummary,
       dependencyIssues: issues.map(publicIssue),
     };

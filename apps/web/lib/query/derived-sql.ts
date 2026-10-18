@@ -30,14 +30,16 @@
  * silently point the driver or a formula reference at the wrong input.
  * Optional ranking evaluates a scoring core plus the chart core. Sampling
  * evaluates its selected input twice to discover run budgets before LTTB.
- * Previews and unranked, unsampled requests retain one scan per input.
+ * Arithmetic-only previews and unranked, unsampled requests retain one scan
+ * per input. Analyses add source scans for values and completeness guards.
  */
 
 import { validateOffset, shiftedTimestamp } from "./offset";
 import type { ClickHouseParameter } from "../clickhouse/client";
 import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
 import type { DerivedAggregation, DerivedFormulaNode } from "../db/metadata-types";
-import { minimumBucketSeconds } from "../derived/formula";
+import { buildDerivedCalculation } from "./derived-calculations";
+import { formulaSlots, minimumBucketSeconds } from "../derived/formula";
 import { validationError } from "../errors/application-error";
 import type { LabelFilter, QueryTimeMode } from "./contract";
 import { MAX_QUERY_RANGE_MS } from "./contract";
@@ -323,6 +325,24 @@ function derivedCore(
     );
   });
 
+  const calculationParameters: Record<string, ClickHouseParameter> = {};
+  let calculationScans = 0;
+  const calculations = projection === "alignment_preview" ? [] : version.calculations ?? [];
+  const calculationJoins: string[] = [];
+  const calculationGuards: string[] = [];
+  for (const c of calculations) {
+    const built = buildDerivedCalculation(version, request, c, tenantId, bucketSeconds);
+    Object.assign(calculationParameters, built.parameters);
+    calculationScans += built.physicalScans;
+    const positions = built.dimensions.map(d => active.findIndex(a => a.id === d.id));
+    ctes.push(`analysis_${c.slot} AS (${built.sql})`);
+    // Global guards cannot be hidden by missing driver rows, NULL arithmetic, or LIMIT.
+    calculationGuards.push(`(SELECT throwIf(countIf(complete = 0 OR invalid = 1) > 0, 'Invalid or incomplete analysis source states') FROM analysis_${c.slot}) = 0`);
+    ctes.push(`input_${c.slot} AS (SELECT parseDateTime64BestEffort(bucket, 3, 'UTC') AS output_bucket,
+      ${positions.map((position, index) => `labels[${bag.bind("String", built.dimensions[index]!.name)}] AS d_${position},`).join(" ")}
+      value FROM analysis_${c.slot} WHERE complete = 1 AND invalid = 0)`);
+    calculationJoins.push(`LEFT JOIN input_${c.slot} ON driver.output_bucket = input_${c.slot}.output_bucket${positions.map(p => ` AND driver.d_${p} = input_${c.slot}.d_${p}`).join("")}`);
+  }
   const joins = slots
     .filter((slot) => slot !== version.driverSlot)
     .map((slot) => {
@@ -333,9 +353,11 @@ function derivedCore(
       return `LEFT JOIN input_${slot} ON ${conditions.join(" AND ")}`;
     });
 
+  joins.push(...calculationJoins);
   const rawValue = (slot: number) => (slot === version.driverSlot ? "driver.value" : `input_${slot}.value`);
   const valueRef = (slot: number): string => {
     if (slot === version.driverSlot) return "driver.value";
+    if (calculations.some(c => c.slot === slot)) return `input_${slot}.value`;
     const input = bySlot.get(slot);
     if (!input) throw validationError({ formulaAst: [`references slot ${slot}, which this version does not configure`] });
     return input.missingPolicy === "zero" ? `ifNull(input_${slot}.value, 0)` : `input_${slot}.value`;
@@ -351,7 +373,9 @@ function derivedCore(
   const inProgress = request.excludeInProgress && !range && !request.offsetSeconds && !version.inputs.some((input) => input.offsetSeconds)
     ? ` AND driver.output_bucket + INTERVAL ${bucketSeconds} SECOND <= now64(3)`
     : "";
-  const rawInputColumns = slots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);
+  const resultSlots = [...slots, ...calculations.map(c => c.slot)];
+  const directlyUsed = new Set(projection === "preview" ? formulaSlots(version.formulaAst) : []);
+  const rawInputColumns = resultSlots.map((slot) => `  toNullable(${rawValue(slot)}) AS input_${slot}_value`);
 
   const projectionColumns =
     projection === "result"
@@ -368,8 +392,8 @@ function derivedCore(
           [
             ...rawInputColumns,
             `  ${value()} AS value`,
-            `  ${slots
-              .filter((slot) => slot !== version.driverSlot && bySlot.get(slot)!.missingPolicy === "omit")
+            `  ${resultSlots
+              .filter((slot) => slot !== version.driverSlot && directlyUsed.has(slot) && (slot >= 8 || bySlot.get(slot)!.missingPolicy === "omit"))
               .map((slot) => `input_${slot}.value IS NULL`)
               .join(" OR ") || "0"} AS missing_input`,
           ].join(",\n");
@@ -384,8 +408,8 @@ function derivedCore(
     (joins.length ? `${joins.join("\n")}\n` : "") +
     // `result` emits only finite, non-null rows; `preview` retains a driver row
     // whatever the formula produced, because the omission itself is the answer.
-    `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}`;
-  return { sql: core, parameters: bag.snapshot(), bucketSeconds, physicalScans: version.inputs.length };
+    `WHERE ${projection === "result" ? "isFinite(value)" : "1"}${inProgress}${calculationGuards.length ? ` AND ${calculationGuards.join(" AND ")}` : ""}`;
+  return { sql: core, parameters: { ...bag.snapshot(), ...calculationParameters }, bucketSeconds, physicalScans: version.inputs.length + calculationScans * 2 };
 }
 
 export function buildDerivedQuery(

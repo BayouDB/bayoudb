@@ -14,6 +14,7 @@
  * in `lib/db/derived.ts`, which can read them.
  */
 
+import { calculationSchema, calculationErrors, usedCalculationSlots } from "./calculations";
 import { validOffsetSeconds, OFFSET_ERROR } from "../query/offset";
 import { validationError, type FieldErrors } from "../errors/application-error";
 import {
@@ -27,6 +28,7 @@ import {
   MAX_DERIVED_INPUTS,
   MAX_DERIVED_SLOT,
   MIN_DERIVED_INPUTS,
+  type DerivedCalculation,
   type DerivedAggregation,
   type DerivedFormulaNode,
   type DerivedLabelMapping,
@@ -42,7 +44,7 @@ import {
   MAX_QUERY_SERIES,
   type LabelFilter,
 } from "../query/contract";
-import { FormulaShapeError, formulaSlots, walkFormula } from "./formula";
+import { FormulaShapeError, walkFormula } from "./formula";
 
 export type DerivedDraftInput = {
   /** Stable identity inside the version. Never an array index. */
@@ -79,6 +81,7 @@ export type DerivedDraftDimension = {
 };
 
 export type DerivedMetricDraft = {
+  calculations?: DerivedCalculation[];
   /**
    * The namespace this derived metric belongs to. Required, and required to
    * match every input's source namespace: an input is pinned by UUID, so a
@@ -156,6 +159,7 @@ export function normalizeDerivedDraft(draft: DerivedMetricDraft): DerivedMetricD
       driverSourceLabelName: trimmedOrNull(dimension.driverSourceLabelName),
     })),
     formulaAst: draft.formulaAst,
+    calculations: (draft.calculations ?? []).map(c => ({ ...c, alias: c.alias.trim(), inputSlots: [...c.inputSlots] })),
   };
 }
 
@@ -208,6 +212,8 @@ export function validateDerivedDraftShape(
   else if (publishing && !isMetricName(draft.name)) push(fields, "name", METRIC_NAME_FORMAT_MESSAGE);
 
   const { inputs } = draft;
+  const calculations = draft.calculations ?? [];
+  for (const error of calculationErrors(inputs, calculations)) push(fields, "calculations", error);
   if (inputs.length < MIN_DERIVED_INPUTS || inputs.length > MAX_DERIVED_INPUTS) {
     push(fields, "inputs", `must contain between ${MIN_DERIVED_INPUTS} and ${MAX_DERIVED_INPUTS} inputs`);
   }
@@ -344,7 +350,7 @@ export function validateDerivedDraftShape(
       walkFormula(draft.formulaAst, (node) => {
         switch (node.kind) {
           case "input":
-            if (!bySlot.has(node.slot)) push(fields, "formulaAst", `references slot ${node.slot}, which is not configured`);
+            if (!bySlot.has(node.slot) && !calculations.some(c => c.slot === node.slot)) push(fields, "formulaAst", `references slot ${node.slot}, which is not configured`);
             return;
           case "constant":
             if (!Number.isFinite(node.value)) push(fields, "formulaAst", "constants must be finite");
@@ -358,7 +364,8 @@ export function validateDerivedDraftShape(
             push(fields, "formulaAst", "contains an unsupported node");
         }
       });
-      const referenced = new Set(formulaSlots(draft.formulaAst));
+      const referenced = usedCalculationSlots(draft.formulaAst, calculations);
+      for (const c of calculations) if (!referenced.has(c.slot)) push(fields, "formulaAst", `does not use calculation ${c.alias}`);
       for (const slot of bySlot.keys()) {
         if (!referenced.has(slot)) push(fields, "formulaAst", `does not use configured slot ${slot}`);
       }
@@ -597,6 +604,8 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
   const body = asObject(input);
   if (!body) throw validationError({ body: ["must be a JSON object"] });
   const fields: FieldErrors = {};
+  const calculations = calculationSchema.array().max(8).safeParse(body.calculations ?? []);
+  if (!calculations.success) push(fields, "calculations", "Invalid analysis calculation settings");
 
   // Structural only: a blank name is a *shape* the transport accepts, because
   // a preview is legitimately run before the metric has been named. Publish
@@ -655,6 +664,7 @@ export function parseDerivedMetricDraft(input: unknown): DerivedMetricDraft {
     driverSlot: body.driverSlot as number,
     outputDimensions,
     formulaAst: formulaAst!,
+    calculations: calculations.success ? calculations.data : [],
   });
 }
 

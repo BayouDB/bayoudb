@@ -101,6 +101,11 @@ export async function previewDerivedMetricUsing(
         ),
     }));
 
+  if (stage === "calculation") for (const c of version.calculations ?? []) {
+    const source = version.inputs.find(i => i.slot === c.inputSlots[0])!;
+    columns.push({ slot: c.slot, alias: c.alias, alignmentByDimension: Object.fromEntries(version.outputDimensions.map(d => [d.name,
+      source.labelMappings.some(m => m.outputDimensionId === d.id) ? "match" as const : "broadcast" as const])) });
+  }
   const byInput: Record<string, { presentRows: number; totalDriverRows: number }> = {};
   for (const column of columns) {
     byInput[String(column.slot)] = {
@@ -210,6 +215,7 @@ async function reviewDerivedMetricSourcesFromViewUsing(
       driverMappingConfirmed: true,
     })),
     formulaAst: view.currentVersion.formulaAst,
+    calculations: view.currentVersion.calculations ?? [],
   };
   const draft = normalizeDerivedDraft(
     driverChanged ? invalidateDriverAlignment(reconstructed) : reconstructed,

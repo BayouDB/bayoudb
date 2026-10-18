@@ -643,6 +643,11 @@ export function DerivedInputsStep({
       input.labelMappings.length > 0 || input.confirmedBroadcastDimensionIds.length > 0);
     if (hadAlignment && !keepsAlignment) clears.push("every alignment answer");
     if (formulaTextReferences(state.formulaText, alias)) clears.push(`the formula, which names ${alias}`);
+    const dependent = (state.draft.calculations ?? []).filter(c => removedSlot !== null && c.inputSlots.includes(removedSlot));
+    if (dependent.length) {
+      clears.push(`analysis inputs ${dependent.map(c => c.alias).join(", ")}`);
+      if (dependent.some(c => formulaTextReferences(state.formulaText, c.alias))) clears.push("the formula using those analyses");
+    }
     return clears;
   }
 

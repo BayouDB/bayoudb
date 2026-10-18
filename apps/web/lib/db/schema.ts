@@ -1,3 +1,4 @@
+import type { DerivedCalculation } from "./metadata-types";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -961,6 +962,7 @@ export const derivedMetricVersions = pgTable(
       .$type<DerivedOutputDimension[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    calculations: jsonb("calculations").$type<DerivedCalculation[]>().notNull().default(sql`'[]'::jsonb`),
     formulaAst: jsonb("formula_ast").$type<DerivedFormulaNode>().notNull(),
     outputUnit: text("output_unit"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -972,6 +974,7 @@ export const derivedMetricVersions = pgTable(
       foreignColumns: [derivedMetricDefinitions.id],
     }).onDelete("restrict"),
     check("derived_metric_versions_version_positive_check", sql`${table.version} > 0`),
+    check("derived_metric_versions_calculations_check", sql`jsonb_typeof(${table.calculations}) = 'array' AND jsonb_array_length(${table.calculations}) <= 8`),
     check(
       "derived_metric_versions_dimensions_shape_check",
       sql`jsonb_typeof(${table.outputDimensions}) = 'array' AND jsonb_array_length(${table.outputDimensions}) <= 32`,

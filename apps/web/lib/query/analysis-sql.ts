@@ -3,7 +3,7 @@ import type { ResolvedMetricVersion } from "./types";
 import { metricCore, type BuiltMetricQuery } from "./sql";
 
 /** All fragments are trusted; input values remain typed ClickHouse parameters. */
-export function buildAnalysisQuery(request: AnalysisRequest, metrics: ResolvedMetricVersion[], tenantId: string, width: number): BuiltMetricQuery {
+export function buildAnalysisCore(request: AnalysisRequest, metrics: ResolvedMetricVersion[], tenantId: string, width: number, canonicalLabels?: string[]): BuiltMetricQuery {
   const parameters: BuiltMetricQuery["parameters"] = {
     analysis_from: { type: "DateTime64(3, 'UTC')", value: request.from.replace("T", " ").replace(/Z$/, "") },
   };
@@ -24,7 +24,15 @@ export function buildAnalysisQuery(request: AnalysisRequest, metrics: ResolvedMe
     if (!range && request.excludeInProgress) sql += ` HAVING output_bucket + INTERVAL ${width - (input.offsetSeconds ?? 0)} SECOND <= now64(3)`;
     const value = operation.kind === "set" ? "sketch" : input.aggregation.kind === "percentiles" ? "values[1] AS value" : "value";
     const complete = operation.kind === "set" || (metrics[index]!.valueType === "string" && input.aggregation.kind === "count") ? "complete" : "toUInt8(1) AS complete";
-    return `i${index} AS (SELECT bucket, projected_labels AS labels, arraySort(arrayZip(mapKeys(projected_labels), mapValues(projected_labels))) AS label_key, ${value}, ${complete} FROM (${sql}))`;
+    let labels = "projected_labels";
+    if (canonicalLabels) {
+      labels = canonicalLabels.length ? `map(${canonicalLabels.map((name, position) => {
+        parameters[`i${index}_label_${position}`] = { type: "String", value: input.groupBy[position]! };
+        parameters[`i${index}_canonical_${position}`] = { type: "String", value: name };
+        return `{i${index}_canonical_${position}:String}, projected_labels[{i${index}_label_${position}:String}]`;
+      }).join(", ")})` : "map()";
+    }
+    return `i${index} AS (SELECT bucket, ${labels} AS labels, arraySort(arrayZip(mapKeys(labels), mapValues(labels))) AS label_key, ${value}, ${complete} FROM (${sql}))`;
   });
   let select: string;
   if (operation.kind === "trend") {
@@ -64,5 +72,10 @@ export function buildAnalysisQuery(request: AnalysisRequest, metrics: ResolvedMe
     }
   }
   return { parameters, sql: `WITH ${inputs.join(",\n")}\nSELECT * FROM (${select}) WHERE complete = 0 OR invalid = 1 OR isFinite(value)
-ORDER BY labels, bucket LIMIT ${request.pointLimit + 1} FORMAT JSONEachRow` };
+` };
+}
+
+export function buildAnalysisQuery(request: AnalysisRequest, metrics: ResolvedMetricVersion[], tenantId: string, width: number): BuiltMetricQuery {
+  const core = buildAnalysisCore(request, metrics, tenantId, width);
+  return { ...core, sql: `${core.sql} ORDER BY labels, bucket LIMIT ${request.pointLimit + 1} FORMAT JSONEachRow` };
 }

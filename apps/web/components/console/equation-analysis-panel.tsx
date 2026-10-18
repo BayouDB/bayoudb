@@ -1,5 +1,7 @@
 "use client";
 
+import type { DerivedCalculation } from "@/lib/db/metadata-types";
+import { scalarCalculation } from "@/lib/derived/calculations";
 import { useId, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +38,7 @@ const hints = {
   set: "Both string metrics must use the same identifiers, such as player IDs in both. Results are approximate; difference means A minus B. Intersection / B is the fraction of B also present in A.",
 };
 
-export function EquationAnalysisPanel({ draft, catalog, query, active }: { draft: DerivedMetricDraft; catalog: SourceCatalog; query: DerivedPreviewQueryState; active: boolean }) {
+export function EquationAnalysisPanel({ draft, catalog, query, active, onPromote }: { draft: DerivedMetricDraft; catalog: SourceCatalog; query: DerivedPreviewQueryState; active: boolean; onPromote?: (calculation: Omit<DerivedCalculation, "slot" | "alias">, asOutput: boolean, context: { timeMode: "series" | "range"; groupBy: string[] }) => void }) {
   const [operation, setOperation] = useState<AnalysisOperation>(defaults.trend);
   const [a, setA] = useState<number | null>(null);
   const [b, setB] = useState<number | null>(null);
@@ -59,7 +61,7 @@ export function EquationAnalysisPanel({ draft, catalog, query, active }: { draft
   const outputs = operation.kind === "trend" ? ["slope", "line", "time_to_threshold"] : operation.kind === "slo" ? ["compliance", "burn_rate", "budget_remaining"] : operation.kind === "set" ? ["union", "intersection", "difference", "jaccard", "intersection_ratio"] : [];
   const options = draft.inputs.map((input) => ({ value: String(input.slot), label: `${input.alias} · ${input.aggregation}` }));
   return <section aria-label="Deep analysis" className="grid gap-3" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); if (!blocker) preview.run(); } }}>
-    <p className="text-muted-foreground text-xs">Uses input filters and offsets. Missing counterparts are omitted. Analysis is not saved with the equation.</p>
+    <p className="text-muted-foreground text-xs">Uses input filters and offsets. Missing counterparts are omitted. Use an analysis as an equation input or output to save its calculation.</p>
     <div className="flex flex-wrap gap-2">
       <Choice label="Analysis" value={operation.kind} items={[{ value: "trend", label: "Trend" }, { value: "correlation", label: "Correlation" }, { value: "slo", label: "SLO" }, { value: "set", label: "Set comparison" }]} onChange={(kind) => { setOperation(defaults[kind as AnalysisOperation["kind"]]); if (kind === "trend" || kind === "correlation") setTimeMode("series"); }} />
       {outputs.length ? <Choice label="Analysis output" value={operation.kind === "correlation" ? "" : operation.output} items={outputs.map((value) => ({ value, label: value === "intersection_ratio" ? "Intersection / B" : value.replaceAll("_", " ") }))} onChange={(value) => {
@@ -80,6 +82,7 @@ export function EquationAnalysisPanel({ draft, catalog, query, active }: { draft
     {timeMode === "range" ? <p className="text-muted-foreground text-xs">Merges each input’s full window before calculating one stat per group. Use input offsets to compare different windows.</p> : null}
     <div className="flex flex-wrap items-center gap-2"><span className="text-xs">Split analysis by</span>{labels.map((label) => <span key={label} className="flex items-center gap-1"><Checkbox aria-label={`Split analysis by ${label}`} checked={groupBy.includes(label)} onCheckedChange={(checked) => setGroupBy(checked ? [...groupBy, label] : groupBy.filter((name) => name !== label))} /><span className="font-mono text-xs">{label}</span></span>)}{!groupBy.length ? <span className="text-muted-foreground text-xs">All labels combined</span> : null}</div>
     <div className="flex items-center gap-2"><Checkbox id="analysis-auto" checked={auto} onCheckedChange={(value) => setAuto(Boolean(value))} /><FieldLabel htmlFor="analysis-auto" className="text-xs">Auto analysis</FieldLabel><Button className="ml-auto" size="xs" variant="outline" disabled={Boolean(blocker) || preview.loading} onClick={preview.run}>{preview.loading ? "Analyzing…" : "Run analysis"}</Button></div>
+    {onPromote ? <div className="flex flex-wrap gap-2"><Button type="button" size="xs" variant="outline" disabled={Boolean(blocker)} onClick={() => onPromote({ operation, inputSlots: slots, ...(scalarCalculation({ slot: 8, alias: "analysis", operation, inputSlots: slots }) ? { bucketSeconds: Number(query.bucketSeconds) } : {}) }, false, { timeMode, groupBy })}>Use as equation input</Button><Button type="button" size="xs" variant="outline" disabled={Boolean(blocker)} onClick={() => onPromote({ operation, inputSlots: slots, ...(scalarCalculation({ slot: 8, alias: "analysis", operation, inputSlots: slots }) ? { bucketSeconds: Number(query.bucketSeconds) } : {}) }, true, { timeMode, groupBy })}>Use as equation output</Button><p className="text-xs text-muted-foreground">Saved analyses use the equation’s dimensions. Review alignment and preview before publishing.</p></div> : null}
     {blocker ? <p role="status" className="text-muted-foreground text-xs">{blocker}</p> : null}
     {preview.error ? <Alert variant="danger"><AlertDescription>{errorMessage}</AlertDescription></Alert> : null}
     {result ? <>

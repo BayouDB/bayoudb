@@ -1,5 +1,6 @@
 import "server-only";
 
+import { calculationSymbols, calculationSignature } from "../derived/calculations";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
@@ -8,6 +9,7 @@ import {
   type DerivedMetricDraft,
 } from "../derived/draft";
 import {
+  formulaSignature,
   minimumBucketSeconds,
   renderFormulaSummary,
 } from "../derived/formula";
@@ -19,6 +21,7 @@ import { getDb, type Database, type DatabaseTransaction } from "./client";
 import type { DefinitionAuthorization } from "./definition-commands";
 import { assertLiveNamespaceUsing } from "./namespaces";
 import {
+  type DerivedCalculation,
   type DerivedAggregation,
   type DerivedFormulaNode,
   type DerivedLabelMapping,
@@ -77,6 +80,7 @@ export type DerivedMetricVersionView = {
   driverSlot: number;
   outputDimensions: DerivedOutputDimension[];
   formulaAst: DerivedFormulaNode;
+  calculations?: DerivedCalculation[];
   formulaSummary: string;
   outputUnit: string | null;
   minimumGranularitySeconds: number;
@@ -151,6 +155,7 @@ export type ResolvedDerivedMetricVersion = {
   driverSlot: number;
   outputDimensions: DerivedOutputDimension[];
   formulaAst: DerivedFormulaNode;
+  calculations?: DerivedCalculation[];
   outputUnit: string | null;
   minimumGranularitySeconds: number;
   dependencyStatus: DerivedDependencyStatus;
@@ -332,6 +337,7 @@ type VersionRow = {
   driverInputId: string;
   outputDimensions: DerivedOutputDimension[];
   formulaAst: DerivedFormulaNode;
+  calculations?: DerivedCalculation[];
   outputUnit: string | null;
 };
 
@@ -361,6 +367,7 @@ const VERSION_COLUMNS = {
   driverInputId: derivedMetricVersions.driverInputId,
   outputDimensions: derivedMetricVersions.outputDimensions,
   formulaAst: derivedMetricVersions.formulaAst,
+  calculations: derivedMetricVersions.calculations,
   outputUnit: derivedMetricVersions.outputUnit,
 } as const;
 
@@ -411,9 +418,10 @@ function versionView(
     driverSlot: driver.slot,
     outputDimensions: version.outputDimensions,
     formulaAst: version.formulaAst,
+    calculations: version.calculations ?? [],
     formulaSummary: renderFormulaSummary(
       version.formulaAst,
-      new Map(inputs.map((input) => [input.slot, input.alias])),
+      new Map(calculationSymbols({ inputs, calculations: version.calculations }).map((input) => [input.slot, input.alias])),
     ),
     outputUnit: version.outputUnit,
     // A pin whose source row is gone contributes no granularity. Falling back
@@ -631,6 +639,7 @@ export async function resolveDerivedMetricVersionUsing(
   const rows = await database
     .select({
       ...INPUT_COLUMNS,
+      sourceMetricVersion: metricDefinitionVersions.version,
       valueType: metricDefinitionVersions.valueType,
       granularitySeconds: metricDefinitionVersions.granularitySeconds,
       sourceLabels: metricDefinitionVersions.labels,
@@ -677,6 +686,7 @@ export async function resolveDerivedMetricVersionUsing(
     driverSlot: driver.slot,
     outputDimensions: version.outputDimensions,
     formulaAst: version.formulaAst,
+    calculations: version.calculations ?? [],
     outputUnit: version.outputUnit,
     minimumGranularitySeconds: granularities.length ? minimumBucketSeconds(granularities) : 0,
     dependencyStatus,
@@ -785,6 +795,14 @@ export function validateDraftAgainstSources(
     }
   }
 
+  for (const c of draft.calculations ?? []) {
+    if (c.bucketSeconds !== undefined && c.inputSlots.some(slot => {
+      const input = draft.inputs.find(i => i.slot === slot);
+      const source = input && sources.get(input.sourceMetricVersionId);
+      return source && c.bucketSeconds! % source.granularitySeconds !== 0;
+    })) push("calculations", `${c.alias}: sampling interval must be a multiple of every source resolution`);
+  }
+
   if (granularities.length) {
     const minimum = minimumBucketSeconds(granularities);
     if (minimum * 1000 > MAX_QUERY_RANGE_MS) {
@@ -844,6 +862,7 @@ async function insertVersion(
     driverInputId,
     outputDimensions: storedDimensions(draft),
     formulaAst: draft.formulaAst,
+    calculations: draft.calculations ?? [],
     outputUnit: draft.outputUnit,
   });
   await tx.insert(derivedMetricInputs).values(
@@ -919,12 +938,13 @@ export async function createDerivedMetricUsing(
  * unless it mints.
  */
 export function derivedVersionSignature(
-  draft: Pick<DerivedMetricDraft, "outputUnit" | "driverSlot" | "formulaAst" | "outputDimensions" | "inputs">,
+  draft: Pick<DerivedMetricDraft, "outputUnit" | "driverSlot" | "formulaAst" | "outputDimensions" | "inputs" | "calculations">,
 ): string {
   return JSON.stringify({
     outputUnit: draft.outputUnit,
     driverSlot: draft.driverSlot,
-    formulaAst: draft.formulaAst,
+    formulaAst: formulaSignature(draft.formulaAst),
+    calculations: calculationSignature(draft.calculations),
     dimensions: [...draft.outputDimensions]
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map((dimension) => [dimension.id, dimension.name, dimension.driverSourceLabelName]),
@@ -953,12 +973,13 @@ export function derivedVersionSignature(
  * against a persisted version.
  */
 export function persistedVersionSignature(
-  version: Pick<DerivedMetricVersionView, "driverSlot" | "outputDimensions" | "formulaAst" | "outputUnit" | "inputs">,
+  version: Pick<DerivedMetricVersionView, "driverSlot" | "outputDimensions" | "formulaAst" | "outputUnit" | "inputs" | "calculations">,
 ): string {
   return derivedVersionSignature({
     outputUnit: version.outputUnit,
     driverSlot: version.driverSlot,
     formulaAst: version.formulaAst,
+    calculations: version.calculations ?? [],
     outputDimensions: version.outputDimensions.map((dimension) => ({ ...dimension, driverMappingConfirmed: true })),
     inputs: version.inputs.map((input) => ({
       ...input,
@@ -1039,6 +1060,7 @@ export async function updateDerivedMetricUsing(
           driverSlot: driver.slot,
           outputDimensions: current.outputDimensions,
           formulaAst: current.formulaAst,
+          calculations: current.calculations,
           outputUnit: current.outputUnit,
           inputs: currentInputs.map(inputView),
         }) !== derivedVersionSignature(draft);

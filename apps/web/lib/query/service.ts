@@ -215,6 +215,8 @@ export async function executeQueryUsing(
     });
     return {
       ...envelope,
+      ...(derived.unit ? { unit: derived.unit } : {}),
+      ...(derived.notices ? { notices: derived.notices } : {}),
       series: derived.series.map((series) => ({
         sourceVersionId: derived.sourceVersionId,
         version: derived.version,

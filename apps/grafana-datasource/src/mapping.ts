@@ -68,12 +68,13 @@ export function responseToFrames(response: BayouApiResponse, refId: string, time
     return {
       ...samplingFrameMeta(series.sampling),
       ...(estimates ? { meta: { notices: [{ severity: "info" as const, text: "Approximate most frequent values. Category membership may change; omitted values are unknown, not zero. Count bounds and observation totals are in Query Inspector metadata." }], custom: { estimates } } } : {}),
+      ...(response.notices?.length ? { meta: { notices: response.notices.map(text => ({ severity: "info" as const, text })), custom: {} } } : {}),
       name,
       refId,
       length: points.length,
       fields: [
         ...(timeMode === "range" ? [] : [{ name: "Time", type: "time" as const, values: points.map(({ time }) => time), config: {} }]),
-        { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name }, labels: series.measurement.kind === "top_values" ? { ...series.labels, bayou_category: series.measurement.value } : series.labels },
+        { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name, ...(response.unit ? { unit: response.unit } : {}) }, labels: series.measurement.kind === "top_values" ? { ...series.labels, bayou_category: series.measurement.value } : series.labels },
       ],
     };
   });

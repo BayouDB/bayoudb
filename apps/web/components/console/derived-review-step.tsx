@@ -167,6 +167,16 @@ export function DerivedReviewStep({
         </span>
       </Section>
 
+      {draft.calculations?.length ? <Section title="Saved analysis calculations" step="calculate" onEditStep={onEditStep}>
+        {draft.calculations.map(c => <p key={c.slot} className="text-xs"><strong>{c.alias}</strong>: {c.operation.kind} {c.operation.kind === "correlation" ? "" : c.operation.output.replaceAll("_", " ")}
+          {" · "}{c.inputSlots.map(slot => draft.inputs.find(i => i.slot === slot)?.alias ?? "missing input").join(", ")}
+          {c.bucketSeconds ? ` · samples every ${c.bucketSeconds}s · whole-range output` : " · uses query window"}
+          {c.operation.kind === "slo" ? ` · objective ${c.operation.objective}` : ""}
+          {c.operation.kind === "trend" && c.operation.threshold !== undefined ? ` · threshold ${c.operation.threshold}` : ""}
+          {c.operation.kind === "set" ? " · approximate; shared entity identifiers required" : ""}
+        </p>)}
+      </Section> : null}
+
       <Section title="Inputs and alignment" step="inputs" onEditStep={onEditStep}>
         <div className="max-w-full overflow-auto">
           <Table aria-label="Source versions" className="text-xs">

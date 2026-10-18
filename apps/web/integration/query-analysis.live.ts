@@ -1,3 +1,5 @@
+import type { DerivedMetricDraft } from "../lib/derived/draft";
+import type { DerivedMetricMutationResult, DerivedMetricAuthoringView } from "../lib/db/derived";
 import { expect, test } from "bun:test";
 import { FullStackFixture } from "./full-stack-fixture";
 import { buildAnalysisApiRequest } from "../../grafana-datasource/src/analysis";
@@ -51,5 +53,44 @@ test("authenticated analysis and Grafana alert adapter agree against real catalo
     expect(ratioAlert.frames[0].fields).toHaveLength(1);
     expect(ratioAlert.frames[0].fields[0].values).toEqual([.5]);
     expect(ratioAlert.frames[0].fields[0].config.unit).toBe("percentunit");
+    const draft: DerivedMetricDraft = { namespaceId, name: "published_overlap", description: null, enabled: true, outputUnit: "percentunit", driverSlot: 0,
+      outputDimensions: [{ id: "region", name: "region", driverSourceLabelName: "region", driverMappingConfirmed: true }],
+      inputs: [0,1].map(slot => ({ slot, alias: `players_${slot}`, sourceDefinitionId: strings.definitionId, sourceMetricVersionId: strings.metricId,
+        aggregation: "approx_distinct", percentileLevel: null, aggregationConfirmed: true, filters: [],
+        labelMappings: [{ outputDimensionId: "region", sourceLabelName: "region" }], confirmedBroadcastDimensionIds: [], missingPolicy: "omit", offsetSeconds: slot * 86400 })),
+      calculations: [{ slot: 8, alias: "returning", operation: { kind: "set", output: "intersection_ratio" }, inputSlots: [0,1] }],
+      formulaAst: { kind: "input", slot: 8 } };
+    const preview = await fixture.mutate<{ rows: { value: number }[]; columns: { alias: string }[] }>(cookie, "/api/control/derived/preview", { stage: "calculation", draft,
+      query: { ...bounds, timeMode: "range", groupBy: ["region"] } });
+    expect(preview.rows[0]!.value).toBe(.5);
+    expect(preview.columns.map(c => c.alias)).toContain("returning");
+    const saved = await fixture.mutate<DerivedMetricMutationResult>(cookie, "/api/control/derived", draft);
+    expect(saved.version).toBe(1);
+    const query = { ...bounds, namespaceId, timeMode: "range", groupBy: ["region"], source: { kind: "derived_metric", definitionId: saved.definitionId } };
+    const published = await read("", query);
+    expect(published.series[0].points[0].value).toBe(.5);
+    expect(published.notices[0]).toContain("Approximate");
+    const frame = await read("/grafana", { ...bounds, query: { refId: "A", namespaceId, sourceKind: "derived_metric", definitionId: saved.definitionId, timeMode: "range", groupBy: ["region"] } });
+    expect(frame.frames[0].fields[0].values).toEqual([.5]);
+    expect(frame.frames[0].fields[0].config.unit).toBe("percentunit");
+    expect(frame.frames[0].meta.notices[0].text).toContain("Approximate");
+    const reopened = await (await fetch(`${fixture.controlOrigin}/api/control/derived/${saved.definitionId}`, { headers: { cookie } })).json() as DerivedMetricAuthoringView;
+    expect(reopened.currentVersion.calculations).toEqual(draft.calculations);
+    const unchanged = await fixture.request<DerivedMetricMutationResult>(cookie, "PATCH", `/api/control/derived/${saved.definitionId}`, { ...draft, revision: saved.revision });
+    expect(unchanged.versionCreated).toBe(false);
+    const changed = { ...draft, calculations: [{ ...draft.calculations![0]!, operation: { kind: "set" as const, output: "union" as const } }] };
+    const updated = await fixture.request<DerivedMetricMutationResult>(cookie, "PATCH", `/api/control/derived/${saved.definitionId}`, { ...changed, revision: unchanged.revision });
+    expect(updated.version).toBe(2);
+    expect((await read("", query)).series[0].points[0].value).toBe(2);
+    expect((await read("", { ...query, source: { ...query.source, version: { mode: "number", number: 1 } } })).series[0].points[0].value).toBe(.5);
+    const reviewed = await fixture.mutate<{ draft: DerivedMetricDraft }>(cookie, `/api/control/derived/${saved.definitionId}/review-source-update`, { revision: updated.revision });
+    expect(reviewed.draft.calculations).toEqual(changed.calculations);
+    const metadata = await (await fetch(`${fixture.controlOrigin}/api/query/v1/metadata?namespaceId=${namespaceId}`, { headers: { authorization: `Bearer ${key.key}` } })).json();
+    const entry = metadata.definitions.find((item: { definitionId: string }) => item.definitionId === saved.definitionId);
+    expect(entry.analysis.notices[0]).toContain("Approximate");
+    expect(entry.calculations).toBeUndefined();
+    expect((await post("", query, "Bearer wrong")).status).toBe(401);
+    expect((await post("", { ...query, namespaceId: crypto.randomUUID() })).status).toBe(404);
+
   } finally { await fixture.stop(); }
 }, 180_000);

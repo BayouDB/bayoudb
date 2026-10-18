@@ -10,6 +10,7 @@ import "server-only";
  * is why `mapPreviewRows` inspects flags and never arithmetic.
  */
 
+import { calculationSymbols } from "./calculations";
 import { eq, inArray } from "drizzle-orm";
 
 import type { Database } from "../db/client";
@@ -100,7 +101,7 @@ export async function validateDraftUsing(
   try {
     formulaSummary = renderFormulaSummary(
       draft.formulaAst,
-      new Map(draft.inputs.map((input) => [input.slot, input.alias])),
+      new Map(calculationSymbols(draft).map((input) => [input.slot, input.alias])),
     );
   } catch {
     // A formula too broken to render is already in `diagnostics`; an empty
@@ -136,7 +137,7 @@ export async function resolveDraftForPreviewUsing(
       sourceDefinitionId: input.sourceDefinitionId,
       sourceMetricVersionId: input.sourceMetricVersionId,
       sourceDefinitionName: null,
-      sourceMetricVersion: null,
+      sourceMetricVersion: source.version,
       aggregation: input.aggregation,
       percentileLevel: input.percentileLevel,
       filters: input.filters,
@@ -164,6 +165,7 @@ export async function resolveDraftForPreviewUsing(
     driverSlot: draft.driverSlot,
     outputDimensions,
     formulaAst: draft.formulaAst,
+    calculations: draft.calculations ?? [],
     outputUnit: draft.outputUnit,
     minimumGranularitySeconds: minimumBucketSeconds(inputs.map((input) => input.granularitySeconds)),
     dependencyStatus: { status: "current", issues: [] },
@@ -215,7 +217,7 @@ export function mapPreviewRows(
   rows: readonly Record<string, unknown>[],
   stage: DerivedPreviewStage,
 ): DerivedAlignmentPreviewRow[] | DerivedCalculationPreviewRow[] {
-  const slots = version.inputs.map((input) => input.slot).sort((a, b) => a - b);
+  const slots = [...version.inputs, ...(stage === "calculation" ? version.calculations ?? [] : [])].map((input) => input.slot).sort((a, b) => a - b);
   const base = (row: Record<string, unknown>): DerivedAlignmentPreviewRow => ({
     bucket: typeof row.bucket === "string" ? row.bucket : "",
     labels: (row.labels ?? {}) as Record<string, string>,

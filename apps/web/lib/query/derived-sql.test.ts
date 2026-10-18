@@ -425,7 +425,9 @@ FORMAT JSONEachRow`,
   });
 
   test("the alignment projection emits raw inputs and never compiles the formula", () => {
-    const built = buildDerivedQuery(version(), request(), "alignment_preview", "default");
+    const draft = version();
+    Object.defineProperty(draft, "formulaAst", { get() { throw new Error("alignment must not read the formula"); } });
+    const built = buildDerivedQuery(draft, request(), "alignment_preview", "default");
     // The per-input CTEs still project their own `value`; what matters is the
     // final SELECT list, which is where a compiled formula would appear.
     const projection = built.sql.slice(built.sql.indexOf("\nSELECT\n"), built.sql.indexOf("\nFROM input_"));

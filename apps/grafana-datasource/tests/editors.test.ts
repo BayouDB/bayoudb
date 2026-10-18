@@ -1070,3 +1070,13 @@ test("set outputs preserve whole-range stats and explain the ratio denominator",
   (elements(metrics.tree, "button").find(node => text(node) === "Analysis")!.props.onClick as () => void)();
   expect(metrics.patches.at(-1)!.timeMode).toBe("range");
 });
+
+test("selecting a saved analysis equation applies its shape and exposes its constraints", async () => {
+  const definition: BayouDerivedDefinitionMetadata = { ...derivedDefinition, analysis: { timeMode: "range", notices: ["Approximate set cardinality"] } };
+  const initial = await render({ query: { ...baseQuery, sampling: "auto", ranking: { direction: "top", limit: 5, by: "range" } }, definitions: [...definitions, definition] });
+  choose(dropdown(initial.tree, "bayou-metric"), definition.definitionId);
+  expect(initial.patches.at(-1)).toMatchObject({ sourceKind: "derived_metric", timeMode: "range", sampling: "off", ranking: undefined });
+  const selected = await render({ query: { ...derivedQuery, ...initial.patches.at(-1) }, definitions: [definition] });
+  expect(text(selected.tree)).toContain("Requires Entire range (stat)");
+  expect(text(selected.tree)).toContain("Approximate set cardinality");
+});

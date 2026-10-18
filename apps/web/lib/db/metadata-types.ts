@@ -1,3 +1,4 @@
+import type { AnalysisOperation } from "../query/analysis-contract";
 export type TaggedScalar =
   | { type: "string"; value: string }
   /** Canonical, non-exponent decimal string; never a JavaScript number. */
@@ -159,3 +160,14 @@ export const MAX_DERIVED_INPUTS = 8;
 export const MAX_DERIVED_SLOT = MAX_DERIVED_INPUTS - 1;
 export const MAX_DERIVED_DIMENSIONS = 32;
 export const MAX_DERIVED_FORMULA_NODES = 64;
+
+/** Named query-time analysis result. Source slots always refer to pinned base inputs. */
+export type DerivedCalculation = {
+  slot: number;
+  alias: string;
+  operation: AnalysisOperation;
+  inputSlots: number[];
+  /** Required for range-valued trend/correlation, whose samples remain bucketed. */
+  bucketSeconds?: number;
+};
+export const MAX_DERIVED_CALCULATIONS = 8;

@@ -2,7 +2,7 @@
 
 **Equation** is the operator-facing name for a derived metric. The internal `derived_metric` discriminant, `/metrics/derived` routes, database tables, TypeScript domain symbols, and Query API wire values remain derived-metric contracts.
 
-A **derived metric** is a named, versioned, query-time calculation over one through eight existing metric aggregates. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
+A **derived metric** is a named, versioned, query-time calculation over one through eight pinned base metrics, optionally composed through named analyses. It is a first-class catalog object and a reusable query source — not a Grafana-only expression, not an ingestion rule, and not a materialized table. [`specs/derived-metrics.md`](../../specs/derived-metrics.md) is the product specification; this page is the durable record of the architectural decisions it settles and the contracts everything downstream must hold to.
 ## Operator terminology and automatic alignment
 
 **Base metric** is the operator-facing name for the internal `driver` contract. Internal fields such as `driverSlot`, database columns, AST nodes, and Query API values remain unchanged. The base metric decides which buckets and label combinations appear.
@@ -45,8 +45,7 @@ production builder. Whole-range previews forbid an interval and merge each input
 before evaluating arithmetic, matching the catalog and chart-equation query semantics.
 Chart/table results preserve gaps, omission reasons, and their original label schema
 while edits mark them stale. Optional automatic refresh is cancellable and coalesced;
-invalid text never executes the previous AST. Exploratory analysis uses the separate
-analysis endpoint and cannot be published as equation evidence.
+invalid text never executes the previous AST. Exploration uses the analysis endpoint. Promoting an analysis into a named calculation makes it part of the versioned equation and its production preview.
 
 ## Chart equations in Grafana
 
@@ -379,3 +378,45 @@ does not reopen it, because the per-input-subquery shape needs one scan and no
 join at one input and is therefore strictly below the two-input cell already
 measured. The 1–8-input contract in §3 continues to rely on the ordinary Query
 API request limits and the bounded per-query budget.
+
+## Composable analysis calculations
+
+An equation may retain up to eight named analysis calculations alongside its one
+through eight pinned metric inputs. Calculation slots 8–15 are stable formula
+operands; metric slots remain 0–7. Analyses reference base slots, and arithmetic
+references either kind. This bounded graph supports analysis-only publication and
+analysis outputs combined with aggregates; saved equations and analyses are not
+recursive source selectors. Limits apply to the entire definition.
+
+Every calculation retains its operation and ordered source slots. Source filters,
+offsets, pins, and canonical dimension mappings belong to the existing inputs.
+Analysis sources must map exactly the same canonical dimensions (source label names
+may differ); no implicit set broadcast or missing-as-zero is allowed inside an
+analysis. A calculation inherits those dimensions and can broadcast only over the
+outer driver's additional dimensions. Query filters reach each mapped source before
+aggregation. Missing or undefined analysis results omit the arithmetic result.
+
+Set/SLO calculations inherit series or whole-range evaluation from the query.
+Trend lines require series evaluation. Correlation, slope, and threshold-time
+calculations require whole-range evaluation and retain an explicit sampling interval;
+there is no automatic scalar-to-series broadcast. All temporal constraints are
+validated before execution. The UI exposes these requirements with the calculation.
+
+Execution composes the existing analysis SQL core and driver-shaped arithmetic into
+one bounded statement, with typed parameters and unique aggregate join keys. Per
+`query-join-filter-before` and `schema-pk-filter-on-orderby`, every source is filtered
+by tenant, pinned metric version, and shifted time before merging/alignment. Invalid
+SLO counts and incomplete string states fail closed, including in arithmetic and
+preview. Set ratios should use intersection_ratio so numerator and denominator
+share Theta estimation. Sampling/ranking of equations containing analyses is
+initially rejected rather than dropping completeness checks or changing fit inputs.
+Each analysis adds source scans for its output and its global validity guard; the
+compiler includes both in its scan count. The eight-calculation correctness test
+is not a performance capacity guarantee. Existing per-query execution budgets apply.
+
+Calculations are immutable version metadata. Reopening, source review, comparison,
+preview, publication, catalog querying, and Grafana alert evaluation retain them.
+Console exploration can promote a result into the formula or select it as the final
+output; review always executes the saved calculation. Grafana catalog selection
+queries the same definition and needs no Grafana expression. Query-time parameter
+schemas and recursively referencing saved equations are separate future work.

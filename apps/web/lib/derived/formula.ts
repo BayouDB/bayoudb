@@ -185,3 +185,8 @@ export function renderFormulaText(
 ): string {
   return renderFormula(root, aliasBySlot, { "*": "*", "/": "/" });
 }
+
+/** Stable across JSONB key ordering, while preserving the exact arithmetic tree. */
+export function formulaSignature(root: DerivedFormulaNode): string {
+  return renderFormulaText(root, new Map(formulaSlots(root).map(slot => [slot, `slot_${slot}`])));
+}

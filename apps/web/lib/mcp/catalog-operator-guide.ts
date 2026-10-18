@@ -65,7 +65,8 @@ export const catalogOperatorGuide = {
       "An equation is a versioned query-time calculation over one to eight pinned base metric versions in the same namespace. It does not change ingestion or materialize a table.",
       "Every input chooses an aggregate. aggregationConfirmed must be true after the operator has deliberately selected it. percentile requires percentileLevel; all other aggregations use null.",
       "driverSlot owns the output rows and dimensions. With one input, it must be that input's slot and outputDimensions is empty for a global source.",
-      "A non-driver must map or explicitly broadcast every output dimension. Its missingPolicy is omit or zero. A formula AST must reference every configured input and may use input, constant, negate, and binary +, -, *, / nodes only.",
+      "A non-driver must map or explicitly broadcast every output dimension. Its missingPolicy is omit or zero. A formula AST must use every configured source directly or through a calculation and may use input, constant, negate, and binary +, -, *, / nodes only.",
+      "Optional calculations contains up to eight named analyses: {slot:8..15, alias, operation, inputSlots:[base slots], bucketSeconds?}. Formula input nodes may reference these slots. Analyses use the same operation schema as Query API analysis (set, SLO, trend, correlation). Set/SLO inherit the query time mode; trend line requires series; correlation and other trend outputs require range plus an explicit sampling bucketSeconds. Sources must map the same canonical dimensions. Every configured calculation must be used. Sampling and ranking are unavailable for analysis equations.",
       "The output's minimum cadence is the least common multiple of all input granularities. A one-input equation therefore retains its source cadence.",
     ],
     fiveSecondEventsPerSecondExample: {

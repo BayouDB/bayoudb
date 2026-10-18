@@ -54,3 +54,13 @@ test("TopK disables sampling and carries category identity, bounds and missing m
   expect(frame.fields[1]!.values).toEqual([100,null,120]);
   expect(frame.meta!.custom.estimates).toEqual([{ bucket: from.toISOString(), error: 5, total: 500 }, { bucket: "2026-01-01T00:03:00Z", error: 8, total: 600 }]);
 });
+
+test("saved analysis equations retain units and approximation notices in catalog frames", () => {
+  const frame = responseToFrames({ apiVersion: "v1", source: { namespaceId, kind: "derived_metric", definitionId },
+    from: from.toISOString(), to: to.toISOString(), unit: "percentunit", notices: ["Approximate set cardinality"],
+    series: [{ sourceVersionId: definitionId, version: 1, measurement: { kind: "derived" }, labels: { region: "us" }, points: [{ bucket: from.toISOString(), value: .5 }] }] }, "A", "range")[0]!;
+  expect(frame.fields).toHaveLength(1);
+  expect(frame.fields[0]!.config.unit).toBe("percentunit");
+  expect(frame.fields[0]!.values).toEqual([.5]);
+  expect(frame.meta!.notices[0]!.text).toContain("Approximate");
+});

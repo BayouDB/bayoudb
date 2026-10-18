@@ -10,7 +10,8 @@ import { CompletionTextarea } from "@/components/ui/completion-textarea";
 import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MAX_DERIVED_FORMULA_NODES } from "@/lib/db/metadata-types";
-import type { DerivedDraftInput } from "@/lib/derived/draft";
+import { calculationSymbols } from "@/lib/derived/calculations";
+import { EquationCalculationsEditor } from "./equation-calculations-editor";
 import {
   DERIVED_TEMPLATES,
   readableCompilation,
@@ -64,7 +65,7 @@ export function DerivedFormulaEditor({
   onChange,
 }: {
   value: string;
-  inputs: readonly DerivedDraftInput[];
+  inputs: readonly { slot: number; alias: string; sourceMetricVersionId?: string; aggregation?: string; inputSlots?: number[] }[];
   catalog: SourceCatalog;
   compilation: FormulaTextCompilation;
   maxNodes: number;
@@ -130,6 +131,7 @@ export function DerivedFormulaEditor({
   const nodeCount = compilation.ok ? compilation.nodeCount : 0;
   const parsed = readableCompilation(compilation, inputs);
   const covered = compilation.ok ? new Set(compilation.usedSlots) : new Set<number>();
+  for (const input of inputs) if (covered.has(input.slot)) for (const slot of input.inputSlots ?? []) covered.add(slot);
 
   return (
     <Field className="gap-1" data-invalid={showError ? true : undefined}>
@@ -149,7 +151,7 @@ export function DerivedFormulaEditor({
         onComplete={commit}
         options={matches.map((input) => {
           const source = catalog.find((candidate) => candidate.sourceMetricVersionId === input.sourceMetricVersionId);
-          return { value: input.alias, label: <span className="grid gap-0.5"><span className="font-mono">{input.alias}</span><span className="text-muted-foreground">{source ? `${source.definitionName} v${source.version} · ${input.aggregation}` : input.aggregation}</span></span> };
+          return { value: input.alias, label: <span className="grid gap-0.5"><span className="font-mono">{input.alias}</span><span className="text-muted-foreground">{source ? `${source.definitionName} v${source.version} · ${input.aggregation}` : input.aggregation ?? "Analysis result"}</span></span> };
         })}
         onChange={(event) => {
           onChange(event.target.value);
@@ -195,7 +197,7 @@ export function DerivedFormulaEditor({
         {inputs.map((input) => <Badge key={input.slot} variant={covered.has(input.slot) ? "ok" : "warn"}>{input.alias}{covered.has(input.slot) ? "" : " unused"}</Badge>)}
       </div> : null}
       <FieldDescription className="text-xs">
-        Tab completes an input; Enter adds a line; Ctrl/Cmd+Enter runs preview. Use <code>+ - * /</code>, and brackets. Every input has to appear.
+        Tab completes an input; Enter adds a line; Ctrl/Cmd+Enter runs preview. Use <code>+ - * /</code>, and brackets. Use every input directly or through an analysis.
       </FieldDescription>
     </Field>
   );
@@ -226,12 +228,14 @@ export function DerivedCalculateStep({
     <div className="grid content-start gap-3">
       <DerivedFormulaEditor
         value={state.formulaText}
-        inputs={state.draft.inputs}
+        inputs={calculationSymbols(state.draft)}
         catalog={catalog}
         compilation={state.formulaCompilation}
         maxNodes={MAX_DERIVED_FORMULA_NODES}
         onChange={(text) => onChange(setFormulaText(state, text))}
       />
+
+      <EquationCalculationsEditor state={state} onChange={onChange} />
 
       {/* Templates are a starting point, not a mode: they write editable text
           and then get out of the way. */}
@@ -319,7 +323,7 @@ export function DerivedCalculateStep({
         <section className="grid gap-0.5">
           <FieldTitle className="text-xs">Inputs you can name</FieldTitle>
           <span className="text-muted-foreground font-mono text-xs">
-            {state.draft.inputs.map(({ alias }) => alias).join(", ")}
+            {calculationSymbols(state.draft).map(({ alias }) => alias).join(", ")}
           </span>
         </section>
       )}

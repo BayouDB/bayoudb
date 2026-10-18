@@ -1,3 +1,4 @@
+import { calculationMetadata } from "../derived/calculations";
 import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
@@ -17,6 +18,8 @@ export type DerivedQuerySeries = {
 };
 
 export type DerivedQueryExecutionResult = {
+  unit?: string;
+  notices?: string[];
   sourceVersionId: string;
   version: number;
   series: DerivedQuerySeries[];
@@ -172,6 +175,8 @@ export async function executeDerivedQueryUsing(
   return {
     sourceVersionId: version.sourceVersionId,
     version: version.version,
+    ...(version.outputUnit ? { unit: version.outputUnit } : {}),
+    ...(version.calculations?.length ? { notices: calculationMetadata(version.calculations).analysis!.notices } : {}),
     series: [...seriesByKey.values()].sort((a, b) => utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels))),
   };
 }

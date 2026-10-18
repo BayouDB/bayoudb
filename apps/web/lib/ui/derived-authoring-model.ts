@@ -1,3 +1,4 @@
+import { calculationSymbols, calculationSignature, calculationMetadata } from "../derived/calculations";
 import { compileFormulaExpression, type FormulaTextCompilation } from "../derived/expression";
 import type { Definition } from "@/components/console/api";
 import type { QueryRequest } from "@/lib/query/contract";
@@ -18,7 +19,7 @@ import {
   type DerivedMetricDraft,
   type DerivedPreviewQuery,
 } from "@/lib/derived/draft";
-import { minimumBucketSeconds, renderFormulaSummary, renderFormulaText } from "@/lib/derived/formula";
+import { minimumBucketSeconds, renderFormulaSummary, renderFormulaText, formulaSignature } from "@/lib/derived/formula";
 
 import { localDateTime } from "./time";
 import type { LabelFilter } from "@/lib/query/contract";
@@ -214,12 +215,12 @@ export type DerivedAuthoringState = {
 const ZERO: DerivedFormulaNode = { kind: "constant", value: 0 };
 
 function aliasesOf(draft: DerivedMetricDraft): ReadonlyMap<number, string> {
-  return new Map(draft.inputs.map((input) => [input.slot, input.alias]));
+  return new Map(calculationSymbols(draft).map((input) => [input.slot, input.alias]));
 }
 
 /** Recompile `formulaText`, adopting the tree only when it is whole. */
-function recompile(state: DerivedAuthoringState): DerivedAuthoringState {
-  const compilation = compileFormulaExpression(state.formulaText, state.draft.inputs);
+export function recompile(state: DerivedAuthoringState): DerivedAuthoringState {
+  const compilation = compileFormulaExpression(state.formulaText, calculationSymbols(state.draft));
   return compilation.ok
     ? { ...state, formulaCompilation: compilation, draft: { ...state.draft, formulaAst: compilation.ast } }
     : { ...state, formulaCompilation: compilation };
@@ -315,6 +316,7 @@ export function draftFromVersion(
       driverMappingConfirmed: true,
     })),
     formulaAst: version.formulaAst,
+    calculations: version.calculations ?? [],
   });
 }
 
@@ -475,11 +477,13 @@ export function removeInput(state: DerivedAuthoringState, slot: number): Derived
   const removed = state.draft.inputs.find((input) => input.slot === slot);
   if (!removed) return state;
   const inputs = state.draft.inputs.filter((input) => input.slot !== slot);
-  const referenced = formulaTextReferences(state.formulaText, removed.alias);
+  const dependent = (state.draft.calculations ?? []).filter(c => c.inputSlots.includes(slot));
+  const referenced = formulaTextReferences(state.formulaText, removed.alias)
+    || dependent.some(c => formulaTextReferences(state.formulaText, c.alias));
   const dropped = recompile({
     ...state,
     formulaText: referenced ? "" : state.formulaText,
-    draft: { ...state.draft, inputs, formulaAst: referenced ? ZERO : state.draft.formulaAst },
+    draft: { ...state.draft, inputs, calculations: (state.draft.calculations ?? []).filter(c => !c.inputSlots.includes(slot)), formulaAst: referenced ? ZERO : state.draft.formulaAst },
   });
   return slot === state.draft.driverSlot && inputs.length ? chooseDriver(dropped, inputs[0]!.slot) : dropped;
 }
@@ -892,6 +896,7 @@ const STEP_OF_FIELD: Record<string, DerivedStepId> = {
   outputDimensions: "align",
   labelMappings: "align",
   formulaAst: "calculate",
+  calculations: "calculate",
   name: "review",
 };
 
@@ -970,7 +975,8 @@ export function mintsNewVersion(current: DerivedMetricVersionView, draft: Derive
   const proposed = {
     outputUnit: normalized.outputUnit,
     driverSlot: normalized.driverSlot,
-    formulaAst: normalized.formulaAst,
+    formulaAst: formulaSignature(normalized.formulaAst),
+    calculations: calculationSignature(normalized.calculations),
     inputs: normalized.inputs
       .map((input) => ({
         slot: input.slot,
@@ -994,7 +1000,8 @@ export function mintsNewVersion(current: DerivedMetricVersionView, draft: Derive
   const published = {
     outputUnit: current.outputUnit,
     driverSlot: current.driverSlot,
-    formulaAst: current.formulaAst,
+    formulaAst: formulaSignature(current.formulaAst),
+    calculations: calculationSignature(current.calculations),
     inputs: [...current.inputs]
       .map((input) => ({
         slot: input.slot,
@@ -1045,6 +1052,7 @@ export function initialDerivedPreviewQuery(
 ): DerivedPreviewQueryState {
   const bucket = minimumBucketFor(draft, catalog);
   return {
+    ...(calculationMetadata(draft.calculations).analysis?.timeMode ? { timeMode: calculationMetadata(draft.calculations).analysis!.timeMode } : {}),
     fromLocal: localDateTime(new Date(now.getTime() - 60 * 60_000)),
     toLocal: localDateTime(now),
     bucketSeconds: String(bucket || 30),
@@ -1081,3 +1089,21 @@ export function omissionText(reason: "missing_input" | "division_by_zero" | null
 }
 
 export type { DerivedDraftDimension };
+
+/** Keep visible arithmetic and stable analysis slots in sync during authoring. */
+export function saveCalculation(state: DerivedAuthoringState, calculation: import("../db/metadata-types").DerivedCalculation, useAsOutput = false): DerivedAuthoringState {
+  const previous = state.draft.calculations?.find(c => c.slot === calculation.slot);
+  let text = previous ? renameAliasInText(state.formulaText, previous.alias, calculation.alias) : state.formulaText;
+  if (useAsOutput) text = calculation.alias;
+  const op = calculation.operation;
+  const unit = op.kind === "trend" && op.output === "time_to_threshold" ? "s"
+    : (op.kind === "slo" && op.output !== "burn_rate") || (op.kind === "set" && ["intersection_ratio", "jaccard"].includes(op.output)) ? "percentunit" : null;
+  return recompile({ ...state, formulaText: text, draft: { ...state.draft, ...(useAsOutput ? { outputUnit: unit } : {}),
+    calculations: [...(state.draft.calculations ?? []).filter(c => c.slot !== calculation.slot), calculation].sort((a, b) => a.slot - b.slot) } });
+}
+export function removeCalculation(state: DerivedAuthoringState, slot: number): DerivedAuthoringState {
+  const removed = state.draft.calculations?.find(c => c.slot === slot);
+  const referenced = removed && formulaTextReferences(state.formulaText, removed.alias);
+  return recompile({ ...state, formulaText: referenced ? "" : state.formulaText,
+    draft: { ...state.draft, formulaAst: referenced ? ZERO : state.draft.formulaAst, calculations: (state.draft.calculations ?? []).filter(c => c.slot !== slot) } });
+}

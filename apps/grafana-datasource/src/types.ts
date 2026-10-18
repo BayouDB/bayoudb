@@ -122,6 +122,7 @@ export type BayouDerivedDefinitionMetadata = {
   dimensions: { id: string; name: string }[];
   outputUnit: string | null;
   formulaSummary: string;
+  analysis?: { timeMode?: "series" | "range"; notices: string[] };
   dependencyIssues: BayouDependencyIssue[];
 };
 export type BayouDefinitionMetadata = BayouMetricDefinitionMetadata | BayouDerivedDefinitionMetadata;
@@ -145,6 +146,7 @@ export type BayouDerivedVersionMetadata = {
   dimensions: { id: string; name: string }[];
   outputUnit: string | null;
   formulaSummary: string;
+  analysis?: { timeMode?: "series" | "range"; notices: string[] };
   dependencyIssues: BayouDependencyIssue[];
 };
 /**
@@ -172,6 +174,8 @@ export type BayouApiSeries = {
   points: BayouApiPoint[];
 };
 export type BayouApiResponse = {
+  unit?: string;
+  notices?: string[];
   apiVersion: "v1";
   source: { namespaceId: string; kind: BayouSourceKind; definitionId: string };
   from: string;

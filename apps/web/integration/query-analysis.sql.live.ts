@@ -1,3 +1,7 @@
+import { buildDerivedQuery } from "../lib/query/derived-sql";
+import type { ResolvedDerivedMetricVersion } from "../lib/db/derived";
+import type { DerivedCalculation } from "../lib/db/metadata-types";
+import { DERIVED_CLICKHOUSE_BUDGET } from "../lib/clickhouse/client";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import schema from "../lib/storage/schema.json";
@@ -157,4 +161,105 @@ test("TopK retains bounded candidates and estimate metadata under high cardinali
   expect(hot.value).toBeGreaterThanOrEqual(5000);
   expect(hot.value - hot.estimate!.error).toBeLessThanOrEqual(5000);
   expect(hot.estimate!.total).toBe(10000);
+});
+
+function composed(sources: ResolvedMetricVersion[], operation: DerivedCalculation["operation"], scalar = false): ResolvedDerivedMetricVersion {
+  return { namespaceId, definitionId: randomUUID(), sourceVersionId: randomUUID(), version: 1, driverSlot: 0,
+    outputDimensions: [{ id: "region", name: "region", driverSourceLabelName: "region" }],
+    formulaAst: { kind: "binary", op: "*", left: { kind: "input", slot: 8 }, right: { kind: "constant", value: 2 } },
+    calculations: [{ slot: 8, alias: "computed", operation, inputSlots: sources.map((_, slot) => slot), ...(scalar ? { bucketSeconds: 30 } : {}) }],
+    outputUnit: null, minimumGranularitySeconds: 30, dependencyStatus: { status: "current", issues: [] },
+    inputs: sources.map((m, slot) => ({ slot, alias: `source_${slot}`, sourceDefinitionId: m.definitionId, sourceMetricVersionId: m.sourceVersionId,
+      sourceDefinitionName: null, sourceMetricVersion: 1, aggregation: m.valueType === "string" ? "approx_distinct" : "sum", percentileLevel: null,
+      filters: [], labelMappings: [{ outputDimensionId: "region", sourceLabelName: "region" }], missingPolicy: "omit",
+      valueType: m.valueType, granularitySeconds: 30, sourceLabels: m.labels })) };
+}
+async function calculate(version: ResolvedDerivedMetricVersion, extras = {}, tenantId = "default", projection: "result" | "preview" = "result") {
+  const built = buildDerivedQuery(version, { ...shared, definitionId: version.definitionId, version: { mode: "current" },
+    groupBy: ["region"], filters: [], pointLimit: 5000, seriesLimit: 100, excludeInProgress: false, ...extras }, projection, tenantId);
+  const result = await execute(built.sql, built.parameters, undefined, DERIVED_CLICKHOUSE_BUDGET);
+  return result.trim() ? result.trim().split("\n").map(line => JSON.parse(line)) : [];
+}
+test("composed analyses evaluate set/SLO arithmetic in series and range and trend/correlation at explicit shape", async () => {
+  for (const timeMode of ["series", "range"]) {
+    for (const [output, value] of [["intersection", 2], ["intersection_ratio", 1], ["union", 6], ["difference", 2], ["jaccard", 2/3]] as const) {
+      const rows = await calculate(composed([strings, other], { kind: "set", output }), { timeMode });
+      expect(rows).toHaveLength(timeMode === "range" ? 1 : 4);
+      for (const row of rows) expect(Number(row.value)).toBeCloseTo(value);
+    }
+    const rows = await calculate(composed([a,b], { kind: "slo", output: "compliance", objective: .99 }), { timeMode });
+    for (const row of rows) expect(Number(row.value)).toBe(1);
+  }
+  for (const [operation, value] of [[{ kind: "correlation" }, 2], [{ kind: "trend", output: "slope" }, 2/30], [{ kind: "trend", output: "time_to_threshold", threshold: 5 }, 60]] as const) {
+    const v = composed(operation.kind === "correlation" ? [a,b] : [a], operation, true);
+    const rows = await calculate(v, { timeMode: "range" });
+    expect(rows).toHaveLength(1); expect(Number(rows[0].value)).toBeCloseTo(value);
+    await expect(calculate(v)).rejects.toThrow("Request validation failed");
+  }
+  const line = composed([a], { kind: "trend", output: "line" });
+  expect((await calculate(line)).map(row => Number(row.value))).toEqual([2,4,6,8]);
+  await expect(calculate(line, { timeMode: "range" })).rejects.toThrow("Request validation failed");
+});
+test("composed results retain query filters, offsets, grouping, missing values, and source isolation", async () => {
+  const v = composed([strings, other], { kind: "set", output: "intersection" });
+  v.formulaAst = { kind: "binary", op: "/", left: { kind: "input", slot: 8 }, right: { kind: "input", slot: 0 } };
+  expect((await calculate(v)).map(row => Number(row.value))).toEqual([.5,.5,.5,.5]);
+  expect(await calculate(v, { filters: [{ label: "region", op: "in", values: ["absent"] }] })).toEqual([]);
+  expect(await calculate(v, {}, "other-tenant")).toEqual([]);
+  expect((await calculate(v, { groupBy: [], timeMode: "range" }))[0].labels).toEqual({});
+  v.inputs[1]!.offsetSeconds = 30;
+  expect(await calculate(v)).toHaveLength(3);
+  const preview = await calculate(v, {}, "default", "preview");
+  expect(preview).toHaveLength(4); expect(preview[0].value).toBeNull(); expect(Number(preview[0].missing_input)).toBe(1);
+  v.inputs[1]!.offsetSeconds = 86400;
+  v.inputs[1]!.missingPolicy = "zero";
+  expect(await calculate(v)).toEqual([]);
+  await expect(calculate(v, { downsample: { method: "lttb", maxPointsPerSeries: 3 } })).rejects.toThrow("Request validation failed");
+});
+test("invalid SLO and incomplete set history fail in composed arithmetic and preview", async () => {
+  const bad = composed([b,a], { kind: "slo", output: "compliance", objective: .99 });
+  await expect(calculate(bad)).rejects.toThrow();
+  await expect(calculate(bad, {}, "default", "preview")).rejects.toThrow();
+  const emptyDriver = composed([a,b,a], { kind: "slo", output: "compliance", objective: .99 });
+  emptyDriver.calculations![0]!.inputSlots = [1,2];
+  emptyDriver.inputs[0]!.offsetSeconds = 86400;
+  await expect(calculate(emptyDriver)).rejects.toThrow();
+  const nullArithmetic = { ...bad, formulaAst: { kind: "binary" as const, op: "/" as const, left: bad.formulaAst, right: { kind: "constant" as const, value: 0 } } };
+  await expect(calculate(nullArithmetic, { pointLimit: 1 })).rejects.toThrow();
+  const old = metric("string");
+  await ddl(`INSERT INTO metrics (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,str_uniq)
+    SELECT 'default','${old.sourceVersionId}',toDateTime('2026-01-01 00:00:00','UTC'),30,1,map('region','us'),uniqCombinedState(14)('old')`);
+  const v = composed([strings,old], { kind: "set", output: "intersection" });
+  await expect(calculate(v)).rejects.toThrow();
+  await expect(calculate(v, {}, "default", "preview")).rejects.toThrow();
+});
+
+test("analysis joins respect renamed dimensions and explicitly coarser broadcasts", async () => {
+  const renamed = metric("string"); renamed.labels = [{ name: "datacenter", path: "datacenter" }];
+  await ddl(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value)
+    SELECT 'default','${renamed.sourceVersionId}',toDateTime('2026-01-01 00:00:00','UTC'),30,1,map('datacenter','us'),'b'`);
+  const v = composed([strings, renamed], { kind: "set", output: "intersection" });
+  v.inputs[1]!.labelMappings = [{ outputDimensionId: "region", sourceLabelName: "datacenter" }];
+  const rows = await calculate(v, { timeMode: "range", filters: [{ label: "region", op: "in", values: ["us"] }] });
+  expect(rows[0].labels).toEqual({ region: "us" }); expect(Number(rows[0].value)).toBe(2);
+  expect(await calculate(v, { timeMode: "range", filters: [{ label: "region", op: "in", values: ["eu"] }] })).toEqual([]);
+  const broadcast = composed([a, strings, other], { kind: "set", output: "intersection" });
+  broadcast.calculations![0]!.inputSlots = [1,2];
+  broadcast.inputs[1]!.labelMappings = []; broadcast.inputs[2]!.labelMappings = [];
+  broadcast.formulaAst = { kind: "binary", op: "+", left: { kind: "input", slot: 8 }, right: { kind: "input", slot: 0 } };
+  expect((await calculate(broadcast)).map(row => Number(row.value))).toEqual([2,3,4,5]);
+});
+
+test("eight independent calculation nodes compose without alias or parameter collisions", async () => {
+  const v = composed([strings,other,a,b], { kind: "set", output: "intersection" });
+  v.calculations = [
+    ...(["intersection", "union", "difference", "jaccard", "intersection_ratio"] as const).map((output, i) => ({ slot: 8 + i, alias: `set_${i}`, operation: { kind: "set" as const, output }, inputSlots: [0,1] })),
+    ...(["compliance", "burn_rate", "budget_remaining"] as const).map((output, i) => ({ slot: 13 + i, alias: `slo_${i}`, operation: { kind: "slo" as const, output, objective: .99 }, inputSlots: [2,3] })),
+  ];
+  v.formulaAst = v.calculations.slice(1).reduce<ResolvedDerivedMetricVersion["formulaAst"]>((left, c) => ({ kind: "binary", op: "+", left, right: { kind: "input", slot: c.slot } }), { kind: "input", slot: 8 });
+  for (const timeMode of ["series", "range"]) {
+    const rows = await calculate(v, { timeMode });
+    expect(rows).toHaveLength(timeMode === "range" ? 1 : 4);
+    for (const row of rows) expect(Number(row.value)).toBeCloseTo(7 + 1/3);
+  }
 });

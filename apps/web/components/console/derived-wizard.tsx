@@ -1,4 +1,6 @@
 "use client";
+import { saveCalculation, suggestAlias } from "@/lib/ui/derived-authoring-model";
+import { scalarCalculation } from "@/lib/derived/calculations";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -454,7 +456,23 @@ export function DerivedWizard({
             <TabsContent value="analysis" keepMounted>
               <div className="grid gap-3">
                 {mode === "analysis" ? <DerivedPreviewPanel step="inputs" stage="calculation" draft={draft} formulaText={state.formulaText} query={previewQuery} status={{ kind: "idle" }} currentFingerprint="" onQueryChange={(next) => { if (next.bucketSeconds !== previewQuery.bucketSeconds) setBucketEdited(true); setPreviewQuery(next); }} onRun={() => {}} onEditStep={editStep} controlsOnly /> : null}
-                <EquationAnalysisPanel key={namespaceId} draft={draft} catalog={catalog} query={previewQuery} active={mode === "analysis" && guidedStep !== "review"} />
+                <EquationAnalysisPanel key={namespaceId} draft={draft} catalog={catalog} query={previewQuery} active={mode === "analysis" && guidedStep !== "review"} onPromote={(candidate, asOutput, context) => {
+                  const existing = draft.calculations ?? [];
+                  const slot = Array.from({ length: 8 }, (_, i) => i + 8).find(s => !existing.some(c => c.slot === s));
+                  if (slot === undefined) { setError("An equation supports at most eight analysis inputs."); return; }
+                  const calculation = { ...candidate, slot, alias: suggestAlias(candidate.operation.kind === "correlation" ? "correlation" : candidate.operation.output, [...draft.inputs, ...existing].map(i => i.alias)) };
+                  const source = draft.inputs.find(i => i.slot === candidate.inputSlots[0]);
+                  const groupBy = context.groupBy.flatMap(label => {
+                    const mapping = source?.labelMappings.find(m => m.sourceLabelName === label);
+                    const dimension = draft.outputDimensions.find(d => d.id === mapping?.outputDimensionId);
+                    return dimension ? [dimension.name] : [];
+                  });
+                  if (groupBy.length !== context.groupBy.length) { setError("Map every analysis grouping label to an equation dimension before adding this analysis. Open Alignment and dimensions to configure the mappings."); return; }
+                  setState(saveCalculation(state, calculation, asOutput));
+                  setPreviewQuery(q => ({ ...q, timeMode: scalarCalculation(calculation) ? "range" : context.timeMode, groupBy }));
+                  setMode("formula");
+                  setMessage(asOutput ? "Analysis selected as equation output. Preview and review before publishing." : `Analysis input ${calculation.alias} added. Use it in the formula.`);
+                }} />
               </div>
             </TabsContent>
           </Tabs>
@@ -465,7 +483,7 @@ export function DerivedWizard({
       id: "derived-review",
       label: "Review",
       title: definition ? "Review and save this equation" : "Review and publish this equation",
-      description: "Review the arithmetic equation and the version that will be written. Exploratory analysis is not published.",
+      description: "Review the equation, its saved analyses, and the version that will be written.",
       blocked: publishDiagnostics.review[0] ?? null,
       content: (
         <div className="grid max-w-5xl gap-3">

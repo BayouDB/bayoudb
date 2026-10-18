@@ -38,6 +38,8 @@ export type QuerySeries = {
   points: QueryPoint[];
 };
 export type QueryResponse = {
+  unit?: string;
+  notices?: string[];
   apiVersion: "v1";
   source: { namespaceId: string; kind: "metric" | "derived_metric"; definitionId: string };
   from: string;

@@ -1,3 +1,4 @@
+import { calculationSchema } from "../../derived/calculations";
 import "server-only";
 
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -106,7 +107,7 @@ const baseDraft = z.object({
   backfillHours: z.union([z.literal(1), z.literal(24), z.literal(168)]).nullable().optional(),
 });
 const formula: z.ZodType<unknown> = z.lazy(() => z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("input"), slot: z.number().int().min(0).max(7) }),
+  z.object({ kind: z.literal("input"), slot: z.number().int().min(0).max(15) }),
   z.object({ kind: z.literal("constant"), value: z.number().finite() }),
   z.object({
     kind: z.literal("binary"),
@@ -150,6 +151,7 @@ const equationDraftFields = {
     driverMappingConfirmed: z.boolean(),
   })).max(32),
   formulaAst: formula,
+  calculations: z.array(calculationSchema).max(8).optional(),
 };
 const equationDraft = z.object({ ...equationDraftFields, name: metricName });
 const equationPreviewDraft = z.object({ ...equationDraftFields, name: z.string() });
