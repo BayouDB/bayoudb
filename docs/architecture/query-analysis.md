@@ -52,8 +52,11 @@ with a 0/1 extraction or a filtered numeric-count definition. Thresholds are cho
 at extraction time; percentile states cannot answer arbitrary exact threshold counts.
 
 Set operations merge Theta states per input before union, intersection, A-minus-B,
-or Jaccard. Both inputs must extract strings from the same entity identity domain;
-the caller explicitly names that domain. This is set membership, not ordered funnels.
+or Jaccard. Both inputs must extract strings using the same identifiers (for example,
+player IDs in both metrics). The optional `identityDomain` is a descriptive identity
+alias, not a field selector or a verified compatibility assertion. It is returned as
+operation metadata and does not affect computation; omitted or blank aliases are
+valid. This is set membership, not ordered funnels.
 Results are approximate; small intersections can have substantial relative error.
 
 ## Integration and limits
@@ -77,8 +80,8 @@ The equation composer exposes Trend, Correlation, SLO, and Set comparison over
 explicitly selected pinned inputs. Analysis uses its own shared grouping selection
 from labels present on every selected source, preserving per-input filters and
 offsets. It does not reinterpret equation label renames, broadcasts, or missing-as-zero
-policies. SLO uses count/sum inputs; sets require string distinct inputs and an
-explicit identity domain. Invalid selections remain visible and block requests.
+policies. SLO uses count/sum inputs; sets require string distinct inputs. The
+identity alias is optional. Invalid selections remain visible and block requests.
 Series/range is available for SLO and sets; trend/correlation require buckets.
 Units, approximation notices, empty results, and stale evidence remain visible.
 Analysis is mounted client state, not a saved catalog definition. Publishing always

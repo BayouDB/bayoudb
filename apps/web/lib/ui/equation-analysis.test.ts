@@ -40,13 +40,15 @@ test("trend rejects missing thresholds, short incompatible buckets, and range mo
   expect(() => buildConsoleAnalysis(draft, catalog, query, { kind: "trend", output: "slope" }, [0], [], "range")).toThrow("bucketed inputs");
 });
 
-test("set operations require string identity inputs and an explicit domain", () => {
+test("set operations require string identity inputs but allow an omitted or blank alias", () => {
   const op = { kind: "set", output: "intersection", identityDomain: "users" } as const;
   expect(() => buildConsoleAnalysis(draft, catalog, query, op, [0, 1], [], "series")).toThrow("string metrics");
   const strings = catalog.map((source) => ({ ...source, valueType: "string" as const }));
   const counts = { ...draft, inputs: draft.inputs.map((input) => ({ ...input, aggregation: "approx_distinct" as const })) };
   expect(buildConsoleAnalysis(counts, strings, query, op, [0, 1], [], "series").operation).toEqual(op);
-  expect(() => buildConsoleAnalysis(counts, strings, query, { ...op, identityDomain: "" }, [0, 1], [], "series")).toThrow();
+  for (const identityDomain of [undefined, "", "   "]) {
+    expect(buildConsoleAnalysis(counts, strings, query, { ...op, identityDomain }, [0, 1], [], "series").operation).toEqual({ ...op, identityDomain: identityDomain?.trim() });
+  }
 });
 
 test("single percentile and fixed offsets retain their units", () => {

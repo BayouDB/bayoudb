@@ -428,7 +428,11 @@ Example of a slope query:
 | `trend` | One numeric metric, scalar aggregate or one percentile | `slope` (units/second), `line`, `time_to_threshold` (requires finite `threshold`, seconds to an upper threshold) |
 | `correlation` | Two numeric metrics | Pearson correlation over paired buckets |
 | `slo` | A = good, B = total, using `count` or `sum`; `objective` strictly between 0 and 1 | `compliance`, `burn_rate`, `budget_remaining` |
-| `set` | Two string metrics using `approx_distinct`; explicit shared `identityDomain` | `union`, `intersection`, `difference` (A minus B), `jaccard` |
+| `set` | Two string metrics using `approx_distinct` and the same identifiers; optional descriptive `identityDomain` alias | `union`, `intersection`, `difference` (A minus B), `jaccard` |
+
+For sets, `identityDomain` is an optional identity alias (up to 128 characters,
+trimmed; blank is allowed). It is echoed in operation metadata and does not select
+a field, change the calculation, or verify that the inputs use compatible IDs.
 
 Slots are consecutive from zero. Every input pins a base version and explicitly
 selects the same grouping names; each has its own filters and optional

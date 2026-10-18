@@ -27,13 +27,13 @@ function Choice({ label, value, items, onChange }: { label: string; value: strin
 
 const defaults: Record<AnalysisOperation["kind"], AnalysisOperation> = {
   trend: { kind: "trend", output: "slope" }, correlation: { kind: "correlation" },
-  slo: { kind: "slo", output: "compliance", objective: 0.99 }, set: { kind: "set", output: "intersection", identityDomain: "" },
+  slo: { kind: "slo", output: "compliance", objective: 0.99 }, set: { kind: "set", output: "intersection" },
 };
 const hints = {
   trend: "Fit at least three observed buckets. Slope is change per second; threshold time is seconds from the last observed bucket.",
   correlation: "Pearson correlation over at least three paired buckets. Missing or constant series produce no value.",
   slo: "A = good observations; B = total observations. Choose count or summed counters. Whole-range results merge counts before division.",
-  set: "Both string metrics must extract the same kind of identity. Counts are approximate; difference means A minus B.",
+  set: "Both string metrics must use the same identifiers, such as player IDs in both. Counts are approximate; difference means A minus B.",
 };
 
 export function EquationAnalysisPanel({ draft, catalog, query, active }: { draft: DerivedMetricDraft; catalog: SourceCatalog; query: DerivedPreviewQueryState; active: boolean }) {
@@ -75,7 +75,7 @@ export function EquationAnalysisPanel({ draft, catalog, query, active }: { draft
     <p className="text-muted-foreground text-xs">{hints[operation.kind]}</p>
     {operation.kind === "trend" && operation.output === "time_to_threshold" ? <Field><FieldLabel htmlFor="analysis-threshold">Upper threshold</FieldLabel><Input id="analysis-threshold" type="number" value={operation.threshold ?? ""} onChange={(event) => setOperation({ ...operation, threshold: event.target.value === "" ? undefined : Number(event.target.value) })} /></Field> : null}
     {operation.kind === "slo" ? <Field><FieldLabel htmlFor="analysis-objective">Objective (0–1)</FieldLabel><Input id="analysis-objective" type="number" step="any" value={Number.isFinite(operation.objective) ? operation.objective : ""} onChange={(event) => setOperation({ ...operation, objective: event.target.value === "" ? NaN : Number(event.target.value) })} /></Field> : null}
-    {operation.kind === "set" ? <Field><FieldLabel htmlFor="analysis-domain">Shared identity domain</FieldLabel><Input id="analysis-domain" placeholder="e.g. customer_id" value={operation.identityDomain} onChange={(event) => setOperation({ ...operation, identityDomain: event.target.value })} /></Field> : null}
+    {operation.kind === "set" ? <Field><FieldLabel htmlFor="analysis-domain">Identity alias (optional)</FieldLabel><Input id="analysis-domain" aria-describedby="analysis-domain-help" placeholder="e.g. Players" maxLength={128} value={operation.identityDomain ?? ""} onChange={(event) => setOperation({ ...operation, identityDomain: event.target.value })} /><p id="analysis-domain-help" className="text-muted-foreground text-xs">A descriptive label for the IDs being compared. Does not change the calculation.</p></Field> : null}
     {operation.kind === "slo" || operation.kind === "set" ? <Choice label="Analysis time mode" value={timeMode} items={[{ value: "series", label: "Time series" }, { value: "range", label: "Whole range" }]} onChange={(value) => setTimeMode(value as "series" | "range")} /> : null}
     <div className="flex flex-wrap items-center gap-2"><span className="text-xs">Split analysis by</span>{labels.map((label) => <span key={label} className="flex items-center gap-1"><Checkbox aria-label={`Split analysis by ${label}`} checked={groupBy.includes(label)} onCheckedChange={(checked) => setGroupBy(checked ? [...groupBy, label] : groupBy.filter((name) => name !== label))} /><span className="font-mono text-xs">{label}</span></span>)}{!groupBy.length ? <span className="text-muted-foreground text-xs">All labels combined</span> : null}</div>
     <div className="flex items-center gap-2"><Checkbox id="analysis-auto" checked={auto} onCheckedChange={(value) => setAuto(Boolean(value))} /><FieldLabel htmlFor="analysis-auto" className="text-xs">Auto analysis</FieldLabel><Button className="ml-auto" size="xs" variant="outline" disabled={Boolean(blocker) || preview.loading} onClick={preview.run}>{preview.loading ? "Analyzing…" : "Run analysis"}</Button></div>

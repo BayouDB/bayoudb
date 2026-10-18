@@ -70,7 +70,7 @@ export class BayouTemplating {
     // query may resolve variables or fail validation.
     if (target.sourceKind === "analysis") {
       return { ...scoped, analysis: target.analysis && { ...target.analysis,
-        operation: target.analysis.operation.kind === "set" ? { ...target.analysis.operation, identityDomain: this.scalar(target.analysis.operation.identityDomain) } : target.analysis.operation,
+        operation: target.analysis.operation.kind === "set" && target.analysis.operation.identityDomain !== undefined ? { ...target.analysis.operation, identityDomain: this.scalar(target.analysis.operation.identityDomain) } : target.analysis.operation,
         bucketSeconds: interval(target.analysis.bucketSeconds),
         name: target.analysis.name === undefined ? undefined : this.service.replace(target.analysis.name, this.scopedVars, "text"),
         inputs: target.analysis.inputs.map(input => ({ ...input, offsetSeconds: offset(input.offsetSeconds),

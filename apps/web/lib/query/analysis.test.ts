@@ -23,8 +23,23 @@ test("analysis rejects ambiguous, non-scalar, unpinned, and sampled requests", (
     { operation: { kind: "correlation" }, inputs: [input(), { ...input(1), groupBy: [] }] },
     { operation: { kind: "slo", output: "compliance", objective: 1 }, inputs: [input(), input(1)] },
     { operation: { kind: "slo", output: "compliance", objective: .99 }, inputs: [input(), input(1)] },
-    { operation: { kind: "set", output: "union", identityDomain: "" }, inputs: [input(), input(1)] },
+    { operation: { kind: "set", output: "union" }, inputs: [input(), input(1)] },
   ]) expect(() => parseAnalysisRequest({ ...body, ...change })).toThrow();
+});
+
+test("set identity aliases are optional descriptive metadata", () => {
+  const inputs = [0, 1].map(slot => ({ ...input(slot), aggregation: { kind: "approx_distinct" } }));
+  for (const output of ["union", "intersection", "difference", "jaccard"] as const) {
+    const operation = { kind: "set", output } as const;
+    expect(parseAnalysisRequest({ ...body, inputs, operation }).operation).toEqual(operation);
+    for (const identityDomain of ["", "   ", " Players ", "a".repeat(128)]) {
+      expect(parseAnalysisRequest({ ...body, inputs, operation: { ...operation, identityDomain } }).operation)
+        .toEqual({ ...operation, identityDomain: identityDomain.trim() });
+    }
+    for (const identityDomain of [null, 42, "a".repeat(129)]) {
+      expect(() => parseAnalysisRequest({ ...body, inputs, operation: { ...operation, identityDomain } })).toThrow();
+    }
+  }
 });
 
 test("analysis resolves pins in namespace and uses one tenant-filtered bounded statement at common grain", async () => {

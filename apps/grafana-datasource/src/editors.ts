@@ -1109,7 +1109,7 @@ function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPat
     { value: "trend", label: "Trend", operation: { kind: "trend", output: "slope" } },
     { value: "correlation", label: "Correlation", operation: { kind: "correlation" } },
     { value: "slo", label: "SLO", operation: { kind: "slo", output: "compliance", objective: 0.99 } },
-    { value: "set", label: "Set comparison", operation: { kind: "set", output: "intersection", identityDomain: "" } },
+    { value: "set", label: "Set comparison", operation: { kind: "set", output: "intersection" } },
   ];
   const outputs = op.kind === "trend" ? ["slope", "line", "time_to_threshold"] : op.kind === "slo" ? ["compliance", "burn_rate", "budget_remaining"] : op.kind === "set" ? ["union", "intersection", "difference", "jaccard"] : [];
   return h("div", { style: STYLES.section },
@@ -1134,10 +1134,11 @@ function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPat
         h("input", { type: "number", step: "any", style: STYLES.input, value: op.threshold ?? "", onChange: (event: InputEvent) => patch({ ...op, threshold: event.target.value === "" ? undefined : Number(event.target.value) }) })) : null,
       op.kind === "slo" ? h("label", { style: STYLES.field }, "Objective (0–1)",
         h("input", { type: "number", min: 0, max: 1, step: 0.001, style: STYLES.input, value: op.objective, onChange: (event: InputEvent) => patch({ ...op, objective: Number(event.target.value) }) })) : null,
-      op.kind === "set" ? h("label", { style: STYLES.field }, "Shared identity domain",
-        h("input", { style: STYLES.input, placeholder: "e.g. customer_id", maxLength: 128, value: op.identityDomain, onChange: (event: InputEvent) => patch({ ...op, identityDomain: event.target.value }) })) : null),
+      op.kind === "set" ? h("label", { style: STYLES.field }, "Identity alias (optional)",
+        h("input", { style: STYLES.input, placeholder: "e.g. Players", maxLength: 128, value: op.identityDomain ?? "", onChange: (event: InputEvent) => patch({ ...op, identityDomain: event.target.value }) }),
+        h("span", { style: STYLES.muted }, "A descriptive label for the IDs being compared. Does not change the calculation.")) : null),
     h("p", { style: STYLES.equationHint }, op.kind === "slo" ? "A = good observations; B = total observations. Use counts or summed counters. Budget remaining is the unused fraction of the allowed error rate for this window."
-      : op.kind === "set" ? "Both metrics must extract the same kind of identity. Counts are approximate; difference means A minus B. Missing counterparts leave gaps."
+      : op.kind === "set" ? "Both metrics must use the same identifiers, such as player IDs in both. Counts are approximate; difference means A minus B. Missing counterparts leave gaps."
       : op.kind === "correlation" ? "Pearson correlation of at least three paired buckets. Missing or constant series produce no value."
       : "Linear fit over at least three buckets. Slope is change per second; time to an upper threshold is estimated from the latest fitted point."));
 }

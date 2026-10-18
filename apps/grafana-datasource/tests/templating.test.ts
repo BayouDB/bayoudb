@@ -5,6 +5,16 @@ import type { BayouQuery } from "../src/types";
 
 const labels = ["us,east", "quote'\"", "path\\one", "50%_done", "$not_a_variable", ""];
 
+test("set analysis resolves an optional identity alias without requiring one", () => {
+  const template = new BayouTemplating(templateService({ identity: "Players" }));
+  for (const identityDomain of [undefined, "", "$identity"]) {
+    const operation = { kind: "set", output: "intersection", ...(identityDomain === undefined ? {} : { identityDomain }) } as const;
+    const target: BayouQuery = { refId: "A", sourceKind: "analysis", analysis: { operation, inputs: [] } };
+    expect(template.query(target).analysis!.operation).toEqual(identityDomain === "$identity" ? { ...operation, identityDomain: "Players" } : operation);
+    expect(target.analysis!.operation).toEqual(operation);
+  }
+});
+
 test("multi-values and default All remain exact JSON literals, with no delimiter splitting", () => {
   const template = new BayouTemplating(templateService({ region: labels }));
   for (const token of ["$region", "${region}", "[[region]]"]) {
