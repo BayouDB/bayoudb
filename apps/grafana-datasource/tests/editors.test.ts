@@ -1039,7 +1039,8 @@ test("Analysis offers fixed inputs, shared grouping, operation controls and no s
   expect(slo.patches.at(-1)!.analysis!.inputs.map(input => input.groupBy)).toEqual([["region"], ["region"]]);
   choose(dropdown(slo.tree, "analysis-kind"), "set");
   const sets = await render({ query: { ...changed, ...slo.patches.at(-1) } });
-  expect(text(sets.tree)).toContain("Identity alias (optional)");
+  expect(text(sets.tree)).not.toContain("Identity alias");
+  expect(text(sets.tree)).toContain("Legend");
   expect(control(sets.tree, "Run analysis")!.props.disabled).toBe(true);
 });
 

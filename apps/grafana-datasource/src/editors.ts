@@ -1133,10 +1133,7 @@ function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPat
       op.kind === "trend" && op.output === "time_to_threshold" ? h("label", { style: STYLES.field }, "Upper threshold",
         h("input", { type: "number", step: "any", style: STYLES.input, value: op.threshold ?? "", onChange: (event: InputEvent) => patch({ ...op, threshold: event.target.value === "" ? undefined : Number(event.target.value) }) })) : null,
       op.kind === "slo" ? h("label", { style: STYLES.field }, "Objective (0–1)",
-        h("input", { type: "number", min: 0, max: 1, step: 0.001, style: STYLES.input, value: op.objective, onChange: (event: InputEvent) => patch({ ...op, objective: Number(event.target.value) }) })) : null,
-      op.kind === "set" ? h("label", { style: STYLES.field }, "Identity alias (optional)",
-        h("input", { style: STYLES.input, placeholder: "e.g. Players", maxLength: 128, value: op.identityDomain ?? "", onChange: (event: InputEvent) => patch({ ...op, identityDomain: event.target.value }) }),
-        h("span", { style: STYLES.muted }, "A descriptive label for the IDs being compared. Does not change the calculation.")) : null),
+        h("input", { type: "number", min: 0, max: 1, step: 0.001, style: STYLES.input, value: op.objective, onChange: (event: InputEvent) => patch({ ...op, objective: Number(event.target.value) }) })) : null),
     h("p", { style: STYLES.equationHint }, op.kind === "slo" ? "A = good observations; B = total observations. Use counts or summed counters. Budget remaining is the unused fraction of the allowed error rate for this window."
       : op.kind === "set" ? "Both metrics must use the same identifiers, such as player IDs in both. Counts are approximate; difference means A minus B. Missing counterparts leave gaps."
       : op.kind === "correlation" ? "Pearson correlation of at least three paired buckets. Missing or constant series produce no value."

@@ -66,7 +66,8 @@ authorization boundary. It shares the 31-day, 1,000-series, 50,000-point, 8-MiB
 limits and a bounded ClickHouse statement. Grafana's Analysis mode reuses the
 version/filter/grouping input editor. Saved targets run through the same builders
 for dashboards and backend alerts; alerts never sample. Units and approximation
-notices travel with numeric frames.
+notices travel with numeric frames. Grafana uses its existing Legend field to name
+analysis results and does not expose a separate identity alias control.
 
 This design is derived from ClickHouse's documented aggregate behavior. Per
 `query-mv-incremental`, stored aggregates use State/Merge; per
