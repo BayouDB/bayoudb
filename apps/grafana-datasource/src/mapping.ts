@@ -11,11 +11,11 @@ export type GrafanaField = {
    * `displayName` is the only deterministic legend control: without it Grafana
    * composes frame name, field name, and labels into `sum v1 region=eu sum eu`.
    */
-  config: { displayName?: string };
+  config: { displayName?: string; unit?: string };
   labels?: Record<string, string>;
 };
 export type GrafanaFrame = { name: string; refId: string; fields: GrafanaField[]; length: number;
-  meta?: { notices: { severity: "info"; text: string }[]; custom: { sampling?: SamplingMetadata; ranking?: SeriesRanking } } };
+  meta?: { notices: { severity: "info"; text: string }[]; custom: { sampling?: SamplingMetadata; ranking?: SeriesRanking; estimates?: { bucket: string; error: number; total: number }[] } } };
 
 export function samplingFrameMeta(sampling?: SamplingMetadata): Pick<GrafanaFrame, "meta"> {
   if (!sampling) return {};
@@ -36,6 +36,7 @@ function labelName(labels: Record<string, string>): string {
  * name an aggregate the caller never chose.
  */
 function measurementName(measurement: BayouMeasurement): string {
+  if (measurement.kind === "top_values") return `top_values ${measurement.value}`;
   if (measurement.kind === "derived") return "value";
   return measurement.kind === "percentile" ? `p${measurement.level * 100}` : measurement.aggregation;
 }
@@ -48,6 +49,12 @@ function measurementName(measurement: BayouMeasurement): string {
 export function responseToFrames(response: BayouApiResponse, refId: string, timeMode: BayouTimeMode = "series", offsetSeconds = 0): GrafanaFrame[] {
   return response.series.map((series) => {
     const display = measurementName(series.measurement);
+    if (series.measurement.kind === "top_values" && Object.hasOwn(series.labels, "bayou_category")) throw new Error("Metric label bayou_category is reserved for string categories");
+    const estimates = series.measurement.kind === "top_values" ? series.points.map(point => {
+      const estimate = point.estimate;
+      if (!estimate || !Number.isSafeInteger(estimate.error) || !Number.isSafeInteger(estimate.total) || estimate.error < 0 || estimate.error > point.value || estimate.total < point.value) throw new Error("BayouDB returned invalid TopK estimate metadata");
+      return { bucket: point.bucket, ...estimate };
+    }) : undefined;
     const points: { time: number; value: number | null }[] = [];
     for (const point of series.points) {
       const time = Date.parse(point.bucket);
@@ -60,12 +67,13 @@ export function responseToFrames(response: BayouApiResponse, refId: string, time
     const name = `${display} v${series.version} ${labelName(series.labels)}${offsetSeconds ? ` · ${formatOffset(offsetSeconds)} ago` : ""}`;
     return {
       ...samplingFrameMeta(series.sampling),
+      ...(estimates ? { meta: { notices: [{ severity: "info" as const, text: "Approximate most frequent values. Category membership may change; omitted values are unknown, not zero. Count bounds and observation totals are in Query Inspector metadata." }], custom: { estimates } } } : {}),
       name,
       refId,
       length: points.length,
       fields: [
         ...(timeMode === "range" ? [] : [{ name: "Time", type: "time" as const, values: points.map(({ time }) => time), config: {} }]),
-        { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name }, labels: series.labels },
+        { name: display, type: "number" as const, values: points.map(({ value }) => value), config: { displayName: name }, labels: series.measurement.kind === "top_values" ? { ...series.labels, bayou_category: series.measurement.value } : series.labels },
       ],
     };
   });

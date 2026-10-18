@@ -63,11 +63,21 @@ export class BayouTemplating {
 
   query(target: BayouQuery): BayouQuery {
     const offset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.scalar(value) : value);
-    const scoped = { ...target, offsetSeconds: offset(target.offsetSeconds), namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
+    const scoped = { ...target, offsetSeconds: target.sourceKind === "analysis" ? undefined : offset(target.offsetSeconds), namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
     const interval = (value: number | string | undefined) => target.timeMode === "range" ? undefined
       : bucketSeconds(typeof value === "string" ? this.scalar(value) : value);
     // Switching editor modes retains the other mode's draft. Only the active
     // query may resolve variables or fail validation.
+    if (target.sourceKind === "analysis") {
+      return { ...scoped, analysis: target.analysis && { ...target.analysis,
+        operation: target.analysis.operation.kind === "set" ? { ...target.analysis.operation, identityDomain: this.scalar(target.analysis.operation.identityDomain) } : target.analysis.operation,
+        bucketSeconds: interval(target.analysis.bucketSeconds),
+        name: target.analysis.name === undefined ? undefined : this.service.replace(target.analysis.name, this.scopedVars, "text"),
+        inputs: target.analysis.inputs.map(input => ({ ...input, offsetSeconds: offset(input.offsetSeconds),
+          definitionId: input.definitionId === undefined ? undefined : this.scalar(input.definitionId),
+          filters: this.filters(input.filters), groupBy: this.list(input.groupBy) })),
+      } };
+    }
     if (target.sourceKind === "inline_equation") {
       return { ...scoped, equation: target.equation && {
         ...target.equation,

@@ -6,9 +6,10 @@ import { chromium, expect } from "../../web/node_modules/@playwright/test/index.
 import { FullStackFixture } from "../../web/integration/full-stack-fixture.ts";
 import { control, ensureDemoCatalog, ensureIngestionKey, seedDemoHistory, verifyDemoCatalog, waitForDemoSnapshot, postDemoTick } from "../../../scripts/demo.mjs";
 import { buildDemoDashboards } from "../../../scripts/demo-dashboards.mjs";
-import { HISTORY_MS, TICK_MS, REGIONS, PLATFORMS, gameEvents, metricDraft } from "../../../scripts/demo-game.mjs";
+import { TICK_MS, REGIONS, PLATFORMS, gameEvents, metricDraft } from "../../../scripts/demo-game.mjs";
 import { buildApiRequest, buildDerivedApiRequest, targetAggregations } from "../src/contract.ts";
 import { buildEquationApiRequest } from "../src/equation.ts";
+import { buildAnalysisApiRequest } from "../src/analysis.ts";
 import { BayouTemplating } from "../src/templating.ts";
 import { templateService } from "../tests/template-service.ts";
 
@@ -32,16 +33,19 @@ try {
   const catalog = await ensureDemoCatalog(cookie, namespaceId);
   const key = await ensureIngestionKey(cookie, {});
   const queryKey = await fixture.mutate(cookie, "/api/control/query-keys", { name: "Game acceptance" });
-  const state = {};
   const now = Math.floor(Date.now() / 30_000) * 30_000;
+  // One hour covers a complete regional activity cycle and three incidents.
+  // Full-day batching itself is covered by scripts/demo.test.mjs.
+  const historyMillis = 3_600_000;
+  const state = { history: { next: now - historyMillis, end: now, complete: false } };
   const count = await seedDemoHistory(key.apiKey, state, async () => {}, 1, now);
   assert(count > 50_000);
   assert.deepEqual(await ensureDemoCatalog(cookie, namespaceId), catalog, "reseeding must preserve source/version identities");
   assert.equal(await seedDemoHistory(key.apiKey, state, async () => {}, 1, now), 0, "acknowledged history must not replay");
   await verifyDemoCatalog(namespaceId, catalog, queryKey.key, now);
-  const from = new Date(now - HISTORY_MS), to = new Date(now);
-  const query = async (body, equation = false) => {
-    const response = await fetch(`${fixture.controlOrigin}/api/query/v1${equation ? "/equation" : ""}`, { method: "POST", headers: { authorization: `Bearer ${queryKey.key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const from = new Date(now - historyMillis), to = new Date(now);
+  const query = async (body, endpoint = "") => {
+    const response = await fetch(`${fixture.controlOrigin}/api/query/v1${endpoint ? `/${endpoint}` : ""}`, { method: "POST", headers: { authorization: `Bearer ${queryKey.key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     const result = await response.json();
     assert.equal(response.status, 200, JSON.stringify(result));
     assert(result.series.length > 0, "panel must have series");
@@ -58,9 +62,10 @@ try {
     for (const dashboard of dashboards) for (const panel of dashboard.panels) for (const raw of panel.targets ?? []) {
       const target = template.query(raw);
       const requests = target.sourceKind === "inline_equation" ? [buildEquationApiRequest(target, from, to)]
+        : target.sourceKind === "analysis" ? [buildAnalysisApiRequest(target, from, to)]
         : target.sourceKind === "derived_metric" ? [buildDerivedApiRequest(target, from, to)]
           : targetAggregations(target).map(aggregation => buildApiRequest(target, aggregation, from, to));
-      for (const body of requests) { await query(body, target.sourceKind === "inline_equation"); requestsChecked++; }
+      for (const body of requests) { await query(body, target.sourceKind === "analysis" ? "analysis" : target.sourceKind === "inline_equation" ? "equation" : ""); requestsChecked++; }
     }
   }
   // Reproduce the Active players regression: keep Region=All and vary Platform.
@@ -94,17 +99,38 @@ try {
   }
   assert.equal(new Set(concurrency.series.map(series => JSON.stringify(series.points))).size, 9, "shards must not share identical concurrency curves");
   // Verify event vs array-row accounting against the original payload stream.
-  let sessions = 0, results = 0;
+  let sessions = 0, results = 0, crashFree = 0;
+  const offers = {};
   for (let at = from.getTime(); at < now; at += TICK_MS) for (const event of gameEvents(at)) {
-    if (event.eventName === "session_ended") sessions++;
+    if (event.eventName === "session_ended") { sessions++; if (!event.session.crashed) crashFree++; }
+    if (event.eventName === "purchase_attempted" && event.commerce.status === "completed") offers[event.commerce.offer] = (offers[event.commerce.offer] ?? 0) + 1;
     results += event.results?.length ?? 0;
   }
+  const all = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: PLATFORMS, granularity: "1m" }));
+  const readPanel = async (dashboard, id) => {
+    const target = all.query(dashboards[dashboard].panels.find(panel => panel.id === id).targets[0]);
+    return target.sourceKind === "analysis" ? query(buildAnalysisApiRequest(target, from, to), "analysis")
+      : query(buildApiRequest(target, targetAggregations(target)[0], from, to));
+  };
+  const topOffers = await readPanel(1, 20);
+  for (const series of topOffers.series) assert.equal(series.points[0].value, offers[series.measurement.value]);
+  assert.equal(topOffers.series.length, Object.keys(offers).length);
+  const nonPayers = await readPanel(0, 20), payers = await readPanel(0, 21);
+  for (const [region, population] of Object.entries({ "us-east": 560, "eu-west": 360, "ap-south": 800 })) {
+    const value = response => response.series.find(series => series.labels.region === region).points[0].value;
+    assert(Math.abs(value(nonPayers) - population * .8) < population * .02);
+    assert(Math.abs(value(payers) - population * .2) < population * .02);
+  }
+  assert(Math.abs((await readPanel(2, 20)).series[0].points[0].value - crashFree / sessions) < 1e-9);
+  assert(Math.abs((await readPanel(2, 21)).series[0].points[0].value - (1 - crashFree / sessions) / .05) < 1e-9);
+  const incidentBurn = (await readPanel(2, 23)).series.find(series => series.labels.region === "eu-west" && series.labels.platform === "mobile");
+  assert(incidentBurn.points.some(point => point.value > 2), "incident must visibly consume the crash budget");
   for (const [name, expected] of [["session_minutes", sessions], ["hero_damage", results]]) {
     const response = await query({ namespaceId, source: { kind: "metric", definitionId: catalog.metrics[name].id, version: { mode: "current" }, aggregation: { kind: "count" } },
       from: from.toISOString(), to: to.toISOString(), timeMode: "range", groupBy: [], filters: [], seriesLimit: 1000, pointLimit: 50_000 });
     assert.equal(response.series[0].points[0].value, expected);
   }
-  console.log(`All ${requestsChecked} generated panel requests passed, including filtered 5m rollups and range formulas`);
+  console.log(`All ${requestsChecked} generated panel requests passed, including filtered 5m rollups, audience sets, offer counts, and SLO outcomes`);
   relay = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/query/v1")) return new Response(null, { status: 404 });
@@ -125,6 +151,14 @@ try {
   }
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+  const revealPanel = async panel => {
+    // Grafana unmounts off-screen panels. Move the dashboard scroller first;
+    // locator scrolling cannot discover a heading that is not mounted yet.
+    await page.evaluate(y => window.scrollTo(0, y * 38), panel.gridPos.y);
+    const heading = page.getByRole("heading", { name: panel.title.includes("${") ? new RegExp(`^${panel.title.split("${")[0]}`) : panel.title, exact: !panel.title.includes("${") }).first();
+    await heading.scrollIntoViewIfNeeded();
+    return heading;
+  };
   await page.route("**/public/plugins/bayoudb-datasource/module.js*", route => route.fulfill({ path: path.join(root, "apps/grafana-datasource/dist/module.js"), contentType: "application/javascript" }));
   const errors = [], failures = [], responses = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -140,15 +174,16 @@ try {
     responses.length = 0;
     await page.goto(`${grafanaOrigin}/d/${dashboard.uid}`);
     for (const panel of dashboard.panels) {
-      const heading = page.getByRole("heading", { name: panel.title.includes("${") ? new RegExp(`^${panel.title.split("${")[0]}`) : panel.title, exact: !panel.title.includes("${") }).first();
-      await heading.scrollIntoViewIfNeeded();
+      await revealPanel(panel);
     }
     await expect.poll(() => responses.filter(({ body }) => body.series?.some(series => series.points?.length)).length, { timeout: 30_000 }).toBeGreaterThan(5);
     assert.deepEqual(errors, []); assert.deepEqual(failures, []);
-    await page.getByRole("heading", { name: dashboard.panels[0].title, exact: true }).scrollIntoViewIfNeeded();
+    await revealPanel(dashboard.panels[0]);
     await page.screenshot({ path: path.join(evidence, `${index + 1}-dashboard.png`) });
+    await revealPanel(dashboard.panels.find(panel => panel.id === 102));
+    await page.screenshot({ path: path.join(evidence, `${index + 1}-insights.png`) });
     if (index === 2) {
-      await page.getByRole("heading", { name: "Concurrent players by shard", exact: true }).scrollIntoViewIfNeeded();
+      await revealPanel(dashboard.panels.find(panel => panel.id === 9));
       await page.screenshot({ path: path.join(evidence, "concurrency.png") });
     }
     console.log(`Rendered ${dashboard.title}`);
@@ -160,7 +195,7 @@ try {
   ]) {
     responses.length = 0;
     await page.goto(`${grafanaOrigin}/d/${dashboards[0].uid}?var-region=${region === "all" ? "$__all" : region}&var-platform=${platform === "all" ? "$__all" : platform}`);
-    await page.getByRole("heading", { name: "Active players", exact: true }).scrollIntoViewIfNeeded();
+    await revealPanel(dashboards[0].panels.find(panel => panel.id === 1));
     const selectedPlatforms = platform === "all" ? PLATFORMS : [platform];
     const selectedRegions = region === "all" ? REGIONS : [region];
     const activeResponse = () => responses.find(({ request }) => request.source?.definitionId === catalog.metrics.active_players.id
@@ -192,7 +227,7 @@ try {
   const recipes = [
     { name: "client_fps", eventName: "session_ended", valueExpression: "device.fps" },
     { name: "quest_attempts", eventName: "quest_completed", valueExpression: "quest.attempts" },
-    { name: "hero_healing", eventName: "match_completed", valueExpression: "item.healing", rowSource: { kind: "array", path: "results" } },
+    { name: "hero_healing", eventName: "match_completed", valueExpression: "item.healing", rowSource: { kind: "array", expression: "results" } },
     { name: "coin_sources", eventName: "economy_transaction", valueExpression: "economy.amount", filterExpression: 'economy.direction == "source"' },
   ];
   const fresh = [];

@@ -2,9 +2,13 @@ import type { SeriesRanking } from "../../web/lib/query/ranking";
 import type { Downsample, SamplingMetadata } from "../../web/lib/query/sampling";
 export type BayouVersion = { mode: "current" | "all" } | { mode: "number"; number: number };
 export type BayouDerivedVersion = { mode: "current" } | { mode: "number"; number: number };
-export type BayouAggregation =
-  | { kind: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
-  | { kind: "percentiles"; values: number[] };
+export type BayouAggregation = import("../../web/lib/query/contract").Aggregation;
+export type BayouAnalysis = {
+  operation: import("../../web/lib/query/analysis-contract").AnalysisOperation;
+  inputs: BayouEquationInput[];
+  bucketSeconds?: number | string;
+  name?: string;
+};
 /**
  * A charted function: an API aggregation plus the label projection it is
  * charted at. Grouping is per function, not per target, so one panel can hold
@@ -29,7 +33,8 @@ export type BayouQuery = {
    */
   namespaceId?: string;
   /** Which catalog `definitionId` names. Absent reads as a base metric. */
-  sourceKind?: BayouSourceKind | "inline_equation";
+  sourceKind?: BayouSourceKind | "inline_equation" | "analysis";
+  analysis?: BayouAnalysis;
   equation?: BayouChartEquation;
   definitionId?: string;
   version?: BayouVersion;
@@ -54,7 +59,7 @@ export type BayouEquationInput = {
   slot: number;
   definitionId?: string;
   version?: number;
-  aggregation: BayouAggregation;
+  aggregation: Exclude<BayouAggregation, { kind: "top_values" }>;
   filters: BayouFilter[];
   /** First input defines the result groups; later inputs choose subsets. [] is a total. */
   groupBy: string[];
@@ -155,8 +160,9 @@ export type BayouMetadataVersionsResponse =
 export type BayouMeasurement =
   | { kind: "derived" }
   | { kind: "aggregate"; aggregation: string }
-  | { kind: "percentile"; level: number };
-export type BayouApiPoint = { bucket: string; value: number; breakBefore?: boolean };
+  | { kind: "percentile"; level: number }
+  | { kind: "top_values"; value: string };
+export type BayouApiPoint = { bucket: string; value: number; estimate?: { error: number; total: number }; breakBefore?: boolean };
 export type BayouApiSeries = {
   sampling?: SamplingMetadata;
   sourceVersionId: string;

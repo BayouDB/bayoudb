@@ -5,6 +5,7 @@
 //   node scripts/demo.mjs host     print the advertised hostname or LAN IPv4
 //   node scripts/demo.mjs seed     author game metrics/equations, backfill a day of
 //                                  events, and write Grafana provisioning
+//                                  (--no-events provisions without sending events)
 //   node scripts/demo.mjs traffic  keep posting live events until killed
 //
 // Everything it writes outside .env lands in git-ignored paths: the demo query
@@ -374,9 +375,34 @@ export async function waitForDemoSnapshot(apiKey, timeoutMillis = 90_000) {
   }
 }
 
+// Leave headroom below the engine's 10,000-event / 16 MiB admission limits.
+// Four bounded requests overlap extraction and committed ClickHouse flush waits.
+const HISTORY_BATCH_EVENTS = 8_000;
+const HISTORY_BATCH_BYTES = 8 * 1024 * 1024;
+const HISTORY_CONCURRENCY = 4;
+
+export function* demoHistoryBatches(start, end, scale = 1) {
+  let events = [], bytes = 2;
+  for (let at = start; at < end; at += TICK_MS) {
+    const tick = gameEvents(at, scale);
+    const tickBytes = Buffer.byteLength(JSON.stringify(tick)) - 2;
+    if (tick.length > HISTORY_BATCH_EVENTS || tickBytes + 2 > HISTORY_BATCH_BYTES) {
+      throw new Error("One demo tick exceeds the history batch limits");
+    }
+    if (events.length && (events.length + tick.length > HISTORY_BATCH_EVENTS
+      || bytes + 1 + tickBytes > HISTORY_BATCH_BYTES)) {
+      yield { events, next: at };
+      events = []; bytes = 2;
+    }
+    bytes += (events.length ? 1 : 0) + tickBytes;
+    events.push(...tick);
+  }
+  if (events.length) yield { events, next: end };
+}
+
 /**
  * The initial historical window is fixed and checkpointed after each acknowledged
- * batch. Completed history is never replayed; restarts fill only unattempted gaps.
+ * wave. Completed history is never replayed; restarts fill only unattempted gaps.
  * A failed/ambiguous data POST stops the seed; the operator decides how to recover.
  */
 export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date.now()) {
@@ -393,17 +419,36 @@ export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date
   state.history ??= { next: end - HISTORY_MS, end, complete: false };
   await save();
   let count = 0;
+  const start = state.history.next;
+  const started = performance.now();
+  let lastProgress = started;
+  const batches = demoHistoryBatches(start, state.history.end, scale);
   while (state.history.next < state.history.end) {
-    const next = Math.min(state.history.next + 12 * TICK_MS, state.history.end);
-    const events = [];
-    for (let at = state.history.next; at < next; at += TICK_MS) events.push(...gameEvents(at, scale));
-    state.history.pending = true;
+    const wave = [];
+    for (let i = 0; i < HISTORY_CONCURRENCY; i++) {
+      const batch = batches.next();
+      if (batch.done) break;
+      wave.push(batch.value);
+    }
+    const next = wave.at(-1).next;
+    // Persist the entire uncertain interval before any POST. No concurrent
+    // worker mutates state, and no cursor advances past an unacknowledged wave.
+    state.history.pending = { end: next };
     await save();
-    await ingest(apiKey, events);
+    const results = await Promise.allSettled(wave.map(batch => ingest(apiKey, batch.events)));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason; // All requests have settled; never retry.
     delete state.history.pending;
-    count += events.length;
+    count += wave.reduce((total, batch) => total + batch.events.length, 0);
     state.history.next = next;
     await save();
+    const elapsed = performance.now();
+    if (elapsed - lastProgress >= 5_000) {
+      const percent = Math.round(100 * (next - start) / (state.history.end - start));
+      const rate = Math.round(count * 1_000 / (elapsed - started));
+      console.log(`==> Backfill ${percent}%: ${count.toLocaleString("en-US")} events committed (${rate.toLocaleString("en-US")} events/s)`);
+      lastProgress = elapsed;
+    }
   }
   state.history.complete = true;
   await save();
@@ -496,7 +541,7 @@ export async function verifyDemoCatalog(namespaceId, catalog, queryKey = require
   console.log(`==> Query API reads back all ${Object.keys(catalog.metrics).length} metrics and ${Object.keys(catalog.equations).length} equations across nine segments`);
 }
 
-async function seed() {
+async function seed({ events = true } = {}) {
   const cookie = await login();
   const namespaceId = await defaultNamespaceId(cookie);
   const catalog = await ensureDemoCatalog(cookie, namespaceId);
@@ -509,11 +554,13 @@ async function seed() {
     ...(sameNamespace ? { history: previous.history, lastTick: previous.lastTick } : {}) };
   const save = () => writeState(state);
   await save();
-  console.log("==> Waiting for the complete game-metric snapshot; backfilling bounded event batches");
-  const count = await seedDemoHistory(key.apiKey, state, save);
-  await postDemoTick(key.apiKey, state, save);
-  console.log(`==> Ingested ${count} historical game events (acknowledged history is reused on restart)`);
-  await verifyDemoCatalog(namespaceId, catalog);
+  if (events) {
+    console.log("==> Waiting for the complete game-metric snapshot; backfilling bounded event batches");
+    const count = await seedDemoHistory(key.apiKey, state, save);
+    await postDemoTick(key.apiKey, state, save);
+    console.log(`==> Ingested ${count} historical game events (acknowledged history is reused on restart)`);
+    await verifyDemoCatalog(namespaceId, catalog);
+  }
   await writeProvisioning(namespaceId, catalog);
   console.log("==> Wrote Grafana provisioning: Player & Match Analytics, Economy, Live Ops");
 }
@@ -537,9 +584,10 @@ const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsScript) {
   const command = commands[process.argv[2]];
-  if (!command) {
-    console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}>`);
+  const flags = process.argv.slice(3);
+  if (!command || flags.some(flag => process.argv[2] !== "seed" || flag !== "--no-events")) {
+    console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}> [--no-events (seed only)]`);
     process.exit(2);
   }
-  await command();
+  await command({ events: !flags.includes("--no-events") });
 }

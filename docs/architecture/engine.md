@@ -44,6 +44,27 @@ Both authenticated ingest POST routes — `/ingest` and `/ingest/validation` —
 - Flush thresholds (how long ClickHouse waits to accumulate a batch) are tunable later.
 - **Producers are advised to batch.** Cheaper per event on both sides.
 
+The demo history producer fills requests to at most 8,000 events or 8 MiB of
+JSON, preserving whole five-second simulation ticks, and submits up to four
+requests concurrently. This amortizes committed-acknowledgement waits without
+changing the engine's delivery contract. Before submitting a wave it persists
+an uncertain interval; it advances the cursor only after every request in that
+wave succeeds. It drains all outstanding requests on failure and never retries
+data automatically. An interrupted wave requires explicit recovery because
+some of its requests may already have committed. Live traffic retains its
+five-second cadence. This producer choice is derived from the ClickHouse
+`insert-batch-size` and `insert-async-small-batches` guidance: batch available
+history, bound concurrency, and retain `wait_for_async_insert=1`.
+
+`CLICKHOUSE_WRITE_CONCURRENCY` defaults to **192** nonempty metric-write calls
+in flight per engine, using one shared semaphore across snapshot replacements.
+Each call may submit several partition/lane groups concurrently, so this is not
+a hard cap on individual ClickHouse HTTP requests. Body admission remains **64**
+and releases its permit before the metric write waits. Increasing write concurrency
+allows more acknowledgements to overlap but retains more extracted rows; tune it
+against throughput, latency, CPU, and memory. The default preserves committed
+acknowledgements and does not change ClickHouse's flush thresholds.
+
 **A write group being atomic does not make write groups independent of each other** — those are different claims, and only the first is true. ClickHouse merges *concurrent* async inserts into a single server-side flush block, and which groups share a block is the server's decision and varies between runs. The distinction worth holding is where a fault occurs: a **per-entry fault**, such as a malformed entry in one group, isolates cleanly to that group; a **flush-time fault**, a failure writing the shared block, fails every group that happened to land in that block. A group can therefore fail for reasons that have nothing to do with its own contents.
 
 None of which changes the contract above. Each group either committed or it did not, and `207 Multi-Status` reports which — accurately and per group, from the acknowledgements actually received. What it does not promise is fault isolation between groups: correlated failure is acceptable and expected, while inaccurate reporting would not be. A caller retries what the response says failed rather than reasoning about which groups ought to have been affected. This is also not tunable from the client — async-insert queue keys normalize away SQL comments and `log_comment`, so nothing the engine sends can force groups into separate blocks. Measured against a live server; there is no setting to go looking for.

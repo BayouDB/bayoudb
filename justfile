@@ -163,6 +163,8 @@ status:
 
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
 # Pass --https for LAN TLS, --local for loopback URLs, --saas for tenants, or --release for optimized builds.
+# Pass --no-events to skip historical seeding and automated live traffic.
+# Pass --no-sampling to disable engine event sampling for this run.
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -173,6 +175,9 @@ demo *args: check-tools
     demo_saas=false
     demo_local=false
     demo_https=false
+    demo_events=true
+    demo_no_sampling=false
+    seed_args=()
     for option in {{args}}; do
       case "$option" in
         --release)
@@ -189,8 +194,15 @@ demo *args: check-tools
         --https)
             demo_https=true
             ;;
+        --no-events)
+            demo_events=false
+            seed_args=(--no-events)
+            ;;
+        --no-sampling)
+            demo_no_sampling=true
+            ;;
         *)
-            echo "usage: just demo [--https] [--local] [--saas] [--release]" >&2
+            echo "usage: just demo [--https] [--local] [--saas] [--release] [--no-events] [--no-sampling]" >&2
             exit 2
             ;;
       esac
@@ -208,6 +220,10 @@ demo *args: check-tools
     # browser, and container perspectives explicitly.
     node scripts/demo.mjs env
     set -a; source .env; set +a
+    if $demo_no_sampling; then
+        export BAYOU_SAMPLING_ENABLED=false
+        echo "==> Engine event sampling disabled for this run"
+    fi
     configured_control_url="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3100}"
     configured_engine_addr="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
     control_port="$(node -e 'process.stdout.write(new URL(process.argv[1]).port || "3100")' "$configured_control_url")"
@@ -378,14 +394,16 @@ demo *args: check-tools
         sleep 2
     done
 
-    node scripts/demo.mjs seed
-    if $demo_saas; then node scripts/demo-saas.mjs seed; fi
+    node scripts/demo.mjs seed "${seed_args[@]}"
+    if $demo_saas; then node scripts/demo-saas.mjs seed "${seed_args[@]}"; fi
 
     echo "==> Starting Grafana"
     {{demo_compose}} up -d --force-recreate --wait --wait-timeout 180 grafana
 
-    node scripts/demo.mjs traffic >.demo/logs/traffic.log 2>&1 &
-    pids+=($!)
+    if $demo_events; then
+        node scripts/demo.mjs traffic >.demo/logs/traffic.log 2>&1 &
+        pids+=($!)
+    fi
 
     echo ""
     echo "  Demo host       ${demo_host}"
@@ -401,15 +419,21 @@ demo *args: check-tools
         echo "  Trust the mkcert root on each browser machine; see docs/demo.md."
     fi
     if $demo_saas; then
-        node scripts/demo-saas.mjs traffic >.demo/logs/saas-traffic.log 2>&1 &
-        pids+=($!)
+        if $demo_events; then
+            node scripts/demo-saas.mjs traffic >.demo/logs/saas-traffic.log 2>&1 &
+            pids+=($!)
+        fi
         node scripts/demo-saas.mjs accounts
     fi
     echo ""
     echo "  WARNING: Trusted-LAN demo: internal control-plane, Grafana, and ingest HTTP"
     echo "           remain plaintext on ports ${control_port}, ${grafana_port}, and ${engine_port}."
     echo ""
-    echo "  An hour of history is loaded and fresh events keep arriving every 5s."
+    if $demo_events; then
+        echo "  A day of history is loaded and fresh events keep arriving every 5s."
+    else
+        echo "  Automated events are disabled: no history seeding or live traffic. Existing data is kept."
+    fi
     echo "  Logs: .demo/logs/{web,engine,traffic,https}.log      Ctrl-C stops the host processes."
     echo ""
     wait

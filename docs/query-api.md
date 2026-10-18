@@ -4,7 +4,7 @@
 
 ## Top / Bottom groups
 
-Both query endpoints accept optional `ranking`, for example:
+Metric and equation endpoints accept optional `ranking`, for example:
 
 ```json
 "ranking": { "direction": "top", "limit": 10, "by": "range" }
@@ -89,7 +89,7 @@ A derived source accepts `current` and `number` only. `all` is rejected: arithme
 
 A derived request groups and filters by the version's **canonical dimension names**, not by the source metrics' own label names. Its output bucket must be the least common multiple of every pinned input's stored granularity, or an exact multiple of it; anything finer is rejected rather than silently rounded. A dependency whose pin is *unavailable* fails the request; an intact pin on a deleted, disabled, or superseded source stays queryable, because it still names exactly the series it was pinned to.
 
-Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `last`, `variance`, `stddev`, and `percentiles` (`values`: 1–8 finite levels strictly between 0 and 1). String definitions support `approx_distinct` only. Percentiles are deduplicated/sorted and read from one fixed-accuracy DDSketch merge.
+Numeric aggregation kinds are `count`, `min`, `max`, `sum`, `avg`, `first`, `last`, `variance`, `stddev`, and `percentiles` (`values`: 1–8 finite levels strictly between 0 and 1). String definitions support `approx_distinct`, `count`, and `top_values` (limit 1–20). Percentiles are deduplicated/sorted and read from one fixed-accuracy DDSketch merge.
 
 `variance` and `stddev` are **population** statistics over the observations in the output bucket — not sample statistics. A bucket holding one observation therefore reads `0`, not a non-finite value; sample variance is derivable as `variance × n/(n−1)` using `count`.
 
@@ -381,3 +381,76 @@ and ordinary metric/equation services. Backend reads are unsampled and reject
 dashboard variables. See [Grafana alert evaluation](architecture/grafana-alerting.md)
 for frame identity and [plugin setup](../apps/grafana-datasource/README.md#grafana-alerting)
 for rule authoring and runtime acceptance.
+
+## String frequency and observation count
+
+String metric sources also support `{"kind":"count"}` and
+`{"kind":"top_values","limit":10}` (integer limit 1–20). Top values returns
+one numeric series per category with
+`measurement: {"kind":"top_values","value":"category"}`. Each point carries
+`estimate: {"error":3,"total":1000}` alongside its estimated `value`: the
+algorithm's count interval is `[value-error, value]`, and `total` is the string
+observation count for that projected group/bucket. Returned categories can change
+between buckets; missing membership is unknown, and `breakBefore` marks gaps.
+Whole-range mode merges the original sketches before selecting categories.
+
+Top values cannot use `ranking` or `downsample`. Ordinary response budgets apply
+after category expansion. Both functions require string states collected by
+storage schema v5; aggregate-only history cannot be backfilled from distinct
+sketches. Incomplete history fails, including when mixed with fresh states.
+Existing `approx_distinct` continues to read that history.
+
+## Analysis
+
+`POST /api/query/v1/analysis` uses the same credentials, namespace authorization,
+request/response budgets, and private caching policy as the metric endpoint.
+Example of a slope query:
+
+```json
+{
+  "namespaceId": "11111111-1111-4111-8111-111111111111",
+  "from": "2026-01-01T00:00:00Z",
+  "to": "2026-01-01T01:00:00Z",
+  "operation": { "kind": "trend", "output": "slope" },
+  "inputs": [{
+    "slot": 0,
+    "definitionId": "22222222-2222-4222-8222-222222222222",
+    "version": { "mode": "number", "number": 1 },
+    "aggregation": { "kind": "avg" },
+    "groupBy": ["region"],
+    "filters": []
+  }]
+}
+```
+
+| Operation | Inputs | Outputs |
+| --- | --- | --- |
+| `trend` | One numeric metric, scalar aggregate or one percentile | `slope` (units/second), `line`, `time_to_threshold` (requires finite `threshold`, seconds to an upper threshold) |
+| `correlation` | Two numeric metrics | Pearson correlation over paired buckets |
+| `slo` | A = good, B = total, using `count` or `sum`; `objective` strictly between 0 and 1 | `compliance`, `burn_rate`, `budget_remaining` |
+| `set` | Two string metrics using `approx_distinct`; explicit shared `identityDomain` | `union`, `intersection`, `difference` (A minus B), `jaccard` |
+
+Slots are consecutive from zero. Every input pins a base version and explicitly
+selects the same grouping names; each has its own filters and optional
+`offsetSeconds`. `bucketSeconds` defaults to the least common multiple of stored
+granularities. SLO and set requests may use `timeMode: "range"` to merge the whole
+window first. Trend and correlation require bucketed inputs. Sampling, ranking,
+outer filters, and an outer offset are rejected.
+
+Trend needs at least three observations; correlation needs at least three paired
+buckets. Constant correlation inputs, missing counterparts, and zero SLO
+denominators yield no point. An upper threshold already reached by the latest
+fitted value yields zero seconds; a nonpositive slope below it yields no point.
+SLO rejects negative counts or good > total. Compliance is good/total; burn rate
+is `(1-compliance)/(1-objective)`; budget remaining is `1-burn_rate`, the unused
+fraction of the allowed error rate in this query window (it can be negative).
+Set results are approximate, and the identity-domain field is the caller's
+assertion that both metrics extract compatible entity IDs.
+
+Responses identify `source.kind: "analysis"`, echo `operation`, and contain
+`timeMode`, optional `bucketSeconds`/`unit`, `notices`, and `series` of
+`{labels, points:[{bucket,value}]}`. Slope, threshold, correlation, and entire-range
+queries return scalar frames (`timeMode: "range"`, point anchored at `from`).
+Fitted lines return only observed buckets. Grafana inserts gap markers and carries
+units and notices into dashboard and backend alert frames. See
+[analysis semantics](architecture/query-analysis.md) for storage and design details.

@@ -1,3 +1,4 @@
+import { executeAnalysis } from "@/lib/query/analysis-service";
 import { tenantQueryRoute } from "@/lib/auth/tenant";
 import { authorizeQueryRequest } from "@/lib/auth/query";
 import { executeGrafanaQuery, parseGrafanaQuery } from "@/lib/integrations/grafana-query";
@@ -13,6 +14,6 @@ export function POSTUsing(request: Request, dependencies: QueryRouteDependencies
 export function POST(request: Request): Promise<Response> {
   return tenantQueryRoute(request, () => POSTUsing(request, {
     authorize: authorizeQueryRequest,
-    execute: evaluation => executeGrafanaQuery(evaluation, { execute: executeQuery, executeEquation: executeChartEquation }),
+    execute: evaluation => executeGrafanaQuery(evaluation, { execute: executeQuery, executeEquation: executeChartEquation, executeAnalysis }),
   }));
 }

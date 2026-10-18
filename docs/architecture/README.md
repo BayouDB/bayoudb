@@ -16,6 +16,7 @@ This directory is the durable source for the system's design decisions and contr
 | Descriptor event archives and creation-time replay | [Backfill](backfill.md) |
 | Metric extraction and indexing | [Metrics](metrics.md) |
 | Derived metrics: driver-shaped alignment and query-time evaluation | [Derived metrics](derived-metrics.md) |
+| String insights, trend/correlation, SLOs, and set analysis | [Query analysis](query-analysis.md) |
 | Top / Bottom group selection | [Series ranking](series-ranking.md) |
 | Chart display sampling | [Chart sampling](chart-sampling.md) |
 | Grafana-managed alert evaluation | [Grafana alerting](grafana-alerting.md) |

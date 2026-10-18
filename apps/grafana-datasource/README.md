@@ -304,3 +304,57 @@ Durations use fixed UTC seconds (`1d` = 24 hours, `1w` = 7 days), up to 366 days
 and must be multiples of the stored metric resolution. Missing history produces
 gaps in chart equations. BayouDB aligns timestamps and evaluates the formula on
 the server, before Grafana receives the result.
+
+## Analysis and string insights
+
+Choose **Analysis** beside Metrics and Formula. Select an operation, pinned metric
+inputs, filters, and grouping. Valid changes update automatically; **Run analysis**
+runs immediately. Save the dashboard to preserve the inputs and options.
+
+- **Trend:** slope per second, fitted line, or estimated seconds to an upper
+  threshold. Uses at least three unsampled buckets. A reached threshold returns
+  zero; a flat or falling fit below it returns no value.
+- **Correlation:** Pearson correlation of at least three paired buckets. Constant
+  inputs return no value. This measures bucket relationships, not causation.
+- **SLO:** A counts good observations; B counts total observations. Choose `count`
+  for filtered observation metrics or `sum` for extracted counters/0–1 values.
+  Objective is a fraction such as `0.999`. Compliance and budget remaining use
+  Grafana percent units; burn rate is a multiple of the allowed error rate.
+  Budget remaining describes this query window and can be negative.
+- **Set comparison:** choose two string metrics extracting the same type of ID,
+  then name their **Shared identity domain** (for example `customer_id`). Union,
+  intersection, A-minus-B, and Jaccard use approximate Theta sketches. The domain
+  declaration is an operator assertion; Bayou does not normalize different IDs.
+
+Both inputs share grouping names; filters and time offsets remain independent.
+SLO and sets support **Entire range (stat)**. Analysis always uses unsampled data.
+Missing counterparts leave gaps. Metric/filter/grouping/interval/offset variables
+work as in formulas; operation, objective, and threshold use explicit controls.
+Backend alerts use the same contract and require explicit values instead of
+dashboard variables.
+
+For string metrics in **Metrics**, add **top_values()**, open its chip, and choose
+1–20 values plus optional grouping. Counts are approximate. Category identity is
+carried in `bayou_category`; Query Inspector frame metadata includes count errors
+and observation totals. Categories can enter and leave the result, so use a
+fixed-category count metric for stable alerts. Top values is unsampled and does
+not combine with Top/Bottom group ranking. String **count()** counts all extracted
+observations; **approx_distinct()** continues to estimate unique values.
+
+String counts, TopK, and sets require storage schema v5. Stop ingestion and run
+`bun run storage:migrate` from `apps/web` for an existing local database. New
+provisioning uses v5 automatically. Old distinct-only history remains readable by
+`approx_distinct`, but cannot supply the new states; queries needing incomplete
+history fail. New string metrics store bounded TopK and Theta sketches, increasing
+storage and ingestion cost.
+
+Runtime acceptance (shared databases and Grafana running):
+
+```sh
+(cd apps/grafana-datasource && bun run build)
+(cd apps/web && bun --env-file ../../.env ../grafana-datasource/scripts/analysis-live.mjs)
+```
+
+The fixture checks five rendered modes, threshold/SLO/TopK controls, automatic
+queries, and save/reload. It removes its dashboard, datasource, and databases and
+writes screenshots/results under `target/benchmark-results/query-analysis/`.

@@ -152,12 +152,14 @@ export const METRICS = [
   metric("hero_wins", "match_completed", "item.won ? 1 : 0", "Array results become 0/1 values; average × 100 is win rate.", { rowSource: { kind: "array", expression: "results" }, labels: [...common, label("hero", "hero", "item")] }),
   metric("net_revenue_usd", "purchase_attempted", "commerce.net_usd", "Net receipts after discount and platform fee; declined purchases are filtered out.", { filterExpression: 'commerce.status == "completed"', labels: [...common, label("offer", "commerce.offer")] }),
   metric("paying_players", "purchase_attempted", "player.id", "Distinct successful purchasers; a subset of the session population.", { valueType: "string", filterExpression: 'commerce.status == "completed"' }),
+  metric("purchased_offers", "purchase_attempted", "commerce.offer", "Successful purchase offer names; top values show purchase frequency, not revenue.", { valueType: "string", filterExpression: 'commerce.status == "completed"' }),
   metric("server_tick_ms", "server_heartbeat", "server.tick_ms", "Server frame-time distribution; compare p99 with the 16.67 ms budget."),
   metric("concurrent_players", "server_heartbeat", "server.concurrent_players", "Sampled gauge per region/platform shard. Use last per shard, not sum across time."),
   metric("server_capacity", "server_heartbeat", "server.capacity", "Capacity gauge for each region/platform shard."),
   metric("server_cpu_pct", "server_heartbeat", "server.cpu_percent", "CPU gauge; eu-west/mobile deteriorates during the recurring incident."),
   metric("server_errors", "server_heartbeat", "server.errors", "Errors during this five-second interval (a delta, not a cumulative counter)."),
   metric("server_requests", "server_heartbeat", "server.requests", "Requests during this five-second interval; sums remain meaningful across rollups."),
+  metric("crash_free_sessions", "session_ended", "session.crashed ? 0 : 1", "One observation per session: sum counts crash-free sessions, count counts all sessions. Both SLO inputs share identical coverage."),
 ];
 
 export function metricDraft(spec, namespaceId, descriptorId) {

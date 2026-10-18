@@ -27,5 +27,12 @@ resume without discarding the source table or duplicating copied sample IDs.
 Storage schema v3 adds the shared ingest overview tables and materialized views.
 Upgrading v2 creates these objects without rewriting metrics or samples; counters
 start at installation. Storage schema v4 adds `event_archive`; upgrading v3 creates the archive without
-rewriting existing rows. The engine requires v4 and verifies archive and summary
+rewriting existing rows. The engine requires v5 and verifies archive and summary
 read/write grants. Descriptor retention remains off until explicitly enabled.
+
+Storage schema v5 adds string count, TopK, Theta, and completeness states to the
+existing metrics table and replaces the string materialized view. Upgrading
+preserves old aggregate-only history with completeness zero; it cannot invent
+missing observations or set members. New string writes mark completeness one;
+min-merging keeps mixed old/new buckets incomplete. The offline migration is
+idempotent after partial column/view changes. See [query analysis](query-analysis.md).

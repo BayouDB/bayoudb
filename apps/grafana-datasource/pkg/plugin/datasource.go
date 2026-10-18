@@ -183,12 +183,14 @@ type wireField struct {
 	Labels map[string]string `json:"labels"`
 	Config struct {
 		DisplayName string `json:"displayName"`
+		Unit        string `json:"unit"`
 	} `json:"config"`
 }
 type wireFrame struct {
-	Name   string      `json:"name"`
-	Length int         `json:"length"`
-	Fields []wireField `json:"fields"`
+	Meta   *data.FrameMeta `json:"meta"`
+	Name   string          `json:"name"`
+	Length int             `json:"length"`
+	Fields []wireField     `json:"fields"`
 }
 
 func (w wireFrame) frame(refID string) (*data.Frame, error) {
@@ -197,6 +199,10 @@ func (w wireFrame) frame(refID string) (*data.Frame, error) {
 	// Versioned dataplane metadata lets Grafana expressions read scalar and
 	// time-series collections without inferring an incompatible table shape.
 	frame.Meta = &data.FrameMeta{Type: data.FrameTypeTimeSeriesMulti, TypeVersion: data.FrameTypeVersion{0, 1}}
+	if w.Meta != nil {
+		frame.Meta.Notices = w.Meta.Notices
+		frame.Meta.Custom = w.Meta.Custom
+	}
 	if len(w.Fields) == 1 {
 		frame.Meta.Type = data.FrameTypeNumericMulti
 	}
@@ -234,7 +240,7 @@ func (w wireFrame) frame(refID string) (*data.Frame, error) {
 		default:
 			return nil, errors.New("invalid BayouDB field type")
 		}
-		mapped.Config = &data.FieldConfig{DisplayName: field.Config.DisplayName}
+		mapped.Config = &data.FieldConfig{DisplayName: field.Config.DisplayName, Unit: field.Config.Unit}
 		frame.Fields = append(frame.Fields, mapped)
 	}
 	if len(w.Fields) == 1 && (w.Fields[0].Type != "number" || w.Length != 1) {

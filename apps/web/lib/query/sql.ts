@@ -14,7 +14,7 @@ function pairExpression(label: string, value: string): string {
   return `concat(toString(length(${label})), ':', ${label}, toString(length(${value})), ':', ${value})`;
 }
 
-function metricCore(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string, rankingBucketSeconds?: number): BuiltMetricQuery {
+export function metricCore(request: MetricQueryRequest, metrics: ResolvedMetricVersion[], tenantId: string, rankingBucketSeconds?: number, aggregateOverride?: string): BuiltMetricQuery {
   if (!metrics.length) throw new Error("At least one metric version is required");
   const bucketSeconds = request.bucketSeconds ?? metrics[0]!.granularitySeconds;
   const range = request.timeMode === "range";
@@ -61,7 +61,15 @@ function metricCore(request: MetricQueryRequest, metrics: ResolvedMetricVersion[
 
   const { aggregation } = request.source;
   let aggregate: string;
-  if (aggregation.kind === "percentiles") {
+  if (aggregateOverride) {
+    aggregate = aggregateOverride;
+  } else if (aggregation.kind === "top_values") {
+    aggregate = `arraySlice(topKMerge(20, 3, 'counts')(str_top), 1, ${aggregation.limit}) AS top_values, countMerge(str_count) AS total, min(str_analytics_complete) AS complete`;
+  } else if (aggregation.kind === "count" && metrics[0]!.valueType === "string") {
+    // Keep the completeness check in the value expression so ranking and
+    // display sampling cannot discard it and return a partial historical count.
+    aggregate = "countMerge(str_count) + throwIf(min(str_analytics_complete) = 0, 'String analytics history is incomplete') AS value, min(str_analytics_complete) AS complete";
+  } else if (aggregation.kind === "percentiles") {
     aggregate = `quantilesDDMerge(0.01, ${aggregation.values.map(String).join(", ")})(num_quantiles) AS values`;
   } else {
     // Whole expressions, rendered by trusted code — never user input. `stddev`

@@ -95,7 +95,7 @@ describe("aggregate query service", () => {
     let calls = 0;
     const execute = async () => { calls += 1; return ""; };
     const stringMetric = { ...metric, valueType: "string" as const };
-    for (const kind of ["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev"]) {
+    for (const kind of ["min", "max", "sum", "avg", "first", "last", "variance", "stddev"]) {
       await expect(executeQueryUsing(parseQueryRequest(withSource({ aggregation: { kind } })), dependencies({
         resolve: async () => [stringMetric],
         execute,

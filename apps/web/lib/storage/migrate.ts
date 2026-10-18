@@ -81,6 +81,7 @@ export async function migrateTenantStorage(
   }
   await query("DROP VIEW IF EXISTS mv_metrics_ingest");
   await query("DROP VIEW IF EXISTS mv_metrics_ingest_strings");
+  await migrateStringAnalytics(input, fetcher);
   await query("ALTER TABLE metrics MODIFY COLUMN tenant_id REMOVE DEFAULT");
   await query(
     "ALTER TABLE metrics_ingest ADD COLUMN IF NOT EXISTS tenant_id LowCardinality(String) FIRST",
@@ -124,13 +125,16 @@ export async function migrateStorage(database: Database = getSystemDb()) {
         );
       return { upgraded: false };
     }
-    if (![1, 2, 3].includes(current.schemaVersion))
+    if (![1, 2, 3, 4].includes(current.schemaVersion))
       throw new ApplicationError(
         "conflict",
         "No supported upgrade exists for the saved storage schema version",
       );
     if (current.schemaVersion === 1) await migrateTenantStorage(input);
-    else await inspectStorage(input, true);
+    else {
+      await migrateStringAnalytics(input);
+      await inspectStorage(input, true);
+    }
     await tx
       .update(storageConnections)
       .set({
@@ -144,4 +148,27 @@ export async function migrateStorage(database: Database = getSystemDb()) {
       .where(eq(snapshotState.singleton, true));
     return { upgraded: true };
   });
+}
+
+/** Add empty states without claiming that historical observations were captured. */
+export async function migrateStringAnalytics(input: ConnectionInput, fetcher: typeof fetch = fetch) {
+  const metrics = STORAGE_SCHEMA.find(object => object.name === "metrics")!;
+  const statements = metrics.columns!.filter(column => ["str_count", "str_top", "str_set", "str_analytics_complete"].includes(column.name))
+    .map(column => `ALTER TABLE metrics ADD COLUMN IF NOT EXISTS ${column.name} ${column.type}${column.default ? ` DEFAULT ${column.default}` : ""}`);
+  statements.push("DROP VIEW IF EXISTS mv_metrics_ingest_strings");
+  // The v1 tenant migration creates this view after adding tenant_id.
+  const url = new URL(connectionUrl(input));
+  url.searchParams.set("database", input.database);
+  url.searchParams.set("max_execution_time", "30");
+  url.searchParams.set("wait_end_of_query", "1");
+  for (const statement of statements) {
+    const response = await fetcher(url, { method: "POST", body: statement, redirect: "error",
+      headers: { authorization: `Basic ${Buffer.from(`${input.username}:${input.password}`).toString("base64")}` }, signal: AbortSignal.timeout(35_000) });
+    if (!response.ok || response.headers.has("x-clickhouse-exception-code")) {
+      await response.body?.cancel();
+      throw new ApplicationError("storage_unavailable", "String analytics upgrade failed; keep ingestion stopped and retry storage-migrate");
+    }
+    await response.body?.cancel();
+  }
+  // inspectStorage / migrateTenantStorage recreates the canonical view.
 }

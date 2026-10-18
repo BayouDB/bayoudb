@@ -1,11 +1,12 @@
 import type { DerivedFormulaNode } from "../db/metadata-types";
 import type { SampledPoint, SamplingMetadata } from "./sampling";
 import { walkFormula } from "../derived/formula";
-import { MAX_LABEL_FILTERS, parseQueryRequest, QueryValidationError, type LabelFilter, type MetricQuerySource, type QueryRequest } from "./contract";
+import { MAX_LABEL_FILTERS, parseQueryRequest, QueryValidationError, type Aggregation, type LabelFilter, type MetricQuerySource, type QueryRequest } from "./contract";
 
 export const MAX_CHART_INPUTS = 4;
-export type ChartEquationInput = Omit<MetricQuerySource, "kind" | "version"> & {
+export type ChartEquationInput = Omit<MetricQuerySource, "kind" | "version" | "aggregation"> & {
   offsetSeconds?: number;
+  aggregation: Exclude<Aggregation, { kind: "top_values" }>;
   slot: number;
   version: { mode: "number"; number: number };
   filters: LabelFilter[];
@@ -51,6 +52,7 @@ export function parseChartEquationRequest(value: unknown): ChartEquationRequest 
     if (parsed.source.kind !== "metric" || parsed.source.version.mode !== "number") {
       throw new QueryValidationError({ inputs: ["pin a specific metric version for every input"] });
     }
+    if (parsed.source.aggregation.kind === "top_values") throw new QueryValidationError({ inputs: ["top_values is not a scalar equation input"] });
     if (parsed.source.aggregation.kind === "percentiles" && parsed.source.aggregation.values.length !== 1) {
       throw new QueryValidationError({ inputs: ["choose exactly one percentile per input"] });
     }

@@ -22,7 +22,7 @@ services:
       start_period: 10s
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.17.56-alpine
+    image: clickhouse/clickhouse-server:26.9.19.9-alpine
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-bayoudb}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}

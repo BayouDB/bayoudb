@@ -22,7 +22,7 @@ test("backend queries share dashboard builders, disable sampling and retain per-
   }
   expect(evaluation.requests[0]!.ranking).toBeUndefined();
   expect(evaluation.requests[1]!.ranking?.percentile).toBe(0.99);
-  const { frames } = await executeGrafanaQuery(evaluation, { execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
+  const { frames } = await executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
   const labels = frames.map(frame => frame.fields.at(-1)!.labels!);
   expect(labels).toHaveLength(6);
   expect(new Set(labels.map(label => JSON.stringify(label))).size).toBe(6);
@@ -34,7 +34,7 @@ test("range and derived queries ignore inactive drafts and range intervals", asy
   if (evaluation.kind !== "metric") throw new Error("metric expected");
   expect(evaluation.requests[0]).toMatchObject({ source: { kind: "derived_metric" }, timeMode: "range", ranking: { by: "range" } });
   expect(evaluation.requests[0]!.bucketSeconds).toBeUndefined();
-  const { frames } = await executeGrafanaQuery(evaluation, { execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
+  const { frames } = await executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
   expect(frames[0]!.fields).toHaveLength(1);
 });
 
@@ -45,7 +45,7 @@ test("formula evaluation uses the same compiler, offsets, gap handling and group
   if (evaluation.kind !== "equation") return;
   expect(evaluation.request).toMatchObject({ bucketSeconds: 60, inputs: [{ slot: 0 }, { slot: 1, offsetSeconds: 86400 }] });
   expect(evaluation.request.downsample).toBeUndefined();
-  const { frames } = await executeGrafanaQuery(evaluation, { execute: async () => { throw new Error("unexpected"); }, executeEquation: async () => ({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId }, ...bounds, bucketSeconds: 60,
+  const { frames } = await executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async () => { throw new Error("unexpected"); }, executeEquation: async () => ({ apiVersion: "v1", source: { kind: "inline_equation", namespaceId }, ...bounds, bucketSeconds: 60,
     series: [{ labels: { region: "eu" }, points: [{ bucket: bounds.from, value: 2 }, { bucket: "2026-01-01T00:03:00Z", value: 3 }] }] }) });
   expect(frames[0]!.fields[1]!.values).toEqual([2, null, 3]);
   expect(frames[0]!.fields[1]!.labels).toMatchObject({ region: "eu", bayou_function: "0" });
@@ -66,13 +66,37 @@ test("active variables, invalid formula/filter shapes, missing functions and inv
 test("empty results stay empty, errors propagate, reserved labels and combined budgets fail", async () => {
   const evaluation = parseGrafanaQuery({ ...bounds, query });
   const unexpected = async (): Promise<never> => { throw new Error("upstream unavailable"); };
-  expect(await executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: [] }), executeEquation: unexpected })).toEqual({ frames: [] });
-  await expect(executeGrafanaQuery(evaluation, { execute: unexpected, executeEquation: unexpected })).rejects.toThrow("upstream unavailable");
-  await expect(executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: [{ ...response(req).series[0]!, labels: { bayou_version: "user label" } }] }), executeEquation: unexpected })).rejects.toThrow();
-  await expect(executeGrafanaQuery(evaluation, { execute: async req => ({ ...response(req), series: Array(1001).fill(response(req).series[0]!) }), executeEquation: unexpected })).rejects.toThrow();
+  expect(await executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => ({ ...response(req), series: [] }), executeEquation: unexpected })).toEqual({ frames: [] });
+  await expect(executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: unexpected, executeEquation: unexpected })).rejects.toThrow("upstream unavailable");
+  await expect(executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => ({ ...response(req), series: [{ ...response(req).series[0]!, labels: { bayou_version: "user label" } }] }), executeEquation: unexpected })).rejects.toThrow();
+  await expect(executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => ({ ...response(req), series: Array(1001).fill(response(req).series[0]!) }), executeEquation: unexpected })).rejects.toThrow();
 });
 
 test("inactive metric projections and unfinished filter rows cannot break scheduled evaluation", () => {
   expect(() => parseGrafanaQuery({ ...bounds, query: { ...query, groupBy: ["$unused"], ranking: {},
     filters: [{ label: "$unfinished", op: "in", values: [] }] } })).not.toThrow();
+});
+
+test("analysis alert evaluation shares dashboard contracts and preserves scalar units and identity", async () => {
+  const target = { refId: "A", namespaceId, sourceKind: "analysis", sampling: "auto", offsetSeconds: "$inactive", equation: "inactive",
+    analysis: { operation: { kind: "trend", output: "time_to_threshold", threshold: 100 }, inputs: [{ slot: 0, definitionId, version: 1, aggregation: { kind: "avg" }, groupBy: ["region"], filters: [{ label: "$unfinished", op: "in", values: [] }] }] } };
+  const evaluation = parseGrafanaQuery({ ...bounds, query: target });
+  expect(evaluation.kind).toBe("analysis");
+  if (evaluation.kind !== "analysis") return;
+  expect(evaluation.request).not.toHaveProperty("downsample");
+  const unexpected = async (): Promise<never> => { throw new Error("wrong executor"); };
+  const { frames } = await executeGrafanaQuery(evaluation, { execute: unexpected, executeEquation: unexpected, executeAnalysis: async request => ({ apiVersion: "v1", source: { kind: "analysis", namespaceId }, ...bounds, operation: request.operation, timeMode: "range", unit: "s", notices: ["Estimate"], series: [{ labels: { region: "us" }, points: [{ bucket: bounds.from, value: 3600 }] }] }) });
+  expect(frames[0]!.fields).toHaveLength(1);
+  expect(frames[0]!.fields[0]!.config.unit).toBe("s");
+  expect(frames[0]!.fields[0]!.labels).toMatchObject({ region: "us", bayou_function: "0" });
+  expect(frames[0]!.meta!.notices[0]!.text).toBe("Estimate");
+  expect(() => parseGrafanaQuery({ ...bounds, query: { ...target, analysis: { ...target.analysis, inputs: [{ ...target.analysis.inputs[0], definitionId: "$metric" }] } } })).toThrow();
+});
+
+test("range analysis ignores its inactive interval template in scheduled evaluation", () => {
+  const target = { refId: "A", namespaceId, sourceKind: "analysis", timeMode: "range", analysis: { bucketSeconds: "$unused", operation: { kind: "slo", output: "compliance", objective: .99 },
+    inputs: [0,1].map(slot => ({ slot, definitionId, version: 1, aggregation: { kind: "count" }, groupBy: [], filters: [] })) } };
+  const parsed = parseGrafanaQuery({ ...bounds, query: target });
+  expect(parsed.kind).toBe("analysis");
+  if (parsed.kind === "analysis") expect(parsed.request.bucketSeconds).toBeUndefined();
 });

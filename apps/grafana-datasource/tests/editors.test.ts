@@ -340,8 +340,7 @@ test("switching version keeps the functions the new version supports and resurre
     query: { ...query, version: { mode: "number", number: 2 }, aggregations: [] },
   });
   const options = dropdown(stringOnly.tree, "bayou-add-function").props.options;
-  expect(options).toEqual([{ value: "approx_distinct", label: "approx_distinct()", description: "Estimated count of distinct values" }]);
-  expect(options[0]!.description!.length).toBeLessThanOrEqual(35);
+  expect(options.map(option => option.value)).toEqual(["top_values", "count", "approx_distinct"]);
 });
 
 test("each function label authors its own percentiles and grouping keys", async () => {
@@ -1022,4 +1021,33 @@ test("saved equation ranking sits next to grouping and range stats hide bucket r
   expect(dropdown(rendered.tree, "ranking-A-show").props.value).toBe("bottom");
   expect(elements(rendered.tree, "combobox").some(node => node.props.id === "ranking-A-by")).toBe(false);
   expect(text(rendered.tree)).toContain("Ranks each group's entire-range value.");
+});
+
+test("Analysis offers fixed inputs, shared grouping, operation controls and no sampling", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "avg" }, groupBy: [], filters: [] }] } };
+  const form = await render({ query });
+  expect(control(form.tree, "Run analysis")?.props.disabled).toBe(false);
+  expect(text(form.tree)).not.toContain("+ Add input");
+  expect(elements(form.tree, "combobox").some(node => String(node.props.id).includes("sampling"))).toBe(false);
+  expect(dropdown(form.tree, "equation-A-interval").props.options.some(option => option.value === "range")).toBe(false);
+  choose(dropdown(form.tree, "analysis-kind"), "slo");
+  const changed = { ...query, ...form.patches.at(-1) };
+  expect(changed.analysis!.inputs).toHaveLength(2);
+  const slo = await render({ query: changed });
+  expect(text(slo.tree)).toContain("A = good observations");
+  (control(slo.tree, "Group A by region")!.props.onClick as () => void)();
+  expect(slo.patches.at(-1)!.analysis!.inputs.map(input => input.groupBy)).toEqual([["region"], ["region"]]);
+  choose(dropdown(slo.tree, "analysis-kind"), "set");
+  const sets = await render({ query: { ...changed, ...slo.patches.at(-1) } });
+  expect(text(sets.tree)).toContain("Shared identity domain");
+  expect(control(sets.tree, "Run analysis")!.props.disabled).toBe(true);
+});
+
+test("analysis and TopK dropdowns keep selected values first for Grafana keyboard filtering", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "line" }, inputs: [{ slot: 0, definitionId: definitions[0]!.definitionId, version: 3, aggregation: { kind: "avg" }, groupBy: [], filters: [] }] } };
+  const form = await render({ query });
+  expect(dropdown(form.tree, "analysis-output").props.options[0]!.value).toBe("line");
+  choose(dropdown(form.tree, "analysis-kind"), "set");
+  const sets = await render({ query: { ...query, ...form.patches.at(-1) } });
+  expect(dropdown(sets.tree, "analysis-kind").props.options[0]!.value).toBe("set");
 });

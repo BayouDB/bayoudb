@@ -75,8 +75,8 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
 
 /** Discover an equation input through the same bounded metric query as the catalog. */
 function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | undefined {
-  if (slot === undefined) return query.sourceKind === "inline_equation" ? undefined : query;
-  const input = query.equation?.inputs.find((item) => item.slot === slot);
+  if (slot === undefined) return ["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? undefined : query;
+  const input = (query.sourceKind === "analysis" ? query.analysis : query.equation)?.inputs.find((item) => item.slot === slot);
   if (!input?.definitionId || !input.version) return undefined;
   return { refId: query.refId, namespaceId: query.namespaceId, sourceKind: "metric",
     ...(input.offsetSeconds === undefined ? {} : { offsetSeconds: input.offsetSeconds }),
@@ -92,8 +92,8 @@ export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: numbe
 }
 
 function labelRequests(query: BayouQuery): Array<{ label: string; slot?: number }> {
-  return query.sourceKind === "inline_equation"
-    ? (query.equation?.inputs ?? []).flatMap((input) => input.filters.map(({ label }) => ({ label, slot: input.slot })))
+  return query.sourceKind === "inline_equation" || query.sourceKind === "analysis"
+    ? ((query.sourceKind === "analysis" ? query.analysis : query.equation)?.inputs ?? []).flatMap((input) => input.filters.map(({ label }) => ({ label, slot: input.slot })))
     : (query.filters ?? []).map(({ label }) => ({ label }));
 }
 
@@ -111,6 +111,12 @@ function clearedTarget(query: BayouQuery, namespaceId: string): BayouQuery {
   delete target.groupBy;
   delete target.filters;
   delete target.equation;
+  delete target.analysis;
+  if (query.sourceKind === "analysis" && query.analysis) {
+    target.sourceKind = "analysis";
+    target.analysis = { operation: query.analysis.operation, name: query.analysis.name,
+      inputs: query.analysis.inputs.map(({ slot, aggregation }) => ({ slot, aggregation, filters: [], groupBy: [] })) };
+  }
   if (query.sourceKind === "inline_equation" && query.equation) {
     target.sourceKind = "inline_equation";
     target.equation = { expression: query.equation.expression, name: query.equation.name,
@@ -128,7 +134,7 @@ function carriesSource(query: BayouQuery): boolean {
     || query.aggregations !== undefined
     || query.groupBy !== undefined
     || query.filters !== undefined
-    || query.equation !== undefined;
+    || query.equation !== undefined || query.analysis !== undefined;
 }
 
 
@@ -308,7 +314,7 @@ export class EditorSession {
     this.set({ definitions, definitionsLoading: false, definitionsError: null });
 
     const query = this.query();
-    if (query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation") return;
+    if (query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return;
     // An empty namespace seeds nothing and stays unconfigured; it is a state to
     // read, not a failure to retry.
     const seeded = seedTarget(query, namespaceId, definitions);
@@ -379,7 +385,7 @@ export class EditorSession {
       try {
         if (slot !== undefined) {
           const resolveOffset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.resolved(value) : value) ?? 0;
-          const offsetSeconds = resolveOffset(this.query().offsetSeconds) + resolveOffset(query.offsetSeconds);
+          const offsetSeconds = (this.query().sourceKind === "analysis" ? 0 : resolveOffset(this.query().offsetSeconds)) + resolveOffset(query.offsetSeconds);
           if (offsetSeconds) query.offsetSeconds = offsetSeconds;
         }
         return this.host.datasource.getLabelValues(query, label, discovery.valueType, from, to);

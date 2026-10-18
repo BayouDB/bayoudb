@@ -81,7 +81,7 @@ async function ensureQueryKey(cookie, saved) {
   saved.queryKeyId = key.id;
 }
 
-async function seed() {
+async function seed({ events = true } = {}) {
   const state = await readState();
   let cookie = await login();
   const { organizations } = await control(cookie, "GET", "/api/control/organizations");
@@ -113,10 +113,14 @@ async function seed() {
     await save(state);
     await ensureQueryKey(cookie, saved);
     await save(state);
-    const count = await seedDemoHistory(key.apiKey, saved, () => save(state), customer.scale);
-    await postDemoTick(key.apiKey, saved, () => save(state), customer.scale);
-    await verifyDemoCatalog(saved.namespaceId, saved.catalog, saved.queryKey);
-    console.log(`==> ${customer.name}: ${count} historical game events; 16 metrics and 3 equations ready`);
+    if (events) {
+      const count = await seedDemoHistory(key.apiKey, saved, () => save(state), customer.scale);
+      await postDemoTick(key.apiKey, saved, () => save(state), customer.scale);
+      await verifyDemoCatalog(saved.namespaceId, saved.catalog, saved.queryKey);
+      console.log(`==> ${customer.name}: ${count} historical game events; ${Object.keys(saved.catalog.metrics).length} metrics and ${Object.keys(saved.catalog.equations).length} equations ready`);
+    } else {
+      console.log(`==> ${customer.name}: ${Object.keys(saved.catalog.metrics).length} metrics and ${Object.keys(saved.catalog.equations).length} equations ready; automated events disabled`);
+    }
   }
   console.log("==> SaaS customer organizations are ready");
 }
@@ -148,6 +152,9 @@ async function traffic() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.env.BAYOU_DEMO_MODE !== "1") throw new Error("SaaS fixtures require BAYOU_DEMO_MODE=1; run just demo --saas");
   const command = { seed, accounts, traffic }[process.argv[2]];
-  if (!command) throw new Error("usage: node scripts/demo-saas.mjs <seed|accounts|traffic>");
-  await command();
+  const flags = process.argv.slice(3);
+  if (!command || flags.some(flag => process.argv[2] !== "seed" || flag !== "--no-events")) {
+    throw new Error("usage: node scripts/demo-saas.mjs <seed|accounts|traffic> [--no-events (seed only)]");
+  }
+  await command({ events: !flags.includes("--no-events") });
 }

@@ -162,3 +162,16 @@ func TestResponseBudgetAndStructuredValidation(t *testing.T) {
 		t.Fatal("failed authentication became healthy")
 	}
 }
+
+func TestAnalysisUnitsAndEstimateMetadataSurviveBackendMapping(t *testing.T) {
+	d := newTestDatasource(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"frames":[{"name":"Threshold","length":1,"fields":[{"name":"value","type":"number","values":[30],"config":{"unit":"s"},"labels":{"region":"us"}}],"meta":{"notices":[{"severity":"info","text":"Estimate"}],"custom":{"estimates":[{"error":2,"total":100}]}}}]}`))
+	})
+	frames, err := d.query(context.Background(), dataQuery("A"))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("analysis frame: %v %v", frames, err)
+	}
+	if frames[0].Fields[0].Config.Unit != "s" || len(frames[0].Meta.Notices) != 1 || frames[0].Meta.Notices[0].Text != "Estimate" || frames[0].Meta.Custom == nil {
+		t.Fatalf("analysis metadata lost: %+v", frames[0])
+	}
+}

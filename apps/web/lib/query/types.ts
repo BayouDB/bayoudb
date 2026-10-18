@@ -21,9 +21,10 @@ export type ResolvedMetricVersion = {
 export type Measurement =
   | { kind: "derived" }
   | { kind: "aggregate"; aggregation: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
-  | { kind: "percentile"; level: number };
+  | { kind: "percentile"; level: number }
+  | { kind: "top_values"; value: string };
 
-export type QueryPoint = { bucket: string; value: number; breakBefore?: boolean };
+export type QueryPoint = { bucket: string; value: number; estimate?: { error: number; total: number }; breakBefore?: boolean };
 export type QuerySeries = {
   sampling?: SamplingMetadata;
   /**

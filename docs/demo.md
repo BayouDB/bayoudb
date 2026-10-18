@@ -2,8 +2,40 @@
 
 Run `just demo` (or `just demo --release`). Open the printed Grafana URL: the
 home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
-**Economy** and **Live Ops**. The console contains **Starfall Arena events**, 16
+**Economy** and **Live Ops**. The console contains **Starfall Arena events**, 18
 base metrics, and three saved equations in the default namespace.
+
+Historical seeding uses bounded batches with four committed requests in flight.
+A local comparison measured about 3× faster backfill with identical stored
+counts, sums, and distinct-player counts; see the
+[backfill benchmark](benchmarks/demo-backfill-2026-10-17.md). This applies
+automatically on the next startup, including `--saas`.
+
+Run `just demo --no-events` to start the stack without automated event ingestion.
+This skips historical backfill, startup event probes/ticks, and continuous traffic
+while still provisioning demo definitions and Grafana dashboards. It also disables
+customer event generation when combined with `--saas`, and works with `--https`,
+`--local`, and `--release`. Existing stored events and history checkpoints are kept;
+this flag does not reset the database. Stop the current demo with Ctrl-C before
+restarting with the flag. Omit it to resume the normal history and live generators.
+
+Add `--no-sampling` to disable engine event sampling for a run, including matched
+and unmatched events. For a throughput test:
+
+```sh
+just demo --release --no-events --no-sampling
+```
+
+The flag overrides `BAYOU_SAMPLING_ENABLED` after loading `.env`, without changing
+the file. Metric extraction continues normally and existing samples are retained.
+Stop the current demo with Ctrl-C before restarting; omit `--no-sampling` to use
+the configured sampling policy again (enabled by default).
+
+The engine allows 192 concurrent metric-write calls by default. Set
+`CLICKHOUSE_WRITE_CONCURRENCY` in `.env` to compare limits such as 128, 192, and
+256, then restart the demo. The engine startup line in `.demo/logs/engine.log`
+prints the effective `write_concurrency`. Compare throughput and latency as well
+as CPU and memory; a higher limit is not necessarily faster.
 
 ## Connecting Pi over HTTPS
 
@@ -111,6 +143,28 @@ benchmark. It does not claim retention, DAU, or concurrent users from session ID
    Keep the producer running; the first new points arrive after the engine's
    next metadata poll and a live tick. No JSON editing or redeployment is needed.
 
+Each dashboard also has an intelligence section beneath its core charts:
+
+- **Audience intelligence:** approximate intersections and differences between
+  active-player and payer identities size the regional conversion gap. Beside the
+  counts, **Players who purchased (%)** divides distinct payers by distinct active
+  players per region over the selected range. Demo purchasers come from the active
+  population; distinct estimates may differ slightly from the set counts. These
+  are selected-window populations, not lifetime customer segments or ordered funnels.
+- **Offer intelligence:** TopK purchase counts reveal the event-bundle shift during
+  double XP. Compare purchase frequency with revenue; they answer different questions.
+- **Incident intelligence:** a 95% crash-free-session SLO shows compliance and budget
+  burn. Filter to eu-west/mobile to find the recurring incident, then inspect
+  CPU/queue correlation and the observed versus fitted CPU trend. Correlation is
+  not causation, and a fitted line over cyclic traffic is not a capacity forecast.
+
+The seed now authors `purchased_offers` and `crash_free_sessions` in addition to
+the original metrics. Existing demos collect these after the updated seed installs
+them; acknowledged history is never replayed. Both SLO inputs use the same 0/1
+metric (sum for crash-free sessions, count for all sessions), so partial historical
+coverage cannot create a false burn rate by mixing old totals with new successes.
+New installations backfill all 18 metrics together.
+
 Dashboard links preserve Region, Platform, Granularity, and time. Split by is
 local to each dashboard, so a match-map split does not become an invalid economy
 split. Each dashboard refreshes every 30 seconds. The provisioned datasource excludes
@@ -132,6 +186,10 @@ still-filling buckets so the live edge does not manufacture a traffic trough.
 | Match and broadcast alignment | Regional revenue/player; regional/platform distinct population divided by a total |
 | Range vs time-series evaluation | Whole-range stats versus rollup charts |
 | Dashboard variables and repetition | Region → Platform chain, All, Split by, Granularity, repeated regional queues |
+| Approximate audience sets | Active non-payers (difference) and active payers (intersection), grouped by region |
+| String heavy hitters | Most purchased offers across the range and through double-XP windows |
+| SLO analysis | Crash-free-session compliance and burn against a 95% demo objective; both inputs share coverage |
+| Correlation and fitted trends | CPU versus queue association by region; observed CPU with a dashed fitted line |
 | Descriptor indexing and key binding | `game == "starfall_arena"` plus indexed `eventName`; each metric binds one event name |
 | Timestamp inheritance | All seeded metrics inherit the descriptor's epoch-millisecond `timestamp`, with reject-on-failure |
 | Catalog discovery / unmatched events | Six indexed event families; unmatched `player_feedback` supports new-descriptor authoring |
@@ -183,7 +241,7 @@ not labels, to avoid manufacturing huge series cardinality.
   after discount and a 30% fee, and excludes declined purchases. The gross and
   discount fields remain available for new metrics.
 - Crashed sessions and hero wins are numeric 0/1 values. Crash rate uses sum/count;
-  hero win rate uses average × 100. String metrics support `approx_distinct` only.
+  hero win rate uses average × 100. String metrics support approximate distinct counts, observation counts, and top values.
 - Concurrent players and capacity are server gauge samples, one shard per
   region/platform. Concurrency follows regional activity and double XP; the
   eu-west/mobile incident lowers participation while raising errors and latency.
@@ -204,9 +262,12 @@ are untouched. Keep `.demo/state.json` (and `.demo/saas-state.json` for SaaS)
 alongside the database: they hold credentials, fixture IDs, and history progress.
 Seed and traffic should each run in only one process per demo state file.
 
-The producer waits for the complete authored snapshot, then sends one-minute
-history batches. Every acknowledgement checkpoints the next tick. A completed
-window is never replayed on restart. The simulator fills only the unattempted
+The producer waits for the complete authored snapshot, then fills history
+requests up to 8,000 events or 8 MiB of JSON and sends up to four concurrently.
+Whole five-second ticks stay together. Each fully acknowledged wave checkpoints
+the next tick; the console reports committed progress and events/second every
+five seconds while backfilling. The same batching applies to SaaS tenants.
+A completed window is never replayed on restart. The simulator fills only the unattempted
 tail after its saved cursor, capped at the most recent day, so restarting after
 a long pause still opens populated dashboards. Live attempts are checkpointed
 before sending; failed/uncertain live ticks leave a gap and are not retried.
@@ -219,11 +280,13 @@ after the restart to inspect the new population model.
 
 A data POST is never automatically retried. A partial write, lost response, or
 interrupted checkpoint may have already committed some rows. An unfinished
-`history.pending` stops reseeding to prevent silent double counting. For a
+`history.pending` stops reseeding to prevent silent double counting. Its `end`
+records the exclusive end of the uncertain wave, starting at `history.next`;
+any of its requests may have committed. For a
 throwaway demo, use the documented full reset (`just demo-down --volumes`) and
 remove the demo state files before starting over; this deletes all local demo
 storage. To preserve other data, inspect the failed batch before editing its
-checkpoint; skipping that minute leaves an honest gap. Never blindly clear the
+checkpoint; skipping that interval leaves an honest gap. Never blindly clear the
 pending flag and replay an uncertain batch.
 
 Sources: `scripts/demo-game.mjs` defines payloads and catalog drafts;
@@ -253,7 +316,7 @@ when acknowledgements are slow. For a SaaS Northstar key, use `SCALE=3` to retai
 its queue-wait multiplier.
 
 The script imports the same `demo-game.mjs` generator as the live producer,
-cycling the current five-second tick across batches. This exercises all 16 base
+cycling the current five-second tick across batches. This exercises all 18 base
 metrics, nested match arrays, filtered purchases, and catalog-only/unmatched
 events, with the demo's regional/platform mix and bounded IDs. One full tick is
 written during preflight; the run stops if no metric rows are extracted.

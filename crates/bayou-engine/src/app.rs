@@ -373,7 +373,8 @@ async fn ingest(
         let mut archive = Vec::new();
         let mut archive_bytes = 0usize;
         for (event, resolution) in batch.events().iter().zip(&extracted.resolutions) {
-            let event_id = uuid::Uuid::new_v4();
+            // Allocate an identity only when archived, shared across overlapping descriptors.
+            let mut event_id = None;
             for descriptor in &resolution.descriptor_ids {
                 if let Some(hours) = snapshot.archive_retention.get(descriptor) {
                     archive_bytes = archive_bytes.saturating_add(event.raw().len() + 256);
@@ -383,7 +384,7 @@ async fn ingest(
                     archive.push(bayou_clickhouse::ArchiveRow {
                         tenant_id: tenant.to_owned(),
                         descriptor_id: descriptor.as_uuid(),
-                        event_id,
+                        event_id: *event_id.get_or_insert_with(uuid::Uuid::new_v4),
                         received_at_ms: request_millis,
                         expires_at_ms: request_millis + i64::from(*hours) * 3_600_000,
                         payload: event.raw().to_owned(),

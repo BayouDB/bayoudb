@@ -13,8 +13,8 @@ the same credentials. Redirects are refused and requests have a bounded timeout;
 credentials and raw transport errors never appear in query results.
 
 The adapter reuses the plugin's TypeScript request builders and frame mapping,
-then the ordinary validated query/equation services. This keeps metric functions,
-saved equations, chart formulas, offsets, grouping, and version selection on the
+then the ordinary validated query/equation/analysis services. This keeps metric functions,
+saved equations, chart formulas, analyses, offsets, grouping, and version selection on the
 same contract as dashboards, without a second formula compiler in Go. Tenant
 resolution, authorization before body parsing, namespace permission checks, and
 existing request/query/response budgets apply. A target has at most eleven metric
@@ -35,6 +35,9 @@ Each numeric field retains metric labels and receives reserved identity labels
 `bayou_function` (function index), `bayou_measurement` (sum, p99, value, etc.), and
 `bayou_version` (version number for catalog sources). These distinguish multiple
 functions, percentile levels, versions, and projections within one target.
+TopK additionally carries the extracted category in `bayou_category`; source labels
+using that name are rejected for TopK. Category membership can change, so fixed
+category count metrics are preferable for stable alert identities.
 Metric labels colliding with these names are rejected explicitly rather than
 overwritten. The same identity is stable across evaluations of a saved target.
 
@@ -42,3 +45,9 @@ Alert rules require explicit values. Dashboard variables have no selection in
 Grafana's scheduler and are rejected in active query fields, including formula
 inputs. Inactive editor drafts and unused range-mode intervals are ignored.
 Dashboards keep using browser interpolation and the existing proxy path.
+
+Analysis response mode determines frame shape: slope, time to threshold, and
+correlation are scalars even though they read bucketed inputs. SLO and set outputs
+can be series or entire-range scalars. The native backend preserves units,
+approximation notices, and estimate metadata alongside dataplane metadata.
+See [query analysis](query-analysis.md) for missing-data and mathematical semantics.

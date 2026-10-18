@@ -82,7 +82,7 @@ for (const interrupted of [false, true])
       }
       await fixture.migrateStorage();
       const [after] = await sql<StoredConnection[]>`SELECT * FROM storage_connections`;
-      expect(after!.schema_version).toBe(4);
+      expect(after!.schema_version).toBe(5);
       expect(after!.revision).toBe(before!.revision + 1);
       expect({
         ...after,
@@ -123,27 +123,34 @@ for (const interrupted of [false, true])
       for (const file of ["demo.mjs", "demo-game.mjs", "demo-dashboards.mjs"]) {
         await writeFile(path.join(sandbox, "scripts", file), await readFile(new URL(`../../../scripts/${file}`, import.meta.url), "utf8"));
       }
-      const seed = Bun.spawn(["node", "scripts/demo.mjs", "seed"], {
-        cwd: sandbox,
-        env: {
-          ...process.env,
-          BAYOU_CONTROL_PLANE_URL: fixture.controlOrigin,
-          BAYOU_PUBLIC_URL: fixture.controlOrigin,
-          BAYOU_ENGINE_ADDR: new URL(fixture.engineOrigin).host,
-          BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
-          BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
-          BAYOU_DEMO_QUERY_KEY: query.key,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [code, output, errors] = await Promise.all([
-        seed.exited,
-        new Response(seed.stdout).text(),
-        new Response(seed.stderr).text(),
-      ]);
-      if (code !== 0)
-        throw new Error(`Demo seed failed:\n${output}\n${errors}`);
+      const runSeed = async (args: string[]) => {
+        const seed = Bun.spawn(["node", "scripts/demo.mjs", "seed", ...args], {
+          cwd: sandbox,
+          env: {
+            ...process.env,
+            BAYOU_CONTROL_PLANE_URL: fixture.controlOrigin,
+            BAYOU_PUBLIC_URL: fixture.controlOrigin,
+            BAYOU_ENGINE_ADDR: new URL(fixture.engineOrigin).host,
+            BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
+            BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
+            BAYOU_DEMO_QUERY_KEY: query.key,
+          },
+          stdout: "pipe", stderr: "pipe",
+        });
+        const [code, output, errors] = await Promise.all([seed.exited, new Response(seed.stdout).text(), new Response(seed.stderr).text()]);
+        if (code !== 0) throw new Error(`Demo seed failed:\n${output}\n${errors}\n${fixture.logs()}`);
+        return output;
+      };
+      // Migration acceptance needs real extraction and all nine segments, not a
+      // full day of load. Provision first, then checkpoint a two-minute window;
+      // the ordinary seed command still performs replay, verification and saves.
+      await runSeed(["--no-events"]);
+      const statePath = path.join(sandbox, ".demo/state.json");
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      const end = Math.floor(Date.now() / 5000) * 5000;
+      state.history = { next: end - 120_000, end, complete: false };
+      await writeFile(statePath, JSON.stringify(state));
+      const output = await runSeed([]);
       expect(output).toContain("historical game events");
       expect(output).toContain("Query API reads back");
       expect(output).toContain("Wrote Grafana provisioning");
@@ -184,9 +191,36 @@ test("archive schema upgrades version 3 and preserves stored metrics", async () 
     await sql`UPDATE storage_connections SET schema_version = 3`;
     await fixture.migrateStorage();
     const [stored] = await sql<StoredConnection[]>`SELECT * FROM storage_connections`;
-    expect(stored!.schema_version).toBe(4);
+    expect(stored!.schema_version).toBe(5);
     expect((await fixture.clickhouse("SELECT count() FROM event_archive FORMAT TabSeparated", fixture.clickhouseDatabase)).trim()).toBe("0");
     expect((await fixture.clickhouse("SELECT sumMerge(num_sum) FROM metrics FORMAT TabSeparated", fixture.clickhouseDatabase)).trim()).toBe("13");
+    const version = await fixture.currentSnapshotVersion();
+    await fixture.migrateStorage();
+    expect(await fixture.currentSnapshotVersion()).toBe(version);
+  } finally { await sql.end(); await fixture.stop(); }
+}, 120_000);
+
+test("string analytics upgrades v4 without inventing historical coverage and resumes idempotently", async () => {
+  const fixture = await FullStackFixture.start();
+  const sql = postgres(fixture.postgresUrl, { max: 1 });
+  try {
+    const database = fixture.clickhouseDatabase;
+    await fixture.clickhouse("DROP VIEW mv_metrics_ingest_strings", database);
+    for (const column of ["str_count", "str_top", "str_set", "str_analytics_complete"]) await fixture.clickhouse(`ALTER TABLE metrics DROP COLUMN ${column}`, database);
+    await fixture.clickhouse(`CREATE MATERIALIZED VIEW mv_metrics_ingest_strings TO metrics AS SELECT tenant_id,metric_id,bucket_ts,label_hash,max(granularity_s) AS granularity_s,any(labels) AS labels,uniqCombinedState(14)(value) AS str_uniq FROM metrics_ingest_strings GROUP BY tenant_id,metric_id,bucket_ts,label_hash`, database);
+    const insert = (time: string, value: string) => fixture.clickhouse(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value) VALUES ('default','00000000-0000-0000-0000-000000000001','${time}',30,1,map(),'${value}')`, database);
+    await insert("2026-01-01 00:00:00", "old");
+    await sql`UPDATE storage_connections SET schema_version = 4`;
+    // Simulate interruption after some ADD COLUMN statements committed.
+    await fixture.clickhouse("ALTER TABLE metrics ADD COLUMN str_count AggregateFunction(count)", database);
+    await fixture.migrateStorage();
+    const [stored] = await sql<StoredConnection[]>`SELECT * FROM storage_connections`;
+    expect(stored!.schema_version).toBe(5);
+    await insert("2026-01-01 00:00:00", "new");
+    await insert("2026-01-01 00:00:30", "fresh");
+    await fixture.clickhouse("OPTIMIZE TABLE metrics FINAL", database);
+    const states = await fixture.clickhouse("SELECT uniqCombinedMerge(14)(str_uniq),countMerge(str_count),min(str_analytics_complete) FROM metrics GROUP BY bucket_ts ORDER BY bucket_ts FORMAT TabSeparated", database);
+    expect(states.trim()).toBe("2\t1\t0\n1\t1\t1");
     const version = await fixture.currentSnapshotVersion();
     await fixture.migrateStorage();
     expect(await fixture.currentSnapshotVersion()).toBe(version);

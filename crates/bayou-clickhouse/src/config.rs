@@ -50,13 +50,12 @@ const DEFAULT_MAX_ROWS_PER_GROUP: usize = 65_536;
 const DEFAULT_MAX_BYTES_PER_GROUP: usize = 8 * 1024 * 1024;
 /// Default acknowledged-write concurrency.
 ///
-/// Lifted above `MAX_IN_FLIGHT_REQUESTS` (64) on purpose: the profiling ceiling
-/// was the body-admission permit held through the ClickHouse acknowledgement,
-/// not the number of writes. After the body permit is released before the
-/// write awaits, a single engine can keep acknowledgements in flight at this
-/// level without raising the body-memory bound. Sweep
-/// `CLICKHOUSE_WRITE_CONCURRENCY` around it; must be positive.
-const DEFAULT_WRITE_CONCURRENCY: usize = 128;
+/// Independent of `MAX_IN_FLIGHT_REQUESTS` (64): body permits are released
+/// before waiting for ClickHouse. More writes can await acknowledgement without
+/// increasing the buffered-body limit, but their extracted rows remain resident.
+/// Tune `CLICKHOUSE_WRITE_CONCURRENCY` against throughput, latency, CPU, and
+/// memory; more concurrency does not guarantee more throughput.
+const DEFAULT_WRITE_CONCURRENCY: usize = 192;
 
 /// How to reach ClickHouse, and how large a write group may be.
 #[derive(Clone, PartialEq, Eq)]
@@ -79,17 +78,16 @@ pub struct ClickHouseConfig {
     /// `ReturnAfterBuffer` usually returns sooner but keeps the same transport
     /// timeout ceiling.
     pub request_timeout: Duration,
-    /// How many `MetricWriter::write` HTTP submissions may be in flight at
-    /// once.
+    /// How many nonempty `MetricWriter::write` calls may be in flight at once.
+    /// Each call may submit multiple write groups concurrently.
     ///
     /// This is the acknowledged-write concurrency, **decoupled from the
     /// body-memory admission bound** (`MAX_IN_FLIGHT_REQUESTS` in
     /// `bayou-engine`'s `ingest` admission layer). A request releases its
     /// body permit *before* the write awaits, so more writes can be
     /// outstanding than bodies buffered. The body bound stays a constant
-    /// `MAX_IN_FLIGHT_REQUESTS × MAX_BODY_BYTES`; this is the write path's own
-    /// notch, swept across 64/96/128/192. Must be positive or the writer
-    /// deadlocks.
+    /// `MAX_IN_FLIGHT_REQUESTS × MAX_BODY_BYTES`; extracted rows waiting for
+    /// writes consume additional memory. Must be positive or the writer deadlocks.
     pub write_concurrency: usize,
 }
 
@@ -384,14 +382,14 @@ mod tests {
         // write path may keep more acknowledgements in flight than buffered
         // bodies. Zero would deadlock the write semaphore.
         let config = ClickHouseConfig::default();
-        assert!(config.write_concurrency > 0);
+        assert!(config.write_concurrency > 64);
     }
 
     #[test]
     fn write_concurrency_is_read_from_the_environment() {
         let config =
-            ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_WRITE_CONCURRENCY", "192")])).unwrap();
-        assert_eq!(config.write_concurrency, 192);
+            ClickHouseConfig::from_vars(env(&[("CLICKHOUSE_WRITE_CONCURRENCY", "256")])).unwrap();
+        assert_eq!(config.write_concurrency, 256);
     }
 
     #[test]

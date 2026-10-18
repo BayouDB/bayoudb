@@ -1,3 +1,5 @@
+import { buildAnalysisApiRequest, analysisResponseToFrames } from "./analysis";
+import type { AnalysisResponse } from "../../web/lib/query/analysis-contract";
 import { DataSourceApi, type ScopedVars, type MetricFindValue } from "@grafana/data";
 import type { BackendSrv, TemplateSrv } from "@grafana/runtime";
 import { getBackendSrv, getTemplateSrv } from "@grafana/runtime";
@@ -137,6 +139,11 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     let frames: GrafanaFrame[][];
     try {
       frames = await Promise.all(valid.flatMap((target) => {
+        if (target.sourceKind === "analysis") {
+          const data = buildAnalysisApiRequest(target, from, to, this.excludeInProgress);
+          return [this.backend.datasourceRequest<AnalysisResponse>({ url: `${queryProxyPath(this.uid)}/analysis`, method: "POST", data })
+            .then(response => analysisResponseToFrames(response.data, target))];
+        }
         if (target.sourceKind === "inline_equation") {
           const data = buildEquationApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000);
           return [this.backend.datasourceRequest<ChartEquationResponse>({ url: `${queryProxyPath(this.uid)}/equation`, method: "POST", data })

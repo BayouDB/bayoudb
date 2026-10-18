@@ -10,7 +10,7 @@ import { buildMetricVersionsQuery } from "./sql";
 import type { Measurement, QueryResponse, QuerySeries, ResolvedMetricVersion } from "./types";
 import { parseSampledSeries } from "./sampling";
 
-type QueryRow = { selected_metric_id: string; bucket: string; projected_labels: Record<string, string>; value?: number | string; values?: Array<number | string> };
+type QueryRow = { selected_metric_id: string; bucket: string; projected_labels: Record<string, string>; value?: number | string; values?: Array<number | string>; top_values?: { item: string; count: number | string; error: number | string }[]; total?: number | string; complete?: number };
 export const MAX_QUERY_VERSIONS = 64;
 export type QueryDependencies = {
   resolve: typeof resolveMetricVersions;
@@ -18,14 +18,14 @@ export type QueryDependencies = {
   executeDerived: typeof executeDerivedQuery;
 };
 
-function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): void {
+export function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): void {
   if (!metrics.length) throw notFound("Metric definition or version");
   if (metrics.length > MAX_QUERY_VERSIONS) throw validationError({ version: [`selects more than ${MAX_QUERY_VERSIONS} versions`] });
   const valueTypes = new Set(metrics.map((metric) => metric.valueType));
   if (valueTypes.size !== 1) throw validationError({ version: ["selected versions have incompatible value types"] });
   const valueType = metrics[0]!.valueType;
-  if ((valueType === "string") !== (request.source.aggregation.kind === "approx_distinct")) {
-    throw validationError({ aggregation: [valueType === "string" ? "string metrics support approx_distinct only" : "numeric metrics do not support approx_distinct"] });
+  if (valueType === "string" ? !["approx_distinct", "count", "top_values"].includes(request.source.aggregation.kind) : ["approx_distinct", "top_values"].includes(request.source.aggregation.kind)) {
+    throw validationError({ aggregation: [valueType === "string" ? "string metrics support approx_distinct, count, and top_values" : "numeric metrics do not support string aggregates"] });
   }
   const declared = new Set(metrics[0]!.labels.map((label) => label.name));
   if (metrics.some((metric) => metric.labels.some((label) => !declared.has(label.name)) || metric.labels.length !== declared.size)) {
@@ -48,7 +48,7 @@ function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedM
 
 function finiteNumber(value: number | string, requireSafeInteger = false): number {
   const number = Number(value);
-  if (!Number.isFinite(number) || (requireSafeInteger && !Number.isSafeInteger(number))) {
+  if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim()) || !Number.isFinite(number) || (requireSafeInteger && !Number.isSafeInteger(number))) {
     throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
   }
   return number;
@@ -66,12 +66,13 @@ function sortedLabels(labels: Record<string, string>): Record<string, string> {
  * is always a number and no reader has to branch on its type.
  */
 function measurementsOf(aggregation: Aggregation): Measurement[] {
+  if (aggregation.kind === "top_values") return [];
   if (aggregation.kind !== "percentiles") return [{ kind: "aggregate", aggregation: aggregation.kind }];
   return aggregation.values.map((level) => ({ kind: "percentile", level }));
 }
 
 function measurementOrder(measurement: Measurement): string {
-  return measurement.kind === "percentile" ? `1:${measurement.level.toFixed(6)}` : `0:${measurement.kind === "aggregate" ? measurement.aggregation : ""}`;
+  return measurement.kind === "top_values" ? `2:${measurement.value}` : measurement.kind === "percentile" ? `1:${measurement.level.toFixed(6)}` : `0:${measurement.kind === "aggregate" ? measurement.aggregation : ""}`;
 }
 
 async function executeBaseMetricQuery(
@@ -118,7 +119,33 @@ async function executeBaseMetricQuery(
       const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
       if (Date.now() < Date.parse(row.bucket) + (widthSeconds - (request.offsetSeconds ?? 0)) * 1000) continue;
     }
+    if (row.complete === 0) throw validationError({ from: ["Selected string history predates analytics collection; choose fully collected buckets or a new metric version"] });
+    if (metric.valueType === "string" && request.source.aggregation.kind === "count" && row.complete !== 1) throw new ApplicationError("upstream", "Invalid string analytics result");
     const labels = sortedLabels(row.projected_labels);
+    if (request.source.aggregation.kind === "top_values") {
+      if (row.complete !== 1 || !Array.isArray(row.top_values) || row.top_values.length > request.source.aggregation.limit || row.total === undefined) throw new ApplicationError("upstream", "Invalid string analytics result");
+      const total = finiteNumber(row.total, true);
+      const categories = new Set<string>();
+      for (const entry of row.top_values) {
+        if (!entry || typeof entry.item !== "string" || categories.has(entry.item)) throw new ApplicationError("upstream", "Invalid string analytics result");
+        categories.add(entry.item);
+        const { item: category, count, error } = entry;
+        const value = finiteNumber(count, true), uncertainty = finiteNumber(error, true);
+        if (value < 0 || uncertainty < 0 || uncertainty > value || total < value) throw new ApplicationError("upstream", "Invalid string analytics count");
+        const key = JSON.stringify([metric.sourceVersionId, labels, category]);
+        let series = seriesByKey.get(key);
+        if (!series) {
+          if (seriesByKey.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+          series = { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement: { kind: "top_values", value: category }, labels, points: [] };
+          seriesByKey.set(key, series);
+        }
+        const previous = series.points.at(-1);
+        const breakBefore = request.timeMode !== "range" && previous && Date.parse(row.bucket) - Date.parse(previous.bucket) > (request.bucketSeconds ?? metric.granularitySeconds) * 1000;
+        series.points.push({ bucket: new Date(row.bucket).toISOString(), value, estimate: { error: uncertainty, total }, ...(breakBefore ? { breakBefore: true } : {}) });
+        if (++points > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+      }
+      continue;
+    }
     // One upstream row carries every level of a percentile request, so it fans
     // out here into the scalar series the envelope promises.
     const values: number[] = [];

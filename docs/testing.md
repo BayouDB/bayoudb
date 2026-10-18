@@ -28,6 +28,24 @@ on the shared stack.
 
 ## Archive and backfill acceptance
 
+For demo startup batching, run `bun test scripts/demo.test.mjs` from the root.
+With the shared databases running, run
+`cd apps/web && bun test ./integration/demo-backfill.live.ts`. It compares serial one-minute requests with
+the concurrent producer using the same hour of synthetic events on Node and the
+debug engine. It verifies identical stored bucket/series counts, sums, and
+distinct strings, plus no replay on a completed restart. Two runs per approach
+write timings to `target/benchmark-results/demo-backfill/measurements.json`;
+timings are diagnostic, not a CI threshold. The fixture uses isolated databases.
+
+For the provisioned demo dashboards, run from `apps/web`:
+`bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs`.
+This uses isolated storage and temporary Grafana dashboards, seeds one hour
+(three incident cycles), checks every generated target with all/filtered inputs,
+and exercises the real browser. It checks offer counts against purchase events,
+audience intersections/differences against known populations, and SLO compliance
+and burn against session outcomes. Screenshots of all three intelligence sections
+land in `target/benchmark-results/game-demo/`. Grafana must already be running.
+
 With the shared stack running, execute:
 
 ```sh
@@ -906,3 +924,19 @@ This uses `FullStackFixture` databases and isolated Grafana paths/port. It check
 queries through Grafana's native `QueryData` RPC and observes scheduled firing
 and resolution at a local webhook, with no browser or existing Grafana changes.
 Evidence: `target/benchmark-results/grafana-alerting.json`.
+
+## Query analysis
+
+`cd apps/web && bun test ./integration/query-analysis.sql.live.ts
+./integration/query-analysis.live.ts` verifies all analysis operations and TopK
+against isolated ClickHouse databases, then checks authenticated API/Grafana
+adapter parity with real Postgres metadata. Coverage includes interleaved inserts,
+rollups, tenant scope, offsets, sparse and constant inputs, invalid SLO counts,
+zero denominators, approximate-count metadata, and incomplete historical states
+before/after merge. Both files run in `test:integration`. The storage migration
+suite also verifies interrupted v4→v5 upgrades and preserved completeness.
+
+The plugin's `scripts/analysis-live.mjs` exercises real Grafana editor controls,
+five panel modes, automatic updates, and save/reload using the built local bundle.
+See the [plugin README](../apps/grafana-datasource/README.md#analysis-and-string-insights)
+for its command and generated evidence location.

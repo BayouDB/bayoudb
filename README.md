@@ -73,15 +73,15 @@ That runs the entire product on machine A and puts data through it: on a fresh
 checkout it generates a `.env` with an `admin` / `bayoudb-demo-admin` login,
 starts ClickHouse and Postgres, applies migrations, starts the Next.js control
 plane and Rust engine, and launches **Starfall Arena**, a fictional multiplayer
-game. It creates **16 metrics and 3 saved equations**, backfills an hour of game
+game. It creates **18 metrics and 3 saved equations**, backfills a day of game
 events, and provisions three linked Grafana dashboards:
 
 - **Player & Match Analytics:** distinct players, session distributions, crashes,
-  match results, hero damage, array extraction, and win-rate/population formulas.
-- **Economy:** net revenue, paying players, revenue per payer, conversion, and
-  formulas combining revenue with player populations.
+  match results, hero damage, array extraction, and active/payer audience overlap.
+- **Economy:** net revenue, paying players, revenue per payer, conversion,
+  and popular offers during promotions.
 - **Live Ops:** queue latency, server frame time, error rates, CPU pressure,
-  concurrency, capacity, and repeated regional charts.
+  concurrency, crash-budget burn, CPU/queue correlation, and fitted trends.
 
 Fresh events arrive every five seconds. A recurring regional incident and a
 separate double-XP surge give the charts a story. Region and Platform filters,

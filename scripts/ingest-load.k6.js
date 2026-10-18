@@ -1,5 +1,5 @@
 // Live load generator for the seeded Starfall Arena demo (just demo --release).
-// Reuses the demo simulation: all 16 base metrics, array fan-out, purchase
+// Reuses the demo simulation: all 18 base metrics, array fan-out, purchase
 // filters, string distincts, plus catalog-only and unmatched event families.
 //
 // Usage:

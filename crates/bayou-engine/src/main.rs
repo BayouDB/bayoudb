@@ -80,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
         snapshot = %snapshot_url,
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
+        write_concurrency,
         sampling_enabled,
         "bayou-engine listening"
     );

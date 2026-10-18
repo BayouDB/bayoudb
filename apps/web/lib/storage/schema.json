@@ -1,9 +1,9 @@
 {
-  "version": 4,
+  "version": 5,
   "objects": [
     {
       "name": "metrics",
-      "sql": "CREATE TABLE IF NOT EXISTS metrics\n(\n\n    tenant_id     LowCardinality(String),\n\n    metric_id     UUID,\n\n    bucket_ts     DateTime('UTC'),\n\n    label_hash    UInt128,\n\n\n    granularity_s SimpleAggregateFunction(max, UInt32),\n\n    labels        SimpleAggregateFunction(any, Map(String, String)),\n\n\n    num_min       AggregateFunction(min, Float64),\n    num_max       AggregateFunction(max, Float64),\n    num_sum       AggregateFunction(sum, Float64),\n    num_count     AggregateFunction(count),\n    num_avg       AggregateFunction(avg, Float64),\n\n    num_quantiles AggregateFunction(quantilesDD(0.01, 0.5), Float64),\n\n\n    num_first AggregateFunction(argMin, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_last AggregateFunction(argMax, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_var AggregateFunction(varPop, Float64),\n    str_uniq AggregateFunction(uniqCombined(14), String),\n    INDEX idx_label_keys   mapKeys(labels)   TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_values mapValues(labels) TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_pairs arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)) TYPE bloom_filter(0.01) GRANULARITY 1\n)\nENGINE = AggregatingMergeTree\nPARTITION BY toYYYYMM(bucket_ts)\nORDER BY (tenant_id, metric_id, bucket_ts, label_hash)\nSETTINGS index_granularity = 8192;",
+      "sql": "CREATE TABLE IF NOT EXISTS metrics\n(\n\n    tenant_id     LowCardinality(String),\n\n    metric_id     UUID,\n\n    bucket_ts     DateTime('UTC'),\n\n    label_hash    UInt128,\n\n\n    granularity_s SimpleAggregateFunction(max, UInt32),\n\n    labels        SimpleAggregateFunction(any, Map(String, String)),\n\n\n    num_min       AggregateFunction(min, Float64),\n    num_max       AggregateFunction(max, Float64),\n    num_sum       AggregateFunction(sum, Float64),\n    num_count     AggregateFunction(count),\n    num_avg       AggregateFunction(avg, Float64),\n\n    num_quantiles AggregateFunction(quantilesDD(0.01, 0.5), Float64),\n\n\n    num_first AggregateFunction(argMin, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_last AggregateFunction(argMax, Float64, Tuple(DateTime('UTC'), Float64)),\n    num_var AggregateFunction(varPop, Float64),\n    str_uniq AggregateFunction(uniqCombined(14), String),\n    str_count AggregateFunction(count),\n    str_top AggregateFunction(topK(20, 3, 'counts'), String),\n    str_set AggregateFunction(uniqTheta, String),\n    str_analytics_complete SimpleAggregateFunction(min, UInt8) DEFAULT 0,\n    INDEX idx_label_keys   mapKeys(labels)   TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_values mapValues(labels) TYPE bloom_filter(0.01) GRANULARITY 1,\n    INDEX idx_label_pairs arrayMap((k, v) -> concat(toString(length(k)), ':', k, toString(length(v)), ':', v), mapKeys(labels), mapValues(labels)) TYPE bloom_filter(0.01) GRANULARITY 1\n)\nENGINE = AggregatingMergeTree\nPARTITION BY toYYYYMM(bucket_ts)\nORDER BY (tenant_id, metric_id, bucket_ts, label_hash)\nSETTINGS index_granularity = 8192;",
       "columns": [
         {
           "name": "tenant_id",
@@ -84,6 +84,26 @@
           "name": "str_uniq",
           "type": "AggregateFunction(uniqCombined(14), String)",
           "default": ""
+        },
+        {
+          "name": "str_count",
+          "type": "AggregateFunction(count)",
+          "default": ""
+        },
+        {
+          "name": "str_top",
+          "type": "AggregateFunction(topK(20, 3, 'counts'), String)",
+          "default": ""
+        },
+        {
+          "name": "str_set",
+          "type": "AggregateFunction(uniqTheta, String)",
+          "default": ""
+        },
+        {
+          "name": "str_analytics_complete",
+          "type": "SimpleAggregateFunction(min, UInt8)",
+          "default": "0"
         }
       ],
       "engine": "AggregatingMergeTree",
@@ -257,8 +277,8 @@
     },
     {
       "name": "mv_metrics_ingest_strings",
-      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings TO metrics\n(\n    tenant_id,\n    metric_id,\n    bucket_ts,\n    label_hash,\n    granularity_s,\n    labels,\n    str_uniq\n) AS\nSELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash;",
-      "select": "SELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash",
+      "sql": "CREATE MATERIALIZED VIEW IF NOT EXISTS mv_metrics_ingest_strings TO metrics AS\nSELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq,\n    countState() AS str_count,\n    topKState(20, 3, 'counts')(value) AS str_top,\n    uniqThetaState(value) AS str_set,\n    toUInt8(1) AS str_analytics_complete\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash;",
+      "select": "SELECT\n    tenant_id AS tenant_id,\n    metric_id                    AS metric_id,\n    bucket_ts                    AS bucket_ts,\n    label_hash                   AS label_hash,\n    max(granularity_s)           AS granularity_s,\n    any(labels)                  AS labels,\n    uniqCombinedState(14)(value) AS str_uniq,\n    countState() AS str_count,\n    topKState(20, 3, 'counts')(value) AS str_top,\n    uniqThetaState(value) AS str_set,\n    toUInt8(1) AS str_analytics_complete\nFROM metrics_ingest_strings\nGROUP BY tenant_id, metric_id, bucket_ts, label_hash",
       "target": "metrics"
     },
     {

@@ -38,7 +38,7 @@ export function isDerivedTarget(target: Pick<BayouQuery, "sourceKind">): boolean
  * being built out of, and it produces no backend call at all.
  */
 export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & { namespaceId: string } {
-  return target.namespaceId !== undefined && (target.sourceKind === "inline_equation" ? target.equation !== undefined : target.definitionId !== undefined);
+  return target.namespaceId !== undefined && (target.sourceKind === "analysis" ? target.analysis !== undefined : target.sourceKind === "inline_equation" ? target.equation !== undefined : target.definitionId !== undefined);
 }
 
 /**
@@ -52,9 +52,9 @@ export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & {
  * published version, so it is exactly one request and one value field.
  */
 export function targetAggregations(target: BayouQuery): BayouFunction[] {
-  if (isDerivedTarget(target) || target.sourceKind === "inline_equation") return [];
+  if (isDerivedTarget(target) || ["inline_equation", "analysis"].includes(target.sourceKind ?? "")) return [];
   return (target.aggregations ?? []).filter((aggregation) =>
-    aggregation.kind === "percentiles" ? aggregation.values.length > 0 : SCALAR_KINDS.includes(aggregation.kind));
+    aggregation.kind === "percentiles" ? aggregation.values.length > 0 : aggregation.kind === "top_values" ? true : SCALAR_KINDS.includes(aggregation.kind));
 }
 
 /**
@@ -131,9 +131,9 @@ export function buildApiRequest(target: BayouQuery, charted: BayouFunction, from
       version: target.version ?? { mode: "current" },
       // The wire aggregation carries no grouping: the editor's per-function
       // projection becomes this request's `groupBy`.
-      aggregation: charted.kind === "percentiles" ? { kind: "percentiles", values: charted.values } : { kind: charted.kind },
+      aggregation: charted.kind === "percentiles" ? { kind: "percentiles", values: charted.values } : charted.kind === "top_values" ? { kind: "top_values", limit: charted.limit } : { kind: charted.kind },
     },
-    ...sharedRequestFields(target, from, to, charted.groupBy ?? [], excludeInProgress, maxDataPoints),
+    ...sharedRequestFields(target, from, to, charted.groupBy ?? [], excludeInProgress, charted.kind === "top_values" ? undefined : maxDataPoints),
   };
 }
 

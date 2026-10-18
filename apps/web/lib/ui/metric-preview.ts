@@ -39,12 +39,14 @@ export function sortBrowserSources<
 
 
 export function measurementLabel(measurement: Measurement): string {
+  if (measurement.kind === "top_values") return `top values: ${measurement.value}`;
   if (measurement.kind === "derived") return "equation";
   if (measurement.kind === "percentile") return `p${measurement.level * 100}`;
   return measurement.aggregation.replace("_", " ");
 }
 
 function measurementKey(measurement: Measurement): string {
+  if (measurement.kind === "top_values") return `top:${measurement.value}`;
   if (measurement.kind === "derived") return "derived";
   return measurement.kind === "percentile" ? `p:${measurement.level}` : `a:${measurement.aggregation}`;
 }

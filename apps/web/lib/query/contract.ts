@@ -20,7 +20,8 @@ export type QueryTimeMode = "series" | "range";
  */
 export type Aggregation =
   | { kind: "count" | "min" | "max" | "sum" | "avg" | "first" | "last" | "variance" | "stddev" | "approx_distinct" }
-  | { kind: "percentiles"; values: number[] };
+  | { kind: "percentiles"; values: number[] }
+  | { kind: "top_values"; limit: number };
 /**
  * Label predicates are set membership, not scalar comparison: a filter carries
  * one or more values, and `in`/`not_in` test the label against the whole set.
@@ -167,7 +168,9 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
     } else {
       aggregation = { kind: "percentiles", values: [...new Set(values)].sort((a, b) => a - b) };
     }
-  } else fields.aggregation = ["is unsupported"];
+  } else if (aggregationInput?.kind === "top_values" && Number.isSafeInteger(aggregationInput.limit) && Number(aggregationInput.limit) >= 1 && Number(aggregationInput.limit) <= 20) {
+    aggregation = { kind: "top_values", limit: Number(aggregationInput.limit) };
+  } else fields.aggregation = ["is unsupported (top_values requires a limit from 1 through 20)"];
 
   return { kind: "metric", definitionId, version, aggregation };
 }
@@ -264,6 +267,9 @@ export function parseQueryRequest(input: unknown): QueryRequest {
     else excludeInProgress = body.excludeInProgress;
   }
 
+  if (source.kind === "metric" && source.aggregation.kind === "top_values" && (downsample || ranking)) {
+    fields.aggregation = ["top_values does not support chart sampling or group ranking"];
+  }
   if (Object.keys(fields).length) throw new QueryValidationError(fields);
   return { ...(ranking ? { ranking } : {}), ...(downsample ? { downsample } : {}), ...(offsetSeconds === undefined ? {} : { offsetSeconds: offsetSeconds as number }), namespaceId, source, from, to, timeMode: timeMode as QueryTimeMode, bucketSeconds, groupBy: groupBy!, filters, seriesLimit, pointLimit, excludeInProgress };
 }

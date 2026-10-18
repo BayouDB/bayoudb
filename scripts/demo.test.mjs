@@ -10,6 +10,7 @@ import {
   writeProvisioning,
   ingest,
   seedDemoHistory,
+  demoHistoryBatches,
 } from "./demo.mjs";
 
 import { createRequire } from "node:module";
@@ -18,6 +19,9 @@ import { GAME, METRICS, EQUATIONS, REGIONS, PLATFORMS, TICK_MS, HISTORY_MS, game
 import { buildDemoDashboards } from "./demo-dashboards.mjs";
 import { parseDerivedMetricDraft, validateDerivedDraftShape } from "../apps/web/lib/derived/draft.ts";
 import { compileChartEquation } from "../apps/grafana-datasource/src/equation.ts";
+import { buildAnalysisApiRequest } from "../apps/grafana-datasource/src/analysis.ts";
+import { BayouTemplating } from "../apps/grafana-datasource/src/templating.ts";
+import { templateService } from "../apps/grafana-datasource/tests/template-service.ts";
 const { evaluateExpressionSync } = createRequire(import.meta.url)("../apps/web/node_modules/@gorules/zen-engine");
 const namespaceId = randomUUID();
 const catalog = {
@@ -334,11 +338,33 @@ describe("Starfall Arena workload", () => {
       for (const panel of dashboard.panels) for (const target of panel.targets ?? []) {
         kinds.add(target.sourceKind);
         if (panel.type === "stat") {
-          expect(target.timeMode).toBe("range");
-          expect(target.bucketSeconds).toBeUndefined();
-          expect(target.equation?.bucketSeconds).toBeUndefined();
+          if (target.analysis?.operation.kind === "correlation") {
+            expect(target.timeMode).not.toBe("range");
+            expect(target.analysis.bucketSeconds).toBe("$granularity");
+            expect(panel.fieldConfig.defaults.min).toBe(-1);
+          } else {
+            expect(target.timeMode).toBe("range");
+            expect(target.bucketSeconds).toBeUndefined();
+            expect(target.equation?.bucketSeconds).toBeUndefined();
+            expect(target.analysis?.bucketSeconds).toBeUndefined();
+          }
         }
-        if (target.sourceKind === "inline_equation") {
+        if (target.sourceKind === "analysis") {
+          const resolved = new BayouTemplating(templateService({ namespace: namespaceId, region: REGIONS, platform: PLATFORMS, granularity: "1m" })).query(target);
+          const request = buildAnalysisApiRequest(resolved, new Date(start), new Date(start + 3_600_000));
+          for (const input of request.inputs) {
+            const spec = specs.get(input.definitionId);
+            expect(spec).toBeDefined();
+            expect(input.version).toEqual({ mode: "number", number: 1 });
+            const labels = spec.labels.map(label => label.name);
+            for (const label of [...input.groupBy, ...input.filters.map(filter => filter.label)]) expect(labels).toContain(label);
+            expect(input.filters).toEqual([{ label: "region", op: "in", values: REGIONS }, { label: "platform", op: "in", values: PLATFORMS }]);
+          }
+          if (request.operation.kind === "slo") {
+            expect(request.inputs.map(input => input.definitionId)).toEqual([catalog.metrics.crash_free_sessions.id, catalog.metrics.crash_free_sessions.id]);
+            expect(request.inputs.map(input => input.aggregation.kind)).toEqual(["sum", "count"]);
+          }
+        } else if (target.sourceKind === "inline_equation") {
           expect(compileChartEquation(target.equation).error).toBeUndefined();
           for (const input of target.equation.inputs) {
             const labels = specs.get(input.definitionId).labels.map(label => label.name);
@@ -346,7 +372,7 @@ describe("Starfall Arena workload", () => {
           }
         } else if (target.sourceKind === "metric") {
           const spec = specs.get(target.definitionId);
-          if (spec.valueType === "string") expect(target.aggregations.every(aggregation => aggregation.kind === "approx_distinct")).toBe(true);
+          if (spec.valueType === "string") expect(target.aggregations.every(aggregation => ["approx_distinct", "top_values"].includes(aggregation.kind))).toBe(true);
           const labels = spec.labels.map(label => label.name);
           for (const label of [...target.aggregations.flatMap(aggregation => aggregation.groupBy), ...target.filters.map(filter => filter.label)]) {
             if (label !== "$split") expect(labels).toContain(label);
@@ -354,11 +380,12 @@ describe("Starfall Arena workload", () => {
         } else expect(Object.values(catalog.equations).some(equation => equation.id === target.definitionId)).toBe(true);
       }
     }
-    expect([...kinds].sort()).toEqual(["derived_metric", "inline_equation", "metric"]);
+    expect([...kinds].sort()).toEqual(["analysis", "derived_metric", "inline_equation", "metric"]);
   });
 });
 
 describe("demo delivery", () => {
+  const start = 1_800_000_000_000;
   test("rejects partial acknowledgements and never retries a data POST", async () => {
     const original = globalThis.fetch;
     let calls = 0;
@@ -377,16 +404,16 @@ describe("demo delivery", () => {
       const body = JSON.parse(options.body);
       if (!Array.isArray(body)) return Response.json({ diagnostics: { snapshot_version: "999999" } });
       events += body.length; batches++;
-      expect(Buffer.byteLength(options.body)).toBeLessThan(2 * 1024 * 1024);
+      expect(Buffer.byteLength(options.body)).toBeLessThanOrEqual(8 * 1024 * 1024);
       return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
     };
     try {
       const count = await seedDemoHistory("test", state, async () => {}, 1, 120_000);
       expect(count).toBe(events);
-      expect(batches).toBe(2);
+      expect(batches).toBe(1);
       expect(state.history.complete).toBe(true);
       expect(await seedDemoHistory("test", state, async () => {}, 1, 120_000)).toBe(0);
-      expect(batches).toBe(2);
+      expect(batches).toBe(1);
       state.lastTick = 120_000;
       const previousEvents = events;
       await seedDemoHistory("test", state, async () => {}, 1, 130_000);
@@ -405,9 +432,76 @@ describe("demo delivery", () => {
     };
     try {
       await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("response lost");
-      expect(state.history.pending).toBe(true);
+      expect(state.history.pending).toEqual({ end: 60_000 });
       await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("refusing to replay");
       expect(dataPosts).toBe(1);
+    } finally { globalThis.fetch = original; }
+  });
+
+  test("history batching preserves every tick and bounds requests across a full day", () => {
+    let next = start, count = 0, requests = 0;
+    for (const batch of demoHistoryBatches(start, start + HISTORY_MS, 3)) {
+      expect(batch.events.length).toBeLessThanOrEqual(8_000);
+      expect(Buffer.byteLength(JSON.stringify(batch.events))).toBeLessThanOrEqual(8 * 1024 * 1024);
+      const expected = [];
+      for (let at = next; at < batch.next; at += TICK_MS) expected.push(...gameEvents(at, 3));
+      expect(batch.events).toEqual(expected);
+      next = batch.next;
+      count += batch.events.length;
+      requests++;
+    }
+    expect(next).toBe(start + HISTORY_MS);
+    expect(count).toBeGreaterThan(2_000_000);
+    expect(requests).toBeLessThan(400);
+  }, 60_000);
+
+  test("drains a bounded concurrent wave after failure and keeps its durable uncertain interval", async () => {
+    const original = globalThis.fetch;
+    const state = { history: { next: start, end: start + 30 * 60_000, complete: false } };
+    const pending = [];
+    let saved;
+    const save = async () => { saved = structuredClone(state); };
+    globalThis.fetch = async (_url, options) => {
+      if (!Array.isArray(JSON.parse(options.body))) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      expect(saved.history.pending.end).toBeGreaterThan(start);
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    };
+    try {
+      let settled = false;
+      const result = seedDemoHistory("test", state, save).then(
+        () => { settled = true; return undefined; },
+        error => { settled = true; return error; },
+      );
+      while (pending.length < 4) await Bun.sleep(1);
+      pending[1].reject(new Error("response lost"));
+      pending[3].resolve(Response.json({ groups: [{ committed: true }] }));
+      await Bun.sleep(1);
+      expect(settled).toBe(false);
+      expect(saved.history.next).toBe(start);
+      expect(pending.length).toBe(4);
+      pending[0].resolve(Response.json({ groups: [{ committed: true }] }));
+      pending[2].resolve(Response.json({ groups: [{ committed: true }] }));
+      expect((await result).message).toBe("response lost");
+      expect(state).toEqual(saved);
+      expect(state.history.complete).toBe(false);
+      await expect(seedDemoHistory("test", saved, save)).rejects.toThrow("refusing to replay");
+      expect(pending.length).toBe(4);
+    } finally { globalThis.fetch = original; }
+  });
+
+  test("does not send a wave when its pending checkpoint cannot be saved", async () => {
+    const original = globalThis.fetch;
+    let dataPosts = 0;
+    const state = { history: { next: start, end: start + 60_000, complete: false } };
+    globalThis.fetch = async (_url, options) => {
+      if (Array.isArray(JSON.parse(options.body))) dataPosts++;
+      return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    };
+    try {
+      await expect(seedDemoHistory("test", state, async () => {
+        if (state.history.pending) throw new Error("disk full");
+      })).rejects.toThrow("disk full");
+      expect(dataPosts).toBe(0);
     } finally { globalThis.fetch = original; }
   });
 

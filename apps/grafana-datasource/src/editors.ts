@@ -1,6 +1,9 @@
 import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
+import { buildAnalysisApiRequest } from "./analysis";
+import { QueryValidationError } from "../../web/lib/query/contract";
+import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
 import { FormulaAutoRun } from "./auto-run";
 import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
@@ -14,6 +17,7 @@ import { compatibleGranularity, defaultAggregations, selectedVersions, versionsA
 import type { EditorSessionState, ExplorerState } from "./session";
 import { EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
+  BayouAnalysis,
   BayouChartEquation,
   BayouEquationInput,
   BayouDefinitionMetadata,
@@ -93,6 +97,8 @@ const NUMERIC_FUNCTIONS: Option[] = [
   { value: "percentiles", label: "percentiles()", description: "Value each chosen share falls below" },
 ];
 const STRING_FUNCTIONS: Option[] = [
+  { value: "top_values", label: "top_values()", description: "Most frequent values, approximate counts" },
+  { value: "count", label: "count()", description: "Number of string observations" },
   { value: "approx_distinct", label: "approx_distinct()", description: "Estimated count of distinct values" },
 ];
 const PERCENTILES = [0.5, 0.75, 0.9, 0.95, 0.99, 0.999] as const;
@@ -155,6 +161,11 @@ const STYLES: Record<string, Style> = {
   field: { display: "grid", gap: 6, minWidth: 0 },
   fieldLabel: { fontSize: 12, fontWeight: 650, opacity: 0.72 },
 };
+
+// Grafana seeds filtered-menu keyboard focus from the selected option index.
+function selectedFirst(options: Option[], selected: string): Option[] {
+  return [...options.filter(option => option.value === selected), ...options.filter(option => option.value !== selected)];
+}
 
 function formatDuration(seconds: number | string): string {
   if (typeof seconds === "string") return seconds;
@@ -260,14 +271,14 @@ function orderedAggregations(aggregations: BayouFunction[], options: Option[]): 
  */
 function functionLabel(charted: BayouFunction, timeMode?: "series" | "range"): string {
   const keys = charted.groupBy ?? [];
-  const call = charted.kind !== "percentiles" ? `${charted.kind}(${keys.length ? keys.join(", ") : "*"})`
+  const call = charted.kind === "top_values" ? `top_values(${charted.limit}${keys.length ? `; ${keys.join(", ")}` : ""})` : charted.kind !== "percentiles" ? `${charted.kind}(${keys.length ? keys.join(", ") : "*"})`
     : `percentiles(${charted.values.join(", ")}${keys.length ? `; ${keys.join(", ")}` : ""})`;
   return call + (charted.ranking ? ` · ${rankingLabel(charted.ranking, timeMode)}` : "");
 }
 
 /** Absent rather than empty grouping keeps an ungrouped target minimal in the saved dashboard. */
-function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: string[]): BayouFunction {
-  const base: BayouFunction = kind === "percentiles" ? { kind, values } : { kind };
+function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: string[], limit = 10): BayouFunction {
+  const base: BayouFunction = kind === "percentiles" ? { kind, values } : kind === "top_values" ? { kind, limit } : { kind };
   return keys.length ? { ...base, groupBy: keys } : base;
 }
 
@@ -304,11 +315,11 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
   const values = charted.kind === "percentiles" ? charted.values : [];
   const changeArguments = (next: BayouFunction) => {
     const nextValues = next.kind === "percentiles" ? next.values : [];
-    const ranking = next.groupBy?.length && charted.ranking ? { ...charted.ranking,
+    const ranking = next.kind !== "top_values" && next.groupBy?.length && charted.ranking ? { ...charted.ranking,
       limit: Math.min(charted.ranking.limit, Math.floor(1000 / Math.max(1, nextValues.length))),
       ...(nextValues.length ? { percentile: nextValues.includes(charted.ranking.percentile!) ? charted.ranking.percentile : nextValues.at(-1)! } : {}),
     } : undefined;
-    onChange({ ...next, ranking });
+    onChange({ ...next, ...(next.kind === "top_values" && charted.kind === "top_values" ? { limit: charted.limit } : {}), ranking });
   };
   const tag = (text: string, selected: boolean, ariaLabel: string, disabled: boolean, onClick: () => void) => h("button", {
     key: text,
@@ -368,7 +379,9 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
           ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
           : null,
       ),
-      h(RankingEditor, { id: `ranking-${id}-${charted.kind}`, ranking: charted.ranking, timeMode,
+      charted.kind === "top_values" ? h(Dropdown, { id: `top-values-${id}`, label: "Values", stacked: true,
+        value: String(charted.limit), options: selectedFirst(Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })), String(charted.limit)),
+        onChange: option => onChange({ ...charted, limit: Number(option.value) }) }) : h(RankingEditor, { id: `ranking-${id}-${charted.kind}`, ranking: charted.ranking, timeMode,
         grouped: keys.length > 0, percentiles: values,
         onChange: (ranking) => onChange({ ...charted, ranking }) }),
     ) : null,
@@ -592,17 +605,24 @@ export function QueryEditorForm({
     });
   }
   const modePicker = h("div", { style: { ...STYLES.row, gap: 20 }, role: "group", "aria-label": "Query mode" },
-    ...[{ value: "catalog", label: "Metrics" }, { value: "inline_equation", label: "Formula" }].map((mode) => h("button", {
+    ...[{ value: "catalog", label: "Metrics" }, { value: "inline_equation", label: "Formula" }, { value: "analysis", label: "Analysis" }].map((mode) => h("button", {
       key: mode.value, type: "button", style: {
         ...STYLES.mode,
-        ...((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")
+        ...((["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value
           ? { borderBottomColor: ACCENT, fontWeight: 600 } : { opacity: 0.65 }),
       },
-      "aria-pressed": (query.sourceKind === "inline_equation") === (mode.value === "inline_equation"),
+      "aria-pressed": (["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value,
       onClick: () => {
-        if ((query.sourceKind === "inline_equation") === (mode.value === "inline_equation")) return;
+        if ((["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value) return;
         if (mode.value === "catalog") { onPatch({ sourceKind: definition?.kind ?? "metric" }); return; }
-        const first = aggregations[0];
+        if (mode.value === "analysis") {
+          onPatch({ sourceKind: "analysis", timeMode: "series", analysis: query.analysis ?? {
+            operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0,
+              definitionId: metadata?.valueType === "numeric" ? base?.definitionId : undefined,
+              version: metadata?.version, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } }, false);
+          return;
+        }
+        const first = aggregations.find(item => item.kind !== "top_values");
         const initial: BayouChartEquation = { expression: "A / B * 100", inputs: [
           { slot: 0, definitionId: base?.definitionId, version: query.version?.mode === "number" ? metadata?.version : base?.currentVersion,
             aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? "sum" }, filters: base ? query.filters ?? [] : [], groupBy: first?.groupBy ?? [] },
@@ -617,9 +637,9 @@ export function QueryEditorForm({
     h(Dropdown, { id: "bayou-namespace", label: "Namespace", inline: true, options: namespaceOptions, value: namespaceValue,
       loading: namespacesLoading, createCustomValue: true, width: 24,
       placeholder: "Choose a namespace", onChange: (option) => onNamespace(option.value) }));
-  if (query.sourceKind === "inline_equation") return h("div", { style: STYLES.root, "data-testid": "bayou-equation-editor" },
+  if (query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return h("div", { style: STYLES.root, "data-testid": "bayou-equation-editor" },
     header,
-    h("p", { style: STYLES.equationHint }, "Combine metrics here. Saved with this panel."),
+    h("p", { style: STYLES.equationHint }, query.sourceKind === "analysis" ? "Analyze stored observations. Saved with this panel and available to alert rules." : "Combine metrics here. Saved with this panel."),
     namespacesError ? h("p", { role: "alert", style: STYLES.warning }, namespacesError,
       h("button", { type: "button", onClick: onRetryNamespaces }, "Retry namespaces")) : null,
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
@@ -1023,11 +1043,6 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
   const [count, setCount] = React.useState(String(ranking?.limit ?? 10));
   React.useEffect(() => { setCount(String(ranking?.limit ?? 10)); setError(undefined); }, [ranking?.limit]);
   if (!grouped) return null;
-  // Grafana seeds keyboard focus from the selected option's index, even in
-  // filtered menus. Keep that index at zero for reliable Enter selection.
-  const selectedFirst = (options: Option[], selected: string) => [
-    ...options.filter(option => option.value === selected), ...options.filter(option => option.value !== selected),
-  ];
   const maximum = Math.floor(1000 / Math.max(1, percentiles.length));
   const commitCount = (text: string) => {
     const value = Number(text);
@@ -1087,6 +1102,46 @@ function TimeOffset({ value, label = "Time offset", disabled, onChange }: { valu
     h("p", { style: STYLES.muted }, "Earlier data, aligned to this period (1d = 24h)"));
 }
 
+function AnalysisOptions({ analysis, onPatch }: { analysis: BayouAnalysis; onPatch(changes: Partial<BayouQuery>, run?: boolean): void }) {
+  const op = analysis.operation;
+  const patch = (operation: AnalysisOperation) => onPatch({ analysis: { ...analysis, operation } }, false);
+  const modes: { value: AnalysisOperation["kind"]; label: string; operation: AnalysisOperation }[] = [
+    { value: "trend", label: "Trend", operation: { kind: "trend", output: "slope" } },
+    { value: "correlation", label: "Correlation", operation: { kind: "correlation" } },
+    { value: "slo", label: "SLO", operation: { kind: "slo", output: "compliance", objective: 0.99 } },
+    { value: "set", label: "Set comparison", operation: { kind: "set", output: "intersection", identityDomain: "" } },
+  ];
+  const outputs = op.kind === "trend" ? ["slope", "line", "time_to_threshold"] : op.kind === "slo" ? ["compliance", "burn_rate", "budget_remaining"] : op.kind === "set" ? ["union", "intersection", "difference", "jaccard"] : [];
+  return h("div", { style: STYLES.section },
+    h("div", { style: STYLES.row },
+      h(Dropdown, { id: "analysis-kind", label: "Analysis", stacked: true, value: op.kind, options: selectedFirst(modes, op.kind), width: 24,
+        onChange: option => {
+          const operation = modes.find(mode => mode.value === option.value)!.operation;
+          const inputs = Array.from({ length: operation.kind === "trend" ? 1 : 2 }, (_, slot): BayouEquationInput => ({
+            ...analysis.inputs[slot], slot, filters: analysis.inputs[slot]?.filters ?? [], groupBy: analysis.inputs[0]?.groupBy ?? [],
+            aggregation: { kind: operation.kind === "set" ? "approx_distinct" : operation.kind === "slo" ? "count" : "avg" },
+          }));
+          onPatch({ timeMode: "series", analysis: { ...analysis, operation, inputs } }, false);
+        } }),
+      outputs.length ? h(Dropdown, { id: "analysis-output", label: "Output", stacked: true, value: op.kind === "correlation" ? "" : op.output,
+        options: selectedFirst(outputs.map(value => ({ value, label: value.replaceAll("_", " ") })), op.kind === "correlation" ? "" : op.output), width: 24,
+        onChange: option => {
+          if (op.kind === "trend") patch({ kind: "trend", output: option.value as "slope" | "line" | "time_to_threshold", ...(option.value === "time_to_threshold" ? { threshold: op.threshold ?? 100 } : {}) });
+          else if (op.kind === "slo") patch({ ...op, output: option.value as "compliance" | "burn_rate" | "budget_remaining" });
+          else if (op.kind === "set") patch({ ...op, output: option.value as "union" | "intersection" | "difference" | "jaccard" });
+        } }) : null,
+      op.kind === "trend" && op.output === "time_to_threshold" ? h("label", { style: STYLES.field }, "Upper threshold",
+        h("input", { type: "number", step: "any", style: STYLES.input, value: op.threshold ?? "", onChange: (event: InputEvent) => patch({ ...op, threshold: event.target.value === "" ? undefined : Number(event.target.value) }) })) : null,
+      op.kind === "slo" ? h("label", { style: STYLES.field }, "Objective (0–1)",
+        h("input", { type: "number", min: 0, max: 1, step: 0.001, style: STYLES.input, value: op.objective, onChange: (event: InputEvent) => patch({ ...op, objective: Number(event.target.value) }) })) : null,
+      op.kind === "set" ? h("label", { style: STYLES.field }, "Shared identity domain",
+        h("input", { style: STYLES.input, placeholder: "e.g. customer_id", maxLength: 128, value: op.identityDomain, onChange: (event: InputEvent) => patch({ ...op, identityDomain: event.target.value }) })) : null),
+    h("p", { style: STYLES.equationHint }, op.kind === "slo" ? "A = good observations; B = total observations. Use counts or summed counters. Budget remaining is the unused fraction of the allowed error rate for this window."
+      : op.kind === "set" ? "Both metrics must extract the same kind of identity. Counts are approximate; difference means A minus B. Missing counterparts leave gaps."
+      : op.kind === "correlation" ? "Pearson correlation of at least three paired buckets. Missing or constant series produce no value."
+      : "Linear fit over at least three buckets. Slope is change per second; time to an upper threshold is estimated from the latest fitted point."));
+}
+
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
 export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
   templateError?: string;
@@ -1095,13 +1150,32 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   onLoadLabelValues(label: string, slot?: number): void;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
 }) {
-  const equation = query.equation ?? { expression: "", inputs: [] };
+  const analysis = query.sourceKind === "analysis" ? query.analysis : undefined;
+  const resolvedAnalysis = resolvedQuery.sourceKind === "analysis" ? resolvedQuery.analysis : undefined;
+  const equation = analysis ? { ...analysis, expression: "A" } : query.equation ?? { expression: "", inputs: [] };
+  const resolvedEquation = resolvedAnalysis ? { ...resolvedAnalysis, expression: "A" } : resolvedQuery.equation ?? equation;
+  const commit = (changes: Partial<BayouQuery>, run = false) => {
+    if (!analysis) { onPatch(changes, run); return; }
+    const { equation: next, ...rest } = changes;
+    onPatch({ ...rest, ...(next ? { analysis: { ...analysis, inputs: next.inputs, name: next.name, bucketSeconds: next.bucketSeconds } } : {}) }, run);
+  };
   const catalog = definitions.filter((item): item is BayouMetricDefinitionMetadata => item.kind === "metric");
-  const shape = equationShape((resolvedQuery.equation ?? equation).inputs, catalog);
-  const compilation = compileChartEquation(resolvedQuery.equation ?? equation);
+  const shape = equationShape(resolvedEquation.inputs, catalog);
+  let analysisError: string | undefined;
+  if (analysis) {
+    try {
+      buildAnalysisApiRequest(resolvedQuery, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
+      for (const input of resolvedEquation.inputs) {
+        const metadata = equationInputMetadata(input, catalog);
+        if (metadata && ((analysis.operation.kind === "set" && metadata.valueType !== "string") ||
+          (["trend", "correlation"].includes(analysis.operation.kind) && metadata.valueType !== "numeric"))) throw new Error("Choose string metrics for sets and numeric metrics for trends or correlation.");
+      }
+    } catch (error) { analysisError = error instanceof QueryValidationError ? Object.values(error.fields).flat().join("; ") : error instanceof Error ? error.message : "Choose valid analysis inputs"; }
+  }
+  const compilation = analysis ? { error: analysisError } : compileChartEquation(resolvedEquation);
   const unavailable = !loading && equation.inputs.find((input) => input.definitionId && !equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog));
   const baseInput = equation.inputs[0];
-  const invalidSplit = (resolvedQuery.equation ?? equation).inputs.flatMap((input) => {
+  const invalidSplit = resolvedEquation.inputs.flatMap((input) => {
     const metadata = equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog);
     return metadata ? input.groupBy.filter((label) => !metadata.labels.some(({ name }) => name === label))
       .map((label) => `${inputLetter(input.slot)}: split label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`) : [];
@@ -1109,7 +1183,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   let intervalError: string | undefined;
   if (query.timeMode !== "range") {
     try {
-      const interval = bucketSeconds(resolvedQuery.equation?.bucketSeconds);
+      const interval = bucketSeconds(resolvedEquation.bucketSeconds);
       if (interval !== undefined && shape.minimum > 0 && (interval < shape.minimum || interval % shape.minimum !== 0)) {
         intervalError = "Choose Auto or an interval compatible with every input.";
       }
@@ -1117,8 +1191,8 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   }
   let offsetError: string | undefined;
   try {
-    const total = parseOffsetDuration(resolvedQuery.offsetSeconds) ?? 0;
-    for (const input of (resolvedQuery.equation ?? equation).inputs) {
+    const total = (analysis ? 0 : parseOffsetDuration(resolvedQuery.offsetSeconds)) ?? 0;
+    for (const input of resolvedEquation.inputs) {
       const seconds = total + (parseOffsetDuration(input.offsetSeconds) ?? 0);
       parseOffsetDuration(seconds);
       const metadata = equationInputMetadata(input, catalog);
@@ -1129,11 +1203,11 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
     || invalidSplit
     || intervalError
     || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
-  const patchEquation = (changes: Partial<BayouChartEquation>) => onPatch({ equation: { ...equation, ...changes } }, false);
-  const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : input) });
+  const patchEquation = (changes: Partial<BayouChartEquation>) => commit({ equation: { ...equation, ...changes } }, false);
+  const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : analysis && changes.groupBy ? { ...input, groupBy: changes.groupBy } : input) });
   const ready = !problem && !disabled && !loading && !templateError;
   const refreshKey = JSON.stringify([query.namespaceId, query.timeMode, query.offsetSeconds, query.ranking, equation,
-    resolvedQuery.namespaceId, resolvedQuery.offsetSeconds, resolvedQuery.equation]);
+    resolvedQuery.namespaceId, resolvedQuery.offsetSeconds, resolvedEquation, analysis?.operation]);
   const [autoRun] = React.useState(() => new FormulaAutoRun(refreshKey));
   const latestPatch = React.useRef(onPatch);
   latestPatch.current = onPatch;
@@ -1143,18 +1217,20 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   }, [autoRun, refreshKey, ready]);
   const runNow = () => { if (ready) autoRun.runNow(refreshKey, () => onPatch({}, true)); };
   return h("div", { style: { ...STYLES.root, gap: 12 } },
+    analysis ? h(AnalysisOptions, { analysis, onPatch }) : null,
     h("div", { style: STYLES.section },
       ...equation.inputs.map((input) => {
         const letter = inputLetter(input.slot);
         const definition = catalog.find((item) => item.definitionId === resolveTemplate(input.definitionId ?? ""));
         const metadata = equationInputMetadata({ ...input, definitionId: input.definitionId && resolveTemplate(input.definitionId) }, catalog);
-        const options = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS.filter((option) => option.value !== "percentiles");
-        const functions = [...options, ...(metadata?.valueType === "string" ? [] : PERCENTILES.map((value) => ({ value: `p:${value}`, label: `p${value * 100}`, description: "One percentile value per bucket" })))];
+        const options = (metadata?.valueType === "string" ? STRING_FUNCTIONS.filter(option => option.value !== "top_values" && (analysis || option.value !== "count")) : NUMERIC_FUNCTIONS.filter((option) => option.value !== "percentiles"))
+          .filter(option => !analysis || (analysis.operation.kind === "set" ? option.value === "approx_distinct" : analysis.operation.kind === "slo" ? ["count", "sum"].includes(option.value) : true));
+        const functions = [...options, ...(metadata?.valueType === "string" || (analysis && ["set", "slo"].includes(analysis.operation.kind)) ? [] : PERCENTILES.map((value) => ({ value: `p:${value}`, label: `p${value * 100}`, description: "One percentile value per bucket" })))];
         const selected = input.aggregation.kind === "percentiles" ? `p:${input.aggregation.values[0]}` : input.aggregation.kind;
         if (!functions.some((option) => option.value === selected)) functions.push({ value: selected, label: selected, description: "Selected aggregate" });
         const filters = input.filters;
         const isBase = input === baseInput;
-        const splitLabels = metadata?.labels.map(({ name }) => name).filter((name) => isBase || baseInput!.groupBy.includes(name)) ?? [];
+        const splitLabels = metadata?.labels.map(({ name }) => name).filter((name) => analysis || isBase || baseInput!.groupBy.includes(name)) ?? [];
         const rolledUp = baseInput!.groupBy.filter((name) => !input.groupBy.includes(name));
         const changeFilter = (index: number, changes: Partial<BayouFilter>) => patchInput(input.slot, { filters: filters.map((filter, at) => at === index ? { ...filter, ...changes } : filter) });
         return h("div", { key: input.slot, style: { ...STYLES.section, gap: 12, padding: "8px 0" }, role: "group", "aria-label": `Input ${letter}` },
@@ -1174,19 +1250,19 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
                 if (!next) return;
                 const version = next.versions.find((item) => item.version === next.currentVersion)!;
                 patchInput(input.slot, { definitionId: next.definitionId, version: version.version,
-                  aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" }, filters: [] });
+                  aggregation: { kind: analysis?.operation.kind === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" }, filters: [] });
               } }),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-function`, label: `${letter} aggregate`, options: functions,
               value: selected, disabled: disabled || !metadata, width: 20,
               onChange: (option) => patchInput(input.slot, { aggregation: option.value.startsWith("p:")
-                ? { kind: "percentiles", values: [Number(option.value.slice(2))] } : { kind: option.value as Exclude<BayouFunction["kind"], "percentiles"> } }) }),
+                ? { kind: "percentiles", values: [Number(option.value.slice(2))] } : { kind: option.value as Exclude<BayouFunction["kind"], "percentiles" | "top_values"> } }) }),
             h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled || !metadata?.labels.length ? 0.4 : 0.8, padding: "3px 6px" },
               "aria-label": `+ Filter ${letter}`, title: `Filter input ${letter}`, disabled: disabled || !metadata?.labels.length,
               onClick: () => patchInput(input.slot, { filters: [...filters, { label: metadata!.labels[0]!.name, op: "in", values: [] }] }) }, "+ Filter"),
             input.offsetSeconds === undefined ? h("button", { type: "button", style: { ...STYLES.textAction, opacity: disabled ? 0.4 : 0.8, padding: "3px 6px" },
               "aria-label": `Add time offset to ${letter}`, title: `Compare input ${letter} with earlier data`, disabled,
               onClick: () => patchInput(input.slot, { offsetSeconds: "" }) }, "+ Time offset") : null,
-            h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
+            analysis ? null : h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
               onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
           h("div", { style: { ...STYLES.row, marginLeft: 32, gap: 6 }, role: "group", "aria-label": `${letter} split by` },
@@ -1203,7 +1279,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             templateOptions.length || input.groupBy.some(hasTemplate) ? h(FilterValues, { id: `equation-${query.refId}-${letter}-group-variable`, label: `${letter} grouping variable`,
               values: input.groupBy.filter(hasTemplate), discovered: [], loading: false, templateOptions,
               onChange: (variables) => patchInput(input.slot, { groupBy: [...input.groupBy.filter((key) => !hasTemplate(key)), ...variables] }), onRetry: () => {} }) : null,
-            h("span", { style: STYLES.equationHint }, isBase ? "Defines the chart groups"
+            h("span", { style: STYLES.equationHint }, analysis && equation.inputs.length > 1 ? "Both inputs use the same groups" : isBase ? "Defines the chart groups"
               : input.groupBy.length === 0 ? query.timeMode === "range" ? "One range total, shared across chart groups" : "One total per bucket, shared across chart groups"
               : rolledUp.length ? `Shared across ${rolledUp.join(", ")} within each ${input.groupBy.join(", ")}` : "Matches chart groups")),
           input.offsetSeconds !== undefined ? h("div", { style: { ...STYLES.row, alignItems: "flex-start", marginLeft: 32 } },
@@ -1228,13 +1304,15 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
           }),
         );
       }),
-      h("button", { type: "button", style: { ...STYLES.textAction, marginLeft: 28, justifySelf: "start", opacity: equation.inputs.length >= 4 || disabled ? 0.4 : 0.8 }, disabled: equation.inputs.length >= 4 || disabled,
+      analysis ? null : h("button", { type: "button", style: { ...STYLES.textAction, marginLeft: 28, justifySelf: "start", opacity: equation.inputs.length >= 4 || disabled ? 0.4 : 0.8 }, disabled: equation.inputs.length >= 4 || disabled,
         onClick: () => {
           const slot = [0, 1, 2, 3].find((slot) => !equation.inputs.some((input) => input.slot === slot))!;
           patchEquation({ inputs: [...equation.inputs, { slot, aggregation: { kind: "sum" }, filters: [], groupBy: [] }] });
         } }, "+ Add input"),
     ),
-    h("div", { style: { ...STYLES.section, gap: 10, maxWidth: 640, width: "100%", boxSizing: "border-box" } },
+    analysis ? h("div", { style: STYLES.section },
+      problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
+      h("button", { type: "button", style: STYLES.textAction, "aria-label": "Run analysis", disabled: !ready, onClick: runNow }, "Run analysis")) : h("div", { style: { ...STYLES.section, gap: 10, maxWidth: 640, width: "100%", boxSizing: "border-box" } },
       h("div", { style: { ...STYLES.row, justifyContent: "space-between" } },
         h("label", { htmlFor: `equation-${query.refId}-expression`, style: STYLES.fieldLabel }, "Formula"),
         h("div", { style: STYLES.row },
@@ -1259,13 +1337,13 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
       problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null),
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
-        options: [{ value: "range", label: "Entire range (stat)" }, { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...(shape.minimum ? rollupOptions(shape.minimum) : []), ...templateOptions],
+        options: [...(analysis && ["trend", "correlation"].includes(analysis.operation.kind) ? [] : [{ value: "range", label: "Entire range (stat)" }]), { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...(shape.minimum ? rollupOptions(shape.minimum) : []), ...templateOptions],
         createCustomValue: true, title: "Choose an interval or a variable containing seconds or a duration such as 5m.",
         value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
-        onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
-      h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: "Formula (default)", maxLength: 120,
+        onChange: (option) => commit({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
+      h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: analysis ? "Analysis (default)" : "Formula (default)", maxLength: 120,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
-    h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
+    analysis ? null : h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
       grouped: (baseInput?.groupBy.length ?? 0) > 0, disabled,
       onChange: (ranking) => onPatch({ ranking }, false) }),
     h("details", { key: "equation-advanced", "data-testid": "bayou-equation-advanced" },
@@ -1275,8 +1353,8 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
           return definition && input.version && input.version !== definition.currentVersion ? [` · ${inputLetter(input.slot)} pinned to v${input.version}`] : [];
         })),
       h("div", { style: { ...STYLES.section, boxSizing: "border-box", gap: 10, paddingTop: 12 } },
-        h(SamplingOptions, { query, onPatch }),
-        h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }, false) }),
+        analysis ? null : h(SamplingOptions, { query, onPatch }),
+        analysis ? null : h(TimeOffset, { value: query.offsetSeconds, onChange: (offsetSeconds) => onPatch({ offsetSeconds }, false) }),
         h("p", { style: STYLES.muted }, "Inputs keep the version selected when added. Change a version only when you need a different definition."),
         h("div", { style: STYLES.row }, ...equation.inputs.map((input) => {
           const letter = inputLetter(input.slot);
@@ -1286,7 +1364,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 18, title: "Pinned version — later metric changes do not update this input",
             onChange: (option) => {
               const version = definition!.versions.find((item) => item.version === Number(option.value))!;
-              patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: version.valueType === "string" ? "approx_distinct" : "sum" } });
+              patchInput(input.slot, { version: version.version, filters: [], aggregation: { kind: analysis?.operation.kind === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" } });
             } });
         })))),
     h("p", { style: STYLES.equationHint }, "Missing inputs or division by zero leave gaps."),
@@ -1330,7 +1408,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   // Saved rows and time-range changes discover values without requiring focus.
   const discoveryContext = JSON.stringify([resolvedQuery.namespaceId, resolvedQuery.sourceKind, resolvedQuery.definitionId, resolvedQuery.version,
-    resolvedQuery.filters, resolvedQuery.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
+    resolvedQuery.filters, resolvedQuery.analysis, resolvedQuery.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
   React.useEffect(() => {
     session.refreshLabelValues();
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
