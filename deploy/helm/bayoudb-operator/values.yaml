@@ -1,0 +1,17 @@
+# Build and push operator/Dockerfile to your own registry first.
+image:
+  repository: ""
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+replicas: 1
+# Defaults to the Helm release namespace. Cluster-wide watch is opt-in.
+watchAllNamespaces: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+nodeSelector: {}
+tolerations: []

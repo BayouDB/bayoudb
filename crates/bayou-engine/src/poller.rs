@@ -30,18 +30,35 @@ pub struct SnapshotClient {
 impl SnapshotClient {
     #[must_use]
     pub fn new(config: SyncConfig) -> Self {
-        let http = Client::builder()
+        Self::build(config, Vec::new())
+            .expect("static snapshot HTTP client configuration must be valid")
+    }
+
+    /// Extend the default trust roots for private control-plane ingress. TLS
+    /// hostname verification remains enabled and redirects remain forbidden.
+    pub fn with_ca_bundle(config: SyncConfig, pem: &[u8]) -> anyhow::Result<Self> {
+        let certificates = reqwest::Certificate::from_pem_bundle(pem)?;
+        anyhow::ensure!(!certificates.is_empty(), "control-plane CA bundle is empty");
+        Ok(Self::build(config, certificates)?)
+    }
+
+    fn build(
+        config: SyncConfig,
+        certificates: Vec<reqwest::Certificate>,
+    ) -> Result<Self, reqwest::Error> {
+        let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .expect("static snapshot HTTP client configuration must be valid");
-        Self {
-            http,
+            .timeout(REQUEST_TIMEOUT);
+        for certificate in certificates {
+            builder = builder.add_root_certificate(certificate);
+        }
+        Ok(Self {
+            http: builder.build()?,
             url: config.snapshot_url,
             authorization: format!("Bearer {}", config.token),
-        }
+        })
     }
 
     pub async fn poll_once(&self, state: &SnapshotState) -> Result<PollOutcome, SnapshotPollError> {
@@ -196,6 +213,15 @@ mod tests {
     use rand::SeedableRng as _;
 
     use super::*;
+
+    #[test]
+    fn an_empty_private_ca_bundle_fails_startup() {
+        let config = SyncConfig {
+            snapshot_url: Url::parse("https://console.example.com/api/engine/snapshot").unwrap(),
+            token: "sync-secret".to_owned(),
+        };
+        assert!(SnapshotClient::with_ca_bundle(config, b"").is_err());
+    }
 
     #[test]
     fn jitter_stays_inside_the_documented_window_and_varies() {

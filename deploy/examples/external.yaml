@@ -1,0 +1,35 @@
+apiVersion: bayoudb.io/v1alpha1
+kind: BayouCluster
+metadata:
+  name: bayou
+  namespace: bayou
+spec:
+  publicURL: https://console.bayou.example.com
+  ingestURL: https://ingest.bayou.example.com
+  ingress:
+    className: nginx
+    tlsSecretName: bayou-tls
+  web:
+    image: registry.example.com/bayou-web:0.1.0
+    autoscaling:
+      minReplicas: 2
+      maxReplicas: 6
+      targetCPUUtilization: 70
+  engine:
+    image: registry.example.com/bayou-engine:0.1.0
+    autoscaling:
+      minReplicas: 2
+      maxReplicas: 12
+      targetCPUUtilization: 65
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        memory: 4Gi
+  postgres:
+    mode: External
+    externalSecret: bayou-postgres
+  clickhouse:
+    mode: External
+    externalSecret: bayou-clickhouse

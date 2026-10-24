@@ -39,6 +39,10 @@ See [the architecture overview](./docs/architecture/overview.md#architecture) fo
 
 ## Getting started
 
+For private-cluster deployment, see the [Kubernetes operator guide](docs/kubernetes.md).
+It supports a fully bundled evaluation stack, existing Postgres and ClickHouse,
+or either database bundled independently, with separate web and engine autoscaling.
+
 ### Prerequisites
 
 Install these yourself — bootstrap does not install toolchains.

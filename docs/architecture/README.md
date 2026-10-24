@@ -22,5 +22,6 @@ This directory is the durable source for the system's design decisions and contr
 | Grafana-managed alert evaluation | [Grafana alerting](grafana-alerting.md) |
 | Grafana variables and typed substitutions | [Grafana templating](grafana-templating.md) |
 | Performance, observability, and open risks | [Operations](operations.md) |
+| Kubernetes ownership, initialization, and autoscaling | [Kubernetes](kubernetes.md) |
 
 Verify structure with `test ! -e plan.md && test -f docs/architecture/README.md`.

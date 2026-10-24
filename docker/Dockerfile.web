@@ -1,0 +1,23 @@
+# Bun installs dependencies; Next.js builds and runs on Node.
+FROM oven/bun:1.3.14 AS bun
+FROM node:22-bookworm-slim AS build
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /app/apps/web
+COPY apps/web/package.json apps/web/bun.lock ./
+COPY apps/web/patches/ patches/
+RUN bun install --frozen-lockfile
+COPY apps/web/ ./
+COPY apps/grafana-datasource/src/ /app/apps/grafana-datasource/src/
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN node node_modules/next/dist/bin/next build
+
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+WORKDIR /app/apps/web
+# Keep migration CLI + tsx and source alongside the production build so a single
+# release image is used for the web Deployment and initialization Job.
+COPY --from=build --chown=10001:10001 /app/apps/ /app/apps/
+COPY --chown=10001:10001 migrations/postgres/ /app/migrations/postgres/
+USER 10001:10001
+EXPOSE 3000
+CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0", "--port", "3000"]

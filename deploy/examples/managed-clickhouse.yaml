@@ -1,0 +1,23 @@
+apiVersion: bayoudb.io/v1alpha1
+kind: BayouCluster
+metadata:
+  name: bayou
+  namespace: bayou
+spec:
+  publicURL: https://console.bayou.example.com
+  ingestURL: https://ingest.bayou.example.com
+  ingress:
+    className: nginx
+    tlsSecretName: bayou-tls
+  web:
+    image: registry.example.com/bayou-web:0.1.0
+  engine:
+    image: registry.example.com/bayou-engine:0.1.0
+  postgres:
+    mode: External
+    externalSecret: bayou-postgres
+  clickhouse:
+    mode: Managed
+    managed:
+      image: clickhouse/clickhouse-server:26.9.19.9-alpine
+      storage: 50Gi

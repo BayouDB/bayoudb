@@ -37,7 +37,15 @@ async fn main() -> anyhow::Result<()> {
 
     let sync_config = SyncConfig::from_env().context("read engine sync configuration")?;
     let snapshot_url = sync_config.snapshot_url.clone();
-    let snapshot_client = SnapshotClient::new(sync_config);
+    let snapshot_client = match std::env::var("BAYOU_CONTROL_PLANE_CA_FILE") {
+        Ok(path) => {
+            let pem = std::fs::read(path).context("read control-plane CA bundle")?;
+            SnapshotClient::with_ca_bundle(sync_config, &pem)
+                .context("configure control-plane CA trust")?
+        }
+        Err(std::env::VarError::NotPresent) => SnapshotClient::new(sync_config),
+        Err(error) => return Err(error).context("read control-plane CA file setting"),
+    };
     let validation_ingest_token =
         validation_ingest_token_from_env().context("read validation ingestion configuration")?;
     let sampling_enabled = sampling_enabled_from_env().context("read sampling configuration")?;
@@ -86,7 +94,30 @@ async fn main() -> anyhow::Result<()> {
     );
 
     axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .context("serve")?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let interrupt = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("install Ctrl-C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {},
+        () = terminate => {},
+    }
+    tracing::info!("shutdown requested; draining in-flight HTTP requests");
 }

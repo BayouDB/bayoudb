@@ -18,6 +18,60 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  operator:
+    name: Operator (Kubernetes ${{ matrix.kubernetes }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        kubernetes: ["1.30.0", "1.35.0"]
+    defaults:
+      run:
+        working-directory: operator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+      - name: Check formatting and generated API
+        run: |
+          test -z "$(gofmt -l api cmd internal)"
+          make generate
+          git diff --exit-code -- api ../deploy/helm/bayoudb-operator/crds
+      - run: make test
+      - run: make test-api ENVTEST_K8S_VERSION=${{ matrix.kubernetes }}
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v4.3.1
+      - name: Validate Helm installation
+        run: |
+          helm lint ../deploy/helm/bayoudb-operator --set image.repository=test/bayou-operator
+          helm template bayou-operator ../deploy/helm/bayoudb-operator --namespace bayou --set image.repository=test/bayou-operator --include-crds >/tmp/bayou-install.yaml
+          helm template bayou-operator ../deploy/helm/bayoudb-operator --namespace bayou --set image.repository=test/bayou-operator --set watchAllNamespaces=true >/tmp/bayou-cluster-install.yaml
+
+  containers:
+    name: Container (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - component: operator
+            dockerfile: operator/Dockerfile
+          - component: web
+            dockerfile: docker/Dockerfile.web
+          - component: engine
+            dockerfile: docker/Dockerfile.engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          cache-from: type=gha,scope=bayou-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=bayou-${{ matrix.component }}
+
   # ---------------------------------------------------------------------------
   # Data plane. No databases attached — everything here must pass on a bare
   # runner. If a test in this job starts needing ClickHouse, it belongs in the

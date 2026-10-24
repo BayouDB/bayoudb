@@ -14,6 +14,20 @@ erase an earlier failure's trace.
 Mode-independent browser suites run once alongside Phase 4; subsequent steps
 select their mode's test file rather than repeat the same shared journeys.
 
+## Kubernetes operator
+
+From `operator/`, `make test` runs resource tests, Go's race detector and vet;
+`make test-api` downloads a disposable Kubernetes API server and etcd and exercises
+CRD admission, server-side apply, migration gates, database readiness, HPA field
+ownership, drift repair and retained credentials. No Docker or cluster is required.
+These tests simulate workload status, not container execution. Container image
+builds are a separate CI check; perform the real-cluster smoke test in
+[`kubernetes.md`](kubernetes.md#cluster-smoke-test) before a deployment release.
+
+`cd apps/web && bun test ./integration/kubernetes-init.live.ts` exercises the exact
+initialization command on isolated real databases: failure after Postgres/auth
+setup, safe resumption, canonical ClickHouse provisioning, and idempotent rerun.
+
 ## Tenant isolation acceptance
 
 `bun run test:integration` includes `tenancy.live.ts` for Postgres RLS, cross-tenant

@@ -255,7 +255,6 @@ pub fn router(state: EngineState) -> Router {
         require_validation_ingest_token,
     ));
     Router::new()
-        .route("/health", get(health))
         .route("/ingest", producer_ingest)
         .route("/ingest/validation", validation_ingest)
         // Not a rejecting layer: it only marks the request with the limit, and
@@ -283,6 +282,9 @@ pub fn router(state: EngineState) -> Router {
             state.clone(),
             body_admission,
         ))
+        // Probes must still answer when all ingestion body permits are busy.
+        .route("/health", get(health))
+        .route("/ready", get(ready))
         .with_state(state)
 }
 
@@ -292,6 +294,22 @@ pub fn router(state: EngineState) -> Router {
 /// of telling producers the truth about the outage.
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Initial readiness only: storage verification remains sticky through a
+/// transient outage so producers still receive explicit write failures.
+async fn ready(State(state): State<EngineState>) -> StatusCode {
+    let snapshot = state.snapshot.load();
+    if snapshot.version.get() > 0
+        && snapshot
+            .storage
+            .as_ref()
+            .is_some_and(|storage| storage.is_ready())
+    {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 /// `POST /ingest`.
@@ -1091,6 +1109,54 @@ mod tests {
         WRITE_ENCODED_BYTES_PER_REQUEST, WRITE_GROUP_FAILURES, WRITE_LARGEST_GROUP_BYTES,
         capture_with,
     };
+
+    #[tokio::test]
+    async fn readiness_waits_for_snapshot_and_verified_storage_while_liveness_stays_up() {
+        let state = EngineState::unconfigured();
+        let mut service = router(state.clone()).into_service();
+        for (path, expected) in [
+            ("/health", StatusCode::OK),
+            ("/ready", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let response = service
+                .call(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let writer = MetricWriter::new(ClickHouseConfig::default()).unwrap();
+        let mut snapshot = empty_indexed_snapshot(1, Vec::new());
+        snapshot.storage = Some(Arc::new(crate::storage::RuntimeStorage::from_writer(
+            writer,
+        )));
+        state.snapshot_state().initialize(snapshot);
+        let response = service
+            .call(Request::get("/ready").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn probes_do_not_wait_for_ingestion_body_admission() {
+        let state = EngineState::unconfigured();
+        let _occupied = state
+            .body_admission
+            .clone()
+            .acquire_many_owned(u32::try_from(MAX_IN_FLIGHT_REQUESTS).unwrap())
+            .await
+            .unwrap();
+        let mut service = router(state).into_service();
+        for path in ["/health", "/ready"] {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                service.call(Request::get(path).body(Body::empty()).unwrap()),
+            )
+            .await
+            .expect("probes bypass ingestion admission")
+            .unwrap();
+        }
+    }
     fn indexed_snapshot_with_sampling(
         version: u64,
         definitions: Vec<bayou_core::CompiledDefinition>,
