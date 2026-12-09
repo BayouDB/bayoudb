@@ -173,7 +173,7 @@ for frame, (tip, wrist) in enumerate(poses):
 wings.save(OUT/'pelican.png', optimize=True)
 
 # Egret: first cel at rest, toes on the last scanline. In flight the neck
-# retracts and the legs trail. All poses face right; CSS banks it on the turn.
+# retracts and the legs trail. All poses face right; the flight wraps only outside the landscape.
 w, h = 20, 18
 egret = Image.new('RGBA', (5*w, h))
 cream, white, gray, gold = '#f0dfc9', '#fff4de', '#ae9da8', '#e4ae71'

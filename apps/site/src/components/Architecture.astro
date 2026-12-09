@@ -3,13 +3,13 @@ const replicas = ['01', '02', '03'];
 ---
 <section class="architecture" id="architecture" aria-labelledby="architecture-title">
   <div class="wrap">
-    <p class="label"><i></i> 02 <span>/</span> Architecture</p>
+    <p class="label"><i></i> Engine architecture</p>
     <div class="section-head">
       <h2 id="architecture-title">How the engine <em>scales&nbsp;out</em></h2>
       <p>Your services keep sending JSON to the same ingest endpoint. When traffic grows, add a Rust engine alongside the others to share the load.</p>
     </div>
     <figure class="map">
-      <figcaption class="tag"><b>Fig. 02</b> &nbsp;/&nbsp; Scaling from two engines to three</figcaption>
+      <figcaption class="tag"><b>Ingest topology</b> &nbsp;/&nbsp; Scaling from two engines to three</figcaption>
       <div class="flow">
         <div class="endpoint"><small>Ingest endpoint</small><strong>POST /ingest</strong></div>
         <svg class="bus" viewBox="0 0 60 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 150H60 M60 50H25V250H60" /></svg>

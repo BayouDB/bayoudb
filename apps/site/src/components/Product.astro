@@ -1,0 +1,81 @@
+---
+const views = [
+  { id: 'latency', name: 'Login latency', title: 'P99 login time', unit: 'milliseconds', rule: 'Extract duration_ms · group by region', series: '18,68 45,68 60,58 80,65 109,60 130,52 152,58 170,48 196,57 220,44 243,47 261,20 277,42 302,48 326,40 354,46 382,35 406,38' },
+  { id: 'traffic', name: 'Login volume', title: 'Logins per bucket', unit: 'event count', rule: 'Count matching events · group by region', series: '18,67 45,67 45,59 74,59 74,65 101,65 101,52 138,52 138,39 166,39 166,44 204,44 204,34 237,34 237,40 267,40 267,30 303,30 303,19 338,19 338,24 375,24 375,16 406,16' },
+];
+---
+<div class="stack"><dl class="wrap" aria-label="BayouDB stack">
+  <div><dt>Input</dt><dd>JSON over HTTP</dd></div><div><dt>Engine</dt><dd>Rust</dd></div>
+  <div><dt>Storage</dt><dd>ClickHouse</dd></div><div><dt>Query</dt><dd>Grafana + API</dd></div>
+</dl></div>
+<section class="product wrap" id="product" aria-labelledby="product-title">
+  <p class="label"><i></i> Inside BayouDB</p>
+  <div class="section-head"><h2 id="product-title">One stream, <em>multiple metrics</em></h2><p>Count logins by region or track p99 latency from the duration field. Both metrics use the same stream; there’s no second event type to instrument.</p></div>
+  <div class="preview">
+    <div class="input">
+      <div class="strip"><span>Event stream</span><span>JSON</span></div>
+      <pre aria-label="Example login event"><code is:raw>{
+  "eventName": <b>"login"</b>,
+  "appName": <b>"web"</b>,
+  "region": <b>"us"</b>,
+  "duration_ms": <em>42</em>
+}</code></pre>
+    </div>
+    <div class="output">
+      <div class="strip"><span>Metric preview</span><span>Illustrative data</span></div>
+      <fieldset><legend>Choose a metric</legend><div class="switch">
+        {views.map((v,i) => <label><input type="radio" name="metric-preview" id={v.id} value={v.id} checked={i===0} />{v.name}</label>)}
+      </div></fieldset>
+      {views.map(v => <figure class:list={['result',v.id]}>
+        <figcaption><strong>{v.title}</strong><small>{v.rule}</small></figcaption>
+        <svg viewBox="0 0 424 84" preserveAspectRatio="none" role="img" aria-label={`Illustrative ${v.name.toLowerCase()} for US logins over time`}>
+          <path d="M0 16H424 M0 42H424 M0 68H424" stroke="#604856" stroke-dasharray="3 5" />
+          <polyline points={v.series} fill="none" stroke="#ffb279" stroke-width="2.5" vector-effect="non-scaling-stroke" />
+        </svg>
+        <div class="chart-key"><span><i></i> region: us</span><span>{v.unit} / 30s bucket</span></div>
+      </figure>)}
+    </div>
+  </div>
+  <div class="benefits">
+    <article><h3>Preview on real events</h3><p>Try a metric definition against sampled traffic in the console before you activate it.</p></article>
+    <article><h3>Reuse a calculation</h3><p>Save a ratio or rate as an equation so dashboards can use the same calculation.</p></article>
+    <article><h3>Backfill from an archive</h3><p>New metrics start with live traffic. Opt into raw event retention to backfill from events still in the archive.</p></article>
+  </div>
+</section>
+<style>
+  .stack { border-bottom:1px solid var(--rule); background:#261d2c; }
+  .stack dl { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-block:0; }
+  .stack dl div { display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 14px; padding-block:17px; }
+  dt,.strip,.chart-key,legend { font:500 .68rem/1.5 var(--mono); }
+  dt,.strip,legend { text-transform:uppercase; letter-spacing:.075em; color:var(--muted); }
+  dd { font-size:.95rem; color:var(--paper); }
+  .product { padding-block:clamp(50px,6vw,86px); }
+  .preview { display:grid; grid-template-columns:1fr 1.25fr; border:1px solid var(--rule); background:#271e2d; }
+  .input { background:#211a28; border-right:1px solid var(--rule); }
+  .strip,.chart-key { display:flex; justify-content:space-between; gap:12px; }
+  .strip { padding:12px clamp(14px,2.4vw,30px); border-bottom:1px solid var(--rule); }
+  .strip span:first-child { color:var(--ember); }
+  .input pre { padding:clamp(20px,3.6vw,44px) clamp(14px,2.4vw,30px); }
+  code { font:500 clamp(.82rem,1.35vw,1.05rem)/1.8 var(--mono); }
+  code b { font-weight:500; color:#e8bda8; } code em { color:#d2aade; font-style:normal; }
+  fieldset { min-width:0; margin:16px clamp(14px,2.4vw,30px) 0; padding:0; border:0; }
+  legend { padding:0 0 6px; }
+  .switch { display:inline-flex; border:1px solid var(--rule); }
+  label { display:flex; gap:6px; align-items:center; font-size:.82rem; cursor:pointer; padding:6px 10px; }
+  label:has(:checked) { background:#493044; color:#ffd9b7; }
+  label:focus-within { outline:2px solid var(--ember); outline-offset:2px; }
+  input { accent-color:#f9b081; margin:0; }
+  .result { margin:16px clamp(14px,2.4vw,30px) 20px; }
+  .traffic,.output:has(#traffic:checked) .latency { display:none; }
+  .output:has(#traffic:checked) .traffic { display:block; }
+  figcaption strong { display:block; font:500 1.45rem/1.25 var(--serif); }
+  figcaption small { color:var(--muted); font-size:.8rem; }
+  .result svg { width:100%; height:75px; margin-block:7px; display:block; }
+  .chart-key { color:var(--muted); }
+  .chart-key i { display:inline-block; width:8px; height:3px; background:var(--ember); vertical-align:middle; }
+  .benefits { display:grid; grid-template-columns:repeat(3,1fr); gap:clamp(20px,3.5vw,50px); margin-top:30px; }
+  article { border-top:1px solid var(--rule); padding-top:15px; }
+  h3 { font:500 clamp(1.25rem,2vw,1.6rem)/1.15 var(--serif); letter-spacing:-.04em; }
+  article p { color:var(--muted); font-size:.91rem; margin-top:8px; }
+  @media(max-width:700px) { .stack dl { grid-template-columns:1fr 1fr; padding-block:6px; } .stack dl div { display:block; padding-block:6px; } .preview,.benefits { grid-template-columns:1fr; } .input { border:0; border-bottom:1px solid var(--rule); } }
+</style>

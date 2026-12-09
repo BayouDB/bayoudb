@@ -159,20 +159,19 @@ nav a:last-child {
 }
 .egret::before { opacity:calc(1 - var(--airborne)); }
 .egret::after { opacity:var(--airborne); animation:egret-stroke .85s steps(1,end) infinite paused; }
+/* The offsets are in bird lengths (20 painted pixels). Both ends of the
+   jump clear the entire 544px painting, including the gator's full drift. */
 @keyframes egret-circuit {
-  0%, 26% { transform:translate(0,0) scaleX(1); --airborne:0; }
-  27% { transform:translate(5%,-8%) scaleX(1); --airborne:1; }
-  36% { transform:translate(170%,-230%) scaleX(1); }
-  43% { transform:translate(260%,-345%) scaleX(1); }
-  48% { transform:translate(288%,-397%) scaleX(.25); }
-  53% { transform:translate(240%,-440%) scaleX(-1); }
-  64% { transform:translate(-30%,-460%) scaleX(-1); }
-  72% { transform:translate(-225%,-370%) scaleX(-1); }
-  76% { transform:translate(-263%,-292%) scaleX(-.25); }
-  81% { transform:translate(-225%,-200%) scaleX(1); }
-  89% { transform:translate(-55%,-45%) scaleX(1); }
-  94% { transform:translate(0,0) scaleX(1); --airborne:1; }
-  94.1%, 100% { transform:translate(0,0) scaleX(1); --airborne:0; }
+  0%, 20% { transform:translate(0,0); --airborne:0; }
+  21% { transform:translate(6%,-10%); --airborne:1; }
+  29% { transform:translate(260%,-240%); }
+  40% { transform:translate(750%,-410%); }
+  46% { transform:translate(1060%,-440%); animation-timing-function:step-end; }
+  49% { transform:translate(-2400%,-465%); }
+  72% { transform:translate(-1140%,-380%); }
+  87% { transform:translate(-300%,-175%); }
+  94% { transform:translate(0,0); --airborne:1; }
+  94.1%, 100% { transform:translate(0,0); --airborne:0; }
 }
 @keyframes egret-stroke {
   0%,100% { background-position-x:25%; }
@@ -291,8 +290,7 @@ nav a:last-child {
 }
 .label,
 .tag,
-.plate,
-.sample small {
+.plate {
   font: 500 0.68rem/1.45 var(--mono);
   letter-spacing: 0.11em;
   text-transform: uppercase;
@@ -412,9 +410,6 @@ button {
 #motion:hover {
   background: #422e43;
 }
-.trace {
-  padding-block: clamp(54px, 6vw, 86px);
-}
 .section-head {
   display: grid;
   grid-template-columns: 1.12fr 1fr;
@@ -431,105 +426,6 @@ h2 {
   color: var(--muted);
   max-width: 51ch;
   font-size: 1rem;
-}
-.bench {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-block: 1px solid var(--rule);
-  background: #241c2a;
-}
-.bench article {
-  padding: clamp(18px, 2vw, 32px);
-  display: flex;
-  flex-direction: column;
-}
-.bench article + article {
-  border-left: 1px solid var(--rule);
-}
-.step {
-  gap: 9px;
-  color: #dbc8d7;
-}
-.step b {
-  color: var(--ember);
-  font-weight: 500;
-}
-.step b::after {
-  content: " /";
-  color: #a77f92;
-}
-h3 {
-  font-size: clamp(1.5rem, 2.1vw, 2.1rem);
-  letter-spacing: -0.045em;
-  line-height: 1.1;
-  margin: 17px 0 10px;
-}
-.bench article > p:not(.label) {
-  font-size: 0.95rem;
-  color: var(--muted);
-  margin-bottom: 24px;
-  max-width: 38ch;
-}
-.sample {
-  background: #1e1724;
-  border: 1px solid #4a394a;
-}
-.sample {
-  margin-top: auto;
-  min-height: 165px;
-  padding: 14px 16px;
-}
-.tag,
-.sample small {
-  color: #c4a9bc;
-  letter-spacing: 0.075em;
-  font-size: 0.64rem;
-}
-.sample .tag {
-  margin-bottom: 10px;
-}
-pre,
-code,
-dl {
-  font: 500 0.78rem/1.55 var(--mono);
-}
-code strong,
-dd {
-  color: #edbca3;
-  font-weight: 500;
-}
-code b {
-  color: #e2b7eb;
-  font-weight: 500;
-}
-dl {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 5px 16px;
-}
-dt {
-  color: #bcaac0;
-}
-.sample svg {
-  display: block;
-  width: 100%;
-  height: 74px;
-  margin: 5px 0;
-}
-.sample small {
-  text-transform: none;
-}
-.history {
-  display: flex;
-  align-items: baseline;
-  gap: 20px;
-  margin-top: 21px;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-.history strong {
-  color: #f1d8c6;
-  flex: none;
 }
 footer .mast {
   padding-block: 18px;
@@ -550,30 +446,6 @@ footer .wordmark {
   .section-head {
     grid-template-columns: 1fr;
     gap: 14px;
-  }
-  .bench {
-    grid-template-columns: 1fr;
-  }
-  .bench article {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0 25px;
-    padding: 24px;
-  }
-  .bench article + article {
-    border-left: 0;
-    border-top: 1px solid var(--rule);
-  }
-  .bench .sample {
-    grid-column: 2;
-    grid-row: 1/4;
-    margin: 0;
-  }
-  .history {
-    display: block;
-  }
-  .history strong {
-    margin-right: 10px;
   }
 }
 @media (max-width: 590px) {
@@ -657,17 +529,6 @@ footer .wordmark {
   }
   .section-head {
     margin-bottom: 23px;
-  }
-  .bench article {
-    display: flex;
-    padding: 20px;
-  }
-  .bench article > p:not(.label) {
-    margin-bottom: 16px;
-    max-width: none;
-  }
-  .sample {
-    min-height: 0;
   }
   footer .mast {
     flex-wrap: wrap;
