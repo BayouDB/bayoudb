@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="BayouDB turns raw JSON events into metrics you can define and change without redeploying producers.">
+  <meta name="theme-color" content="#101416">
+  <title>BayouDB — Metrics from the events you already send</title>
+  <link rel="icon" href="./bayou.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="./"><img src="./bayou.svg" alt="" width="30" height="30">BayouDB</a>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="https://github.com/BayouDB/bayoudb">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="signal"></span> EVENT-FIRST METRICS</p>
+        <h1 id="hero-title">Send events now.<br><em>Define metrics later.</em></h1>
+        <p class="lede">Your services send raw JSON. When the questions change, define new metrics from the fields you’re already sending. No producer redeploy required.</p>
+        <div class="actions">
+          <a class="button primary" href="#try">Try the local demo <span aria-hidden="true">↓</span></a>
+          <a class="button secondary" href="#how">See how it works</a>
+        </div>
+      </div>
+      <figure class="pipeline">
+        <div class="pipe-head"><span><span class="signal"></span> FROM EVENT TO METRIC</span><span>01 / EXAMPLE</span></div>
+        <div class="terminal">
+          <div class="terminal-label"><span>01</span> Incoming event <small>JSON</small></div>
+          <pre><code>{
+  <span class="code-key">"eventName"</span>: <span class="code-string">"login"</span>,
+  <span class="code-key">"appName"</span>: <span class="code-string">"web"</span>,
+  <span class="code-key">"duration_ms"</span>: <span class="code-value">42</span>,
+  <span class="code-key">"region"</span>: <span class="code-string">"us"</span>
+}</code></pre>
+        </div>
+        <div class="connector"><span aria-hidden="true">↓</span> extract duration_ms · label by region</div>
+        <div class="terminal result">
+          <div class="terminal-label"><span>02</span> p99 login duration <small>MS</small></div>
+          <svg viewBox="0 0 380 94" preserveAspectRatio="none" role="img" aria-label="Illustrative chart showing p99 login duration over time">
+            <defs><linearGradient id="fill" x1="0%" y1="0%" x2="0%" y2="100%"><stop stop-color="#c9f879" stop-opacity=".24"/><stop offset="1" stop-color="#c9f879" stop-opacity="0"/></linearGradient></defs>
+            <path d="M0 18H380 M0 47H380 M0 76H380" stroke="#313c3b" stroke-dasharray="3 5"/>
+            <path d="M0 70 24 62 42 67 65 52 90 56 113 44 136 61 162 53 191 61 218 46 246 50 274 16 299 43 321 41 346 61 366 45 380 48V94H0Z" fill="url(#fill)"/>
+            <path d="M0 70 24 62 42 67 65 52 90 56 113 44 136 61 162 53 191 61 218 46 246 50 274 16 299 43 321 41 346 61 366 45 380 48" fill="none" stroke="#c9f879" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+            <circle cx="274" cy="16" r="4" fill="#c9f879"/>
+          </svg>
+        </div>
+        <figcaption>Illustrative series · grouped by region</figcaption>
+      </figure>
+    </section>
+    <section class="band" id="how" aria-labelledby="how-title">
+      <div class="wrap section-inner">
+        <p class="eyebrow">THE WORKFLOW</p>
+        <h2 id="how-title">One event stream. New questions.</h2>
+        <ol class="workflow">
+          <li><span class="index" aria-hidden="true">01 / INGEST</span><h3>Send the whole event.</h3><p>Point your producers at the ingest endpoint. Send raw JSON instead of hard-coding a counter or histogram for every question.</p></li>
+          <li><span class="index" aria-hidden="true">02 / EXTRACT</span><h3>Define what to measure.</h3><p>Choose which events match, which value to extract, and how to label and bucket it. Preview the rule against sampled events before saving.</p></li>
+          <li><span class="index" aria-hidden="true">03 / QUERY</span><h3>Explore the aggregates.</h3><p>Chart the results in the BayouDB console or Grafana, or query them through the API. Change what you measure without changing producer code.</p></li>
+        </ol>
+        <p class="note"><strong>What about past events?</strong> New metrics process matching traffic after activation. Backfill is available only for events kept in an opt-in archive and still within its retention window.</p>
+      </div>
+    </section>
+    <section class="wrap demo" id="try" aria-labelledby="demo-title">
+      <div>
+        <p class="eyebrow">LOCAL EVALUATION</p>
+        <h2 id="demo-title">Try it with a live event stream.</h2>
+        <p>Starfall Arena is a fictional multiplayer game. The local demo feeds synthetic events into BayouDB and provisions three Grafana dashboards: Player &amp; Match Analytics, Economy, and Live Ops.</p>
+        <a class="button primary" href="https://github.com/BayouDB/bayoudb#prerequisites">View demo setup on GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="terminal demo-command">
+        <div class="terminal-label"><span aria-hidden="true">›_</span> From the repo root <small>LOCAL</small></div>
+        <pre><code>just demo --local</code></pre>
+        <p>Install the prerequisites first, then open the printed URLs. The demo uses plain HTTP; run it only on a trusted network.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <a class="brand" href="./"><img src="./bayou.svg" alt="" width="24" height="24">BayouDB</a>
+    <span>Self-hosted · Early development</span>
+    <a href="https://github.com/BayouDB/bayoudb">GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
