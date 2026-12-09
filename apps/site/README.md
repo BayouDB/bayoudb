@@ -16,7 +16,7 @@ For the production output, run `bun run build`, then `bun run preview --host 127
 ## Layout
 
 - `src/pages/index.astro` — product page, event walkthrough, and motion control. The page remains readable and navigable with JavaScript off.
-- `src/components/Architecture.astro` — responsive scale-out diagram covering the engine, web tier, and stores.
+- `src/components/Architecture.astro` — responsive ingest diagram showing a third Rust engine joining two parallel replicas behind the same endpoint.
 - `src/styles/site.css` — typography, landscape framing, and responsive layout.
 - `art/paint_bayou.py` — source for the original pixel landscape. To repaint with Python and Pillow, run `python3 art/paint_bayou.py`. Commit the exported PNGs in `src/assets/`; Python is not required for builds. `src/scripts/bayou.ts` draws the 60 water cels on a 544 × 87 canvas at a target of 30 fps. CSS moves the gator and three pelicans independently. Run `python3 art/paint_skiff.py` to repaint the angler and boombox notes. The sprite sheet has a normal cast and a catch-and-release sequence, each 32 poses; the catch plays once every four cycles. The boat drifts on its own cycle; the music is purely visual. Pause scene freezes every layer, including wingbeats. With reduced motion or JavaScript off, the landscape and animals stay visible without loading the water atlas. Playback also pauses offscreen or in a hidden tab.
 - `public/gator.png` — small rendition of the project's `apps/web/public/brand/bayoudb-gator.png`.

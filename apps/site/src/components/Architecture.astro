@@ -1,68 +1,53 @@
 ---
-const lanes = [
-  { name: 'Data plane', source: 'Your services', input: 'POST /ingest', pool: 'Rust engine', job: 'Match and extract', store: 'ClickHouse', data: 'Metric aggregates' },
-  { name: 'Control plane', source: 'Console', input: 'Edit a metric', pool: 'Web / API', job: 'Manage definitions', store: 'Postgres', data: 'Rules and metadata' },
-];
+const replicas = ['01', '02', '03'];
 ---
 <section class="architecture" id="architecture" aria-labelledby="architecture-title">
   <div class="wrap">
     <p class="label"><i></i> 02 <span>/</span> Architecture</p>
     <div class="section-head">
-      <h2 id="architecture-title">How BayouDB <em>scales&nbsp;out</em></h2>
-      <p>When more events arrive, add Rust engines behind the same ingest endpoint. If more people are querying dashboards, you can scale the web and API replicas separately.</p>
+      <h2 id="architecture-title">How the engine <em>scales&nbsp;out</em></h2>
+      <p>Your services keep sending JSON to the same ingest endpoint. When traffic grows, add a Rust engine alongside the others to share the load.</p>
     </div>
     <figure class="map">
-      <figcaption class="tag"><b>Fig. 02</b> &nbsp;/&nbsp; Application replicas and their stores</figcaption>
-      {lanes.map(lane => (
-        <div class="lane">
-          <h3 class="tag">{lane.name}</h3>
-          <div class="path">
-            <div class="endpoint"><strong>{lane.source}</strong><small>{lane.input}</small></div>
-            <div class="wire" aria-hidden="true"><svg viewBox="0 0 54 62" preserveAspectRatio="none"><path d="M0 31H54 M22 31V7H54 M22 31V55H54" /></svg></div>
-            <div class="pool"><strong>{lane.pool}</strong><small>{lane.job}</small><div class="replicas" aria-label="Adjustable replica count"><i></i><i></i><i></i><span>× N</span></div></div>
-            <div class="wire" aria-hidden="true"><svg viewBox="0 0 54 62" preserveAspectRatio="none"><path d="M0 7H32V55H0 M0 31H52 M47 27L52 31L47 35" /></svg></div>
-            <div class="endpoint store"><strong>{lane.store}</strong><small>{lane.data}</small></div>
-          </div>
-        </div>
-      ))}
-      <div class="query-path"><b class="tag">Dashboard query</b><span>Grafana → Web / API → ClickHouse</span></div>
-      <div class="map-note">The ingest endpoint routes each request to one engine. Each engine keeps a local copy of the rules it fetches from the web API, so incoming events never need a Postgres lookup.</div>
+      <figcaption class="tag"><b>Fig. 02</b> &nbsp;/&nbsp; Scaling from two engines to three</figcaption>
+      <div class="flow">
+        <div class="endpoint"><small>Ingest endpoint</small><strong>POST /ingest</strong></div>
+        <svg class="bus" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true"><path d="M300 0V40 M100 40V20H500V40" /></svg>
+        <ul class="replicas" aria-label="Parallel Rust engine replicas">
+          {replicas.map((id, i) => (
+            <li class:list={['engine', { added: i === replicas.length - 1 }]}>
+              <small>Replica {id}</small><strong>Rust engine</strong>
+              {i === replicas.length - 1 && <span class="badge">+ Added</span>}
+            </li>
+          ))}
+        </ul>
+        <svg class="bus" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true"><path d="M100 0V20H500V0 M300 0V39 M296 34L300 39L304 34" /></svg>
+        <div class="endpoint"><small>Metric aggregates</small><strong>ClickHouse</strong></div>
+      </div>
+      <p class="caption">Each request goes to <b>one</b> engine. Every replica uses its locally cached rules to extract metric values and writes its results to ClickHouse.</p>
     </figure>
-    <p class="sizing"><strong>On Kubernetes</strong> &nbsp; Set a replica count or enable CPU-based autoscaling for each application tier. The databases are sized separately; BayouDB does not autoscale them.</p>
+    <p class="sizing"><strong>On Kubernetes</strong> &nbsp; Set the engine replica count yourself or let CPU-based autoscaling adjust it. Storage capacity is managed separately.</p>
   </div>
 </section>
 <style>
-  .architecture { padding-block: clamp(54px,6vw,86px); border-block:1px solid var(--rule); background:#302331; }
+  .architecture { padding-block:clamp(54px,6vw,86px); border-block:1px solid var(--rule); background:#302331; }
   .map { border:1px solid var(--rule); border-top:2px solid #c98a70; background:#211b29; }
-  figcaption, .lane, .map-note { padding:clamp(16px,2vw,28px); }
+  figcaption,.caption { padding:16px clamp(12px,2.5vw,30px); }
   figcaption { border-bottom:1px solid var(--rule); }
-  figcaption b { color:var(--ember); }
-  .lane { --flow:#e5a074; }
-  .lane + .lane { --flow:#c2a0d1; border-top:1px dashed var(--rule); }
-  .lane h3 { margin:0 0 12px; color:var(--flow); font-family:var(--mono); }
-  .path { display:grid; grid-template-columns:1fr minmax(20px,.25fr) 1.1fr minmax(20px,.25fr) 1fr; align-items:center; }
-  .endpoint,.pool { padding:14px clamp(12px,2vw,24px); border:1px solid var(--rule); background:#2c2332; }
-  .pool { border-color:var(--flow); }
-  .endpoint strong,.pool strong { font-family:var(--serif); font-size:clamp(1.16rem,2vw,1.65rem); font-weight:500; line-height:1.15; }
-  small { display:block; color:var(--muted); font:500 .74rem/1.5 var(--mono); margin-top:4px; }
-  .replicas { display:flex; gap:4px; align-items:center; color:var(--flow); margin-top:6px; font:500 .7rem var(--mono); }
-  .replicas i { width:13px; height:6px; border:1px solid currentColor; }
-  .replicas span { margin-left:4px; }
-  .wire { color:var(--flow); }
-  .wire svg { display:block; width:100%; height:54px; }
-  .wire path { fill:none; stroke:currentColor; vector-effect:non-scaling-stroke; }
-  .query-path { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 24px; padding:14px clamp(16px,2vw,28px); border-top:1px dashed var(--rule); font:500 .8rem/1.6 var(--mono); }
-  .query-path b { color:#c2a0d1; }
-  .map-note { border-top:1px solid var(--rule); font-size:.92rem; color:var(--muted); }
+  figcaption b,.badge { color:var(--ember); }
+  .flow { max-width:850px; margin:auto; padding:clamp(18px,3vw,36px) 8px; text-align:center; }
+  .endpoint,.engine { border:1px solid var(--rule); background:#2c2332; padding:12px 4px; }
+  .endpoint { width:clamp(150px,30%,210px); margin:auto; }
+  strong { color:var(--paper); }
+  .flow strong { display:block; font:500 clamp(1rem,2.1vw,1.55rem)/1.15 var(--serif); }
+  .flow small,.badge { display:block; font:500 clamp(.58rem,1vw,.7rem)/1.5 var(--mono); }
+  .flow small { color:var(--muted); margin-bottom:4px; }
+  .bus { display:block; width:100%; height:clamp(24px,4vw,40px); }
+  .bus path { fill:none; stroke:#c39283; vector-effect:non-scaling-stroke; }
+  .replicas { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); list-style:none; margin:0; padding:0; }
+  .engine { margin:0 clamp(2px,1vw,15px); align-content:center; }
+  .engine.added { border:1px dashed var(--ember); background:#392933; }
+  .badge { margin-top:5px; }
+  .caption { border-top:1px solid var(--rule); color:var(--muted); font-size:.92rem; }
   .sizing { color:var(--muted); font-size:.88rem; margin-top:18px; }
-  .sizing strong { color:var(--paper); }
-  @media(max-width:590px) {
-    .path { grid-template-columns:1fr; }
-    .endpoint,.pool { padding:11px 15px; }
-    .wire { padding-left:23px; line-height:1.25; }
-    .wire svg { display:none; }
-    .wire::before { content:'↓'; }
-    .pool { padding-right:70px; position:relative; }
-    .replicas { position:absolute; right:12px; top:50%; margin-top:-.4rem; }
-  }
 </style>
