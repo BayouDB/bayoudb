@@ -7,6 +7,8 @@ import poster from '../assets/bayou.png';
 import current from '../assets/current.png';
 import swimmer from '../assets/swimmer.png';
 import pelican from '../assets/pelican.png';
+import skiff from '../assets/skiff.png';
+import music from '../assets/music.png';
 const repo = 'https://github.com/BayouDB/bayoudb';
 const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
 ---
@@ -31,6 +33,7 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
         <div class="viewport" aria-hidden="true"><div class="painting">
           <img class="poster" src={poster.src} width={poster.width} height={poster.height} alt="" fetchpriority="high" />
           <canvas class="water" width={poster.width} height="87" data-atlas={current.src}></canvas>
+          <div class="skiff" style={`--cast:url('${skiff.src}');--notes:url('${music.src}')`}></div>
           <img class="swimmer" src={swimmer.src} width={swimmer.width} height={swimmer.height} alt="" />
           <div class="flock" style={`--wings:url('${pelican.src}')`}><i></i><i></i><i></i></div>
         </div></div>

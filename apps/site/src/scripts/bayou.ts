@@ -1,5 +1,5 @@
 // Blit one native-resolution water cel, never a screen-sized landscape.
-// CSS handles the independent translations of the flock and swimmer.
+// CSS handles the wildlife, boat and radio; all layers share the scene switch.
 export function animateBayou(hero: HTMLElement) {
   const canvas = hero.querySelector<HTMLCanvasElement>('.water')!;
   const toggle = hero.querySelector<HTMLButtonElement>('#motion')!;

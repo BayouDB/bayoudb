@@ -122,7 +122,7 @@ nav a:last-child {
   height: 100%;
   display: block;
 }
-.water, .swimmer, .flock, .flock i {
+.water, .swimmer, .flock, .flock i, .skiff, .skiff::before, .skiff::after {
   position: absolute;
   pointer-events: none;
 }
@@ -174,7 +174,51 @@ nav a:last-child {
   12%, 36% { background-position-x: 80%; }
   15%, 39% { background-position-x: 100%; }
 }
-.playing :is(.swimmer, .flock, .flock i) { animation-play-state: running; }
+/* Midwater, behind the gator. The radio and its notes share the boat's drift. */
+.skiff {
+  left: 54.5%;
+  top: 52%;
+  width: 19.12%; /* 104 painted pixels */
+  aspect-ratio: 104 / 55;
+  background: var(--cast) left / 3200% 100% no-repeat;
+  animation: skiff-drift 24s ease-in-out -6s infinite alternate paused,
+    skiff-heave 3s ease-in-out -1s infinite alternate paused,
+    cast-line 10s steps(31, end) -5s infinite paused;
+}
+@keyframes skiff-drift {
+  from { transform: translateX(0); }
+  to { transform: translateX(24%); }
+}
+@keyframes skiff-heave {
+  from { translate: 0 -1.5%; }
+  to { translate: 0 1.5%; }
+}
+/* Wait seven seconds between casts. First and last cels share the resting pose. */
+@keyframes cast-line {
+  0%, 70% { background-position-x: 0%; }
+  100% { background-position-x: 100%; }
+}
+.skiff::before, .skiff::after {
+  content: "";
+  left: 15%;
+  top: 43%;
+  width: 6.7%;
+  aspect-ratio: 9 / 8;
+  background: var(--notes) center / contain no-repeat;
+  animation: radio-notes 3.8s linear -1s infinite paused;
+}
+.skiff::after {
+  width: 5.2%;
+  animation-delay: -2.9s;
+}
+@keyframes radio-notes {
+  0% { opacity: 0; transform: translate(0, 15%); }
+  18% { opacity: .84; transform: translate(-12%, -20%); }
+  55% { opacity: .75; transform: translate(22%, -94%); }
+  90%, 100% { opacity: 0; transform: translate(54%, -170%); }
+}
+.playing :is(.swimmer, .flock, .flock i, .skiff),
+.playing .skiff::before, .playing .skiff::after { animation-play-state: running; }
 .hero::before {
   content: "";
   position: absolute;
