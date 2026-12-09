@@ -5,6 +5,8 @@ import '@fontsource/ibm-plex-mono/latin-500.css';
 import '../styles/site.css';
 import poster from '../assets/bayou.png';
 import current from '../assets/current.png';
+import swimmer from '../assets/swimmer.png';
+import pelican from '../assets/pelican.png';
 const repo = 'https://github.com/BayouDB/bayoudb';
 const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
 ---
@@ -26,7 +28,12 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
     </div></header>
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
-        <div class="viewport" aria-hidden="true"><div class="painting"><img class="poster" src={poster.src} width={poster.width} height={poster.height} alt="" fetchpriority="high" /><div class="water" style={`--current:url('${current.src}')`}></div></div></div>
+        <div class="viewport" aria-hidden="true"><div class="painting">
+          <img class="poster" src={poster.src} width={poster.width} height={poster.height} alt="" fetchpriority="high" />
+          <canvas class="water" width={poster.width} height="87" data-atlas={current.src}></canvas>
+          <img class="swimmer" src={swimmer.src} width={swimmer.width} height={swimmer.height} alt="" />
+          <div class="flock" style={`--wings:url('${pelican.src}')`}><i></i><i></i><i></i></div>
+        </div></div>
         <div class="wrap hero-inner">
           <div class="intro"><p class="label hero-label"><i></i> Event-first metrics engine</p>
             <h1 id="hero-title">There's a metric<br /> <em>in dat</em></h1>
@@ -70,21 +77,8 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
     </main>
     <footer><div class="wrap mast"><a class="wordmark" href="#top"><img src={gator} alt="" width="34" height="34" />BayouDB</a><span class="tag">Self-hosted · Early development</span><a href={repo}>Source on GitHub <span aria-hidden="true">↗</span></a></div></footer>
     <script>
-      const hero = document.querySelector<HTMLElement>('.hero')!;
-      const toggle = document.querySelector<HTMLButtonElement>('#motion')!;
-      const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-      let playing = !reduced.matches;
-      let visible = true;
-      function render() {
-        hero.classList.toggle('playing', playing && visible && !document.hidden);
-        toggle.textContent = playing ? 'Ⅱ  Pause water' : '▷  Play water';
-      }
-      toggle.hidden = false;
-      toggle.addEventListener('click', () => { playing = !playing; render(); });
-      reduced.addEventListener('change', () => { playing = !reduced.matches; render(); });
-      document.addEventListener('visibilitychange', render);
-      new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; render(); }).observe(hero);
-      render();
+      import { animateBayou } from '../scripts/bayou';
+      animateBayou(document.querySelector<HTMLElement>('.hero')!);
     </script>
   </body>
 </html>

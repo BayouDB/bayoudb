@@ -122,31 +122,59 @@ nav a:last-child {
   height: 100%;
   display: block;
 }
-.water {
+.water, .swimmer, .flock, .flock i {
   position: absolute;
-  inset: 62.173913% 0 0;
-  background-size: 800% 100%;
-  background-repeat: no-repeat;
-  animation: ripple 1.8s steps(8, end) infinite paused;
+  pointer-events: none;
 }
-.playing .water {
-  background-image: var(--current);
-  animation-play-state: running;
+.water {
+  inset: auto 0 0;
+  width: 100%;
+  height: auto;
 }
-.hero:not(.playing) .water {
-  animation-play-state: paused;
+.swimmer {
+  left: 67%;
+  top: 79%;
+  width: 11.21%; /* 61 painted pixels */
+  height: auto;
+  animation: drift 28s ease-in-out -6s infinite alternate paused,
+    bob 3.7s ease-in-out -1s infinite alternate paused;
 }
-.hero:has(#motion:not([hidden])) .water {
-  background-image: var(--current);
+@keyframes drift {
+  from { transform: translateX(0); }
+  to { transform: translateX(75%); }
 }
-@keyframes ripple {
-  from {
-    background-position-x: 0;
-  }
-  to {
-    background-position-x: 114.285714%;
-  }
+@keyframes bob {
+  from { translate: 0 -6%; }
+  to { translate: 0 6%; }
 }
+.flock {
+  inset: 0;
+  animation: flyby 39s linear -11s infinite paused;
+}
+@keyframes flyby {
+  from { transform: translate(102%, 3%); }
+  to { transform: translate(-20%, -5%); }
+}
+.flock i {
+  top: 29%;
+  left: 0;
+  width: 3.9%;
+  aspect-ratio: 26 / 18;
+  background: var(--wings) left / 600% 100% no-repeat;
+  animation: wingbeat 3.4s steps(1, end) -.2s infinite paused;
+}
+.flock i:nth-child(2) { left: 4.9%; top: 26%; width: 3.45%; animation-delay: -1s; }
+.flock i:nth-child(3) { left: 9.2%; top: 23.8%; width: 3.2%; animation-delay: -2.1s; }
+/* Two rowing strokes, then a long glide on open wings. */
+@keyframes wingbeat {
+  0%, 24% { background-position-x: 0; }
+  3%, 21%, 27%, 45% { background-position-x: 20%; }
+  6%, 18%, 30%, 42%, 48%, 100% { background-position-x: 40%; }
+  9%, 33% { background-position-x: 60%; }
+  12%, 36% { background-position-x: 80%; }
+  15%, 39% { background-position-x: 100%; }
+}
+.playing :is(.swimmer, .flock, .flock i) { animation-play-state: running; }
 .hero::before {
   content: "";
   position: absolute;
@@ -637,13 +665,5 @@ footer .wordmark {
 @media (max-width: 389px) {
   .hero h1 {
     font-size: 11.4vw;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .water {
-    animation-play-state: paused;
-  }
-  .playing .water {
-    animation-play-state: running;
   }
 }

@@ -1,5 +1,5 @@
 """Repaint the site's original pixel landscape: python3 art/paint_bayou.py (Pillow).
-The browser only loads the exported, indexed-color PNGs. One sky, eight water cels.
+The browser only loads the exported landscape, water atlas and wildlife sprites.
 """
 from math import cos, sin, pi, exp
 from pathlib import Path
@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 OUT = Path(__file__).resolve().parents[1] / 'src/assets'
 OUT.mkdir(parents=True, exist_ok=True)
 W, H, BANK, SUN = 544, 230, 143, 379
+# Two seconds of motion at 30 fps; six columns keep both atlas axes below 4096.
+FRAMES, COLUMNS = 60, 6
 rng = Random(1913)
 sky = Image.new('RGB', (W, BANK))
 pen = ImageDraw.Draw(sky)
@@ -98,16 +100,12 @@ cypress(44,146,1.34,'#30263b','#392c43','#4b3851')
 cypress(500,146,1.38,'#302438','#34273b','#483447')
 cypress(549,151,1.80,'#231d31','#2c2237','#392940')
 
-# Two small herons crossing the clearing, wings in different phases.
-for x,y in [(398,61),(407,57)]:
-    pen.line([(x-3,y-1),(x-1,y),(x,y+1),(x+2,y-1),(x+4,y-1)],fill='#603e55')
-
 
 def water(frame):
     r = Random(782)
     depth = H-BANK
     im = Image.new('RGB',(W,depth)); d = ImageDraw.Draw(im)
-    phase = 2*pi*frame/8
+    phase = 2*pi*frame/FRAMES
     # Mirror the shore. Displace each scanline, so the sun path and the trees
     # actually break and reform in the water instead of sliding as a layer.
     for y in range(depth):
@@ -126,7 +124,7 @@ def water(frame):
         x = SUN + r.gauss(0,8+16*t) + 4*sin(y/9+phase)
         length = (1+t*9)*(.55+.45*cos(phase+y+x))
         d.line((int(x-length),y,int(x+length),y), fill=r.choice(['#e8a275','#c8806c','#ac6867','#f6bb79']) if y<64 else '#a56969')
-    # Foreground shelf with rushes, lily pads and a nearly submerged gator.
+    # Foreground shelf with rushes and lily pads.
     for side in [0,1]:
         for i in range(115):
             u = r.randrange(125); x = W-u if side else u
@@ -135,15 +133,41 @@ def water(frame):
             d.line((x,y+2,x+lean,y-r.randrange(2,11)),fill=r.choice(['#33283d','#3e2d44','#282135']))
     for x,y,w in [(271,71,9),(280,75,6),(431,60,7),(436,64,3),(317,40,3),(124,53,7)]:
         d.line((x-w,y,x+w,y),fill='#372a40',width=2); d.line((x-w+2,y-1,x+1,y-1),fill='#986476')
-    x,y=429,46
-    d.polygon([(x-22,y),(x-15,y-2),(x-6,y-2),(x-4,y-4),(x-2,y-4),(x,y-2),(x+10,y-2),(x+11,y-3),(x+14,y-2),(x+13,y),(x-4,y+1)],fill='#302638')
-    d.point((x-3,y-3),fill='#edb275'); d.line((x+1,y-1,x+11,y-1),fill='#805768')
     return im
 
-cels = [water(i) for i in range(8)]
+cels = [water(i) for i in range(FRAMES)]
 poster = Image.new('RGB',(W,H)); poster.paste(sky); poster.paste(cels[0],(0,BANK))
 poster = poster.quantize(colors=176,dither=Image.Dither.NONE)
 poster.save(OUT/'bayou.png', optimize=True)
-sheet = Image.new('RGB',(W*8,H-BANK))
-for i,cel in enumerate(cels): sheet.paste(cel,(W*i,0))
+sheet = Image.new('RGB',(W*COLUMNS,(H-BANK)*(FRAMES//COLUMNS)))
+for i,cel in enumerate(cels): sheet.paste(cel,(W*(i%COLUMNS),(H-BANK)*(i//COLUMNS)))
 sheet.quantize(palette=poster,dither=Image.Dither.NONE).save(OUT/'current.png', optimize=True)
+
+# A low silhouette, with scutes, an ochre eye, a broad snout and reflected jaw.
+gator = Image.new('RGBA', (61, 14)); g = ImageDraw.Draw(gator)
+g.line([(0,9),(8,9),(12,10),(23,10)], fill='#805568')
+g.line([(44,10),(49,11),(59,11)], fill='#9c6970')
+g.polygon([(4,7),(10,6),(16,7),(21,5),(26,5),(28,4),(30,5),(32,4),
+           (34,5),(37,4),(38,2),(41,2),(43,5),(50,6),(53,5),(56,5),
+           (57,7),(53,8),(42,9),(26,8),(19,9),(11,8)], fill='#30293a')
+g.line([(7,7),(12,7),(16,8),(21,6),(25,6)], fill='#826066')
+g.line([(38,3),(39,2),(41,2)], fill='#9e7666'); g.point((40,3),fill='#ffca82')
+g.line([(45,6),(50,7),(55,6)],fill='#81635e'); g.point((55,5),fill='#ad866c')
+g.line([(27,10),(37,11),(45,10)],fill='#4e394c')
+gator.save(OUT/'swimmer.png', optimize=True)
+
+# Side-on pelican flying left: folded neck, long bill with a pouch, dark
+# primaries. Body registration is constant across the six wing poses.
+poses = [(-7, -4), (-4, -3), (-1, -1), (3, 1), (5, 3), (2, 0)]
+w, h = 26, 18
+wings = Image.new('RGBA', (w*len(poses),h))
+for frame, (tip, wrist) in enumerate(poses):
+    bird = Image.new('RGBA',(w,h)); b = ImageDraw.Draw(bird)
+    b.polygon([(13,9),(10,6),(9,5+wrist),(6,6+tip),(7,8+tip),(9,9+wrist),(11,11)],fill='#61475c')
+    b.polygon([(5,8),(6,7),(8,7),(10,9),(13,9),(15,8),(19,9),(24,8),(21,11),(16,12),(10,12),(8,11),(6,10)],fill='#453447')
+    b.polygon([(0,9),(5,8),(7,9),(5,10),(2,10)],fill='#9b7066')
+    b.line((5,8,7,8), fill='#ae8e81')
+    b.polygon([(12,10),(15,8),(18,8+wrist),(24,8+tip),(22,10+tip),(21,11+tip),(17,11+wrist),(15,11)],fill='#392d40')
+    b.line([(14,9),(17,8+wrist),(20,8+round((wrist+tip)/2))],fill='#775a69')
+    wings.paste(bird,(w*frame,0))
+wings.save(OUT/'pelican.png', optimize=True)
