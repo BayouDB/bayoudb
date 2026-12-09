@@ -12,7 +12,7 @@ const replicas = ['01', '02', '03'];
       <figcaption class="tag"><b>Fig. 02</b> &nbsp;/&nbsp; Scaling from two engines to three</figcaption>
       <div class="flow">
         <div class="endpoint"><small>Ingest endpoint</small><strong>POST /ingest</strong></div>
-        <svg class="bus" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true"><path d="M300 0V40 M100 40V20H500V40" /></svg>
+        <svg class="bus" viewBox="0 0 60 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 150H60 M60 50H25V250H60" /></svg>
         <ul class="replicas" aria-label="Parallel Rust engine replicas">
           {replicas.map((id, i) => (
             <li class:list={['engine', { added: i === replicas.length - 1 }]}>
@@ -21,7 +21,7 @@ const replicas = ['01', '02', '03'];
             </li>
           ))}
         </ul>
-        <svg class="bus" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true"><path d="M100 0V20H500V0 M300 0V39 M296 34L300 39L304 34" /></svg>
+        <svg class="bus" viewBox="0 0 60 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 50H35V250H0 M0 150H59 M53 145L59 150L53 155" /></svg>
         <div class="endpoint"><small>Metric aggregates</small><strong>ClickHouse</strong></div>
       </div>
       <p class="caption">Each request goes to <b>one</b> engine. Every replica uses its locally cached rules to extract metric values and writes its results to ClickHouse.</p>
@@ -35,19 +35,24 @@ const replicas = ['01', '02', '03'];
   figcaption,.caption { padding:16px clamp(12px,2.5vw,30px); }
   figcaption { border-bottom:1px solid var(--rule); }
   figcaption b,.badge { color:var(--ember); }
-  .flow { max-width:850px; margin:auto; padding:clamp(18px,3vw,36px) 8px; text-align:center; }
+  .flow { display:grid; grid-template-columns:minmax(0,1fr) minmax(12px,.3fr) minmax(0,1.2fr) minmax(12px,.3fr) minmax(0,1fr); align-items:center; max-width:980px; margin:auto; padding:clamp(18px,3vw,36px) clamp(4px,2vw,24px); text-align:center; }
   .endpoint,.engine { border:1px solid var(--rule); background:#2c2332; padding:12px 4px; }
-  .endpoint { width:clamp(150px,30%,210px); margin:auto; }
+  .endpoint { overflow-wrap:anywhere; }
   strong { color:var(--paper); }
   .flow strong { display:block; font:500 clamp(1rem,2.1vw,1.55rem)/1.15 var(--serif); }
   .flow small,.badge { display:block; font:500 clamp(.58rem,1vw,.7rem)/1.5 var(--mono); }
   .flow small { color:var(--muted); margin-bottom:4px; }
-  .bus { display:block; width:100%; height:clamp(24px,4vw,40px); }
+  .bus { display:block; width:100%; height:100%; min-height:0; align-self:stretch; }
   .bus path { fill:none; stroke:#c39283; vector-effect:non-scaling-stroke; }
-  .replicas { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); list-style:none; margin:0; padding:0; }
-  .engine { margin:0 clamp(2px,1vw,15px); align-content:center; }
+  .replicas { display:grid; grid-template-rows:repeat(3,1fr); list-style:none; margin:0; padding:0; }
+  .engine { margin:4px 0; align-content:center; }
   .engine.added { border:1px dashed var(--ember); background:#392933; }
   .badge { margin-top:5px; }
   .caption { border-top:1px solid var(--rule); color:var(--muted); font-size:.92rem; }
   .sizing { color:var(--muted); font-size:.88rem; margin-top:18px; }
+  @media(max-width:520px) {
+    .flow { grid-template-columns:minmax(0,.94fr) 12px minmax(0,1.08fr) 12px minmax(0,1.13fr); }
+    .flow strong { font-size:.92rem; }
+    .endpoint,.engine { padding:10px 2px; }
+  }
 </style>

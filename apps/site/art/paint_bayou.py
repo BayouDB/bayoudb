@@ -171,3 +171,28 @@ for frame, (tip, wrist) in enumerate(poses):
     b.line([(14,9),(17,8+wrist),(20,8+round((wrist+tip)/2))],fill='#775a69')
     wings.paste(bird,(w*frame,0))
 wings.save(OUT/'pelican.png', optimize=True)
+
+# Egret: first cel at rest, toes on the last scanline. In flight the neck
+# retracts and the legs trail. All poses face right; CSS banks it on the turn.
+w, h = 20, 18
+egret = Image.new('RGBA', (5*w, h))
+cream, white, gray, gold = '#f0dfc9', '#fff4de', '#ae9da8', '#e4ae71'
+for i in range(5):
+    bird = Image.new('RGBA',(w,h)); b = ImageDraw.Draw(bird)
+    if i == 0:
+        for x in (6,9):
+            b.line([(x,12),(x,15),(x-1,17),(x+1,17)],fill=gold)
+        b.polygon([(2,12),(5,8),(10,8),(12,9),(10,12),(7,13)],fill=cream)
+        b.line([(3,11),(6,9),(9,9)],fill=white)
+        b.line([(10,10),(12,8),(11,6),(12,4),(14,4)],fill=cream,width=2)
+        b.line((14,4,18,5),fill=gold); b.point((13,3),fill='#51404a')
+    else:
+        b.line([(0,11),(4,11),(7,9)],fill=gold)
+        b.polygon([(3,10),(7,7),(11,7),(13,6),(14,5),(15,6),(15,8),
+                   (12,9),(10,11),(7,11)],fill=cream)
+        tip, joint = [(1,4),(4,6),(8,8),(14,11)][i-1]
+        b.polygon([(10,8),(7,joint),(2,tip),(3,tip+2),(6,joint+2),(9,10)],fill=gray)
+        b.polygon([(10,8),(8,joint),(4,tip),(6,tip+1),(9,joint),(12,8)],fill=white)
+        b.line((15,6,19,7),fill=gold); b.point((14,6),fill='#584950')
+    egret.paste(bird,(i*w,0))
+egret.save(OUT/'egret.png', optimize=True)

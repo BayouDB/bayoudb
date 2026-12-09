@@ -139,6 +139,47 @@ nav a:last-child {
   animation: drift 28s ease-in-out -6s infinite alternate paused,
     bob 3.7s ease-in-out -1s infinite alternate paused;
 }
+.swimmer img { width:100%; height:auto; display:block; }
+/* Resting toes meet a scute at (27,5) in the 61 × 14 gator sprite.
+   The flight is relative to that perch, so landing tracks its drift and bob. */
+.egret {
+  position:absolute;
+  left:31%;
+  bottom:64%;
+  width:32.79%;
+  aspect-ratio:20 / 18;
+  --airborne:0;
+  animation:egret-circuit 22s linear -3s infinite paused;
+}
+.egret::before,.egret::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:var(--plumage) left / 500% 100% no-repeat;
+}
+.egret::before { opacity:calc(1 - var(--airborne)); }
+.egret::after { opacity:var(--airborne); animation:egret-stroke .85s steps(1,end) infinite paused; }
+@keyframes egret-circuit {
+  0%, 26% { transform:translate(0,0) scaleX(1); --airborne:0; }
+  27% { transform:translate(5%,-8%) scaleX(1); --airborne:1; }
+  36% { transform:translate(170%,-230%) scaleX(1); }
+  43% { transform:translate(260%,-345%) scaleX(1); }
+  48% { transform:translate(288%,-397%) scaleX(.25); }
+  53% { transform:translate(240%,-440%) scaleX(-1); }
+  64% { transform:translate(-30%,-460%) scaleX(-1); }
+  72% { transform:translate(-225%,-370%) scaleX(-1); }
+  76% { transform:translate(-263%,-292%) scaleX(-.25); }
+  81% { transform:translate(-225%,-200%) scaleX(1); }
+  89% { transform:translate(-55%,-45%) scaleX(1); }
+  94% { transform:translate(0,0) scaleX(1); --airborne:1; }
+  94.1%, 100% { transform:translate(0,0) scaleX(1); --airborne:0; }
+}
+@keyframes egret-stroke {
+  0%,100% { background-position-x:25%; }
+  16%,85% { background-position-x:50%; }
+  32%,68% { background-position-x:75%; }
+  48% { background-position-x:100%; }
+}
 @keyframes drift {
   from { transform: translateX(0); }
   to { transform: translateX(75%); }
@@ -220,7 +261,8 @@ nav a:last-child {
   55% { opacity: .75; transform: translate(22%, -94%); }
   90%, 100% { opacity: 0; transform: translate(54%, -170%); }
 }
-.playing :is(.swimmer, .flock, .flock i, .skiff),
+.playing :is(.swimmer, .egret, .flock, .flock i, .skiff),
+.playing .egret::after,
 .playing .skiff::before, .playing .skiff::after { animation-play-state: running; }
 .hero::before {
   content: "";
