@@ -1,0 +1,28 @@
+@import "@fontsource/fraunces/latin-500.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+
+:root {
+  --sl-font-mono: "IBM Plex Mono";
+  --sl-color-accent-low: #492f28;
+  --sl-color-accent: #e99b67;
+  --sl-color-accent-high: #ffd4ae;
+}
+
+:root[data-theme="dark"] {
+  --sl-color-bg: #1c1724;
+  --sl-color-bg-nav: #261e2c;
+  --sl-color-bg-sidebar: #211b28;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #ffe9d9;
+  --sl-color-accent: #904218;
+  --sl-color-accent-high: #632d10;
+}
+
+.site-title,
+main h1,
+.sl-markdown-content h2 {
+  font-family: "Fraunces", Georgia, serif;
+  font-weight: 500;
+}

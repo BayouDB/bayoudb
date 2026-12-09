@@ -39,6 +39,8 @@ See [the architecture overview](./docs/architecture/overview.md#architecture) fo
 
 ## Getting started
 
+The [documentation site](https://bayoudb.github.io/bayoudb/docs/) walks through charting a first metric, connecting producers, querying results, and running BayouDB.
+
 For private-cluster deployment, see the [Kubernetes operator guide](docs/kubernetes.md).
 It supports a fully bundled evaluation stack, existing Postgres and ClickHouse,
 or either database bundled independently, with separate web and engine autoscaling.
@@ -245,8 +247,10 @@ fixed after setup; moving existing data requires a separate migration.
 
 `just bootstrap` and `just demo` seed the connection from `CLICKHOUSE_*` only
 when none exists. These values never override saved runtime configuration.
-One deployment connection is active today; organization isolation and multiple
-stores are deferred. See [storage connections](docs/architecture/storage-connections.md).
+One deployment connection is active today. Organizations share that store but
+remain isolated by tenant; they do not configure separate destinations. See
+[storage connections](docs/architecture/storage-connections.md) and
+[tenant isolation](docs/architecture/tenancy.md).
 
 ### Running each piece
 
@@ -318,10 +322,10 @@ not discovered in production.
 - **Late arrival is unbounded.** There is no watermark and no cutoff. An event
   that shows up days late will be written into whatever bucket its timestamp
   says, however old.
-- **There is no backfill.** Raw payloads are not retained, so extraction happens
-  only as events arrive. A new metric definition produces data from the moment it
-  is created and nothing before it. "Decide later" means later than
-  *instrumentation*, not later than *ingest*.
+- **Backfill requires an archive configured in advance.** Catalog samples cannot
+  reconstruct history. A new enabled base metric can request a bounded lookback
+  over retained matching events; edits and derived metrics cannot. See
+  [archive and replay semantics](docs/architecture/backfill.md).
 
 See [the known-risk record](./docs/architecture/operations.md#knowingly-shipping-without).
 
