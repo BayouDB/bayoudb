@@ -3,6 +3,7 @@ import '@fontsource/fraunces/latin-500.css';
 import '@fontsource/fraunces/latin-500-italic.css';
 import '@fontsource/ibm-plex-mono/latin-500.css';
 import '../styles/site.css';
+import Architecture from '../components/Architecture.astro';
 import poster from '../assets/bayou.png';
 import current from '../assets/current.png';
 import swimmer from '../assets/swimmer.png';
@@ -26,7 +27,7 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
     <a class="skip" href="#main">Skip to content</a>
     <header><div class="wrap mast">
       <a class="wordmark" href="#top"><img src={gator} alt="" width="39" height="39" />BayouDB</a>
-      <nav aria-label="Main"><a href="#how">How it works</a><a href="#demo">Local demo</a><a href={repo}>GitHub <span aria-hidden="true">↗</span></a></nav>
+      <nav aria-label="Main"><a href="#how">How it works</a><a href="#architecture">Architecture</a><a href={repo}>GitHub <span aria-hidden="true">↗</span></a></nav>
     </div></header>
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
@@ -41,16 +42,16 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
           <div class="intro"><p class="label hero-label"><i></i> Event-first metrics engine</p>
             <h1 id="hero-title">There's a metric<br /> <em>in dat</em></h1>
             <p class="lede">A self-service framework for real-time observability at scale.</p>
-            <div class="actions"><a class="cta" href="#demo">Run the demo <span aria-hidden="true">↓</span></a><a class="text-link" href="#how">Trace a login <span aria-hidden="true">↘</span></a></div>
+            <div class="actions"><a class="cta" href="#how">Trace a login <span aria-hidden="true">↓</span></a><a class="text-link" href="#architecture">Architecture <span aria-hidden="true">↘</span></a></div>
           </div>
           <div class="plate"><span class="plate-title"><b>Fig. 01</b> <span>/</span> Cypress water at dusk</span><button type="button" id="motion" hidden></button></div>
         </div>
       </section>
       <section class="trace wrap" id="how" aria-labelledby="how-title">
         <p class="label"><i></i> 01 <span>/</span> The event path</p>
-        <div class="section-head"><h2 id="how-title">Where are logins <em>slowest?</em></h2><p>A global average can hide a long wait for players in one region. To see where that happens, we’ll measure the 99th percentile of login times for each region.</p></div>
+        <div class="section-head"><h2 id="how-title">Where are logins <em>slowest?</em></h2><p>A global average can hide a long wait in one region. To see where that happens, we’ll measure the 99th percentile of login times for each region.</p></div>
         <div class="bench">
-          <article><p class="label step"><b>01</b> Ingest</p><h3>The login event</h3><p>When a player logs in, the web app sends the Rust engine a JSON event with the player’s region and the time it took to sign in.</p>
+          <article><p class="label step"><b>01</b> Ingest</p><h3>The login event</h3><p>When someone logs in, the web app sends the Rust engine a JSON event with their region and the time it took to sign in.</p>
             <div class="sample"><p class="tag">Incoming event</p><pre><code is:raw>{
   "eventName": <strong>"login"</strong>,
   "appName": <strong>"web"</strong>,
@@ -61,22 +62,15 @@ const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
           <article><p class="label step"><b>02</b> Extract</p><h3>A rule for login time</h3><p>For web logins, we’ll extract duration in milliseconds and keep the region as a label. The console lets you try the rule on sampled events before you turn it on.</p>
             <div class="sample"><p class="tag">Metric definition</p><dl><dt>Match</dt><dd>web / login</dd><dt>Value</dt><dd>$.duration_ms</dd><dt>Label</dt><dd>$.region</dd><dt>Bucket</dt><dd>30 seconds</dd></dl></div>
           </article>
-          <article><p class="label step"><b>03</b> Query</p><h3>Latency by region</h3><p>Each line on the Grafana chart can now show one region’s p99. A spike means the wait got longer at the slow end, even if most players logged in as usual.</p>
+          <article><p class="label step"><b>03</b> Query</p><h3>Latency by region</h3><p>Each line on the Grafana chart can now show one region’s p99. A spike means the wait got longer at the slow end, even if most people logged in as usual.</p>
             <figure class="sample"><figcaption class="tag">p99 latency <span>•</span> region: us</figcaption>
               <svg viewBox="0 0 270 70" preserveAspectRatio="none" role="img" aria-label="Illustrative latency series with one short spike"><path d="M0 14H270M0 35H270M0 56H270" stroke="#574657" stroke-dasharray="2 4"/><path d="M0 49H16V45H32V50H48V40H67V45H84V36H99V41H118V44H137V39H153V33H170V11H179V6H187V24H199V38H215V43H235V37H248V43H270" fill="none" stroke="#ffad72" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg><small>Illustrative series · time →</small>
             </figure>
           </article>
         </div>
-        <details class="system"><summary>How the engine and console fit together</summary><div class="routes">
-          <div><h4 class="tag">Data plane</h4><p>The Rust engine receives events directly from your app and sends the extracted values to ClickHouse, which merges them into time buckets for queries.</p></div>
-          <div><h4 class="tag">Control plane</h4><p>When you save a rule in the console, the Next.js API writes it to Postgres. The engine keeps its own copy so it can process events without a database lookup.</p></div>
-        </div></details>
         <aside class="history"><strong>What about earlier logins?</strong><span>By default, the metric starts when you turn on the rule. If you enabled raw event archiving, you can also backfill from events the archive still holds.</span></aside>
       </section>
-      <section class="demo" id="demo" aria-labelledby="demo-title"><div class="wrap demo-grid">
-        <div><p class="label"><i></i> 02 <span>/</span> Local demo</p><h2 id="demo-title">Try it with<br /> <em>Starfall Arena</em></h2><p>Starfall Arena is a fictional multiplayer game that gives you a stream of events to work with. Open its Grafana dashboards to explore player activity, the in-game economy, and live ops, then try a metric of your own in the console.</p></div>
-        <div class="terminal"><p class="tag">Terminal <span>/</span> repository root</p><pre><code><span aria-hidden="true">$ </span>just demo --local</code></pre><p>After installing the prerequisites, run this command and open the Grafana URL it prints. Run the demo only on a trusted network because it uses plain HTTP.</p><a class="text-link" href={`${repo}#prerequisites`}>Read the setup on GitHub <span aria-hidden="true">↗</span></a></div>
-      </div></section>
+      <Architecture />
     </main>
     <footer><div class="wrap mast"><a class="wordmark" href="#top"><img src={gator} alt="" width="34" height="34" />BayouDB</a><span class="tag">Self-hosted · Early development</span><a href={repo}>Source on GitHub <span aria-hidden="true">↗</span></a></div></footer>
     <script>

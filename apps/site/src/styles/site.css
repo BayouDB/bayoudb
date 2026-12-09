@@ -180,10 +180,10 @@ nav a:last-child {
   top: 52%;
   width: 19.12%; /* 104 painted pixels */
   aspect-ratio: 104 / 55;
-  background: var(--cast) left / 3200% 100% no-repeat;
+  background: var(--cast) 0 0 / 3200% 200% no-repeat;
   animation: skiff-drift 24s ease-in-out -6s infinite alternate paused,
     skiff-heave 3s ease-in-out -1s infinite alternate paused,
-    cast-line 10s steps(31, end) -5s infinite paused;
+    cast-line 40s steps(31, end) -5s infinite paused;
 }
 @keyframes skiff-drift {
   from { transform: translateX(0); }
@@ -193,10 +193,13 @@ nav a:last-child {
   from { translate: 0 -1.5%; }
   to { translate: 0 1.5%; }
 }
-/* Wait seven seconds between casts. First and last cels share the resting pose. */
+/* Three ordinary casts on the top row, then a catch-and-release on row two.
+   Switch rows only at matching resting poses; never interpolate between rows. */
 @keyframes cast-line {
-  0%, 70% { background-position-x: 0%; }
-  100% { background-position-x: 100%; }
+  0%, 17.5%, 25.01%, 42.5%, 50.01%, 67.5% { background-position: 0% 0%; }
+  25%, 50%, 75% { background-position: 100% 0%; animation-timing-function: step-start; }
+  75.01%, 84% { background-position: 0% 100%; }
+  100% { background-position: 100% 100%; }
 }
 .skiff::before, .skiff::after {
   content: "";
@@ -367,8 +370,7 @@ button {
 #motion:hover {
   background: #422e43;
 }
-.trace,
-.demo {
+.trace {
   padding-block: clamp(54px, 6vw, 86px);
 }
 .section-head {
@@ -383,8 +385,7 @@ h2 {
   line-height: 1.02;
   letter-spacing: -0.055em;
 }
-.section-head > p,
-.demo-grid > div > p:not(.label) {
+.section-head > p {
   color: var(--muted);
   max-width: 51ch;
   font-size: 1rem;
@@ -427,8 +428,7 @@ h3 {
   margin-bottom: 24px;
   max-width: 38ch;
 }
-.sample,
-.terminal {
+.sample {
   background: #1e1724;
   border: 1px solid #4a394a;
 }
@@ -489,68 +489,6 @@ dt {
   color: #f1d8c6;
   flex: none;
 }
-.system {
-  border-block: 1px solid var(--rule);
-  margin-top: 22px;
-  padding: 15px 0;
-  color: var(--muted);
-}
-.system summary {
-  cursor: pointer;
-  width: fit-content;
-  color: var(--paper);
-  font-weight: 600;
-}
-.system summary:focus-visible {
-  outline: 2px solid var(--ember);
-  outline-offset: 4px;
-}
-.routes {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  margin: 18px 0 7px;
-  gap: 24px;
-}
-.routes h4 {
-  margin: 0 0 6px;
-  color: var(--ember);
-}
-.routes p {
-  font-size: 0.91rem;
-}
-.demo {
-  border-block: 1px solid var(--rule);
-  background: #302331;
-}
-.demo-grid {
-  display: grid;
-  grid-template-columns: 1.1fr 1fr;
-  gap: clamp(32px, 8vw, 126px);
-  align-items: center;
-}
-.demo h2 {
-  margin: 18px 0;
-}
-.terminal {
-  padding: clamp(20px, 3vw, 38px);
-  border-top: 2px solid #cf8d70;
-}
-.terminal pre {
-  margin-block: 20px;
-}
-.terminal code {
-  font-size: clamp(1.1rem, 2vw, 1.65rem);
-}
-.terminal code span {
-  color: var(--ember);
-}
-.terminal > p:not(.tag) {
-  color: var(--muted);
-  font-size: 0.93rem;
-}
-.terminal .text-link {
-  margin-top: 18px;
-}
 footer .mast {
   padding-block: 18px;
 }
@@ -589,9 +527,6 @@ footer .wordmark {
     grid-row: 1/4;
     margin: 0;
   }
-  .demo-grid {
-    gap: 28px;
-  }
   .history {
     display: block;
   }
@@ -622,7 +557,7 @@ footer .wordmark {
     padding-left: 0;
     border: 0;
   }
-  nav a[href="#demo"] {
+  nav a[href="#architecture"] {
     display: none;
   }
   .hero-inner {
@@ -691,9 +626,6 @@ footer .wordmark {
   }
   .sample {
     min-height: 0;
-  }
-  .demo-grid {
-    grid-template-columns: 1fr;
   }
   footer .mast {
     flex-wrap: wrap;

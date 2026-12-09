@@ -26,8 +26,21 @@ POSES = [
 ]
 
 
-def pose(frame):
-    for a, b in zip(POSES, POSES[1:]):
+# Every fourth cycle: a bite, a lift to the free hand, and the line going slack.
+CATCH = [
+    (0, *POSES[0][1:]),
+    (3, (46,29),(58,24),(68,25),(91,44)),
+    (7, (43,25),(48,14),(59,14),(70,32)),
+    (12,(42,21),(45,10),(53,6),(48,22)),
+    (18,(42,21),(45,10),(53,6),(48,22)),
+    (23,(45,26),(53,14),(62,13),(62,34)),
+    (27,(45,28),(55,20),(66,16),(81,43)),
+    (31,*POSES[-1][1:]),
+]
+
+
+def pose(frame, keys):
+    for a, b in zip(keys, keys[1:]):
         if frame <= b[0]:
             t = (frame-a[0]) / (b[0]-a[0])
             return [tuple(round(x+(y-x)*t) for x,y in zip(start,end))
@@ -41,9 +54,10 @@ def curve(start, middle, end):
     return [sample(i/20) for i in range(21)]
 
 
-def paint(frame):
+def paint(frame, catches=False):
     cel = Image.new('RGBA',(W,H)); d = ImageDraw.Draw(cel)
-    hand, bend, tip, cork = pose(frame)
+    hand, bend, tip, cork = pose(frame, CATCH if catches else POSES)
+    happy = catches and 11 <= frame <= 21
     # Reflections sit underneath the hull; no rectangular shadow in the water.
     d.line([(0,44),(6,44),(10,45),(21,45)],fill='#bc8275')
     d.line([(12,48),(31,49),(47,48)],fill='#594256',width=2)
@@ -66,8 +80,15 @@ def paint(frame):
     d.line([(x-3,24),(x-4,27),(31,31)],fill='#ab7462'); d.line([(x,25),(x-1,31)],fill=SHADE)
     d.polygon([(x-2,18),(x+2,17),(x+3,19),(x+4,20),(x+3,21),(x+2,23),(x,24),(x-2,22)],fill='#ca9275')
     d.line([(x-2,19),(x-2,22),(x,23)],fill='#654753')
-    d.polygon([(x-5,18),(x-2,16),(x-2,14),(x+1,13),(x+3,15),(x+3,16),(x+6,17),(x+4,18)],fill='#4b3745')
-    d.line([(x-2,15),(x,14),(x+2,15)],fill='#d2a17d'); d.line((x-4,18,x+5,17),fill='#b8876b')
+    d.polygon([(x-5,18),(x-2,16),(x-2,14),(x+1,13),(x+3,15),(x+3,16),(x+6,17),(x+4,18)],fill='#c35054')
+    d.line([(x-2,15),(x,14),(x+2,15)],fill='#ffb56b')
+    d.line((x-3,17,x+3,16),fill='#6dd0bd'); d.line((x-5,18,x+5,17),fill='#ed8476')
+    if happy:
+        d.line([(x+1,20),(x+2,19),(x+3,20)],fill=INK)
+        d.line([(x,21),(x+1,22),(x+3,21)],fill=INK)
+        # His other hand comes up to show off the catch.
+        d.line([(x-1,25),(x+4,28),(47,24)],fill='#cf9679',width=2)
+        d.line((x+9,14,x+10,11),fill='#ffda93'); d.point((x+13,15),fill='#ffda93')
     elbow = (x+3, max(25,hand[1]+2))
     d.line([(x+1,25),elbow,hand],fill=INK,width=3); d.line([(x+1,25),elbow],fill='#ab7361',width=2)
     d.line([elbow,hand],fill='#cb9478')
@@ -82,16 +103,34 @@ def paint(frame):
     d.line(curve(tip,mid,cork),fill='#e8c49caa'); d.line(curve(hand,bend,tip),fill='#493543')
     d.line([(hand[0]-2,hand[1]+2),hand], fill='#b98b6a',width=2)
     d.point((hand[0],hand[1]+2),fill=INK)
-    if 28 <= frame <= 30:
+    if not catches and 28 <= frame <= 30:
         radius = 2+2*(frame-28)
         d.line((94-radius,45,92,45),fill='#e6b18b'); d.line((96,45,94+radius,45),fill='#e6b18b')
         if frame==28: d.point((96,42),fill='#f2c497')
     d.point(cork,fill='#ffc38c'); d.point((cork[0],cork[1]+1),fill='#a65248')
+    if catches and 3 <= frame <= 26:
+        # The sunfish comes up on the line, rests in his hand, then clears
+        # the hook and arcs back to the water independently of the bobber.
+        if frame <= 18:
+            fx,fy = cork
+        else:
+            t = (frame-18)/8
+            fx,fy = round(48+24*t), round(22+22*t-10*sin(pi*t))
+        d.polygon([(fx+8,fy+2),(fx+14,fy),(fx+13,fy+3),(fx+14,fy+6),(fx+8,fy+4)],fill='#dc986c')
+        d.polygon([(fx,fy+2),(fx+3,fy),(fx+5,fy-2),(fx+7,fy),(fx+10,fy+2),(fx+9,fy+4),(fx+5,fy+6),(fx+1,fy+4)],fill='#417675')
+        d.line([(fx+2,fy+3),(fx+5,fy+4),(fx+8,fy+3)],fill='#a7cfab')
+        d.point((fx+2,fy+1),fill='#ffe6b5'); d.point((fx+3,fy+2),fill=INK)
+    if catches and 26 <= frame <= 30:
+        r = 2*(frame-25)
+        d.line((74-r,47,72,47),fill='#dbb099'); d.line((76,47,74+r,47),fill='#dbb099')
+        if frame <= 27:
+            d.point((70,42),fill='#ffdbab'); d.point((77,43),fill='#ffdbab')
     return cel
 
 
-sheet = Image.new('RGBA',(W*FRAMES,H))
-for i in range(FRAMES): sheet.paste(paint(i),(W*i,0))
+sheet = Image.new('RGBA',(W*FRAMES,H*2))
+for row in range(2):
+    for i in range(FRAMES): sheet.paste(paint(i, catches=bool(row)),(W*i,H*row))
 sheet.save(OUT/'skiff.png',optimize=True)
 
 # Hand-pixelled eighth notes, not a platform-dependent emoji or an audio player.
