@@ -634,6 +634,11 @@ footer .wordmark {
     font-size: 0.8rem;
   }
 }
+@media (max-width: 389px) {
+  .hero h1 {
+    font-size: 11.4vw;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .water {
     animation-play-state: paused;
