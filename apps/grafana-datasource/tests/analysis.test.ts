@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { QueryValidationError } from "../../web/lib/query/contract";
 import { buildAnalysisApiRequest, analysisResponseToFrames } from "../src/analysis";
 import { BayouTemplating } from "../src/templating";
 import { templateService } from "./template-service";
@@ -64,3 +67,33 @@ test("saved analysis equations retain units and approximation notices in catalog
   expect(frame.fields[0]!.values).toEqual([.5]);
   expect(frame.meta!.notices[0]!.text).toContain("Approximate");
 });
+
+test("analysis rejects wrong input counts and range mode for operations requiring bucketed inputs", () =>
+  hegel.test(tc => {
+    const operation = tc.draw(gs.sampledFrom([
+      { kind: "trend", output: "slope" }, { kind: "correlation" }, { kind: "slo", output: "compliance", objective: .95 },
+      { kind: "set", output: "intersection_ratio" },
+    ] as const));
+    const count = tc.draw(gs.integers({ minValue: 0, maxValue: 4 }));
+    const range = tc.draw(gs.booleans());
+    const aggregation = { kind: operation.kind === "set" ? "approx_distinct" as const : "count" as const };
+    const inputs = Array.from({ length: count }, (_, slot) => ({ slot, definitionId, version: slot + 1, aggregation, filters: [], groupBy: [] }));
+    const requested: BayouQuery = { refId: "A", namespaceId, sourceKind: "analysis", timeMode: range ? "range" : "series",
+      analysis: { operation, inputs, bucketSeconds: range ? "$unused" : "2m" } };
+    const requiredCount = operation.kind === "trend" ? 1 : 2;
+    const invalidMode = range && (operation.kind === "trend" || operation.kind === "correlation");
+    if (count === requiredCount && !invalidMode) {
+      const request = buildAnalysisApiRequest(requested, from, to);
+      expect(request.operation).toEqual(operation);
+      expect(request.timeMode).toBe(requested.timeMode!);
+      expect(request.bucketSeconds).toEqual(range ? undefined : 120);
+      expect(request.inputs).toEqual(inputs.map(({ version, ...input }) => ({ ...input, version: { mode: "number", number: version } })));
+    } else {
+      expect(() => buildAnalysisApiRequest(requested, from, to)).toThrow(QueryValidationError);
+      try {
+        buildAnalysisApiRequest(requested, from, to);
+      } catch (error) {
+        expect((error as QueryValidationError).fields).toHaveProperty(count === requiredCount ? "timeMode" : "inputs");
+      }
+    }
+  }));

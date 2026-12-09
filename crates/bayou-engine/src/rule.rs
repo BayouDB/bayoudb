@@ -779,4 +779,97 @@ mod tests {
             })
         );
     }
+
+    #[hegel::test]
+    fn evaluation_rollups_preserve_event_attribution_and_count_outcomes(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        use serde_json::json;
+
+        let outcomes = tc.draw(gs::vecs(gs::integers::<usize>().max_value(6)).max_size(24));
+        let values: Vec<_> = outcomes
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| match kind {
+                0 => json!(null),
+                1 => json!({"pass": true, "v":i}),
+                2 => json!({"eventName":"x", "pass":false, "v":i}),
+                3 => json!({"eventName":"x", "pass":true, "v":null}),
+                4 => json!({"eventName":"x", "pass":true, "v":"not numeric"}),
+                5 => json!({"eventName":"x", "pass":true, "v":i}),
+                _ => json!({"eventName":"x", "pass": "not boolean", "v":i}),
+            })
+            .collect();
+        let compiled = CompiledDefinition::compile(
+            Uuid::from_u128(1),
+            MetricId::from_u128(2),
+            1,
+            "v",
+            Some("pass"),
+            ValueType::Numeric,
+            Granularity::BAYOU,
+            RowSource::Event,
+        )
+        .unwrap();
+        let schedule = one_key_descriptor_schedule(vec![DefinitionRegistration {
+            definition: compiled,
+            associations: vec![DescriptorAssociation::every(DescriptorId::from_u128(1))],
+        }]);
+        let batch = Batch::parse(json!(values).to_string().as_bytes()).unwrap();
+        let extracted =
+            evaluate_with_clock(&schedule, batch.events(), |event| 30 + event.index() as i64)
+                .unwrap();
+        let expected_rows: Vec<_> = outcomes
+            .iter()
+            .enumerate()
+            .filter(|&(_, &kind)| kind == 5)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(extracted.row_events, expected_rows);
+        for (row, i) in extracted.rows.iter().zip(expected_rows) {
+            assert_eq!(row.value(), &MetricValue::Numeric(i as f64));
+            assert_eq!((row.event_ts(), row.bucket_ts()), (30 + i as i64, 30));
+        }
+        let count = |kind| {
+            outcomes
+                .iter()
+                .filter(|&&observed| observed == kind)
+                .count() as u64
+        };
+        let evaluated = (2..=6).map(count).sum::<u64>();
+        let traffic = crate::summary::traffic(
+            "test-tenant",
+            119_999,
+            batch.accepted(),
+            batch.rejected().len(),
+        );
+        assert_eq!(
+            (traffic.received, traffic.accepted, traffic.rejected),
+            (
+                outcomes.len() as u64,
+                outcomes.len() as u64 - count(0),
+                count(0)
+            )
+        );
+        let rollups = crate::summary::extraction("test-tenant", 119_999, &extracted);
+        assert_eq!(
+            rollups.len(),
+            usize::from(count(1) != 0) + usize::from(evaluated != 0)
+        );
+        for row in rollups {
+            assert_eq!((row.tenant_id.as_str(), row.minute), ("test-tenant", 60));
+            if row.metric_id == Uuid::nil().to_string() {
+                assert_eq!(row.unmatched, count(1));
+                assert_eq!(row.evaluated, 0);
+            } else {
+                assert_eq!(row.metric_id, MetricId::from_u128(2).to_string());
+                assert_eq!(row.unmatched, 0);
+                assert_eq!(row.evaluated, evaluated);
+                assert_eq!(row.filter_skipped, count(2));
+                assert_eq!(row.filter_failed, count(6));
+                assert_eq!(row.value_missed, count(3));
+                assert_eq!(row.extraction_failed, count(4));
+                assert_eq!(row.emitted, count(5));
+            }
+        }
+    }
 }

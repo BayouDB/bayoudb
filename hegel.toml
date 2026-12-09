@@ -1,0 +1,10 @@
+# Keep the normal test commands sufficient to run properties. CI retains
+# Hegel's built-in derandomization and disables the replay database.
+[profiles.development]
+test_cases = 1000
+
+[profiles.ci]
+test_cases = 1000
+
+[profiles.deep]
+test_cases = 5000

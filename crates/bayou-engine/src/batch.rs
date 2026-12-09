@@ -1,5 +1,7 @@
 //! Raw JSON boundary parsing followed by independent Zen `Variable` conversion.
 
+use std::borrow::Borrow;
+
 use bayou_core::JsonKind;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -69,6 +71,22 @@ impl Batch {
             }
         };
 
+        Self::from_raw_elements(elements.into_iter())
+    }
+
+    /// Parse an archive page without letting one record span element boundaries.
+    pub(crate) fn parse_records<'a>(
+        records: impl Iterator<Item = &'a str>,
+    ) -> Result<Self, BatchError> {
+        let elements = records
+            .map(|record| serde_json::from_str::<&RawValue>(record).map_err(not_json))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::from_raw_elements(elements.into_iter())
+    }
+
+    fn from_raw_elements(
+        elements: impl ExactSizeIterator<Item = impl Borrow<RawValue>>,
+    ) -> Result<Self, BatchError> {
         if elements.len() > MAX_EVENTS_PER_REQUEST {
             return Err(BatchError::TooManyEvents {
                 count: elements.len(),
@@ -78,7 +96,8 @@ impl Batch {
 
         let mut events = Vec::with_capacity(elements.len());
         let mut rejected = Vec::new();
-        for (index, raw) in elements.into_iter().enumerate() {
+        for (index, raw) in elements.enumerate() {
+            let raw = raw.borrow();
             if raw.get().trim_start().as_bytes().first() != Some(&b'{') {
                 rejected.push(RejectedEvent {
                     index,
@@ -338,5 +357,104 @@ mod tests {
                 .to_string(),
             "42.5"
         );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use bayou_core::StaticPath;
+    use hegel::{TestCase, generators as gs};
+    use rust_decimal::Decimal;
+
+    #[hegel::test]
+    fn exact_decimal_spellings_preserve_values_and_original_event_text(tc: TestCase) {
+        let scale = tc.draw(gs::integers::<u32>().max_value(28));
+        let coefficient = i128::from(tc.draw(gs::integers::<i64>()));
+        let trailing = tc.draw(gs::integers::<u32>().min_value(1).max_value(8));
+        let zeros = "0".repeat(trailing as usize);
+        let numeric_path = StaticPath::parse("$.fields.x").unwrap();
+        for (coefficient, scale) in [(coefficient, scale), (1, 28), (Decimal::MAX.mantissa(), 0)] {
+            let a = format!(r#"{{"fields": {{"x": {coefficient}e-{scale}}}}}"#);
+            let (whole, fraction) = if coefficient == 0 {
+                ("0".to_owned(), zeros.as_str())
+            } else {
+                (format!("{coefficient}{zeros}"), "00")
+            };
+            let b = format!(
+                r#"{{"fields": {{"x": {whole}.{fraction}E-{}}}}}"#,
+                scale + trailing
+            );
+            let body = format!("[ {a}, null, {b} ]");
+            let batch = Batch::parse(body.as_bytes()).unwrap();
+            assert_eq!(
+                batch.rejected(),
+                &[RejectedEvent {
+                    index: 1,
+                    code: EVENT_MUST_BE_OBJECT
+                }]
+            );
+            assert_eq!(batch.accepted(), 2);
+            let expected = Variable::Number(Decimal::from_i128_with_scale(coefficient, scale));
+            for (event, (index, raw)) in batch.events().iter().zip([(0, &a), (2, &b)]) {
+                assert_eq!(event.index(), index);
+                assert_eq!(event.raw(), raw);
+                assert_eq!(numeric_path.read(event.value()), Some(expected.clone()));
+            }
+        }
+    }
+
+    #[hegel::test]
+    fn batch_parse_accounts_for_each_generated_element_independently(tc: TestCase) {
+        let kinds = tc.draw(gs::vecs(gs::integers::<u8>().max_value(4)).max_size(32));
+        let text = tc.draw(gs::text().max_size(20));
+        let quoted = serde_json::to_string(&text).unwrap();
+        let exponent = tc.draw(gs::integers::<u8>().min_value(29).max_value(100));
+        let elements: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| match kind {
+                0 => format!(r#"{{ "i" : {i}, "text" : {quoted} }}"#),
+                1 => quoted.clone(),
+                2 => format!(r#"{{"inner":[{{"n":1e-{exponent}}}]}}"#),
+                3 => "[]".to_owned(),
+                _ => format!(r#"{{"n":1e{exponent}}}"#),
+            })
+            .collect();
+        let body = format!("[\n{}\n]", elements.join(",\n"));
+        let batch = Batch::parse(body.as_bytes()).unwrap();
+        let expected_events: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .filter(|&(_, &kind)| kind == 0)
+            .map(|(i, _)| (i, elements[i].as_str()))
+            .collect();
+        let expected_rejections: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .filter(|&(_, &kind)| kind != 0)
+            .map(|(index, &kind)| RejectedEvent {
+                index,
+                code: if kind == 2 || kind == 4 {
+                    NUMERIC_OUT_OF_RANGE
+                } else {
+                    EVENT_MUST_BE_OBJECT
+                },
+            })
+            .collect();
+        assert_eq!(
+            batch
+                .events()
+                .iter()
+                .map(|event| (event.index(), event.raw()))
+                .collect::<Vec<_>>(),
+            expected_events
+        );
+        assert_eq!(batch.into_rejected(), expected_rejections);
+        let trailing_value = format!("{body} {quoted}");
+        assert!(matches!(
+            Batch::parse(trailing_value.as_bytes()),
+            Err(BatchError::NotJson { .. })
+        ));
     }
 }

@@ -19,3 +19,6 @@ rust_decimal.workspace = true
 chrono.workspace = true
 zen-expression.workspace = true
 zen-types.workspace = true
+
+[dev-dependencies]
+hegeltest.workspace = true

@@ -41,6 +41,7 @@ tracing-subscriber.workspace = true
 zen-types.workspace = true
 
 [dev-dependencies]
+hegeltest.workspace = true
 bayou-testkit = { path = "../bayou-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 flate2.workspace = true

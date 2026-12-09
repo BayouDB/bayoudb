@@ -3,6 +3,8 @@ import type { ResolvedDerivedMetricVersion } from "../lib/db/derived";
 import type { DerivedCalculation } from "../lib/db/metadata-types";
 import { DERIVED_CLICKHOUSE_BUDGET } from "../lib/clickhouse/client";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { testAsync as property } from "@hegeldev/hegel";
+import { arrays, integers } from "@hegeldev/hegel/generators";
 import { randomUUID } from "node:crypto";
 import schema from "../lib/storage/schema.json";
 import { parseAnalysisRequest } from "../lib/query/analysis-contract";
@@ -87,6 +89,39 @@ test("whole-range sets compare the same metric across days after merging all buc
     expect((await analyze({ kind: "set", output: "intersection_ratio" }, inputs.map(value => ({ ...value, offsetSeconds: 3 * 86400 })), bounds)).series).toEqual([]);
   }
 });
+
+test("range averages merge raw observations in the shifted half-open window", () => property(async (tc) => {
+  const first = tc.draw(integers({ minValue: -1000, maxValue: 1000 }), "firstBucketValue");
+  const second = tc.draw(arrays(integers({ minValue: -1000, maxValue: 1000 }), { minSize: 2, maxSize: 9 }), "secondBucketValues");
+  const offset = tc.draw(integers({ minValue: 0, maxValue: 4 }), "offsetBuckets");
+  const metricVersion = metric("numeric");
+  const originalFrom = Date.parse(shared.from);
+  const shiftedFrom = originalFrom - offset * 30_000;
+  // Include out-of-window observations on both sides, including exactly at the
+  // exclusive end, and use unequal bucket sizes to catch an average of averages.
+  const observations = [[100_000], [first], second, [-100_000]];
+  const rows = observations.flatMap((values, index) => {
+    const time = new Date(shiftedFrom + (index - 1) * 30_000).toISOString().replace("T", " ").replace(".000Z", "");
+    return values.map(value => `('default','${metricVersion.sourceVersionId}','${time}','${time}',30,1,map('region','us'),${value})`);
+  });
+  await ddl(`INSERT INTO metrics_ingest (tenant_id,metric_id,bucket_ts,event_ts,granularity_s,label_hash,labels,value) VALUES ${rows.join(",")}`);
+  const request = parseQueryRequest({
+    ...shared, to: new Date(originalFrom + 60_000).toISOString(), timeMode: "range",
+    offsetSeconds: offset * 30, groupBy: ["region"],
+    source: { kind: "metric", definitionId: metricVersion.definitionId, aggregation: { kind: "avg" } },
+  });
+  const result = await executeQueryUsing(request, {
+    resolve: async () => [metricVersion], execute,
+    executeDerived: async () => { throw new Error("unexpected derived query"); },
+  }, "default");
+  expect(result.series).toHaveLength(1);
+  expect(result.series[0]!.labels).toEqual({ region: "us" });
+  expect(result.series[0]!.points).toHaveLength(1);
+  const point = result.series[0]!.points[0]!;
+  expect(point.bucket).toBe(new Date(originalFrom).toISOString());
+  expect(point.value).toBeCloseTo(second.reduce((sum, value) => sum + value, first) / (second.length + 1), 10);
+  // Each case hits the live database; the pure query properties use the full profile.
+}, { testCases: 30 }), 60_000);
 
 test("an empty reference sketch omits an intersection ratio", async () => {
   const empty = metric("string"); metadata.push(empty);

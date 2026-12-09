@@ -7,12 +7,14 @@ The controller is an independent Go 1.27.2 module. From this directory:
 
 ```sh
 make generate   # DeepCopy implementations and structural CRD with CEL validation
-make test       # pure resource tests, race detector, vet
+make test       # resource, admission and reconciler properties; race detector and vet
 make test-api   # downloads a disposable kube-apiserver + etcd; no Docker needed
 make build
 ```
 
-`test-api` exercises real server-side apply and CRD admission, HPA field ownership,
+The property tests use Hegel's native Go runtime; see [test setup](../docs/testing.md).
+`test-api` runs the live API suite separately (without rerunning the properties).
+It exercises real server-side apply and CRD admission, HPA field ownership,
 database selection, database readiness, migration quiescence (including terminating
 pods), failure/retry, credential retention and loss, drift repair, and refusal to
 adopt unrelated resources. It does not run kubelet, Deployments, Jobs, or database

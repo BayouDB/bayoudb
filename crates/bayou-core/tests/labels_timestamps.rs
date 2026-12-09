@@ -240,3 +240,96 @@ fn filter_and_value_run_before_label_and_timestamp_extraction() {
     assert_eq!(summary.filter, FilterOutcome::Skipped);
     assert!(rows.is_empty());
 }
+
+#[hegel::test]
+fn epoch_timestamp_encodings_match_exact_rational_floor(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let millis = tc.draw(gs::booleans());
+    let fallback = tc.draw(gs::booleans());
+    let clock = tc.draw(gs::sampled_from(&[-1, 37, i64::from(u32::MAX) + 1]));
+    let scale = tc.draw(gs::integers::<u32>().max_value(28));
+    let coefficient = i128::from(tc.draw(gs::integers::<i64>()));
+    let denominator = 10i128.pow(scale) * if millis { 1000 } else { 1 };
+    let encoding = if millis {
+        TimestampEncoding::EpochMillis
+    } else {
+        TimestampEncoding::EpochSeconds
+    };
+    let policy = if fallback {
+        TimestampFailurePolicy::WallClockFallback
+    } else {
+        TimestampFailurePolicy::RejectOutput
+    };
+    let compiled = definition(vec![], field(encoding, policy));
+    // Some divisions exceed Decimal's 28-digit scale. Test both broad inputs
+    // and an instant immediately below 0 or 1 second in the millisecond case.
+    let tiny_negative = -i128::from(tc.draw(gs::integers::<u8>().min_value(1)));
+    let units = if millis { 1000 } else { 1 };
+    for (coefficient, scale, denominator) in [
+        (coefficient, scale, denominator),
+        (tiny_negative, 28, 10i128.pow(28) * units),
+        (1000 * 10i128.pow(25) - 1, 25, 10i128.pow(25) * units),
+    ] {
+        let decimal = rust_decimal::Decimal::from_i128_with_scale(coefficient, scale);
+        let source = event(&format!(r#"{{"value":1,"timestamp":{decimal}}}"#));
+        let expected = u32::try_from(coefficient.div_euclid(denominator))
+            .ok()
+            .or_else(|| {
+                if fallback {
+                    u32::try_from(clock).ok()
+                } else {
+                    None
+                }
+            });
+        let mut rows = Vec::new();
+        let result = compiled.evaluate_into(&source, clock, &mut rows);
+        assert_eq!(
+            rows.first().map(|row| row.event_ts()),
+            expected.map(i64::from),
+            "timestamp {decimal}, {encoding:?}"
+        );
+        assert_eq!(
+            result.failure,
+            expected
+                .is_none()
+                .then_some(EvaluationFailure::TimestampExtraction)
+        );
+        assert_eq!(rows.len(), usize::from(expected.is_some()));
+        if let Some(seconds) = expected {
+            assert_eq!(rows[0].bucket_ts(), i64::from(seconds / 30 * 30));
+        }
+    }
+}
+
+#[hegel::test]
+fn equivalent_rfc3339_offsets_resolve_to_the_same_whole_second(tc: hegel::TestCase) {
+    use chrono::{DateTime, FixedOffset, SecondsFormat};
+    use hegel::generators as gs;
+
+    let second = tc.draw(gs::integers::<u32>());
+    let nanos = tc.draw(gs::integers::<u32>().max_value(999_999_999));
+    let offset = tc.draw(gs::integers::<i32>().min_value(-1439).max_value(1439));
+    let utc = DateTime::from_timestamp(i64::from(second), nanos).unwrap();
+    let offset = FixedOffset::east_opt(60 * offset).unwrap();
+    let compiled = definition(
+        vec![],
+        field(
+            TimestampEncoding::Iso8601,
+            TimestampFailurePolicy::RejectOutput,
+        ),
+    );
+    for timestamp in [
+        utc.to_rfc3339_opts(SecondsFormat::Nanos, true),
+        utc.with_timezone(&offset)
+            .to_rfc3339_opts(SecondsFormat::Nanos, false),
+    ] {
+        let source = event(&format!(r#"{{"value":1,"timestamp":"{timestamp}"}}"#));
+        let mut rows = Vec::new();
+        assert_eq!(
+            compiled.evaluate_into(&source, -1, &mut rows).rows_emitted,
+            1
+        );
+        assert_eq!(rows[0].event_ts(), i64::from(second));
+    }
+}

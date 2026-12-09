@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { BayouTemplating, hasTemplate } from "../src/templating";
 import { templateService } from "./template-service";
 import type { BayouQuery } from "../src/types";
@@ -133,3 +135,51 @@ test("time offsets resolve scalar variables for targets and inputs without alter
   expect(query.equation!.inputs[0]!.offsetSeconds).toBe("$offset");
   expect(() => new BayouTemplating(templateService({ offset: ["1d", "1w"] })).query(query)).toThrow();
 });
+
+test("unformatted references expand as a literal Cartesian product, with repeated tokens correlated", () =>
+  hegel.test(tc => {
+    const literal = gs.text({ alphabet: "a,\"'%\\é中\0\n$[]{}", maxSize: 24 });
+    const left = [...tc.draw(gs.sets(literal, { minSize: 1, maxSize: 7 }), "left")];
+    const right = [...tc.draw(gs.sets(literal, { minSize: 1, maxSize: 7 }), "right")];
+    const token = tc.draw(gs.sampledFrom(["$left", "${left}", "[[left]]"]));
+    const template = new BayouTemplating(templateService({ left, right }));
+    expect(hasTemplate(`${token}/$right`)).toBe(true);
+    expect(template.values(`<${token}>:$right:<${token}>`)).toEqual(
+      left.flatMap(a => right.map(b => `<${a}>:${b}:<${a}>`)),
+    );
+  }));
+
+test("filter expansions admit exactly 50 distinct selections and reject larger selections", () =>
+  hegel.test(tc => {
+    const count = tc.draw(gs.oneOf(gs.sampledFrom([49, 50, 51]), gs.integers({ minValue: 49, maxValue: 100 })));
+    const prefix = tc.draw(gs.text({ maxSize: 12 }));
+    const values = Array.from({ length: count }, (_, i) => `${prefix}:${i}`);
+    const template = new BayouTemplating(templateService({ region: values, duplicate: values[0]! }));
+    const filters = [{ label: "region", op: "in" as const, values: ["$region", "$duplicate"] }];
+    if (count <= 50) expect(template.filters(filters)).toEqual([{ ...filters[0], values }]);
+    else expect(() => template.filters(filters)).toThrow("more than 50");
+  }));
+
+test("interpolation reports empty, unknown, and ambiguous selections in the active scope only", () =>
+  hegel.test(tc => {
+    const invalid = tc.draw(gs.sampledFrom(["empty", "missing", "multi"] as const));
+    const values = tc.draw(gs.arrays(gs.text({ maxSize: 12 }), { minSize: 2, maxSize: 8, unique: true }));
+    const scoped = tc.draw(gs.text({ maxSize: 12 }));
+    const saved: BayouQuery = { refId: "A", namespaceId: `$${invalid}`, timeMode: "range", bucketSeconds: "$missing" };
+    const srv = templateService({ empty: [], multi: values });
+    expect(() => new BayouTemplating(srv).query(saved)).toThrow({ empty: "no selected values", missing: "Unresolved", multi: "more than 1" }[invalid]);
+    expect(new BayouTemplating(srv, { [invalid]: { value: scoped, text: "selection" } }).query(saved)).toMatchObject({ namespaceId: scoped, bucketSeconds: undefined });
+    expect(saved.namespaceId).toBe(`$${invalid}`);
+    expect(saved.bucketSeconds).toBe("$missing");
+  }));
+
+test("formula substitutions preserve signed decimal numbers and reject nonnumeric selections", () =>
+  hegel.test(tc => {
+    const number = tc.draw(gs.integers({ minValue: -100_000, maxValue: 100_000 }));
+    const power = tc.draw(gs.integers({ minValue: -20, maxValue: 20 }));
+    const numeric = `${number}.5e${power}`;
+    const invalid = tc.draw(gs.sampledFrom(["", "NaN", "Infinity", "1e309", `${numeric}x`, `${numeric} + 1`, "0x20"]));
+    const template = new BayouTemplating(templateService({ numeric: ` ${numeric} `, invalid }));
+    expect(template.expression("A * $numeric")).toBe(`A * (${numeric})`);
+    expect(() => template.expression("A * $invalid")).toThrow("one finite number");
+  }));

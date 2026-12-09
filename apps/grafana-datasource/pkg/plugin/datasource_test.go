@@ -3,6 +3,8 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -173,5 +175,95 @@ func TestAnalysisUnitsAndEstimateMetadataSurviveBackendMapping(t *testing.T) {
 	}
 	if frames[0].Fields[0].Config.Unit != "s" || len(frames[0].Meta.Notices) != 1 || frames[0].Meta.Notices[0].Text != "Estimate" || frames[0].Meta.Custom == nil {
 		t.Fatalf("analysis metadata lost: %+v", frames[0])
+	}
+}
+
+func TestNewRejectsOriginWithoutBareAuthority(t *testing.T) {
+	for _, origin := range []string{"https://example.test?", "https://example.test#", "https://:443"} {
+		t.Run(origin, func(t *testing.T) {
+			options, _ := json.Marshal(map[string]string{"apiUrl": origin})
+			instance, err := New(context.Background(), backend.DataSourceInstanceSettings{
+				JSONData: options, DecryptedSecureJSONData: map[string]string{"queryKey": "byq_test-key"},
+			})
+			if err == nil {
+				instance.(*Datasource).Dispose()
+				t.Fatal("accepted an origin that is not a bare HTTP(S) authority")
+			}
+		})
+	}
+}
+
+func TestQueryTimestampIntegrity(t *testing.T) {
+	for _, tc := range []struct {
+		label, times, numbers string
+		want                  []int64
+	}{
+		{"adjacent integers beyond float precision", `[9007199254740992,9007199254740993]`, `[1,null]`, []int64{9007199254740992, 9007199254740993}},
+		{"signed bounds", `[-9223372036854775808,9223372036854775807]`, `[null,1]`, []int64{-9223372036854775808, 9223372036854775807}},
+		{"distinct fractions in one millisecond", `[0.1,0.2]`, `[1,2]`, nil},
+		{"negative fraction", `[-0.5]`, `[1]`, nil},
+		{"out of range", `[9223372036854775808]`, `[1]`, nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			length := strings.Count(tc.numbers, ",") + 1
+			payload := fmt.Sprintf(`{"frames":[{"length":%d,"fields":[{"type":"time","values":%s},{"type":"number","values":%s}]}]}`, length, tc.times, tc.numbers)
+			d := newTestDatasource(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(payload)) })
+			frames, err := d.query(context.Background(), dataQuery("A"))
+			if tc.want == nil {
+				if err == nil || frames != nil {
+					t.Fatalf("expected no frames and a timestamp error, got %v, %v", frames, err)
+				}
+				return
+			}
+			if err != nil || len(frames) != 1 {
+				t.Fatalf("expected one exact time series, got %v, %v", frames, err)
+			}
+			for i, want := range tc.want {
+				if got := frames[0].Fields[0].At(i).(time.Time).UnixMilli(); got != want {
+					t.Fatalf("timestamp %d: got %d, want %d", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestQueryMapsAdapterPointLimit(t *testing.T) {
+	const pointLimit = 50_000
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	timestamps := make([]int64, pointLimit)
+	values := make([]*float64, pointLimit)
+	for i := range timestamps {
+		timestamps[i] = start + int64(i)*1000
+		if i%3 != 0 {
+			value := float64(i) / 4
+			values[i] = &value
+		}
+	}
+	payload, err := json.Marshal(map[string]any{"frames": []any{map[string]any{"length": pointLimit, "fields": []any{
+		map[string]any{"type": "time", "values": timestamps}, map[string]any{"type": "number", "values": values},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := fixedQueryResponse(string(payload))
+	frames, err := d.query(context.Background(), dataQuery("A"))
+	if err != nil || len(frames) != 1 || frames[0].Rows() != pointLimit {
+		t.Fatalf("did not map %d points: %v, %v", pointLimit, frames, err)
+	}
+	for i, want := range values {
+		timeField, numberField := frames[0].Fields[0], frames[0].Fields[1]
+		got := numberField.At(i).(*float64)
+		if timeField.At(i).(time.Time).UnixMilli() != timestamps[i] || (got == nil) != (want == nil) || (want != nil && *got != *want) {
+			t.Fatalf("point %d did not survive mapping", i)
+		}
+	}
+}
+
+func TestCallAcceptsResponseAtBudget(t *testing.T) {
+	payload := strings.Repeat("x", maxResponseBytes)
+	d := newTestDatasource(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, payload) })
+	got, err := d.call(context.Background(), "/api/query/v1/metadata", nil)
+	if err != nil || string(got) != payload {
+		t.Fatalf("at response budget: got %d bytes and error %v, want %d bytes", len(got), err, len(payload))
 	}
 }

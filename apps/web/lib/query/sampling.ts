@@ -59,11 +59,17 @@ FORMAT JSONEachRow`;
 export type SampledSeries = { identity: string; measurementIndex: number; labels: Record<string, string>; points: SampledPoint[]; sampling: SamplingMetadata };
 const invalid = () => new ApplicationError("upstream", "Aggregate query service returned invalid data");
 
+function sampleCounter(value: unknown): number {
+  // ClickHouse quotes 64-bit integers in JSONEachRow by default.
+  if (typeof value === "string" && /^(0|[1-9]\d*)$/.test(value)) return Number(value);
+  return typeof value === "number" ? value : NaN;
+}
+
 export function parseSampledSeries(text: string, request: SamplingRequest): SampledSeries[] {
   let rows: unknown[];
   try { rows = text.trim() ? text.trimEnd().split("\n").map(line => JSON.parse(line)) : []; } catch { throw invalid(); }
   const series = new Map<string, SampledSeries>();
-  const runs = new Map<string, { seen: number; expected: number }>();
+  const runs = new Map<string, { seen: number; expected: number; perRun: number }>();
   let displayPoints = 0;
   for (const candidate of rows) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw invalid();
@@ -74,7 +80,7 @@ export function parseSampledSeries(text: string, request: SamplingRequest): Samp
     const entries = Object.entries(row.labels);
     if (entries.some(([, value]) => typeof value !== "string")) throw invalid();
     const labels = Object.fromEntries(entries.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) as Record<string, string>;
-    const [measurementIndex, runIndex, originalPoints, runCount, perRun, effective] = [row.measurement_index, row.run_index, row.original_points, row.run_count, row.per_run_budget, row.effective_budget].map(Number);
+    const [measurementIndex, runIndex, originalPoints, runCount, perRun, effective] = [row.measurement_index, row.run_index, row.original_points, row.run_count, row.per_run_budget, row.effective_budget].map(sampleCounter);
     if (![measurementIndex, runIndex, originalPoints, runCount, perRun, effective].every(Number.isSafeInteger) || measurementIndex! < 0 || runIndex! < 1 || runIndex! > runCount! || originalPoints! < 1 || perRun! < 1 || effective! < 1 || effective! > request.downsample!.maxPointsPerSeries || row.points.length > perRun!) throw invalid();
     const key = JSON.stringify([row.identity, measurementIndex, labels]);
     let current = series.get(key);
@@ -86,10 +92,10 @@ export function parseSampledSeries(text: string, request: SamplingRequest): Samp
         effectiveMaxPoints: effective!,
       } };
       series.set(key, current);
-      runs.set(key, { seen: 0, expected: runCount! });
+      runs.set(key, { seen: 0, expected: runCount!, perRun: perRun! });
     }
     const progress = runs.get(key)!;
-    if (runIndex !== progress.seen + 1 || runCount !== progress.expected || originalPoints !== current.sampling.originalPoints || effective !== current.sampling.effectiveMaxPoints) throw invalid();
+    if (runIndex !== progress.seen + 1 || runCount !== progress.expected || perRun !== progress.perRun || originalPoints !== current.sampling.originalPoints || effective !== current.sampling.effectiveMaxPoints) throw invalid();
     progress.seen++;
     for (const [index, point] of row.points.entries()) {
       if (!Array.isArray(point) || point.length !== 2 || !point.every(v => typeof v === "number" && Number.isFinite(v))) throw invalid();

@@ -92,14 +92,13 @@ fn exact_decimal(text: &str) -> Option<Decimal> {
     {
         return None;
     }
-    let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
-    let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
-    let trailing = mantissa.bytes().rev().take_while(|b| *b == b'0').count();
+    let digits = whole.bytes().chain(fractional.bytes());
+    // Count trailing zero digits across the decimal point before building the
+    // coefficient: `10.0e-29` must normalize the same way as `1e-28`.
+    let trailing = digits.clone().rev().take_while(|b| *b == b'0').count();
+    let significant = whole.len() + fractional.len() - trailing;
     let mut coefficient = 0i128;
-    for digit in trimmed.bytes().filter(|b| *b != b'.') {
-        if !digit.is_ascii_digit() {
-            return None;
-        }
+    for digit in digits.take(significant) {
         coefficient = coefficient
             .checked_mul(10)?
             .checked_add(i128::from(digit - b'0'))?;
@@ -108,7 +107,7 @@ fn exact_decimal(text: &str) -> Option<Decimal> {
         return Some(Decimal::ZERO);
     }
     let exponent: i64 = exponent.parse().ok()?;
-    let scale = (fraction as i64)
+    let scale = (fractional.len() as i64)
         .checked_sub(exponent)?
         .checked_sub(trailing as i64)?;
     if scale > 28 {

@@ -1,10 +1,7 @@
 # Testing strategy
 
-This document settles one thing Phase 0 owes every later phase: **how integration
-tests get their ClickHouse and Postgres, and how they stay out of each other's
-way.** It is a decision, not a menu. Task 10's end-to-end ingest test and
-everything after it should be implementable from this page without reopening the
-question.
+This document describes which tests run in each layer, how to run them, and how
+live tests isolate their ClickHouse and Postgres state.
 
 CI reports live API integration and each browser acceptance mode as separate
 steps. Once Chromium is installed, all browser modes run even if an earlier
@@ -14,10 +11,45 @@ erase an earlier failure's trace.
 Mode-independent browser suites run once alongside Phase 4; subsequent steps
 select their mode's test file rather than repeat the same shared journeys.
 
+## Property tests
+
+Use [Hegel](https://hegel.dev/) for contracts that hold across inputs: exact
+round-trips, invariants, state transitions, and agreement with a simple reference
+model. Prefer generators that construct valid domain inputs, plus separate
+properties for near-valid rejected inputs. Check what output means, not just
+whether it looks valid. Keep examples for fixed wire encodings, documented
+corner cases, and reduced regressions. Keep live and browser tests for outcomes
+that depend on real services or UI behavior.
+
+Properties run as part of the normal test targets, with no database services:
+
+```sh
+cargo test --workspace --locked
+(cd operator && make test)
+(cd apps/grafana-datasource && bun run test:backend && bun test)
+(cd apps/web && bun run test)
+```
+
+The Hegel development dependencies supply the engine on supported platforms;
+no Python runtime or test server is needed. Use the pinned Bun version for both
+TypeScript suites. The root `hegel.toml` sets a budget of 1,000 generated cases per
+local or CI property. Hegel may finish sooner when it exhausts a finite input
+space. CI uses Hegel's deterministic profile; local runs can save and replay
+shrunk counterexamples in ignored `.hegel/` directories. Use
+`HEGEL_DEFAULT_PROFILE=deep` for 5,000 cases or `HEGEL_TEST_CASES` for a custom
+budget. When changing the profile or seed, pass `-count=1` to `go test` to force
+execution rather than relying on Go's cached result. When investigating a failure,
+keep the reported minimized input and record it as an ordinary regression if the
+contract warrants it; the local replay database is not checked in.
+
+The live ClickHouse range-average property in `query-analysis.sql.live.ts` uses
+30 cases because each case performs a real insert and query.
+
 ## Kubernetes operator
 
-From `operator/`, `make test` runs resource tests, Go's race detector and vet;
-`make test-api` downloads a disposable Kubernetes API server and etcd and exercises
+From `operator/`, `make test` runs resource and admission properties under Go's
+race detector, then vet. `make test-api` runs only the live API suite, using a
+disposable Kubernetes API server and etcd to exercise
 CRD admission, server-side apply, migration gates, database readiness, HPA field
 ownership, drift repair and retained credentials. No Docker or cluster is required.
 These tests simulate workload status, not container execution. Container image

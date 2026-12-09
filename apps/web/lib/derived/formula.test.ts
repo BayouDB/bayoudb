@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 
 import { MAX_DERIVED_FORMULA_NODES, type DerivedFormulaNode } from "../db/metadata-types";
 import { compileFormulaExpression } from "../ui/derived-authoring-model";
@@ -108,4 +110,99 @@ describe("minimumBucketSeconds", () => {
     expect(minimumBucketSeconds([30, 60])).toBe(60);
     expect(minimumBucketSeconds([30])).toBe(30);
   });
+});
+
+const formulaOps = gs.sampledFrom(["+", "-", "*", "/"] as const);
+const sparseAliases = [{ slot: 1, alias: "source_a" }, { slot: 4, alias: "b" }, { slot: 7, alias: "total_7" }];
+const sparseAliasMap = new Map(sparseAliases.map(({ slot, alias }) => [slot, alias]));
+const formulaTrees = gs.recursive<DerivedFormulaNode>(
+  gs.oneOf(
+    gs.sampledFrom(sparseAliases).map(({ slot }) => input(slot)),
+    gs.oneOf(gs.just(-0), gs.floats({ allowNan: false, allowInfinity: false })).map(constant),
+  ),
+  children => gs.oneOf(
+    children.map(operand => ({ kind: "negate", operand })),
+    gs.tuples(formulaOps, children, children).map(([op, lhs, rhs]) => binary(op, lhs, rhs)),
+  ),
+  { maxDepth: 6, maxLeaves: 16 },
+);
+
+function formulaOracle(ast: DerivedFormulaNode) {
+  const stack = [ast];
+  let nodeCount = 0;
+  const slots = new Set<number>();
+  while (stack.length) {
+    const node = stack.pop()!;
+    nodeCount++;
+    if (node.kind === "input") slots.add(node.slot);
+    else if (node.kind === "binary") stack.push(node.left, node.right);
+    else if (node.kind === "negate") stack.push(node.operand);
+  }
+  return { ok: true as const, ast: JSON.parse(JSON.stringify(ast)) as DerivedFormulaNode, nodeCount, usedSlots: sparseAliases.map(({ slot }) => slot).filter(slot => slots.has(slot)) };
+}
+
+test("editable and display formula text reopen the same tree and sparse input slots", () => hegel.test(tc => {
+  const ast = tc.draw(formulaTrees);
+  const expected = formulaOracle(ast);
+  expect(compileFormulaExpression(renderFormulaText(ast, sparseAliasMap), sparseAliases)).toEqual(expected);
+  expect(compileFormulaExpression(renderFormulaSummary(ast, sparseAliasMap), sparseAliases)).toEqual(expected);
+  expect(countFormulaNodes(ast)).toBe(expected.nodeCount);
+  expect(formulaSlots(ast)).toEqual(expected.usedSlots);
+}), 30_000);
+
+test("unparenthesized arithmetic binds products first and subtracts left-to-right", () => hegel.test(tc => {
+  const factors = tc.draw(gs.arrays(gs.integers({ minValue: 1, maxValue: 10_000 }), { minSize: 4, maxSize: 4 }));
+  const [a, b, c, d] = factors as [number, number, number, number];
+  const multiply = tc.draw(gs.sampledFrom(["*", "×"]));
+  const minus = tc.draw(gs.sampledFrom(["-", "−"]));
+  const divide = tc.draw(gs.sampledFrom(["/", "÷"]));
+  const whitespace = tc.draw(gs.sampledFrom(["", " ", "\n", "\t"]));
+  const source = ["source_a", minus, String(a), multiply, String(b), divide, String(c), minus, String(d)].join(whitespace);
+  const expected = binary("-", binary("-", input(1), binary("/", binary("*", constant(a), constant(b)), constant(c))), constant(d));
+  expect(compileFormulaExpression(source, sparseAliases)).toEqual({ ok: true, ast: expected, nodeCount: 9, usedSlots: [1] });
+}));
+
+test("formula diagnostics identify a trailing operand or bracket at its original offset", () => hegel.test(tc => {
+  const count = tc.draw(gs.integers({ minValue: 0, maxValue: 15 }));
+  const prefix = `(source_a${" + b".repeat(count)})`;
+  const whitespace = tc.draw(gs.sampledFrom(["", " ", "\n\t"]));
+  const trailing = tc.draw(gs.sampledFrom([")", "7", "(b)"]));
+  const start = prefix.length + whitespace.length;
+  expect(compileFormulaExpression(prefix + whitespace + trailing, sparseAliases)).toMatchObject({ ok: false, start, end: start + 1 });
+}));
+
+test("formula compiler and renderers agree at the node boundary", () => hegel.test(tc => {
+  const count = 64 + tc.draw(gs.integers({ minValue: -2, maxValue: 3 }));
+  const leaf = tc.draw(gs.sampledFrom(sparseAliases));
+  const ast = Array.from({ length: count - 1 }).reduce<DerivedFormulaNode>(
+    operand => ({ kind: "negate", operand }), input(leaf.slot),
+  );
+  const compiled = compileFormulaExpression("-".repeat(count - 1) + leaf.alias, sparseAliases);
+  if (count <= 64) {
+    expect(compiled).toEqual({ ok: true, ast, nodeCount: count, usedSlots: [leaf.slot] });
+    expect(compileFormulaExpression(renderFormulaText(ast, sparseAliasMap), sparseAliases)).toEqual(compiled);
+  } else {
+    expect(compiled).toMatchObject({ ok: false, message: "A formula holds at most 64 steps" });
+    expect(() => renderFormulaText(ast, sparseAliasMap)).toThrow(FormulaShapeError);
+    expect(() => renderFormulaSummary(ast, sparseAliasMap)).toThrow(FormulaShapeError);
+  }
+}));
+
+test("minimumBucketSeconds matches the first shared boundary, independent of driver order", () => hegel.test(tc => {
+  const resolutions = tc.draw(gs.arrays(gs.integers({ minValue: 1, maxValue: 12 }), { minSize: 1, maxSize: 5 }));
+  let candidate = 1;
+  while (resolutions.some(width => candidate % width !== 0)) candidate++;
+  expect(minimumBucketSeconds(resolutions)).toBe(candidate);
+  expect(minimumBucketSeconds([...resolutions].reverse())).toBe(candidate);
+}));
+
+test("formula guards reject an oversized expression or tree before deep traversal", () => {
+  const count = 100_000;
+  let ast = input(1);
+  for (let i = 0; i < count; i++) ast = { kind: "negate", operand: ast };
+  expect(() => countFormulaNodes(ast)).toThrow(FormulaShapeError);
+  expect(() => formulaSlots(ast)).toThrow(FormulaShapeError);
+  expect(() => renderFormulaText(ast, sparseAliasMap)).toThrow(FormulaShapeError);
+  expect(() => renderFormulaSummary(ast, sparseAliasMap)).toThrow(FormulaShapeError);
+  expect(compileFormulaExpression("-".repeat(count) + "source_a", sparseAliases)).toMatchObject({ ok: false, message: "A formula holds at most 2048 characters" });
 });

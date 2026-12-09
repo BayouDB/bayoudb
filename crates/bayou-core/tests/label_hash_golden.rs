@@ -394,3 +394,80 @@ fn swapping_a_key_and_its_value_changes_the_hash() {
         228521077790918532720069428810534723690,
     );
 }
+
+fn take_label_field<'a>(bytes: &mut &'a [u8]) -> &'a [u8] {
+    let (len, rest) = bytes.split_at(4);
+    let (field, rest) = rest.split_at(u32::from_le_bytes(len.try_into().unwrap()) as usize);
+    *bytes = rest;
+    field
+}
+
+#[hegel::test]
+fn canonical_label_bytes_decode_to_the_sorted_last_write_per_key(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    use std::collections::BTreeMap;
+
+    let keys = tc.draw(gs::vecs(gs::text().alphabet("ab\n\0é界🦆").max_size(4)).max_size(30));
+    let mut labels = LabelSet::new();
+    let mut expected = BTreeMap::new();
+    for key in keys {
+        let value = tc.draw(gs::text().max_size(64));
+        assert_eq!(
+            labels.insert(key.clone(), value.clone()),
+            expected.insert(key, value)
+        );
+    }
+    let bytes = labels.canonical_bytes();
+    let (count, mut fields) = bytes.split_at(4);
+    assert_eq!(
+        u32::from_le_bytes(count.try_into().unwrap()) as usize,
+        expected.len()
+    );
+    for (key, value) in &expected {
+        assert_eq!(take_label_field(&mut fields), key.as_bytes());
+        assert_eq!(take_label_field(&mut fields), value.as_bytes());
+        assert_eq!(labels.get(key), Some(value.as_str()));
+    }
+    assert!(fields.is_empty());
+    assert_eq!(
+        labels.rendered_bytes(),
+        bytes.len() - 4 - 8 * expected.len()
+    );
+}
+
+#[hegel::test]
+fn label_hash_uses_the_reference_digest_of_the_frozen_record(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    use siphasher::sip128::SipHasher24;
+
+    let values = tc.draw(gs::vecs(gs::text().max_size(40)).max_size(20));
+    let mut pairs: Vec<_> = values
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| (format!("é{}/\0", 20 - i), value))
+        .collect();
+    pairs.sort_unstable();
+    let record: Vec<_> = (pairs.len() as u32)
+        .to_le_bytes()
+        .into_iter()
+        .chain(
+            pairs
+                .iter()
+                .flat_map(|(key, value)| [key, value])
+                .flat_map(|field| {
+                    (field.len() as u32)
+                        .to_le_bytes()
+                        .into_iter()
+                        .chain(field.bytes())
+                }),
+        )
+        .collect();
+    let expected =
+        u128::from_le_bytes(SipHasher24::new_with_key(&[0; 16]).hash(&record).as_bytes());
+    for labels in [
+        LabelSet::from_pairs(pairs.iter().cloned()),
+        pairs.into_iter().rev().collect(),
+    ] {
+        assert_eq!(labels.label_hash(), expected);
+    }
+}

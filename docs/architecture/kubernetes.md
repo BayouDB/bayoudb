@@ -28,7 +28,9 @@ Deleting a Secret is never a rotation mechanism: back up the storage encryption
 key with Postgres or saved ClickHouse credentials become unreadable. A retained
 Secret can be reused by recreating the same instance name in the same namespace.
 
-Public console and ingestion origins require HTTPS. An optional Ingress routes
+A cluster name must start with a lowercase letter and be a DNS label so it can
+prefix the generated Service names. Public console and ingestion origins require
+HTTPS and distinct hostnames (compared without case). An optional Ingress routes
 both hosts using a user-provided TLS Secret. Engines poll the console HTTPS origin
 and web calls the ingestion HTTPS origin, preserving the authenticated transport
 contracts without plaintext cluster-network exceptions. These origins must resolve
@@ -49,6 +51,8 @@ and all application pods (including terminating pods) must disappear. Failed Job
 keep the applications stopped and report `MigrationFailed`; after correcting the
 cause, delete the failed Job to retry. Completed Jobs are retained as migration
 receipts; deleting one deliberately repeats the idempotent migration workflow.
+A rollback to a completed receipt still waits for other active initialization
+Jobs and nonterminal initialization pods before resuming the applications.
 Database health gates Job creation. External database reachability is checked by
 the Job itself. No historical destructive ClickHouse SQL chain is replayed.
 
@@ -60,7 +64,9 @@ instance. The operator never discovers or migrates unrelated database services.
 ## Scaling and availability
 
 Web and engine independently select fixed replicas or CPU-based autoscaling/v2
-HPAs. CPU requests are always supplied. The controller omits Deployment replicas
+HPAs. CPU requests are always supplied, and synthesized CPU and memory requests
+are capped by explicit limits. Application readiness waits for available updated
+replicas; old replicas cannot stand in for the current rollout. The controller omits Deployment replicas
 while an HPA owns scaling, and reinstates explicit replicas when autoscaling is
 disabled. A Metrics Server is required. Databases never receive HPAs. This follows
 the [Kubernetes HPA contract](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/).

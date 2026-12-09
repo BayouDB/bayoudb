@@ -4,6 +4,8 @@ import path from "node:path";
 import { expect, test } from "bun:test";
 
 const root = path.resolve(import.meta.dirname, "..");
+// A cold Go cache must cross-compile both Linux executables.
+const crossBuildTimeoutMs = 180_000;
 
 test("generated plugin uses the datasource-configured origin and secure authorization template", async () => {
   const result = Bun.spawnSync([process.execPath, "run", "scripts/build.mjs"], {
@@ -12,6 +14,7 @@ test("generated plugin uses the datasource-configured origin and secure authoriz
     env: { ...process.env, BAYOU_GRAFANA_API_URL: "https://ignored.example.com" },
     stdout: "pipe",
     stderr: "pipe",
+    timeout: crossBuildTimeoutMs,
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const dist = path.join(root, "dist");
@@ -43,4 +46,4 @@ test("generated plugin uses the datasource-configured origin and secure authoriz
   expect(plugin.info.version).toBe(`0.1.0+${digest}`);
   expect(plugin.info.logos).toEqual({ small: "img/logo.png", large: "img/logo.png" });
   expect(await Bun.file(path.join(dist, plugin.info.logos.small)).exists()).toBe(true);
-});
+}, crossBuildTimeoutMs + 5000);

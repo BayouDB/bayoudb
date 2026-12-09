@@ -8,11 +8,12 @@ generate:
 	go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) crd paths=./api/... output:crd:artifacts:config=../deploy/helm/bayoudb-operator/crds
 
 test:
-	go test -race ./...
+	go test -race -count=1 ./...
 	go vet ./...
 
 test-api:
-	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_TOOL_VERSION) use -p path $(ENVTEST_K8S_VERSION))" go test -race ./... -count=1
+	assets="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_TOOL_VERSION) use -p path $(ENVTEST_K8S_VERSION))" && \
+		test -n "$$assets" && KUBEBUILDER_ASSETS="$$assets" go test -race ./internal/controller -run '^TestReconcileAPI$$' -count=1
 
 build:
 	go build -o /tmp/bayoudb-operator ./cmd

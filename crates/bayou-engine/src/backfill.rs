@@ -74,15 +74,8 @@ pub fn extract_page(
     schedule: &crate::RuntimeSchedule,
     page: &[ArchivedEvent],
 ) -> Result<Vec<MetricRow>, &'static str> {
-    let mut body = String::from("[");
-    for (index, event) in page.iter().enumerate() {
-        if index > 0 {
-            body.push(',');
-        }
-        body.push_str(&event.payload);
-    }
-    body.push(']');
-    let batch = Batch::parse(body.as_bytes()).map_err(|_| "evaluation_failed")?;
+    let batch = Batch::parse_records(page.iter().map(|event| event.payload.as_str()))
+        .map_err(|_| "evaluation_failed")?;
     if !batch.rejected().is_empty() {
         return Err("evaluation_failed");
     }
@@ -205,7 +198,7 @@ async fn claim_and_run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn snapshot() -> RuntimeSnapshot {
+    pub(super) fn snapshot() -> RuntimeSnapshot {
         let wire: WireSnapshot = serde_json::from_value(json!({
             "schemaVersion":6,"snapshotVersion":"1","storage":null,
             "tenants":[{"tenantId":"default","ingestionApiKeys":[],
@@ -259,4 +252,71 @@ mod tests {
             Err("evaluation_failed")
         );
     }
+}
+
+#[cfg(test)]
+#[hegel::test]
+fn replay_requires_one_complete_object_per_archived_record(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let whitespace = tc.draw(gs::text().alphabet(" \t\n\r").max_size(8));
+    let raw = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => "",
+        1 => "null",
+        2 => "[]",
+        _ => "{}, {}",
+    };
+    let root = tests::snapshot();
+    let page = [ArchivedEvent {
+        event_id: Uuid::nil(),
+        received_at_ms: 0,
+        payload: format!("{whitespace}{raw}{whitespace}"),
+    }];
+    assert_eq!(
+        extract_page(&root.tenants["default"].schedule, &page),
+        Err("evaluation_failed")
+    );
+}
+
+#[cfg(test)]
+#[hegel::test]
+fn replay_preserves_per_record_clocks_and_row_order_across_page_splits(tc: hegel::TestCase) {
+    use bayou_core::MetricValue;
+    use hegel::generators as gs;
+
+    let offsets = tc.draw(gs::vecs(gs::integers::<u32>()).max_size(12));
+    let split = tc.draw(gs::integers::<usize>().max_value(offsets.len()));
+    let root = tests::snapshot();
+    let schedule = &root.tenants["default"].schedule;
+    let mut page = Vec::new();
+    let mut expected = Vec::new();
+    for (index, seconds) in offsets.into_iter().enumerate() {
+        let matches = tc.draw(gs::booleans());
+        let fraction = tc.draw(gs::integers::<i16>());
+        let millis = tc.draw(gs::integers::<i64>().max_value(999).min_value(0));
+        let kind = if matches { "measure" } else { "other" };
+        let value = rust_decimal::Decimal::new(i64::from(fraction) * 125, 3);
+        page.push(ArchivedEvent {
+            event_id: Uuid::from_u128(index as u128),
+            received_at_ms: i64::from(seconds) * 1000 + millis,
+            payload: format!(r#"{{"kind":"{kind}","items":[{{"value":{value}}}]}}"#),
+        });
+        if matches {
+            expected.push((
+                i64::from(seconds),
+                i64::from(seconds / 30 * 30),
+                MetricValue::Numeric(f64::from(fraction) / 8.0),
+            ));
+        }
+    }
+    let rows = extract_page(schedule, &page).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.event_ts(), row.bucket_ts(), row.value().clone()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let mut split_rows = extract_page(schedule, &page[..split]).unwrap();
+    split_rows.extend(extract_page(schedule, &page[split..]).unwrap());
+    assert_eq!(rows, split_rows);
 }

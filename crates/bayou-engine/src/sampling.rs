@@ -181,6 +181,40 @@ mod tests {
     const KEY: u128 = 0xa1;
     const OTHER_KEY: u128 = 0xb2;
 
+    #[hegel::test]
+    fn only_the_current_owner_can_release_a_sample_slot(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+
+        let root_id = tc.draw(gs::integers::<u128>());
+        let key = tc.draw(gs::integers::<u128>());
+        let start = tc.draw(gs::integers::<i64>().max_value(i64::MAX - 600_000));
+        let (root, interval) = if tc.draw(gs::booleans()) {
+            (
+                QuotaRoot::Descriptor(DescriptorId::from_u128(root_id)),
+                300_000,
+            )
+        } else {
+            (QuotaRoot::Unmatched(Uuid::from_u128(root_id)), 60_000)
+        };
+        let limiter = SamplingLimiter::default();
+        let first = limiter.reserve_at(root, key, start).unwrap();
+        let before_deadline =
+            start + tc.draw(gs::integers::<i64>().min_value(0).max_value(interval - 1));
+        assert_eq!(
+            limiter.reserve_at(root, key, before_deadline),
+            Err(SampleSkip::Quota)
+        );
+        let deadline = start + interval;
+        let second = limiter.reserve_at(root, key, deadline).unwrap();
+        limiter.release(first);
+        assert_eq!(
+            limiter.reserve_at(root, key, deadline),
+            Err(SampleSkip::Quota)
+        );
+        limiter.release(second);
+        assert!(limiter.reserve_at(root, key, deadline).is_ok());
+    }
+
     #[test]
     fn concurrent_reservations_admit_only_one_per_combination_per_interval() {
         let limiter = SamplingLimiter::default();

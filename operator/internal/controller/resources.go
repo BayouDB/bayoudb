@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 
 	bayou "bayoudb/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -83,11 +84,16 @@ func resources(given corev1.ResourceRequirements, cpu, memory string) corev1.Res
 	if result.Requests == nil {
 		result.Requests = corev1.ResourceList{}
 	}
-	if _, ok := result.Requests[corev1.ResourceCPU]; !ok {
-		result.Requests[corev1.ResourceCPU] = resource.MustParse(cpu)
-	}
-	if _, ok := result.Requests[corev1.ResourceMemory]; !ok {
-		result.Requests[corev1.ResourceMemory] = resource.MustParse(memory)
+	for name, fallback := range map[corev1.ResourceName]string{corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory} {
+		if _, ok := result.Requests[name]; ok {
+			continue
+		}
+		request := resource.MustParse(fallback)
+		// A synthesized request must not exceed a user-supplied limit.
+		if limit, ok := result.Limits[name]; ok && limit.Cmp(request) < 0 {
+			request = limit.DeepCopy()
+		}
+		result.Requests[name] = request
 	}
 	return result
 }
@@ -320,6 +326,7 @@ func migration(c *bayou.BayouCluster) *batchv1.Job {
 func ingress(c *bayou.BayouCluster) *networkingv1.Ingress {
 	web, _ := url.Parse(c.Spec.PublicURL)
 	engine, _ := url.Parse(c.Spec.IngestURL)
+	webHost, engineHost := strings.ToLower(web.Hostname()), strings.ToLower(engine.Hostname())
 	pathType := networkingv1.PathTypePrefix
 	rule := func(host, component string, port int32) networkingv1.IngressRule {
 		return networkingv1.IngressRule{
@@ -344,8 +351,8 @@ func ingress(c *bayou.BayouCluster) *networkingv1.Ingress {
 		ObjectMeta: meta,
 		Spec: networkingv1.IngressSpec{
 			IngressClassName: c.Spec.Ingress.ClassName,
-			TLS:              []networkingv1.IngressTLS{{Hosts: []string{web.Hostname(), engine.Hostname()}, SecretName: c.Spec.Ingress.TLSSecretName}},
-			Rules:            []networkingv1.IngressRule{rule(web.Hostname(), "web", 3000), rule(engine.Hostname(), "engine", 8080)},
+			TLS:              []networkingv1.IngressTLS{{Hosts: []string{webHost, engineHost}, SecretName: c.Spec.Ingress.TLSSecretName}},
+			Rules:            []networkingv1.IngressRule{rule(webHost, "web", 3000), rule(engineHost, "engine", 8080)},
 		},
 	}
 }

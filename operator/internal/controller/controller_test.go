@@ -150,7 +150,9 @@ func TestReconcileAPI(t *testing.T) {
 	api, err := client.New(config, client.Options{Scheme: scheme})
 	mustTest(t, err)
 	reconciler := &BayouClusterReconciler{Client: api, APIReader: api, Scheme: scheme}
-	ctx := context.Background()
+	// Bound the API-server workflow without capping unrelated property runs.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(config)
 	mustTest(t, err)
 	serverVersion, err := discoveryClient.ServerVersion()
@@ -430,11 +432,4 @@ func mustTest(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// Ensure tests cannot accidentally hang indefinitely on a broken local API server.
-func TestMain(m *testing.M) {
-	timer := time.AfterFunc(3*time.Minute, func() { panic("operator tests exceeded deadline") })
-	defer timer.Stop()
-	os.Exit(m.Run())
 }

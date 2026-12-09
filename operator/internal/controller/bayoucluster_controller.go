@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"strings"
 	"time"
 
 	bayou "bayoudb/operator/api/v1alpha1"
@@ -22,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -102,7 +104,8 @@ func (r *BayouClusterReconciler) reconcile(ctx context.Context, c *bayou.BayouCl
 	}
 
 	job := &batchv1.Job{}
-	err = r.reader().Get(ctx, types.NamespacedName{Name: migrationName(c), Namespace: c.Namespace}, job)
+	jobName := migrationName(c)
+	err = r.reader().Get(ctx, types.NamespacedName{Name: jobName, Namespace: c.Namespace}, job)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
@@ -111,8 +114,17 @@ func (r *BayouClusterReconciler) reconcile(ctx context.Context, c *bayou.BayouCl
 		return ctrl.Result{}, errors.New("migration Job is not owned by this BayouCluster")
 	}
 	completed := exists && jobCondition(job, batchv1.JobComplete)
+	var blockingMigration string
+	if completed {
+		// Rolling back can select a completed receipt while a newer migration
+		// is still running. A receipt does not release that migration's gate.
+		blockingMigration, err = r.blockingMigration(ctx, c, jobName, true)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	digest := checksum(credentials, pg, ch, ca)
-	if !completed {
+	if !completed || blockingMigration != "" {
 		// An offline migration must never overlap ingestion or another initialization Job.
 		for _, component := range []string{"web", "engine"} {
 			if err := r.deleteOwned(ctx, c, &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: c.Name + "-" + component, Namespace: c.Namespace}}); err != nil {
@@ -129,31 +141,20 @@ func (r *BayouClusterReconciler) reconcile(ctx context.Context, c *bayou.BayouCl
 		if !stopped {
 			return waiting("StoppingApplications", "Waiting for all application pods to terminate before migration")
 		}
-		jobs := &batchv1.JobList{}
-		if err := r.reader().List(ctx, jobs, client.InNamespace(c.Namespace), client.MatchingLabels(labels(c, "initialize"))); err != nil {
-			return ctrl.Result{}, err
-		}
-		for i := range jobs.Items {
-			other := &jobs.Items[i]
-			if other.Name != migrationName(c) && metav1.IsControlledBy(other, c) && !jobCondition(other, batchv1.JobComplete) && !jobCondition(other, batchv1.JobFailed) {
-				return waiting("MigrationInProgress", "Waiting for an earlier initialization Job to finish")
+		if !completed {
+			blockingMigration, err = r.blockingMigration(ctx, c, jobName, !exists)
+			if err != nil {
+				return ctrl.Result{}, err
 			}
+		}
+		if blockingMigration != "" {
+			return waiting("MigrationInProgress", blockingMigration)
 		}
 		if exists {
 			if jobCondition(job, batchv1.JobFailed) {
 				return waiting("MigrationFailed", "Initialization failed; correct the cause and delete the failed Job to retry")
 			}
 			return waiting("Migrating", "Database initialization is running")
-		}
-		// A superseded Job can still have live pods after its terminal status.
-		pods := &corev1.PodList{}
-		if err := r.reader().List(ctx, pods, client.InNamespace(c.Namespace), client.MatchingLabels(labels(c, "initialize"))); err != nil {
-			return ctrl.Result{}, err
-		}
-		for _, pod := range pods.Items {
-			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-				return waiting("MigrationInProgress", "Waiting for an earlier initialization pod to terminate")
-			}
 		}
 		ready, err := r.databasesReady(ctx, c)
 		if err != nil {
@@ -190,7 +191,7 @@ func (r *BayouClusterReconciler) reconcile(ctx context.Context, c *bayou.BayouCl
 		if err := r.reader().Get(ctx, types.NamespacedName{Name: c.Name + "-" + item.name, Namespace: c.Namespace}, live); err != nil {
 			return ctrl.Result{}, err
 		}
-		if live.Status.ObservedGeneration < live.Generation || live.Spec.Replicas == nil || *live.Spec.Replicas < 1 || live.Status.UpdatedReplicas < *live.Spec.Replicas || live.Status.AvailableReplicas < *live.Spec.Replicas {
+		if live.Status.ObservedGeneration < live.Generation || live.Spec.Replicas == nil || *live.Spec.Replicas < 1 || live.Status.UpdatedReplicas < *live.Spec.Replicas || live.Status.Replicas > live.Status.UpdatedReplicas || live.Status.AvailableReplicas < *live.Spec.Replicas {
 			ready = false
 		}
 	}
@@ -201,9 +202,12 @@ func (r *BayouClusterReconciler) reconcile(ctx context.Context, c *bayou.BayouCl
 }
 
 func validate(c *bayou.BayouCluster) error {
+	if len(validation.IsDNS1035Label(c.Name)) != 0 {
+		return errors.New("name must be a DNS label starting with a lowercase letter for the generated Services")
+	}
 	web, werr := url.Parse(c.Spec.PublicURL)
 	ingest, ierr := url.Parse(c.Spec.IngestURL)
-	if werr != nil || ierr != nil || web.Hostname() == "" || ingest.Hostname() == "" || web.Scheme != "https" || ingest.Scheme != "https" || web.Hostname() == ingest.Hostname() {
+	if werr != nil || ierr != nil || web.Hostname() == "" || ingest.Hostname() == "" || web.Scheme != "https" || ingest.Scheme != "https" || strings.EqualFold(web.Hostname(), ingest.Hostname()) {
 		return errors.New("publicURL and ingestURL must be distinct HTTPS origins")
 	}
 	for _, u := range []*url.URL{web, ingest} {
@@ -235,6 +239,35 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) bool {
 		}
 	}
 	return false
+}
+
+// blockingMigration reports another initialization that could still use the databases.
+// When monitoring the selected incomplete Job, its own pod is expected to be active.
+func (r *BayouClusterReconciler) blockingMigration(ctx context.Context, c *bayou.BayouCluster, jobName string, checkPods bool) (string, error) {
+	selector := client.MatchingLabels(labels(c, "initialize"))
+	jobs := &batchv1.JobList{}
+	if err := r.reader().List(ctx, jobs, client.InNamespace(c.Namespace), selector); err != nil {
+		return "", err
+	}
+	for i := range jobs.Items {
+		other := &jobs.Items[i]
+		if other.Name != jobName && metav1.IsControlledBy(other, c) && !jobCondition(other, batchv1.JobComplete) && !jobCondition(other, batchv1.JobFailed) {
+			return "Waiting for another initialization Job to finish", nil
+		}
+	}
+	if checkPods {
+		// A superseded Job can still have live pods after terminal status or deletion.
+		pods := &corev1.PodList{}
+		if err := r.reader().List(ctx, pods, client.InNamespace(c.Namespace), selector); err != nil {
+			return "", err
+		}
+		for _, pod := range pods.Items {
+			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+				return "Waiting for an initialization pod to terminate", nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func (r *BayouClusterReconciler) applicationsStopped(ctx context.Context, c *bayou.BayouCluster) (bool, error) {

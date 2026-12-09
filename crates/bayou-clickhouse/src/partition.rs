@@ -217,3 +217,45 @@ mod tests {
         assert!(rendered.contains("2106"), "{rendered}");
     }
 }
+
+#[cfg(test)]
+#[hegel::test]
+fn partition_matches_the_utc_calendar_and_datetime_range(tc: hegel::TestCase) {
+    use chrono::{DateTime, Datelike, NaiveDate};
+    use hegel::generators as gs;
+
+    let second = tc.draw(gs::integers::<u32>());
+    let year = tc.draw(gs::integers::<i32>().min_value(1970).max_value(2106));
+    let month = tc.draw(gs::integers::<u32>().min_value(1).max_value(12));
+    let boundary = NaiveDate::from_ymd_opt(year, month, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp();
+    let outside = tc.draw(gs::integers::<i64>().min_value(1));
+    for timestamp in [
+        i64::from(second),
+        boundary - 1,
+        boundary,
+        boundary + 1,
+        -outside,
+        i64::from(u32::MAX) + 1,
+        i64::MAX - (outside % i64::from(u32::MAX)),
+    ] {
+        if u32::try_from(timestamp).is_ok() {
+            let date = DateTime::from_timestamp(timestamp, 0).unwrap();
+            let expected = date.year() as u32 * 100 + date.month();
+            let partition = Partition::of(timestamp).unwrap();
+            assert_eq!(partition.as_u32(), expected);
+            assert_eq!(partition.to_string(), format!("{expected:06}"));
+        } else {
+            assert_eq!(
+                Partition::of(timestamp),
+                Err(BucketTimestampOutOfRange {
+                    bucket_ts: timestamp
+                })
+            );
+        }
+    }
+}

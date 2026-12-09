@@ -163,10 +163,11 @@ impl TimestampSource {
 fn parse_timestamp(value: Option<&Variable>, encoding: TimestampEncoding) -> Option<u32> {
     match (encoding, value?) {
         (TimestampEncoding::EpochSeconds, Variable::Number(value)) => value.floor().to_u32(),
-        (TimestampEncoding::EpochMillis, Variable::Number(value)) => (value
-            / rust_decimal::Decimal::from(1_000_u32))
-        .floor()
-        .to_u32(),
+        (TimestampEncoding::EpochMillis, Variable::Number(value)) => {
+            // Floor before dividing so Decimal division cannot round a tiny
+            // negative instant to zero. All writable times fit in i64 millis.
+            u32::try_from(value.floor().to_i64()?.div_euclid(1_000)).ok()
+        }
         (TimestampEncoding::Iso8601, Variable::String(value)) => {
             DateTime::parse_from_rfc3339(value)
                 .ok()

@@ -211,7 +211,7 @@ impl CompiledDefinition {
         rows: &mut Vec<MetricRow>,
         row_limit: usize,
     ) -> EvaluationSummary {
-        let mut rendered_bytes = usize::MAX;
+        let mut rendered_bytes = 0;
         self.evaluate_into_with_limits(
             event,
             wall_clock_unix_seconds,

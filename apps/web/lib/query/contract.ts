@@ -94,7 +94,7 @@ export class QueryValidationError extends Error {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
-function canonicalUtcMilliseconds(value: string): number {
+export function canonicalUtcMilliseconds(value: string): number {
   if (!ISO_UTC.test(value)) return NaN;
   const milliseconds = Date.parse(value);
   if (!Number.isFinite(milliseconds)) return NaN;
@@ -159,7 +159,7 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
 
   const aggregationInput = object(source.aggregation);
   let aggregation: Aggregation = { kind: "count" };
-  if (aggregationInput && SCALAR_KINDS.includes(String(aggregationInput.kind))) {
+  if (typeof aggregationInput?.kind === "string" && SCALAR_KINDS.includes(aggregationInput.kind)) {
     aggregation = { kind: aggregationInput.kind as Aggregation["kind"] } as Aggregation;
   } else if (aggregationInput?.kind === "percentiles" && Array.isArray(aggregationInput.values)) {
     const values = aggregationInput.values;
@@ -223,7 +223,7 @@ export function parseQueryRequest(input: unknown): QueryRequest {
   else for (const candidate of filterInput) {
     const filter = object(candidate);
     const values = filter ? stringArray(filter.values) : null;
-    if (!filter || typeof filter.label !== "string" || !filter.label || !["in", "not_in", "not_like"].includes(String(filter.op))) {
+    if (!filter || typeof filter.label !== "string" || !filter.label || typeof filter.op !== "string" || !["in", "not_in", "not_like"].includes(filter.op)) {
       fields.filters = ["must contain a label and one of in, not_in, or not_like"];
       break;
     }

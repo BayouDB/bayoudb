@@ -1,4 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+
+import { buildDerivedApiRequest } from "../../../grafana-datasource/src/contract";
+import { responseToFrames } from "../../../grafana-datasource/src/mapping";
+import { parseQueryRequest } from "./contract";
+import { executeQueryUsing } from "./service";
 
 import { DERIVED_CLICKHOUSE_BUDGET } from "../clickhouse/client";
 import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
@@ -300,3 +307,34 @@ describe("executeDerivedQueryUsing", () => {
     ).rejects.toMatchObject({ code: "validation" });
   });
 });
+
+test("pass-through chart sampling preserves the saved equation unit in Grafana frames", () => hegel.testAsync(async tc => {
+  const outputUnit = tc.draw(gs.sampledFrom(["s", "bytes", "percentunit", "ms"]));
+  const values = tc.draw(gs.arrays(gs.integers(), { minSize: 1, maxSize: 8 }));
+  const region = tc.draw(gs.text({ maxSize: 12 }));
+  const labels = { region };
+  const resolved = version({ outputUnit });
+  const target = { refId: "A", namespaceId: NAMESPACE_ID, definitionId: DERIVED_DEFINITION, sourceKind: "derived_metric" as const };
+  const from = new Date(request().from);
+  const to = new Date(request().to);
+  const points = values.map((value, index) => ({ bucket: new Date(from.getTime() + index * 60_000).toISOString(), value }));
+  const off = buildDerivedApiRequest({ ...target, sampling: "off" }, from, to, false, values.length);
+  const auto = buildDerivedApiRequest({ ...target, sampling: "auto" }, from, to, false, values.length);
+  const frame = async (body: unknown) => {
+    const response = await executeQueryUsing(parseQueryRequest(body), {
+      resolve: async () => { throw new Error("unexpected base query"); },
+      execute: async () => { throw new Error("unexpected base query"); },
+      executeDerived: req => executeDerivedQueryUsing(req, dependencies(resolved, req.downsample ? rows({
+        identity: DERIVED_VERSION, labels, measurement_index: 0, run_index: 1, run_count: 1,
+        original_points: values.length, per_run_budget: values.length, effective_budget: values.length, sampling_error: "",
+        points: points.map(point => [Date.parse(point.bucket) / 1_000, point.value]),
+      }) : rows(...points.map(point => ({ ...point, labels })))), "default"),
+    }, "default");
+    return responseToFrames(response, target.refId)[0]!;
+  };
+  const unsampled = await frame(off);
+  const sampled = await frame(auto);
+  expect(unsampled.fields.at(-1)).toMatchObject({ values, labels, config: { unit: outputUnit } });
+  expect(sampled.fields).toEqual(unsampled.fields);
+  expect(sampled.meta?.custom.sampling?.applied).toBe(false);
+}));

@@ -932,3 +932,281 @@ fn index_rejects_dangling_associations_and_duplicate_identities() {
         .is_err()
     );
 }
+
+#[hegel::test]
+fn descriptor_resolver_matches_typed_conjunctions_after_scratch_reuse(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    use serde_json::json;
+
+    let kinds = tc.draw(gs::vecs(gs::integers::<u8>().max_value(6)).max_size(12));
+    let scalar_selectors = [
+        text("1"),
+        number("1.00"),
+        DescriptorScalar::Boolean(true),
+        DescriptorScalar::Null,
+    ];
+    let descriptors: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, &kind)| {
+            let mut selectors = vec![key("$.payload.x")];
+            if kind < 4 {
+                selectors.push(selector(
+                    "$.payload.x",
+                    scalar_selectors[usize::from(kind)].clone(),
+                ));
+            } else if kind == 4 {
+                selectors.push(selector("$.ok", DescriptorScalar::Boolean(true)));
+            } else if kind == 5 {
+                selectors.push(key("$.payload.y"));
+            }
+            descriptor((kinds.len() - i) as u128, selectors)
+        })
+        .collect();
+    let resolver = DescriptorResolver::compile(&descriptors).unwrap();
+    let mut scratch = DescriptorScratch::new();
+    for _ in 0..4 {
+        let x = tc.draw(gs::integers::<u8>().max_value(6));
+        let ok = tc.draw(gs::booleans());
+        let y = tc.draw(gs::booleans());
+        let mut payload = serde_json::Map::new();
+        if x < 6 {
+            payload.insert(
+                "x".to_owned(),
+                [
+                    json!("1"),
+                    json!(1),
+                    json!(true),
+                    json!(null),
+                    json!({}),
+                    json!([]),
+                ][usize::from(x)]
+                .clone(),
+            );
+        }
+        if y {
+            payload.insert("y".to_owned(), json!(false));
+        }
+        let input = event(&json!({"payload":payload, "ok":ok}).to_string());
+        let expected: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|&(_, &kind)| {
+                x < 4
+                    && match kind {
+                        0..=3 => kind == x,
+                        4 => ok,
+                        5 => y,
+                        _ => true,
+                    }
+            })
+            .map(|(i, _)| descriptors[i].id())
+            .collect();
+        assert_eq!(resolver.resolve(&input, &mut scratch), expected);
+    }
+}
+
+#[hegel::test]
+fn runtime_index_matches_an_ordered_scan_of_association_unions(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    use serde_json::json;
+
+    let association_kinds = gs::vecs(gs::integers::<u8>().max_value(5)).max_size(7);
+    let declarations = tc.draw(gs::vecs(association_kinds).max_size(20));
+    let ids = [DescriptorId::from_u128(1), DescriptorId::from_u128(2)];
+    let x = StaticPath::parse("$.x").unwrap();
+    let y = StaticPath::parse("$.y").unwrap();
+    let binding = |entries| Some(KeyBinding::new(entries).unwrap());
+    let registrations = declarations
+        .iter()
+        .enumerate()
+        .map(|(i, associations)| DefinitionRegistration {
+            definition: definition(i as u128 + 1),
+            associations: associations
+                .iter()
+                .map(|&kind| DescriptorAssociation {
+                    descriptor_id: ids[usize::from(kind / 3)],
+                    binding: match kind {
+                        0 | 3 => None,
+                        1 => binding(vec![(x.clone(), vec![text("on")])]),
+                        2 => binding(vec![
+                            (x.clone(), vec![text("on"), text("off")]),
+                            (y.clone(), vec![DescriptorScalar::Boolean(true)]),
+                        ]),
+                        4 => binding(vec![(y.clone(), vec![DescriptorScalar::Null])]),
+                        _ => binding(vec![
+                            (y.clone(), vec![DescriptorScalar::Boolean(true)]),
+                            (x.clone(), vec![text("off")]),
+                        ]),
+                    },
+                })
+                .collect(),
+        })
+        .collect();
+    let runtime = RuntimeIndex::build(ids, registrations).unwrap();
+    assert_eq!(runtime.definition_count(), declarations.len());
+    for (slot, _) in declarations.iter().enumerate() {
+        let n = slot as u128 + 1;
+        assert!(
+            runtime
+                .contains_definition_version(Uuid::from_u128(n), MetricId::from_u128(n + 10_000))
+        );
+        assert!(
+            !runtime
+                .contains_definition_version(Uuid::from_u128(n), MetricId::from_u128(n + 10_001))
+        );
+    }
+    let mut scratch = CandidateScratch::new();
+    for _ in 0..4 {
+        let matched = tc.draw(gs::vecs(gs::integers::<usize>().max_value(2)).max_size(5));
+        let x = tc.draw(gs::sampled_from(&["on", "off", "other"]));
+        let y = tc.draw(gs::integers::<u8>().max_value(3));
+        let source = if y == 3 {
+            json!({"x":x})
+        } else {
+            json!({"x":x,"y":([json!(null),json!(true),json!([])][usize::from(y)])})
+        };
+        let observed = event(&source.to_string());
+        let expected: Vec<_> = declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, kinds)| {
+                kinds.iter().any(|&kind| {
+                    matched.contains(&usize::from(kind / 3))
+                        && match kind {
+                            0 | 3 => true,
+                            1 => x == "on",
+                            2 => x != "other" && y == 1,
+                            4 => y == 0,
+                            _ => x == "off" && y == 1,
+                        }
+                })
+            })
+            .map(|(i, _)| Uuid::from_u128(i as u128 + 1))
+            .collect();
+        let descriptor_ids: Vec<_> = matched
+            .iter()
+            .map(|&i| ids.get(i).copied().unwrap_or(DescriptorId::from_u128(3)))
+            .collect();
+        let candidates = runtime.candidates(&descriptor_ids, &observed, &mut scratch);
+        assert_eq!(candidates.len(), expected.len());
+        assert_eq!(
+            candidates
+                .map(CompiledDefinition::definition_id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[hegel::test]
+fn key_binding_expands_the_product_in_declared_order_or_rejects_at_the_cap(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let a = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
+    let b = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
+    let paths = [
+        StaticPath::parse("$.z").unwrap(),
+        StaticPath::parse("$.a").unwrap(),
+    ];
+    let values_a: Vec<_> = (0..a).map(|i| text(&i.to_string())).collect();
+    let values_b: Vec<_> = (0..b)
+        .map(|i| DescriptorScalar::Number(Decimal::from(i)))
+        .collect();
+    let binding = KeyBinding::new(vec![
+        (paths[0].clone(), values_a.clone()),
+        (paths[1].clone(), values_b.clone()),
+    ])
+    .unwrap();
+    assert_eq!(binding.paths(), paths);
+    if a * b > MAX_BINDING_COMBINATIONS {
+        assert_eq!(
+            binding.key_hashes(),
+            Err(KeyBindingError::TooManyCombinations {
+                combinations: a * b
+            })
+        );
+    } else {
+        let mut expected = Vec::new();
+        for outer in values_a {
+            for inner in &values_b {
+                expected.push(binding_key_hash(&paths, &[outer.clone(), inner.clone()]));
+            }
+        }
+        assert_eq!(binding.key_hashes().unwrap(), expected);
+    }
+}
+
+#[hegel::test]
+fn sample_key_hash_and_metadata_match_the_typed_tuple(tc: hegel::TestCase) {
+    use bayou_core::shape_sample_key;
+    use hegel::generators as gs;
+    use serde_json::{Map, Value, json};
+    use siphasher::sip128::SipHasher24;
+    use std::collections::BTreeMap;
+
+    let kinds = tc.draw(gs::vecs(gs::integers::<u8>().max_value(3)).max_size(12));
+    let mut paths = Vec::new();
+    let mut declarations = Vec::new();
+    let mut fields = Map::new();
+    let mut triples = Vec::new();
+    let mut names = BTreeMap::new();
+    for (i, kind) in kinds.into_iter().enumerate().rev() {
+        let name = format!("é{i}\0");
+        let path = StaticPath::parse(&format!("$.{name}")).unwrap();
+        let s = tc.draw(gs::text().max_size(24));
+        let n = tc.draw(gs::integers::<i32>());
+        let b = tc.draw(gs::booleans());
+        let (tag, name_of_type, raw, declaration) = match kind {
+            0 => (b's', "string", json!(s), text(&s)),
+            1 => (
+                b'n',
+                "number",
+                json!(n),
+                DescriptorScalar::Number(Decimal::new(i64::from(n) * 100, 2)),
+            ),
+            2 => (b'b', "boolean", json!(b), DescriptorScalar::Boolean(b)),
+            _ => (b'z', "null", Value::Null, DescriptorScalar::Null),
+        };
+        triples.push((name.clone(), tag, raw.to_string()));
+        names.insert(name.clone(), json!(name_of_type).to_string());
+        fields.insert(name, raw);
+        paths.push(path);
+        declarations.push(declaration);
+    }
+    let digest = |triples: &[(String, u8, String)]| {
+        let field = |bytes: &[u8]| [(bytes.len() as u32).to_le_bytes().as_slice(), bytes].concat();
+        let mut bytes = (triples.len() as u32).to_le_bytes().to_vec();
+        for (path, tag, value) in triples {
+            bytes.extend(field(path.as_bytes()));
+            bytes.push(*tag);
+            bytes.extend(field(value.as_bytes()));
+        }
+        u128::from_le_bytes(SipHasher24::new_with_key(&[0; 16]).hash(&bytes).as_bytes())
+    };
+    let document = event(&Value::Object(fields).to_string());
+    let observed = descriptor_sample_key(&paths, &document).unwrap();
+    assert_eq!(observed.hash, digest(&triples));
+    assert_eq!(observed.hash, binding_key_hash(&paths, &declarations));
+    assert_eq!(
+        observed.values,
+        triples
+            .iter()
+            .map(|(name, _, value)| (name.clone(), value.clone()))
+            .collect()
+    );
+    let shaped = shape_sample_key(&document);
+    assert_eq!(
+        shaped.hash,
+        digest(
+            &names
+                .iter()
+                .map(|(name, value)| (name.clone(), b't', value.clone()))
+                .collect::<Vec<_>>()
+        )
+    );
+    assert_eq!(shaped.values, names);
+    paths.push(StaticPath::parse("$.missing").unwrap());
+    assert!(descriptor_sample_key(&paths, &document).is_none());
+}

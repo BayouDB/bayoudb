@@ -142,3 +142,23 @@ fn the_lowest_representable_bucket_boundary_is_handled_exactly() {
     // both profiles.
     assert!(bucket_start(lowest_boundary, g) < 0);
 }
+
+#[hegel::test]
+fn bucket_start_matches_the_widened_floor(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let seconds = tc.draw(gs::integers::<u32>().min_value(1));
+    let granularity = Granularity::from_seconds(seconds).unwrap();
+    let width = i128::from(seconds);
+    let earliest =
+        i64::MIN + (-i64::MIN.rem_euclid(i64::from(seconds))).rem_euclid(i64::from(seconds));
+    let ts = tc.draw(gs::integers::<i64>().min_value(earliest));
+    let offset = i64::from(tc.draw(gs::integers::<u32>().max_value(seconds - 1)));
+    // Cover the first and last representable buckets even when the draw is near zero.
+    for ts in [ts, earliest + offset, i64::MAX - offset] {
+        let expected = i128::from(ts).div_euclid(width) * width;
+        let actual = bucket_start(ts, granularity);
+        assert_eq!(i128::from(actual), expected);
+        assert_eq!(bucket_start(actual, granularity), actual);
+    }
+}

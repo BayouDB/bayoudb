@@ -7,9 +7,10 @@
     "test": "bun test",
     "typecheck": "../../apps/web/node_modules/.bin/tsc --noEmit",
     "check": "bun run typecheck && bun run test:backend && bun run test && bun run build",
-    "test:backend": "go test ./... && go vet ./..."
+    "test:backend": "go test -count=1 ./... && go vet ./..."
   },
   "devDependencies": {
+    "@hegeldev/hegel": "0.6.5",
     "rollup": "^4.62.3",
     "rxjs": "7.8.2"
   }

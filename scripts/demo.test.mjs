@@ -332,7 +332,7 @@ describe("Starfall Arena workload", () => {
     const mutated = gameEvents(at);
     mutated.find(event => event.eventName === "session_ended").player.id = "changed-by-caller";
     expect(gameEvents(at)).toEqual(original);
-  });
+  }, 30_000); // This scale case materializes a full day of events.
 
   test("regional evening peaks drive concurrency, sessions, requests, and CPU at different times", () => {
     for (const [region, peak, trough] of [["us-east", 2.5, 32.5], ["eu-west", 47.5, 17.5], ["ap-south", 36.25, 6.25]]) {

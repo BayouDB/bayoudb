@@ -28,6 +28,7 @@
 
 use bayou_core::{MetricRow, MetricValue};
 
+use crate::group::RowRejection;
 use crate::partition::{BucketTimestampOutOfRange, Partition};
 
 /// A row's partition, lane, and RowBinary size for chunking.
@@ -51,10 +52,9 @@ pub(crate) enum IngestLane {
 ///
 /// # Errors
 ///
-/// Returns [`BucketTimestampOutOfRange`] when `bucket_ts` falls outside what
-/// `DateTime('UTC')` can store. See [`Partition::of`] for why that is a
-/// rejection and not a clamp.
-pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, BucketTimestampOutOfRange> {
+/// Rejects a timestamp outside `DateTime('UTC')` rather than clamping it.
+/// Numeric rows carry both `bucket_ts` and the unrounded `event_ts`.
+pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, RowRejection> {
     let bucket_ts = row.bucket_ts();
     let partition = Partition::of(bucket_ts)?;
 
@@ -67,11 +67,11 @@ pub(crate) fn encode_row(row: &MetricRow) -> Result<EncodedRow, BucketTimestampO
     let mut bytes = Vec::with_capacity(64);
     write_uuid(&mut bytes, row.metric_id());
     bytes.extend_from_slice(&seconds.to_le_bytes());
-    // `event_ts`: numeric lane only, and `DateTime('UTC')` on the wire is a
-    // little-endian `u32` exactly like `bucket_ts`. Only its size matters
-    // here; `submit_numeric` emits the value.
     if matches!(row.value(), MetricValue::Numeric(_)) {
-        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        let event_ts = row.event_ts();
+        let event_seconds = u32::try_from(event_ts)
+            .map_err(|_| RowRejection::EventTimestampOutOfRange { event_ts })?;
+        bytes.extend_from_slice(&event_seconds.to_le_bytes());
     }
     bytes.extend_from_slice(&row.granularity().seconds().to_le_bytes());
     // Read, never recomputed: `label_hash` is an invariant of the row's
@@ -358,8 +358,37 @@ mod tests {
             );
             assert_eq!(
                 encode_row(&r).err(),
-                Some(BucketTimestampOutOfRange { bucket_ts })
+                Some(RowRejection::BucketTimestampOutOfRange(
+                    BucketTimestampOutOfRange { bucket_ts }
+                ))
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[hegel::test]
+fn rowbinary_varints_round_trip_with_the_shortest_unsigned_encoding(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let value = tc.draw(gs::integers::<u64>());
+    let step = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
+    let transition = 1u64 << (7 * step);
+    for value in [value, transition - 1, transition, transition + 1] {
+        let mut bytes = Vec::new();
+        write_uvarint(&mut bytes, value);
+        let decoded: u128 = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| u128::from(b % 128) << (7 * i))
+            .sum();
+        let expected_width = u64::BITS
+            .saturating_sub(value.leading_zeros())
+            .div_ceil(7)
+            .max(1);
+        assert_eq!(bytes.len(), expected_width as usize);
+        assert!(bytes[..bytes.len() - 1].iter().all(|&b| b >= 128));
+        assert!(bytes[bytes.len() - 1] < 128);
+        assert_eq!(decoded, u128::from(value));
     }
 }

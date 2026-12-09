@@ -90,6 +90,11 @@ pub enum RowRejection {
     /// — the last point at which the true value still exists.
     #[error(transparent)]
     BucketTimestampOutOfRange(#[from] BucketTimestampOutOfRange),
+    /// A numeric observation's unrounded timestamp cannot be stored.
+    #[error(
+        "event_ts {event_ts} is outside the range DateTime('UTC') can store (0 ..= 4294967295)"
+    )]
+    EventTimestampOutOfRange { event_ts: i64 },
 }
 
 /// A stable, low-cardinality reason name for observability counters.
@@ -98,6 +103,7 @@ impl RowRejection {
     pub const fn reason(&self) -> &'static str {
         match self {
             Self::BucketTimestampOutOfRange(_) => "bucket_ts_out_of_range",
+            Self::EventTimestampOutOfRange { .. } => "event_ts_out_of_range",
         }
     }
 }
@@ -177,10 +183,7 @@ fn plan_with_overhead(rows: &[MetricRow], limits: GroupLimits, overhead: usize) 
                 };
                 bucket.rows.push((row_index, encoded.byte_len));
             }
-            Err(reason) => rejected.push(RejectedRow {
-                row_index,
-                reason: reason.into(),
-            }),
+            Err(reason) => rejected.push(RejectedRow { row_index, reason }),
         }
     }
 
@@ -444,4 +447,168 @@ mod tests {
         assert!(plan.groups.is_empty());
         assert!(plan.rejected.is_empty());
     }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use bayou_core::{Granularity, LabelSet, MetricId, bucket_start};
+    use hegel::{TestCase, generators as gs};
+
+    #[hegel::test]
+    fn write_planning_rejects_numeric_event_timestamps_even_when_the_bucket_fits(tc: TestCase) {
+        let delta = tc.draw(gs::integers::<i64>().min_value(1).max_value(100_000));
+        let granularity = Granularity::from_seconds(u32::MAX).unwrap();
+        let event_ts = i64::from(u32::MAX) + delta;
+        let bucket_ts = bucket_start(event_ts, granularity);
+        let metric = MetricId::from_u128(1);
+        let labels = LabelSet::new();
+        let rows = [
+            MetricRow::new(
+                metric,
+                bucket_ts,
+                bucket_ts,
+                granularity,
+                labels.clone(),
+                1.0,
+            ),
+            MetricRow::new(
+                metric,
+                bucket_ts,
+                event_ts,
+                granularity,
+                labels.clone(),
+                2.0,
+            ),
+            MetricRow::new_string(
+                metric,
+                bucket_ts,
+                event_ts,
+                granularity,
+                labels,
+                "no event_ts column",
+            ),
+        ];
+        let plan = plan(
+            &rows,
+            GroupLimits {
+                max_rows: 10,
+                max_bytes: 1000,
+            },
+        );
+        assert_eq!(
+            plan.groups
+                .iter()
+                .flat_map(|group| group.row_indices.iter().copied())
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert_eq!(plan.rejected.len(), 1);
+        assert_eq!(plan.rejected[0].row_index, 1);
+        assert_eq!(plan.rejected[0].reason.reason(), "event_ts_out_of_range");
+    }
+}
+
+#[cfg(test)]
+#[hegel::test]
+fn write_groups_follow_first_appearance_and_greedy_limits(tc: hegel::TestCase) {
+    use bayou_core::{Granularity, LabelSet, MetricId, MetricValue};
+    use hegel::generators as gs;
+
+    let kinds = tc.draw(gs::vecs(gs::integers::<usize>().max_value(6)).max_size(30));
+    let mut rows = Vec::new();
+    let mut sizes = Vec::new();
+    let mut partitions = Vec::new();
+    let mut rejected = Vec::new();
+    let max_rows = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+    let max_bytes = tc.draw(gs::integers::<usize>().min_value(1).max_value(800));
+    let tenant_len = tc.draw(gs::integers::<usize>().min_value(125).max_value(130));
+    let tenant_bytes = tenant_len + if tenant_len < 128 { 1 } else { 2 };
+    for (index, kind) in kinds.into_iter().enumerate() {
+        let (date, month) = [
+            (0, 197001),
+            (2_678_400, 197002),
+            (5_097_600, 197003),
+            (-1, 0),
+        ][kind / 2];
+        let (value, bytes, lane) = if kind % 2 == 0 {
+            (MetricValue::Numeric(1.0), 53, IngestLane::Numeric)
+        } else {
+            let len = tc.draw(gs::integers::<usize>().min_value(125).max_value(130));
+            (
+                MetricValue::String("x".repeat(len)),
+                41 + len + if len < 128 { 1 } else { 2 },
+                IngestLane::String,
+            )
+        };
+        rows.push(MetricRow::new_typed(
+            MetricId::from_u128(1),
+            date,
+            date,
+            Granularity::BAYOU,
+            LabelSet::new(),
+            value,
+        ));
+        sizes.push(tenant_bytes + bytes);
+        partitions.push((month, lane));
+        if month == 0 {
+            rejected.push(index);
+        }
+    }
+    let plan = plan_with_tenant(
+        &rows,
+        GroupLimits {
+            max_rows,
+            max_bytes,
+        },
+        &"t".repeat(tenant_len),
+    );
+    assert_eq!(
+        plan.rejected
+            .iter()
+            .map(|r| r.row_index)
+            .collect::<Vec<_>>(),
+        rejected
+    );
+    let mut keys = Vec::new();
+    for &key in &partitions {
+        if key.0 != 0 && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let mut groups = plan.groups.iter().peekable();
+    let mut id = 0;
+    for key in keys {
+        let expected: Vec<_> = partitions
+            .iter()
+            .enumerate()
+            .filter(|&(_, &k)| k == key)
+            .map(|(i, _)| i)
+            .collect();
+        let mut covered = Vec::new();
+        let mut previous: Option<(usize, usize)> = None;
+        while groups
+            .peek()
+            .is_some_and(|group| (group.partition.as_u32(), group.lane) == key)
+        {
+            let group = groups.next().unwrap();
+            assert!(!group.row_indices.is_empty());
+            let bytes: usize = group.row_indices.iter().map(|&i| sizes[i]).sum();
+            let count = group.row_indices.len();
+            assert_eq!(group.encoded_bytes, bytes);
+            assert!(count <= max_rows && (bytes <= max_bytes || count == 1));
+            if let Some((prior_count, prior_bytes)) = previous {
+                assert!(
+                    prior_count == max_rows
+                        || prior_bytes + sizes[group.row_indices[0]] > max_bytes
+                );
+            }
+            assert_eq!(group.id.as_usize(), id);
+            id += 1;
+            previous = Some((count, bytes));
+            covered.extend_from_slice(&group.row_indices);
+        }
+        assert_eq!(covered, expected);
+    }
+    assert!(groups.next().is_none());
 }

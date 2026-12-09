@@ -6,7 +6,7 @@ import { buildEquationApiRequest, equationResponseToFrames } from "../../../graf
 import { responseToFrames, type GrafanaFrame } from "../../../grafana-datasource/src/mapping";
 import type { BayouQuery } from "../../../grafana-datasource/src/types";
 import { validationError } from "../errors/application-error";
-import { parseQueryRequest, QueryValidationError, MAX_QUERY_POINTS, MAX_QUERY_SERIES, type QueryRequest } from "../query/contract";
+import { canonicalUtcMilliseconds, parseQueryRequest, QueryValidationError, MAX_QUERY_POINTS, MAX_QUERY_SERIES, type QueryRequest } from "../query/contract";
 import { parseChartEquationRequest, type ChartEquationRequest, type ChartEquationResponse } from "../query/equation-contract";
 import type { QueryResponse } from "../query/types";
 
@@ -76,7 +76,7 @@ export function parseGrafanaQuery(input: unknown): Evaluation {
     throw new QueryValidationError({ query: ["Grafana alert queries require explicit values; dashboard variables are not supported"] });
   }
   try {
-    const from = new Date(outer.data.from), to = new Date(outer.data.to);
+    const from = new Date(canonicalUtcMilliseconds(outer.data.from)), to = new Date(canonicalUtcMilliseconds(outer.data.to));
     if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) throw new Error("Invalid evaluation time range");
     const exclude = outer.data.excludeInProgress ?? false;
     if (target.sourceKind === "analysis") return { namespaceId: target.namespaceId!, target, kind: "analysis", request: buildAnalysisApiRequest(target, from, to, exclude) };

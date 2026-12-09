@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { parseGrafanaQuery, executeGrafanaQuery } from "./grafana-query";
-import type { QueryRequest } from "../query/contract";
+import { parseQueryRequest, QueryValidationError, type QueryRequest } from "../query/contract";
 import type { QueryResponse } from "../query/types";
 
 const namespaceId = "11111111-1111-4111-8111-111111111111", definitionId = "22222222-2222-4222-8222-222222222222";
@@ -100,3 +102,23 @@ test("range analysis ignores its inactive interval template in scheduled evaluat
   expect(parsed.kind).toBe("analysis");
   if (parsed.kind === "analysis") expect(parsed.request.bucketSeconds).toBeUndefined();
 });
+
+test("Grafana and direct queries agree on UTC calendar bounds without normalization of invalid input", () => hegel.test(tc => {
+  const year = tc.draw(gs.integers({ minValue: 2000, maxValue: 2100 }));
+  const millis = tc.draw(gs.sampledFrom(["", ".1", ".01", ".001"]));
+  const from = `${year}-02-28T18:00:00${millis}Z`;
+  const to = `${year}-03-02T18:00:00${millis}Z`;
+  const direct = (from: string, to: string) => parseQueryRequest({ from, to, namespaceId,
+    source: { kind: "metric", definitionId, aggregation: { kind: "sum" } } });
+  const grafana = (from: string, to: string) => parseGrafanaQuery({ from, to, query });
+  const parsed = grafana(from, to);
+  if (parsed.kind !== "metric") throw new Error("expected base metric");
+  expect(parsed.requests.map(({ from, to }) => [Date.parse(from), Date.parse(to)]))
+    .toEqual([[Date.UTC(year, 1, 28, 18, 0, 0, Number(`0${millis}`) * 1000), Date.UTC(year, 2, 2, 18, 0, 0, Number(`0${millis}`) * 1000)]]);
+  expect(direct(from, to)).toMatchObject({ from, to });
+  const malformed = tc.draw(gs.sampledFrom([`${year}-02-30T18:00:00${millis}Z`, from.slice(0, -1), from.slice(0, 10), `${from.slice(0, -1)}+00:00`]));
+  for (const [badFrom, badTo] of [[malformed, to], [from, malformed]] as const) {
+    expect(() => direct(badFrom, badTo)).toThrow(QueryValidationError);
+    expect(() => grafana(badFrom, badTo)).toThrow(QueryValidationError);
+  }
+}));

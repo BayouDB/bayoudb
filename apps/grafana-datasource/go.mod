@@ -2,7 +2,10 @@ module bayoudb/grafana-datasource
 
 go 1.27.2
 
-require github.com/grafana/grafana-plugin-sdk-go v0.297.0
+require (
+	github.com/grafana/grafana-plugin-sdk-go v0.297.0
+	hegel.dev/go/hegel v0.10.6
+)
 
 require (
 	github.com/apache/arrow-go/v18 v18.8.0 // indirect
@@ -12,6 +15,7 @@ require (
 	github.com/cheekybits/genny v1.0.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
+	github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
-import { parseChartEquationRequest } from "./equation-contract";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { parseChartEquationRequest, type ChartEquationInput } from "./equation-contract";
 import { executeChartEquationUsing } from "./equation-service";
+import type { DerivedFormulaNode } from "../db/metadata-types";
 import { DERIVED_CLICKHOUSE_BUDGET } from "../clickhouse/client";
 import type { ResolvedMetricVersion } from "./types";
 
 const namespaceId = "11111111-1111-4111-8111-111111111111";
 const definitionId = "22222222-2222-4222-8222-222222222222";
 const sourceVersionId = "33333333-3333-4333-8333-333333333333";
-const input = (slot: number) => ({ slot, definitionId, version: { mode: "number", number: 2 }, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] });
+const input = (slot: number): ChartEquationInput => ({ slot, definitionId, version: { mode: "number", number: 2 }, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] });
 const body = () => ({
   namespaceId, from: "2026-01-01T00:00:00Z", to: "2026-01-01T01:00:00Z",
   inputs: [input(0), input(2)],
@@ -161,3 +164,18 @@ test("equations rank outputs even when inputs are percentiles and reject input-l
   expect(() => parseChartEquationRequest({ ...request, ranking: { ...ranking, percentile: 0.99 } })).toThrow();
   expect(() => parseChartEquationRequest({ ...body(), inputs: [{ ...input(0), ranking }, input(2)] })).toThrow();
 });
+
+test("chart grouping uses the first array input, not its slot, and keeps projections local", () => hegel.test(tc => {
+  const slots = tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 3 }), { minSize: 2, maxSize: 4, unique: true }));
+  const labels = tc.draw(gs.arrays(gs.sampledFrom(["region", "platform", "team"]), { maxSize: 3, unique: true }));
+  const inputs = slots.map((slot, i) => ({ ...input(slot), groupBy: i === 0 ? labels : tc.draw(gs.subsequences(labels)) }));
+  const formulaAst = slots.slice(1).reduce<DerivedFormulaNode>(
+    (left, slot) => ({ kind: "binary", op: "+", left, right: { kind: "input", slot } }), { kind: "input", slot: slots[0]! },
+  );
+  const shape = { ...body(), inputs, formulaAst };
+  expect(parseChartEquationRequest(shape).inputs).toEqual(inputs);
+  const invalidIndex = tc.draw(gs.integers({ minValue: 1, maxValue: slots.length - 1 }));
+  const invalid = inputs.map((item, i) => i === invalidIndex ? { ...item, groupBy: [...item.groupBy, "extra"] } : item);
+  expect(() => parseChartEquationRequest({ ...shape, inputs: invalid })).toThrow("validation");
+  expect(() => parseChartEquationRequest({ ...shape, formulaAst: { kind: "input", slot: slots[0] } })).toThrow("validation");
+}));

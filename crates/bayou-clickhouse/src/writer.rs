@@ -521,8 +521,7 @@ impl Inner {
                     tenant_id,
                     metric_id: *row.metric_id().as_uuid(),
                     bucket_ts: u32::try_from(row.bucket_ts()).expect("plan validated the range"),
-                    event_ts: u32::try_from(row.event_ts())
-                        .expect("timestamp source yields u32 seconds"),
+                    event_ts: u32::try_from(row.event_ts()).expect("plan validated the range"),
                     granularity_s: row.granularity().seconds(),
                     label_hash: row.label_hash(),
                     labels: row.labels().as_map(),

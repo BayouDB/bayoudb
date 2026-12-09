@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 
 import { EditorSession, labelDiscoveryKey, type EditorSessionHost } from "../src/session";
-import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "../src/types";
+import type { BayouDefinitionMetadata, BayouMetricDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "../src/types";
 
 const defaultNamespace: BayouNamespaceSummary = { id: "namespace-default", name: "default", isDefault: true };
 const alternateNamespace: BayouNamespaceSummary = { id: "namespace-alternate", name: "alternate", isDefault: false };
 
-function metric(namespaceId: string, definitionId: string): BayouDefinitionMetadata {
+function metric(namespaceId: string, definitionId: string): BayouMetricDefinitionMetadata {
   return {
     kind: "metric",
     namespaceId,
@@ -367,3 +369,32 @@ test("equation discovery adds target and input offsets and invalidates historica
   expect(offsets).toHaveLength(2);
   expect(session.snapshot().labelErrors.get(labelDiscoveryKey(query, "region", 0))).toContain("Time offset");
 });
+
+test("catalog seeding on namespace changes preserves panel identity and independent options", () =>
+  hegel.testAsync(async tc => {
+    const [refId, uid] = tc.draw(gs.tuples(gs.text({ minSize: 1, maxSize: 8 }), gs.text({ minSize: 1, maxSize: 24 })));
+    const panel = { refId, datasource: { type: "bayoudb-datasource", uid }, hide: tc.draw(gs.booleans()),
+      sampling: tc.draw(gs.sampledFrom(["auto", "off"] as const)),
+      timeMode: tc.draw(gs.sampledFrom(["series", "range"] as const)), offsetSeconds: tc.draw(gs.integers({ minValue: 0, maxValue: 86_400 })) };
+    const seed = tc.draw(gs.sampledFrom(["numeric", "string", "derived_metric"] as const));
+    const base = metric(alternateNamespace.id, "new-metric");
+    const next: BayouDefinitionMetadata = seed === "derived_metric" ? {
+      kind: "derived_metric", namespaceId: alternateNamespace.id, definitionId: base.definitionId,
+      name: "Derived", description: null, currentVersion: 1, status: "current", minimumGranularitySeconds: 60,
+      dimensions: [], outputUnit: null, formulaSummary: "A", dependencyIssues: [],
+    } : { ...base, versions: base.versions.map(version => ({ ...version, valueType: seed })) };
+    const ranking = { direction: "top", limit: 10, by: "peak" } as const;
+    const saved: BayouQuery = { ...panel, namespaceId: defaultNamespace.id, definitionId: "old-metric", version: { mode: "all" }, ranking,
+      aggregations: [{ kind: "max" }], bucketSeconds: 120, groupBy: ["old"], filters: [{ label: "old", op: "in", values: ["value"] }] };
+    const commits: Array<{ target: BayouQuery; run: boolean }> = [];
+    const session = new EditorSession({ query: () => saved, range: () => ({ from: new Date(0), to: new Date(1) }),
+      datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: async () => [next], getLabelValues: async () => [] },
+      commit: (target, run) => commits.push({ target, run }), changed: () => {} });
+    session.selectNamespace(alternateNamespace.id);
+    await settle();
+    expect(commits).toEqual([
+      { target: { ...panel, namespaceId: alternateNamespace.id, ranking }, run: true },
+      { target: { ...panel, namespaceId: alternateNamespace.id, definitionId: next.definitionId, sourceKind: next.kind, version: { mode: "current" },
+        filters: [], ...(seed === "derived_metric" ? {} : { aggregations: [{ kind: seed === "numeric" ? "sum" : "approx_distinct" }] }) }, run: true },
+    ]);
+  }));

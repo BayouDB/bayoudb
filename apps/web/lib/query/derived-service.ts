@@ -115,6 +115,12 @@ export async function executeDerivedQueryUsing(
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }
 
+  const metadata = {
+    sourceVersionId: version.sourceVersionId,
+    version: version.version,
+    ...(version.outputUnit ? { unit: version.outputUnit } : {}),
+    ...(version.calculations?.length ? { notices: calculationMetadata(version.calculations).analysis!.notices } : {}),
+  };
   let rows: DerivedRow[];
   if (request.downsample && request.timeMode !== "range") {
     let series: DerivedQuerySeries[];
@@ -125,7 +131,7 @@ export async function executeDerivedQueryUsing(
       throw error;
     }
     observe("completed", series.reduce((count, item) => count + item.points.length, 0));
-    return { sourceVersionId: version.sourceVersionId, version: version.version,
+    return { ...metadata,
       series: series.sort((a, b) => utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels))) };
   }
   try {
@@ -173,10 +179,7 @@ export async function executeDerivedQueryUsing(
 
   observe("completed", points);
   return {
-    sourceVersionId: version.sourceVersionId,
-    version: version.version,
-    ...(version.outputUnit ? { unit: version.outputUnit } : {}),
-    ...(version.calculations?.length ? { notices: calculationMetadata(version.calculations).analysis!.notices } : {}),
+    ...metadata,
     series: [...seriesByKey.values()].sort((a, b) => utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels))),
   };
 }

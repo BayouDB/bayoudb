@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 
-import { parseQueryRequest, QueryValidationError } from "./contract";
+import { parseQueryRequest, QueryValidationError, type QuerySource } from "./contract";
 
 const DEFINITION_ID = "018f47a8-20cf-7af7-8f14-4fe57df0987a";
 const NAMESPACE_ID = "018f47a8-20cf-7af7-8f14-4fe57df09800";
@@ -159,4 +161,87 @@ test("ranking contract rejects ambiguous percentile scores, invalid counts, and 
   expect(() => parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.95 } })).toThrow(QueryValidationError);
   expect(parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.99 } }).ranking?.percentile).toBe(0.99);
   expect(() => parseQueryRequest({ ...percentiles, ranking: { ...ranking, percentile: 0.99 }, seriesLimit: 15 })).toThrow(QueryValidationError);
+});
+
+describe("parseQueryRequest properties", () => {
+  test("preserves valid source and time variants with explicit defaults", () => hegel.test(tc => {
+    const versionNumber = tc.draw(gs.integers({ minValue: 1 }));
+    const sourceKind = tc.draw(gs.sampledFrom(["metric", "derived_metric"] as const));
+    const version = sourceKind === "metric"
+      ? tc.draw(gs.sampledFrom(["current", "number", "all"] as const))
+      : tc.draw(gs.sampledFrom(["current", "number"] as const));
+    const selection = version === "number" ? { mode: version, number: versionNumber } : { mode: version };
+    const source: QuerySource = sourceKind === "metric"
+      ? { kind: sourceKind, definitionId: DEFINITION_ID, aggregation: { kind: "sum" }, version: selection }
+      : { kind: sourceKind, definitionId: DEFINITION_ID, version: version === "number" ? { mode: version, number: versionNumber } : { mode: "current" } };
+    const wireSource = version === "current" ? { ...source, version: undefined } : source;
+    const fromMs = tc.draw(gs.integers({ minValue: 0, maxValue: 4_000_000_000_000 }));
+    const duration = tc.draw(gs.integers({ minValue: 1, maxValue: 31 * 86_400_000 }));
+    const mode = tc.draw(gs.sampledFrom([undefined, "series", "range"] as const));
+    const from = new Date(fromMs).toISOString();
+    const to = new Date(fromMs + duration).toISOString();
+    expect(parseQueryRequest({ namespaceId: shared.namespaceId, source: wireSource, from, to, timeMode: mode })).toEqual({
+      namespaceId: shared.namespaceId, source, from, to,
+      timeMode: mode ?? "series", bucketSeconds: undefined, groupBy: [], filters: [],
+      seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false,
+    });
+  }));
+
+  test("applies the half-open range and 31-day cap to both source kinds", () => hegel.test(tc => {
+    const body = tc.draw(gs.sampledFrom([valid, derived]));
+    const fromMs = tc.draw(gs.integers({ minValue: 0, maxValue: 4_000_000_000_000 }));
+    const cap = 31 * 86_400_000;
+    const edge = tc.draw(gs.sampledFrom([0, cap]));
+    const delta = edge + tc.draw(gs.integers({ minValue: -10, maxValue: 10 }));
+    const from = new Date(fromMs).toISOString();
+    const to = new Date(fromMs + delta).toISOString();
+    if (delta > 0 && delta <= cap) {
+      expect(parseQueryRequest({ ...body, from, to })).toMatchObject({ from, to });
+    } else {
+      expect(() => parseQueryRequest({ ...body, from, to })).toThrow(QueryValidationError);
+    }
+  }));
+
+  test("ranks percentile groups against the distinct measurement count", () => hegel.test(tc => {
+    const levels = tc.draw(gs.arrays(gs.integers({ minValue: 1, maxValue: 9 }), { minSize: 2, maxSize: 8 }));
+    const score = tc.draw(gs.sampledFrom(levels));
+    const limit = tc.draw(gs.integers({ minValue: 2, maxValue: 125 }));
+    const direction = tc.draw(gs.sampledFrom(["top", "bottom"]));
+    const by = tc.draw(gs.sampledFrom(["range", "peak", "latest"]));
+    // Enumerating possible levels yields a sorted distinct oracle without sorting the request.
+    const expected = Array.from({ length: 9 }, (_, i) => i + 1).filter(i => levels.includes(i)).map(i => i / 10);
+    const ranking = { direction, by, limit, percentile: score / 10 };
+    const body = { ...metricSource({ aggregation: { kind: "percentiles", values: levels.map(i => i / 10) } }), ranking };
+    const required = limit * expected.length;
+    expect(parseQueryRequest({ ...body, seriesLimit: required })).toMatchObject({
+      source: { aggregation: { kind: "percentiles", values: expected } }, ranking,
+    });
+    expect(() => parseQueryRequest({ ...body, seriesLimit: required - 1 })).toThrow(QueryValidationError);
+    expect(() => parseQueryRequest({ ...body, ranking: { ...ranking, percentile: 0.99 }, seriesLimit: required })).toThrow(QueryValidationError);
+  }));
+
+  test("does not accept arrays in place of aggregation or filter discriminants", () => hegel.test(tc => {
+    const kind = tc.draw(gs.sampledFrom(["count", "min", "max", "sum", "avg", "first", "last", "variance", "stddev", "approx_distinct"]));
+    const op = tc.draw(gs.sampledFrom(["in", "not_in", "not_like"]));
+    const value = tc.draw(gs.text({ maxSize: 32 }));
+    const filters = [{ label: "region", op, values: [value] }];
+    expect(parseQueryRequest({ ...metricSource({ aggregation: { kind } }), filters })).toMatchObject({
+      source: { aggregation: { kind } }, filters,
+    });
+    expect(() => parseQueryRequest(metricSource({ aggregation: { kind: [kind] } }))).toThrow(QueryValidationError);
+    expect(() => parseQueryRequest({ ...valid, filters: [{ ...filters[0], op: [op] }] })).toThrow(QueryValidationError);
+  }));
+
+  test("rejects duplicate filter values and grouping names, for either source kind", () => hegel.test(tc => {
+    const body = tc.draw(gs.sampledFrom([valid, derived]));
+    const values = tc.draw(gs.arrays(gs.text({ maxSize: 16 }), { minSize: 1, maxSize: 12, unique: true }));
+    const groupBy = tc.draw(gs.arrays(gs.text({ minSize: 1, maxSize: 16 }), { minSize: 1, maxSize: 12, unique: true }));
+    const op = tc.draw(gs.sampledFrom(["in", "not_in", "not_like"]));
+    const filter = { label: "region", op, values };
+    const repeatValue = tc.draw(gs.sampledFrom(values));
+    const repeatGroup = tc.draw(gs.sampledFrom(groupBy));
+    expect(parseQueryRequest({ ...body, filters: [filter], groupBy })).toMatchObject({ filters: [filter], groupBy });
+    expect(() => parseQueryRequest({ ...body, filters: [{ ...filter, values: [...values, repeatValue] }], groupBy })).toThrow(QueryValidationError);
+    expect(() => parseQueryRequest({ ...body, filters: [filter], groupBy: [...groupBy, repeatGroup] })).toThrow(QueryValidationError);
+  }));
 });

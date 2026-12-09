@@ -119,7 +119,7 @@ export function buildMetricVersionsQuery(request: MetricQueryRequest, metrics: R
   const offset = request.offsetSeconds ?? 0;
   const aggregation = request.source.aggregation;
   const completed = request.excludeInProgress && !range ? ` HAVING output_bucket + INTERVAL ${bucketSeconds - offset} SECOND <= now64(3)` : "";
-  let core = built.sql + ((request.ranking || request.downsample) ? completed : "");
+  let core = built.sql + completed;
   if (request.ranking) {
     const scores = request.ranking.by === "range" && !range
       ? metricCore({ ...request, timeMode: "range" }, metrics, tenantId, bucketSeconds).sql : core;

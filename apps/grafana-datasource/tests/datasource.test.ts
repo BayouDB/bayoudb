@@ -1,4 +1,13 @@
 import { describe, expect, mock, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { parseGrafanaQuery, executeGrafanaQuery } from "../../web/lib/integrations/grafana-query";
+import { parseQueryRequest } from "../../web/lib/query/contract";
+import { parseChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
+import { parseAnalysisRequest, type AnalysisResponse } from "../../web/lib/query/analysis-contract";
+import type { QueryResponse, Measurement } from "../../web/lib/query/types";
+import { templateService } from "./template-service";
+import type { BayouQuery } from "../src/types";
 
 mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} }, CustomVariableSupport: class { getType() { return "custom"; } } }));
 mock.module("../src/variable-editor", () => ({ VariableQueryEditor: () => null }));
@@ -7,7 +16,7 @@ mock.module("@grafana/runtime", () => ({ getTemplateSrv: () => ({ replace: (valu
 import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, metadataProxyPath, queryProxyPath, targetAggregations } from "../src/contract";
 import type { GrafanaFrame } from "../src/mapping";
 import { responseToFrames, rankedFrames } from "../src/mapping";
-import type { BayouApiRequest, BayouApiResponse, BayouApiSeries, BayouNamespaceSummary, BayouSourceKind } from "../src/types";
+import type { BayouApiRequest, BayouApiResponse, BayouApiSeries, BayouDefinitionMetadata, BayouNamespaceSummary, BayouSourceKind } from "../src/types";
 
 const from = new Date("2027-01-15T08:00:00Z");
 const to = new Date("2027-01-15T09:00:00Z");
@@ -731,4 +740,134 @@ test("ranked panels disclose group selection without losing sampling notices", (
   expect(ranked[0]!.meta!.notices.map(n => n.text)).toEqual(["Chart sampled", "Bottom 3 groups selected by last present value. Other groups are omitted."]);
   expect(ranked[0]!.meta!.custom.ranking).toEqual(ranking);
   expect(rankedFrames(frames)).toBe(frames);
+});
+
+test("unsampled dashboards and alert evaluation agree on active requests and numeric frames", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  await hegel.testAsync(async tc => {
+    const sourceKind = tc.draw(gs.sampledFrom(["metric", "derived_metric", "inline_equation", "analysis"] as const));
+    const stat = tc.draw(gs.booleans());
+    const hasData = tc.draw(gs.booleans());
+    const number = tc.draw(gs.integers({ minValue: -100_000, maxValue: 100_000 })) / 4;
+    const version = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }));
+    const values = tc.draw(gs.arrays(gs.text({ alphabet: "a,é'\"\\ %_", maxSize: 8 }), { minSize: 1, maxSize: 4, unique: true }));
+    const definitionId = "22222222-2222-4222-8222-222222222222";
+    const filter = { label: "region", op: "in" as const, values };
+    const pin = { slot: 2, definitionId, version, aggregation: { kind: "sum" as const }, groupBy: ["region"], filters: [filter], offsetSeconds: "1h" };
+    const analysis = { operation: stat ? { kind: "slo" as const, output: "compliance" as const, objective: .99 } : { kind: "trend" as const, output: "slope" as const },
+      inputs: (stat ? [0, 1] : [0]).map(slot => ({ ...pin, slot })), bucketSeconds: stat ? "$ignored" : "1m" };
+    const query: BayouQuery = { refId: "A", sourceKind, namespaceId: PLATFORM, sampling: "off", timeMode: stat ? "range" : "series", definitionId,
+      version: { mode: "number", number: version }, filters: [filter], aggregations: [{ kind: "sum", groupBy: ["region"] }, { kind: "max" }], groupBy: ["region"],
+      bucketSeconds: stat ? "$ignored" : "1m",
+      equation: sourceKind === "inline_equation" ? { expression: "C", inputs: [pin], bucketSeconds: stat ? "$ignored" : "1m" } : { expression: "$inactive", inputs: [] },
+      analysis: sourceKind === "analysis" ? analysis : { operation: { kind: "correlation" }, inputs: [], bucketSeconds: "$inactive" } };
+    const original = structuredClone(query);
+    const dates = { from: from.toISOString(), to: to.toISOString() };
+    const points = [{ bucket: dates.from, value: number }];
+    const labels = { region: values[0]! };
+    const chartSeries = hasData ? [{ labels, points }] : [];
+    const equationResponse: ChartEquationResponse = { ...dates, apiVersion: "v1", source: { kind: "inline_equation", namespaceId: PLATFORM }, bucketSeconds: 60, series: chartSeries };
+    const analysisResponse: AnalysisResponse = { ...dates, apiVersion: "v1", source: { kind: "analysis", namespaceId: PLATFORM }, operation: analysis.operation,
+      timeMode: "range", unit: "ratio", notices: ["Analysis notice"], series: chartSeries };
+    function catalogResponse(kind: "metric" | "derived_metric", measurement: Measurement): QueryResponse {
+      return { ...dates, apiVersion: "v1", source: { kind, namespaceId: PLATFORM, definitionId },
+        series: chartSeries.map(series => ({ ...series, sourceVersionId: definitionId, version, measurement })) };
+    }
+    const evaluation = parseGrafanaQuery({ query, ...dates, excludeInProgress: true });
+    const sum = catalogResponse("metric", { kind: "aggregate", aggregation: "sum" });
+    const max = catalogResponse("metric", { kind: "aggregate", aggregation: "max" });
+    const derived = catalogResponse("derived_metric", { kind: "derived" });
+    function metricResponse(index: number) { return sourceKind === "derived_metric" ? derived : index === 0 ? sum : max; }
+    const posted: unknown[] = [];
+    const datasource = new BayouDataSource({ uid: "test", jsonData: { excludeInProgress: true } }, {
+      datasourceRequest: async <T>(request: Recorded) => {
+        if (request.method === "GET") return { data: { namespaces } as T };
+        const index = posted.push(request.data) - 1;
+        return { data: (request.url.endsWith("/analysis") ? analysisResponse : request.url.endsWith("/equation") ? equationResponse : metricResponse(index)) as T };
+      },
+    });
+    const dashboard = await datasource.query({ targets: [query], maxDataPoints: 10, range: { from: { toDate: () => from }, to: { toDate: () => to } } });
+    expect(dashboard.error).toBeUndefined();
+    const expectedCount = sourceKind === "metric" ? 2 : 1;
+    expect(posted).toHaveLength(expectedCount);
+    for (const request of posted) expect(request).not.toHaveProperty("downsample");
+    const range = sourceKind === "analysis" || stat;
+    for (const frame of dashboard.data) {
+      expect(frame.fields.map(field => field.type)).toEqual(range ? ["number"] : ["time", "number"]);
+      expect(frame.fields.at(-1)!.values).toEqual([number]);
+      expect(frame.fields.at(-1)!.labels).toEqual(labels);
+    }
+    expect(dashboard.data).toHaveLength(hasData ? expectedCount : 0);
+    if (evaluation.kind === "metric") expect(posted.map(parseQueryRequest)).toEqual(evaluation.requests);
+    else if (evaluation.kind === "equation") expect(posted.map(parseChartEquationRequest)).toEqual([evaluation.request]);
+    else expect(posted.map(parseAnalysisRequest)).toEqual([evaluation.request]);
+    let metricIndex = 0;
+    const { frames } = await executeGrafanaQuery(evaluation, { execute: async () => metricResponse(metricIndex++),
+      executeEquation: async () => equationResponse, executeAnalysis: async () => analysisResponse });
+    expect(frames.map((frame, index) => ({ ...frame, fields: frame.fields.map(field => {
+      if (field.type === "time") return field;
+      const { bayou_function, bayou_measurement, bayou_version, ...metricLabels } = field.labels!;
+      expect(bayou_function).toBe(String(index));
+      expect(bayou_measurement).toBe(field.name);
+      if (evaluation.kind === "metric") expect(bayou_version).toBe(String(version));
+      else expect(bayou_version).toBeUndefined();
+      return { ...field, labels: metricLabels };
+    }) }))).toEqual(dashboard.data);
+    expect(query).toEqual(original);
+  });
+});
+
+test("scoped dashboard literals serialize without rewriting the saved target; alerts reject active templates", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  await hegel.testAsync(async tc => {
+    const values = tc.draw(gs.arrays(gs.text({ alphabet: "a,\"'%\\é$\0", maxSize: 12 }), { minSize: 1, maxSize: 5, unique: true }));
+    const service = templateService({ region: ["dashboard-default"] });
+    const recorded = recordingBackend();
+    const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, recorded.backend, service);
+    const query: BayouQuery = { refId: "A", namespaceId: PLATFORM, definitionId: "22222222-2222-4222-8222-222222222222", timeMode: "range",
+      bucketSeconds: "$ignored", aggregations: [{ kind: "sum" }], filters: [{ label: "region", op: "in", values: ["$region"] }] };
+    const original = structuredClone(query);
+    const result = await datasource.query({ targets: [query], scopedVars: { region: { value: values, text: "repeated panel" } }, range: { from: { toDate: () => from }, to: { toDate: () => to } } });
+    expect(result).toEqual({ data: [] });
+    expect(recorded.requests[1]?.data).toMatchObject({ filters: [{ label: "region", op: "in", values }] });
+    expect(recorded.requests[1]?.data).not.toHaveProperty("bucketSeconds");
+    expect(() => parseGrafanaQuery({ query, from: from.toISOString(), to: to.toISOString() })).toThrow();
+    expect(query).toEqual(original);
+  });
+});
+
+test("variable metadata maps readable namespaces, selected kinds and current-version labels", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  await hegel.testAsync(async tc => {
+    const names = tc.draw(gs.arrays(gs.text({ alphabet: "abcd é中,", minSize: 1, maxSize: 12 }), { minSize: 1, maxSize: 8 }));
+    const labels = tc.draw(gs.subsequences(["region", "zone", "device", "platform"]));
+    const namespaceId = tc.draw(gs.sampledFrom([PLATFORM, TEAM_A]));
+    const types = names.map((_, index) => index % 2 === 0 ? "metric" as const : "derived_metric" as const);
+    const definitions: BayouDefinitionMetadata[] = names.map((name, index) => {
+      const definitionId = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      const shared = { namespaceId, definitionId, name, description: null, currentVersion: 3 };
+      return types[index] === "derived_metric" ? { ...shared, kind: "derived_metric", minimumGranularitySeconds: 60, dimensions: labels.map(name => ({ name, id: name })),
+        status: "current", outputUnit: null, formulaSummary: "A", dependencyIssues: [] }
+        : { ...shared, kind: "metric", versions: [1, 3].map(version => ({ definitionId, sourceVersionId: `${definitionId}-v${version}`, version, valueType: "numeric", granularitySeconds: 60,
+          labels: (version === 3 ? labels : ["historical"]).map(name => ({ name, path: `labels.${name}` })) })) };
+    });
+    const selected = definitions[tc.draw(gs.integers({ minValue: 0, maxValue: definitions.length - 1 }))]!;
+    const recorded: Recorded[] = [];
+    const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, {
+      datasourceRequest: async <T>(request: Recorded) => {
+        recorded.push(request);
+        const hasScope = new URL(request.url, "https://grafana.test").searchParams.has("namespaceId");
+        return { data: (hasScope ? { definitions } : { namespaces }) as T };
+      },
+    }, templateService({ namespace: namespaceId, definition: selected.definitionId }));
+    const scope = { refId: "V", namespaceId: "$namespace" };
+    expect(await datasource.metricFindQuery({ refId: "V", queryType: "namespaces" })).toEqual(namespaces.map(({ id, name }) => ({ value: id, text: name })));
+    for (const [queryType, kind] of [["metrics", "metric"], ["derived_metrics", "derived_metric"]] as const) {
+      expect(await datasource.metricFindQuery({ ...scope, queryType })).toEqual(definitions.filter((_, index) => types[index] === kind).map(({ definitionId, name }) => ({ value: definitionId, text: name })));
+    }
+    expect(await datasource.metricFindQuery({ ...scope, queryType: "labels", sourceKind: selected.kind, definitionId: "$definition" })).toEqual(labels.map(name => ({ value: name, text: name })));
+    expect(recorded.map(({ url, method }) => [method, new URL(url, "https://grafana.test").searchParams.get("namespaceId")])).toEqual([
+      ["GET", null], ["GET", namespaceId], ["GET", namespaceId], ["GET", namespaceId],
+    ]);
+  });
 });

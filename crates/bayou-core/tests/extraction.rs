@@ -249,3 +249,101 @@ fn outcome_labels_are_stable_strings_for_observability_counters() {
         "not_numeric",
     );
 }
+
+#[hegel::test]
+fn dotted_paths_preserve_generated_keys_and_typed_values(tc: hegel::TestCase) {
+    use bayou_core::StaticPath;
+    use hegel::generators as gs;
+    use rust_decimal::Decimal;
+    use zen_types::variable::Variable;
+
+    let segments =
+        tc.draw(gs::vecs(gs::text().alphabet("ab 09é界🦆\0").min_size(1).max_size(6)).max_size(10));
+    let coefficient = tc.draw(gs::integers::<i32>());
+    // An exact binary fraction keeps the oracle independent of JSON float formatting.
+    let number = f64::from(coefficient) / 8.0;
+    let document = segments
+        .iter()
+        .rev()
+        .fold(json!(number), |value, key| json!({key: value}));
+    let spelling = ["$".to_owned()]
+        .into_iter()
+        .chain(segments.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(".");
+    let json_path = path(&spelling);
+    let static_path = StaticPath::parse(&spelling).unwrap();
+    assert_eq!(json_path.segments(), segments);
+    assert_eq!(static_path.segments(), segments);
+    assert_eq!(json_path.to_string(), spelling);
+    assert_eq!(static_path.to_string(), spelling);
+    assert_eq!(
+        extract_numeric(&document, &json_path),
+        NumericExtraction::Numeric(number)
+    );
+    let typed: Variable = serde_json::from_value(document).unwrap();
+    let expected = Decimal::new(i64::from(coefficient) * 125, 3);
+    assert_eq!(static_path.read(&typed), Some(Variable::Number(expected)));
+}
+
+#[hegel::test]
+fn both_dotted_path_parsers_reject_the_same_grammar_violations(tc: hegel::TestCase) {
+    use bayou_core::{StaticPath, StaticPathParseError as Static};
+    use hegel::generators as gs;
+
+    let key = tc.draw(gs::text().alphabet("abé界").min_size(1).max_size(16));
+    let which = tc.draw(gs::integers::<u8>().max_value(4));
+    let (malformed, json, typed) = match which {
+        0 => (
+            format!("{key}.x"),
+            PathParseError::MissingRoot,
+            Static::MissingRoot,
+        ),
+        1 => (
+            format!("$.{key}..x"),
+            PathParseError::EmptySegment,
+            Static::EmptySegment,
+        ),
+        2 => (
+            format!("$.{key}[0]"),
+            PathParseError::ArrayIndexUnsupported,
+            Static::ArrayIndexUnsupported,
+        ),
+        3 => (
+            format!("$.{key}.*"),
+            PathParseError::UnsupportedSyntax,
+            Static::UnsupportedSyntax,
+        ),
+        _ => (
+            format!("${key}"),
+            PathParseError::UnsupportedSyntax,
+            Static::UnsupportedSyntax,
+        ),
+    };
+    assert_eq!(JsonPath::parse(&malformed), Err(json));
+    assert_eq!(StaticPath::parse(&malformed), Err(typed));
+}
+
+#[hegel::test]
+fn extract_numeric_distinguishes_wrong_leaf_types_from_unwalkable_paths(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let text = tc.draw(gs::text().max_size(24));
+    let (value, kind) = match tc.draw(gs::integers::<u8>().max_value(5)) {
+        0 => (json!(null), JsonKind::Null),
+        1 => (json!(true), JsonKind::Bool),
+        2 => (json!(text), JsonKind::String),
+        3 => (json!([text]), JsonKind::Array),
+        4 => (json!({"not_a_child": text}), JsonKind::Object),
+        _ => (serde_json::from_str("1e400").unwrap(), JsonKind::Number),
+    };
+    let document = json!({"leaf": value});
+    assert_eq!(
+        extract_numeric(&document, &path("$.leaf")),
+        NumericExtraction::NotNumeric(kind)
+    );
+    assert_eq!(
+        extract_numeric(&document, &path("$.leaf.child")),
+        NumericExtraction::PathAbsent
+    );
+}

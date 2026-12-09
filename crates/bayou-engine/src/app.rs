@@ -380,14 +380,6 @@ async fn ingest(
         for row in crate::summary::extraction(tenant, request_millis, &extracted) {
             state.summary_queue.enqueue(&storage.summary_writer, row);
         }
-        let samples = plan_samples(
-            &snapshot,
-            &state.sample_limiter,
-            state.sampling_enabled,
-            batch.events(),
-            &extracted,
-            request_millis,
-        );
         let mut archive = Vec::new();
         let mut archive_bytes = 0usize;
         for (event, resolution) in batch.events().iter().zip(&extracted.resolutions) {
@@ -410,6 +402,17 @@ async fn ingest(
                 }
             }
         }
+        let samples = PendingSamples {
+            entries: plan_samples(
+                &snapshot,
+                &state.sample_limiter,
+                state.sampling_enabled,
+                batch.events(),
+                &extracted,
+                request_millis,
+            ),
+            limiter: &state.sample_limiter,
+        };
         let rejected = batch.into_rejected();
         (accepted, rejected, extracted, samples, archive)
     };
@@ -456,19 +459,19 @@ async fn ingest(
     let mut report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
     if let Some(request) = ingest_options.diagnostics {
         report.diagnostics = Some(build_ingest_diagnostics(
-            &snapshot, &extracted, &samples, &outcome, request,
+            &snapshot,
+            &extracted,
+            &samples.entries,
+            &outcome,
+            request,
         ));
     }
     // Sample storage is independent of producer acknowledgement. The bounded
     // worker owns both rows and reservations; this call never waits for its
     // ClickHouse request and releases immediately if the queue is saturated.
-    state.sample_queue.enqueue(
-        storage.sample_writer.clone(),
-        samples
-            .into_iter()
-            .map(|(row, reservation, _event_index)| (row, reservation))
-            .collect(),
-    );
+    state
+        .sample_queue
+        .enqueue(storage.sample_writer.clone(), samples.into_queue_entries());
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
@@ -493,6 +496,30 @@ async fn ingest(
     let status = StatusCode::from_u16(report.http_status()).unwrap_or(StatusCode::OK);
     (status, Json(report)).into_response()
 }
+/// A request owns the reservations until it hands them to the sample queue.
+/// Early failure or cancellation needs to return only those unsubmitted slots.
+struct PendingSamples<'a> {
+    entries: Vec<(SampleRow, Reservation, usize)>,
+    limiter: &'a SamplingLimiter,
+}
+
+impl PendingSamples<'_> {
+    fn into_queue_entries(mut self) -> Vec<(SampleRow, Reservation)> {
+        std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(|(row, reservation, _event_index)| (row, reservation))
+            .collect()
+    }
+}
+
+impl Drop for PendingSamples<'_> {
+    fn drop(&mut self) {
+        for (_, reservation, _) in &self.entries {
+            self.limiter.release(*reservation);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DiagnosticRequest {
     target: Option<(uuid::Uuid, MetricId)>,
@@ -1800,6 +1827,81 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
+    }
+
+    #[tokio::test]
+    async fn failed_archive_acknowledgement_does_not_spend_sample_quota() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let fail_first_archive = Arc::new(AtomicBool::new(true));
+        let clickhouse = axum::Router::new().route(
+            "/",
+            post(move |RawQuery(query): RawQuery| {
+                let fail = query.is_some_and(|query| query.contains("event_archive"))
+                    && fail_first_archive.swap(false, Ordering::Relaxed);
+                async move {
+                    if fail {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, clickhouse).await.unwrap() });
+        let writer = MetricWriter::new(ClickHouseConfig {
+            url: format!("http://{address}"),
+            request_timeout: std::time::Duration::from_secs(2),
+            ..ClickHouseConfig::default()
+        })
+        .unwrap();
+        let state = EngineState::new(writer);
+        let id = DescriptorId::from_u128(999);
+        let mut snapshot = indexed_snapshot_with_sampling(
+            1,
+            Vec::new(),
+            vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
+            crate::snapshot::SamplingConfiguration {
+                descriptors: std::collections::HashMap::from([(
+                    id,
+                    crate::snapshot::SamplingScope {
+                        ttl_hours: 24,
+                        key_paths: std::sync::Arc::from([
+                            bayou_core::StaticPath::parse("$.value").unwrap()
+                        ]),
+                    },
+                )]),
+                unmatched: None,
+            },
+        );
+        snapshot.archive_retention.insert(id, 1);
+        state.install_schedule(snapshot);
+        let mut service = router(state).into_service::<Body>();
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK] {
+            let response = service
+                .call(
+                    Request::post("/ingest?diagnostics=summary")
+                        .header("authorization", "Bearer unit-test-api-key")
+                        .body(Body::from(r#"{"value":49.5}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let actual_status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(actual_status, status, "{body}");
+            if status == StatusCode::OK {
+                assert_eq!(body["diagnostics"]["planned_sample_count"], 1, "{body}");
+            } else {
+                assert_eq!(body["error"]["code"], "archive_write_failed");
+            }
+        }
+        server.abort();
     }
 
     #[tokio::test]

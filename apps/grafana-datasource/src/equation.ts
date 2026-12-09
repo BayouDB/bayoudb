@@ -1,7 +1,7 @@
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import { compileFormulaExpression } from "../../web/lib/derived/expression";
 import { minimumBucketSeconds } from "../../web/lib/derived/formula";
-import { chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
+import { MAX_CHART_INPUTS, chartEquationGroupingError, type ChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import type { BayouChartEquation, BayouDefinitionMetadata, BayouEquationInput, BayouQuery } from "./types";
 import type { GrafanaFrame } from "./mapping";
 import { samplingFrameMeta } from "./mapping";
@@ -12,13 +12,17 @@ export type { ChartEquationResponse };
 export const inputLetter = (slot: number): string => String.fromCharCode(65 + slot);
 
 export function compileChartEquation(equation: BayouChartEquation) {
+  const slots = equation.inputs.map(({ slot }) => slot);
+  if (new Set(slots).size !== slots.length || slots.some(slot => !Number.isInteger(slot) || slot < 0 || slot >= MAX_CHART_INPUTS)) {
+    return { error: "Formula inputs must use distinct slots A through D." };
+  }
   const compiled = compileFormulaExpression(equation.expression.toLowerCase(), equation.inputs.map(({ slot }) => ({ slot, alias: inputLetter(slot).toLowerCase() })));
   if (!compiled.ok) return { error: compiled.message };
   const unused = equation.inputs.filter(({ slot }) => !compiled.usedSlots.includes(slot));
   if (unused.length) return { error: `Use ${unused.map(({ slot }) => inputLetter(slot)).join(", ")} in the formula or remove the unused input.` };
   const incomplete = equation.inputs.find((input) => !input.definitionId || !input.version);
   if (incomplete) return { error: `Choose a metric for ${inputLetter(incomplete.slot)}.` };
-  if (!equation.inputs.length || equation.inputs.length > 4) return { error: "Choose one through four inputs." };
+  if (!equation.inputs.length || equation.inputs.length > MAX_CHART_INPUTS) return { error: "Choose one through four inputs." };
   const groupingError = chartEquationGroupingError(equation.inputs);
   if (groupingError) return { error: groupingError };
   return { ast: compiled.ast };

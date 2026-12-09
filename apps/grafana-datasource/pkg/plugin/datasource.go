@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -43,14 +42,15 @@ func New(_ context.Context, settings backend.DataSourceInstanceSettings) (instan
 		return nil, errors.New("invalid BayouDB datasource settings")
 	}
 	origin, err := url.Parse(options.APIURL)
-	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") || origin.User != nil || (origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" {
+	if err != nil || origin.Hostname() == "" || (origin.Scheme != "http" && origin.Scheme != "https") || origin.User != nil ||
+		(origin.EscapedPath() != "" && origin.EscapedPath() != "/") || origin.ForceQuery || origin.RawQuery != "" || strings.Contains(options.APIURL, "#") {
 		return nil, errors.New("BayouDB API origin must be an HTTP(S) origin")
 	}
 	key := settings.DecryptedSecureJSONData["queryKey"]
 	if key == "" {
 		return nil, errors.New("BayouDB query key is required")
 	}
-	return &Datasource{origin: strings.TrimRight(options.APIURL, "/"), key: key, excludeInProgress: options.ExcludeInProgress,
+	return &Datasource{origin: (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String(), key: key, excludeInProgress: options.ExcludeInProgress,
 		client: &http.Client{Timeout: 30 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (d *Datasource) Dispose() { d.client.CloseIdleConnections() }
@@ -179,7 +179,7 @@ func (d *Datasource) query(ctx context.Context, query backend.DataQuery) (data.F
 type wireField struct {
 	Name   string            `json:"name"`
 	Type   string            `json:"type"`
-	Values []*float64        `json:"values"`
+	Values json.RawMessage   `json:"values"`
 	Labels map[string]string `json:"labels"`
 	Config struct {
 		DisplayName string `json:"displayName"`
@@ -210,33 +210,41 @@ func (w wireFrame) frame(refID string) (*data.Frame, error) {
 		return nil, errors.New("invalid BayouDB frame shape")
 	}
 	for index, field := range w.Fields {
-		if len(field.Values) != w.Length {
-			return nil, errors.New("invalid BayouDB field length")
-		}
-		for _, value := range field.Values {
-			if value != nil && (math.IsNaN(*value) || math.IsInf(*value, 0)) {
-				return nil, errors.New("invalid BayouDB point")
-			}
-		}
 		var mapped *data.Field
 		switch field.Type {
 		case "time":
 			if index != 0 || len(w.Fields) != 2 {
 				return nil, errors.New("invalid BayouDB time field")
 			}
-			times := make([]time.Time, len(field.Values))
-			for i, value := range field.Values {
-				if value == nil || (i > 0 && *value <= *field.Values[i-1]) {
+			// The adapter emits integer epoch milliseconds. Decode them without
+			// rounding through float64, before checking the emitted time order.
+			var millis []*int64
+			if json.Unmarshal(field.Values, &millis) != nil {
+				return nil, errors.New("invalid BayouDB timestamp")
+			}
+			if len(millis) != w.Length {
+				return nil, errors.New("invalid BayouDB field length")
+			}
+			times := make([]time.Time, len(millis))
+			for i, value := range millis {
+				if value == nil || (i > 0 && *value <= *millis[i-1]) {
 					return nil, errors.New("invalid BayouDB timestamp order")
 				}
-				times[i] = time.UnixMilli(int64(*value))
+				times[i] = time.UnixMilli(*value)
 			}
 			mapped = data.NewField(field.Name, nil, times)
 		case "number":
 			if index != len(w.Fields)-1 {
 				return nil, errors.New("invalid BayouDB number field")
 			}
-			mapped = data.NewField(field.Name, data.Labels(field.Labels), field.Values)
+			var values []*float64
+			if json.Unmarshal(field.Values, &values) != nil {
+				return nil, errors.New("invalid BayouDB point")
+			}
+			if len(values) != w.Length {
+				return nil, errors.New("invalid BayouDB field length")
+			}
+			mapped = data.NewField(field.Name, data.Labels(field.Labels), values)
 		default:
 			return nil, errors.New("invalid BayouDB field type")
 		}

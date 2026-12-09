@@ -11,6 +11,9 @@ __pycache__/
 *.py[cod]
 # bun.lock is committed intentionally — do not ignore it
 
+# Local Hegel counterexample replay databases (each runner's working directory)
+.hegel/
+
 # OS junk
 .DS_Store
 

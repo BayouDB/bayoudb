@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 
 import { parseQueryRequest } from "./contract";
+import type { QuerySeries } from "./types";
 import type { DerivedQueryExecutionResult } from "./derived-service";
 import { executeQueryUsing, type QueryDependencies } from "./service";
 
@@ -175,3 +178,32 @@ describe("aggregate query service", () => {
     }]);
   });
 });
+
+test("nearby percentile levels keep exact measurement identity with and without sampling", () => hegel.testAsync(async tc => {
+  const start = tc.draw(gs.integers({ minValue: 1, maxValue: 999_999 }));
+  const low = start / 1_000_000;
+  const high = low + tc.draw(gs.integers({ minValue: 1, maxValue: 4 })) / 10_000_000;
+  const offset = tc.draw(gs.integers({ minValue: -1000, maxValue: 1000 }));
+  const levels = tc.draw(gs.permutations([low, high, low]));
+  const body = withSource({ aggregation: { kind: "percentiles", values: levels } });
+  const bucket = new Date(base.from).toISOString();
+  const labels = { region: "us" };
+  const expected = [low, high].map<QuerySeries>((level, index) => ({
+    sourceVersionId: metric.sourceVersionId, version: 1, measurement: { kind: "percentile", level }, labels,
+    points: [{ bucket, value: offset + index }],
+  }));
+  const unsampled = await executeQueryUsing(parseQueryRequest(body), dependencies({
+    execute: async () => JSON.stringify({ selected_metric_id: metric.sourceVersionId, bucket, projected_labels: labels, values: [offset, offset + 1] }),
+  }), "default");
+  const sampled = await executeQueryUsing(parseQueryRequest({ ...body, downsample: { method: "lttb", maxPointsPerSeries: 1 } }), dependencies({
+    execute: async () => expected.map((_, index) => JSON.stringify({ identity: metric.sourceVersionId, labels, measurement_index: index,
+      run_index: 1, run_count: 1, original_points: 1, per_run_budget: 1, effective_budget: 1, sampling_error: "",
+      points: [[Date.parse(bucket) / 1000, offset + index]],
+    })).join("\n"),
+  }), "default");
+  expect(unsampled.series).toEqual(expected);
+  expect(sampled.series.map(({ sampling, ...series }) => {
+    expect(sampling?.applied).toBe(false);
+    return series;
+  })).toEqual(expected);
+}));

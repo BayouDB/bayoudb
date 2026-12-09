@@ -1,4 +1,6 @@
 import { expect, mock, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { labelDiscoveryKey } from "../src/session";
 
 import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuery } from "../src/types";
@@ -1080,3 +1082,33 @@ test("selecting a saved analysis equation applies its shape and exposes its cons
   expect(text(selected.tree)).toContain("Requires Entire range (stat)");
   expect(text(selected.tree)).toContain("Approximate set cardinality");
 });
+
+test("mode switches preserve all saved drafts and only constrain time mode for bucketed analysis", () =>
+  hegel.testAsync(async tc => {
+    const start = tc.draw(gs.sampledFrom(["metric", "derived_metric", "inline_equation", "analysis"] as const));
+    const timeMode = tc.draw(gs.sampledFrom(["series", "range"] as const));
+    const operation = tc.draw(gs.sampledFrom([
+      { kind: "trend", output: "slope" }, { kind: "correlation" }, { kind: "slo", output: "compliance", objective: .99 },
+      { kind: "set", output: "intersection" },
+    ] as const));
+    const values = tc.draw(gs.arrays(gs.text({ maxSize: 12 }), { maxSize: 4 }));
+    const destinations = tc.draw(gs.arrays(gs.sampledFrom(["Metrics", "Formula", "Analysis"] as const), { minSize: 1, maxSize: 5 }));
+    const selected = start === "derived_metric" ? derivedQuery : baseQuery;
+    const input = { slot: 0, version: 3, definitionId: baseQuery.definitionId, aggregation: { kind: "sum" as const }, groupBy: ["region"],
+      filters: [{ label: "region", op: "in" as const, values }] };
+    const draft: BayouQuery = { ...selected, sourceKind: start, timeMode, bucketSeconds: "$interval", filters: input.filters,
+      equation: { expression: "A + $constant", bucketSeconds: "$minutes", inputs: [input] },
+      analysis: { operation, bucketSeconds: "$grain", inputs: operation.kind === "trend" ? [input] : [input, { ...input, slot: 1 }] } };
+    const original = structuredClone(draft);
+    let query = draft;
+    for (const destination of destinations) {
+      const view = await render({ query, definitions: mixedDefinitions });
+      const button = elements(view.tree, "button").find(node => node.children.join("") === destination)!;
+      (button.props.onClick as () => void)();
+      const next = destination === "Metrics" ? (start === "derived_metric" ? "derived_metric" : "metric") : destination === "Formula" ? "inline_equation" : "analysis";
+      const nextTime = next === "analysis" && query.sourceKind !== next && (operation.kind === "trend" || operation.kind === "correlation") ? "series" : query.timeMode;
+      query = { ...query, ...view.patches.at(-1) };
+      expect(query).toEqual({ ...original, sourceKind: next, timeMode: nextTime });
+    }
+    expect(draft).toEqual(original);
+  }), 30_000); // The extended Hegel profile renders several editor trees per case.

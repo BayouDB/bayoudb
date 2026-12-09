@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { parseOffsetDuration, MAX_OFFSET_SECONDS } from "./offset";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { formatOffset, parseOffsetDuration, validateOffset, validOffsetSeconds, MAX_OFFSET_SECONDS } from "./offset";
 import { parseQueryRequest } from "./contract";
 import { parseChartEquationRequest } from "./equation-contract";
 import { executeChartEquationUsing } from "./equation-service";
@@ -64,3 +66,83 @@ test("equation total offsets validate before executing and each shifted input re
     return "";
   } }, "tenant");
 });
+
+test("decimal duration text uses exact fixed-unit arithmetic", () => hegel.test(tc => {
+  const [unit, secondsPerUnit] = tc.draw(gs.sampledFrom([["s", 1], ["m", 60], ["h", 3600], ["d", 86400], ["w", 604800]] as const));
+  const whole = tc.draw(gs.integers({ minValue: 0, maxValue: Math.floor(366 * 86400 / secondsPerUnit) }));
+  const hundredths = tc.draw(gs.integers({ minValue: 0, maxValue: 99 }));
+  const padding = tc.draw(gs.integers({ minValue: 0, maxValue: 12 }));
+  const duration = `${whole}.${String(hundredths).padStart(2, "0")}${"0".repeat(padding)}${unit}`;
+  const centiseconds = (whole * 100 + hundredths) * secondsPerUnit;
+  if (centiseconds % 100 === 0 && centiseconds <= 366 * 86400 * 100) {
+    expect(parseOffsetDuration(duration)).toBe(centiseconds / 100);
+  } else {
+    expect(() => parseOffsetDuration(duration)).toThrow();
+  }
+}));
+
+test("formatOffset chooses the largest exactly dividing unit", () => hegel.test(tc => {
+  const width = tc.draw(gs.sampledFrom([1, 60, 3600, 86400, 604800]));
+  const count = tc.draw(gs.integers({ minValue: 0, maxValue: Math.floor(MAX_OFFSET_SECONDS / width) }));
+  const seconds = count * width;
+  const formatted = formatOffset(seconds);
+  const suffix = formatted.slice(-1);
+  const magnitude = Number(formatted.slice(0, -1));
+  const widths = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+  const chosenWidth = widths[suffix as keyof typeof widths];
+  expect(magnitude * chosenWidth).toBe(seconds);
+  expect(chosenWidth).toBe(seconds === 0 ? 1 : Math.max(...Object.values(widths).filter(unit => seconds % unit === 0)));
+}));
+
+test("offset validation agrees with granularity and epoch boundaries", () => hegel.test(tc => {
+  const granularity = tc.draw(gs.integers({ minValue: 2, maxValue: 600 }));
+  const steps = tc.draw(gs.integers({ minValue: 0, maxValue: Math.floor(MAX_OFFSET_SECONDS / granularity) }));
+  const offset = steps * granularity;
+  const deltaMs = tc.draw(gs.integers({ minValue: -2, maxValue: 2 }));
+  const from = new Date(offset * 1000 + deltaMs).toISOString();
+  if (deltaMs >= 0) expect(() => validateOffset(offset, granularity, from)).not.toThrow();
+  else expect(() => validateOffset(offset, granularity, from)).toThrow("validation");
+  expect(() => validateOffset(offset + 1, granularity, new Date((offset + 5) * 1000).toISOString())).toThrow("validation");
+  for (const invalid of [-offset - 1, offset + 0.5, MAX_OFFSET_SECONDS + steps + 1, String(offset)]) {
+    expect(validOffsetSeconds(invalid)).toBe(false);
+  }
+}));
+
+test("metric SQL binds both source bounds earlier without shifting the range anchor", () => hegel.test(tc => {
+  const timeMode = tc.draw(gs.sampledFrom(["series", "range"]));
+  const offsetSeconds = 30 * tc.draw(gs.integers({ minValue: 0, maxValue: Math.floor(366 * 86400 / 30) }));
+  const fromMs = tc.draw(gs.integers({ minValue: offsetSeconds * 1000, maxValue: 4_000_000_000_000 }));
+  const duration = tc.draw(gs.integers({ minValue: 1, maxValue: 31 * 86400_000 }));
+  const sourceFrom = fromMs - offsetSeconds * 1000;
+  const from = new Date(fromMs).toISOString();
+  const to = new Date(fromMs + duration).toISOString();
+  const request = parseQueryRequest({ ...body, from, to, offsetSeconds, timeMode });
+  if (request.source.kind !== "metric") throw new Error("fixture");
+  const built = buildMetricQuery({ ...request, source: request.source }, metric, "tenant");
+  const bindTime = (ms: number) => new Date(ms).toISOString().slice(0, -1).replace("T", " ");
+  expect(built.parameters.from?.value).toBe(bindTime(sourceFrom));
+  expect(built.parameters.to?.value).toBe(bindTime(sourceFrom + duration));
+  if (offsetSeconds) expect(built.parameters.display_from?.value).toBe(bindTime(fromMs));
+  else expect(built.parameters.display_from).toBeUndefined();
+  if (timeMode === "range") expect(built.sql).toContain(`${offsetSeconds ? "{display_from:DateTime64(3, 'UTC')}" : "{from:DateTime64(3, 'UTC')}"} AS output_bucket`);
+}));
+
+test("metric rollups filter incomplete source-time buckets before ranking or result limits", () => hegel.test(tc => {
+  const offsetSeconds = 30 * tc.draw(gs.integers({ minValue: 0, maxValue: 120 }));
+  const bucketSeconds = 30 * tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
+  const pointLimit = tc.draw(gs.integers({ minValue: 1, maxValue: 50_000 }));
+  const downsample = tc.draw(gs.booleans()) ? { method: "lttb", maxPointsPerSeries: pointLimit } : undefined;
+  const rankBy = tc.draw(gs.sampledFrom([undefined, "range", "peak", "latest"]));
+  const ranking = rankBy ? { direction: "top", limit: 1, by: rankBy } : undefined;
+  const excludeInProgress = tc.draw(gs.booleans());
+  const request = parseQueryRequest({ ...body, bucketSeconds, offsetSeconds, pointLimit, downsample, ranking, excludeInProgress });
+  if (request.source.kind !== "metric") throw new Error("fixture");
+  const { sql } = buildMetricQuery({ ...request, source: request.source }, metric, "tenant");
+  const completion = `HAVING output_bucket + INTERVAL ${bucketSeconds - offsetSeconds} SECOND <= now64(3)`;
+  if (excludeInProgress) {
+    expect(sql).toContain(completion);
+    const completionIndex = sql.indexOf(completion);
+    expect(completionIndex).toBeGreaterThan(sql.indexOf("GROUP BY metric_id, output_bucket, projected_labels"));
+    expect(completionIndex).toBeLessThan(sql.indexOf(`LIMIT ${pointLimit + 1}`));
+  } else expect(sql).not.toContain("HAVING");
+}));

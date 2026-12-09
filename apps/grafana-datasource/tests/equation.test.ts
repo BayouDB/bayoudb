@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { buildEquationApiRequest, compileChartEquation, equationResponseToFrames, equationShape } from "../src/equation";
 import { parseChartEquationRequest } from "../../web/lib/query/equation-contract";
-import type { BayouQuery } from "../src/types";
+import { renderFormulaSummary, renderFormulaText } from "../../web/lib/derived/formula";
+import type { DerivedFormulaNode } from "../../web/lib/db/metadata-types";
+import type { BayouEquationInput, BayouQuery } from "../src/types";
 
 const query: BayouQuery = {
   refId: "C", namespaceId: "11111111-1111-4111-8111-111111111111", sourceKind: "inline_equation",
@@ -93,3 +97,69 @@ test("sampled equations use explicit gaps rather than treating selection spacing
   expect(frame.meta?.notices).toHaveLength(1);
   expect(buildEquationApiRequest({ ...query, sampling: "off" }, new Date(), new Date(), false, 100)).not.toHaveProperty("downsample");
 });
+
+test("formula compilation refuses duplicate slots before building a request", () =>
+  hegel.test(tc => {
+    const slot = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+    const pinned = { ...query.equation!.inputs[0]!, slot };
+    const equation = { expression: String.fromCharCode(65 + slot), inputs: [pinned, { ...pinned, version: tc.draw(gs.integers({ minValue: 1, maxValue: 100 })) }] };
+    expect(compileChartEquation(equation)).toHaveProperty("error");
+    expect(() => buildEquationApiRequest({ ...query, equation }, new Date(0), new Date(1))).toThrow();
+  }));
+
+test("formula wire AST uses stable sparse slots and preserves per-input filters, offsets and projections", () =>
+  hegel.test(tc => {
+    const [left, right] = tc.draw(gs.permutations([0, 1, 2, 3]));
+    const op = tc.draw(gs.sampledFrom(["+", "-", "*", "/"] as const));
+    const [leftVersion, rightVersion] = tc.draw(gs.tuples(gs.integers({ minValue: 1, maxValue: 100 }), gs.integers({ minValue: 1, maxValue: 100 })));
+    const groupBy = tc.draw(gs.subsequences(["region", "zone", "platform"]));
+    const narrower = tc.draw(gs.subsequences(groupBy));
+    const values = tc.draw(gs.arrays(gs.text({ maxSize: 16 }), { minSize: 1, maxSize: 5, unique: true }));
+    const range = tc.draw(gs.booleans());
+    const filters = [{ label: "region", op: "in" as const, values }];
+    const inputs = [
+      { definitionId: query.equation!.inputs[0]!.definitionId!, aggregation: { kind: "sum" as const }, slot: left!, version: leftVersion, groupBy, offsetSeconds: "1h", filters: [...filters, { label: "draft", op: "in" as const, values: [] }] },
+      { definitionId: query.equation!.inputs[1]!.definitionId!, aggregation: { kind: "sum" as const }, slot: right!, version: rightVersion, groupBy: narrower, filters: [] },
+    ] satisfies [BayouEquationInput, BayouEquationInput];
+    const equation = { expression: `${String.fromCharCode(65 + left!)} ${op} ${String.fromCharCode(97 + right!)}`, inputs, bucketSeconds: range ? "$inactive" : "2m" };
+    const target: BayouQuery = { ...query, equation, timeMode: range ? "range" : "series" };
+    const saved = structuredClone(target);
+    const request = buildEquationApiRequest(target, new Date("2026-01-01"), new Date("2026-01-02"), true, 50);
+    expect(request.formulaAst).toEqual({ kind: "binary", op, left: { kind: "input", slot: left }, right: { kind: "input", slot: right } });
+    expect(request.inputs).toEqual([
+      { ...inputs[0], version: { mode: "number", number: leftVersion }, offsetSeconds: 3600, filters },
+      { ...inputs[1], version: { mode: "number", number: rightVersion } },
+    ]);
+    expect(parseChartEquationRequest(JSON.parse(JSON.stringify(request)))).toEqual(request);
+    if (range) {
+      expect(request).not.toHaveProperty("bucketSeconds");
+      expect(request).not.toHaveProperty("downsample");
+    } else {
+      expect(request.bucketSeconds).toBe(120);
+      expect(request.downsample).toEqual({ method: "lttb", maxPointsPerSeries: 50 });
+    }
+    expect(target).toEqual(saved);
+  }));
+
+test("reopening a formula from ASCII or display text preserves the exact operand tree", () =>
+  hegel.test(tc => {
+    const slots = tc.draw(gs.subsequences([0, 1, 2, 3], { minSize: 1 }));
+    const atoms = gs.oneOf<DerivedFormulaNode>(
+      gs.sampledFrom(slots).map(slot => ({ kind: "input", slot })),
+      gs.integers({ minValue: -500, maxValue: 500 }).map(value => ({ kind: "constant", value: value / 4 })),
+    );
+    const subtree = (depth: number): gs.PrintableGenerator<DerivedFormulaNode> => {
+      if (!depth) return atoms;
+      const child = subtree(depth - 1);
+      return gs.oneOf(atoms, child.map(operand => ({ kind: "negate", operand } as const)),
+        gs.tuples(gs.sampledFrom(["+", "-", "*", "/"] as const), child, child).map(([op, left, right]) => ({ kind: "binary", op, left, right } as const)));
+    };
+    const variation = tc.draw(subtree(4));
+    const ast = slots.reduceRight<DerivedFormulaNode>((right, slot) => ({ kind: "binary", op: "-", left: { kind: "input", slot }, right }), variation);
+    const aliases = new Map(slots.map(slot => [slot, String.fromCharCode(65 + slot)]));
+    const inputs = slots.map(slot => ({ ...query.equation!.inputs[0]!, slot }));
+    for (const render of [renderFormulaText, renderFormulaSummary]) {
+      const equation = { expression: render(ast, aliases), inputs };
+      expect(compileChartEquation(equation)).toEqual({ ast });
+    }
+  }));

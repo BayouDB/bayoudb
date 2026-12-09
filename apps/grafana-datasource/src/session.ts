@@ -146,7 +146,9 @@ function carriesSource(query: BayouQuery): boolean {
 function seedTarget(query: BayouQuery, namespaceId: string, definitions: BayouDefinitionMetadata[]): BayouQuery | undefined {
   const first = definitions[0];
   if (!first) return undefined;
-  const shared = { refId: query.refId, ...query.hide === undefined ? {} : { hide: query.hide }, namespaceId };
+  const shared = clearedTarget(query, namespaceId);
+  // Seeding clears the projection; ranking cannot apply without it.
+  delete shared.ranking;
   if (first.kind === "derived_metric") {
     return { ...shared, definitionId: first.definitionId, sourceKind: "derived_metric", version: { mode: "current" }, filters: [] };
   }

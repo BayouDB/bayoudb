@@ -71,8 +71,13 @@ function measurementsOf(aggregation: Aggregation): Measurement[] {
   return aggregation.values.map((level) => ({ kind: "percentile", level }));
 }
 
-function measurementOrder(measurement: Measurement): string {
-  return measurement.kind === "top_values" ? `2:${measurement.value}` : measurement.kind === "percentile" ? `1:${measurement.level.toFixed(6)}` : `0:${measurement.kind === "aggregate" ? measurement.aggregation : ""}`;
+function measurementKey(measurement: Measurement): string {
+  return measurement.kind === "top_values" ? `2:${measurement.value}` : measurement.kind === "percentile" ? `1:${measurement.level}` : `0:${measurement.kind === "aggregate" ? measurement.aggregation : ""}`;
+}
+
+function compareMeasurements(left: Measurement, right: Measurement): number {
+  if (left.kind === "percentile" && right.kind === "percentile") return left.level - right.level;
+  return utf8Compare(measurementKey(left), measurementKey(right));
 }
 
 async function executeBaseMetricQuery(
@@ -101,7 +106,7 @@ async function executeBaseMetricQuery(
       const measurement = measurements[series.measurementIndex];
       if (!metric || !measurement) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
       return { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement, labels: series.labels, points: series.points, sampling: series.sampling };
-    }).sort((a, b) => a.version - b.version || utf8Compare(measurementOrder(a.measurement), measurementOrder(b.measurement)) || utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)));
+    }).sort((a, b) => a.version - b.version || compareMeasurements(a.measurement, b.measurement) || utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)));
   }
   try {
     rows = text.trim() ? text.trimEnd().split("\n").map((line) => JSON.parse(line) as QueryRow) : [];
@@ -160,7 +165,7 @@ async function executeBaseMetricQuery(
     } else throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
 
     measurements.forEach((measurement, index) => {
-      const key = `${metric.sourceVersionId}\0${measurementOrder(measurement)}\0${JSON.stringify(labels)}`;
+      const key = `${metric.sourceVersionId}\0${measurementKey(measurement)}\0${JSON.stringify(labels)}`;
       let series = seriesByKey.get(key);
       if (!series) {
         if (seriesByKey.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
@@ -175,7 +180,7 @@ async function executeBaseMetricQuery(
   return [...seriesByKey.values()].sort(
     (a, b) =>
       a.version - b.version ||
-      utf8Compare(measurementOrder(a.measurement), measurementOrder(b.measurement)) ||
+      compareMeasurements(a.measurement, b.measurement) ||
       utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)),
   );
 }
