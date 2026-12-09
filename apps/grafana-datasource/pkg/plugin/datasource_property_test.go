@@ -259,7 +259,22 @@ func TestQueryDataKeepsBatchResultsAtomicPerRef(t *testing.T) {
 
 func TestQueryRejectsMalformedFrameEnvelope(t *testing.T) {
 	hegel.Test(t, func(ht *hegel.T) {
-		value := hegel.Draw(ht, hegel.SampledFrom([]string{`{}`, `null`, `[]`, `{"frames":null}`, `{"frames":true}`, `{"frames":{}}`, `{"frames":""}`, `{"frames":[null]}`, `{"frames":[]} {}`}))
+		text := hegel.Text().MaxSize(32)
+		var wrongType any
+		switch hegel.Draw(ht, hegel.Integers(0, 4)) {
+		case 0:
+			wrongType = nil
+		case 1:
+			wrongType = hegel.Draw(ht, hegel.Booleans())
+		case 2:
+			wrongType = hegel.Draw(ht, hegel.Integers[int64](math.MinInt64, math.MaxInt64))
+		case 3:
+			wrongType = hegel.Draw(ht, text)
+		case 4:
+			wrongType = map[string]string{hegel.Draw(ht, text): hegel.Draw(ht, text)}
+		}
+		malformedField := string(propertyJSON(ht, map[string]any{"frames": wrongType}))
+		value := hegel.Draw(ht, hegel.SampledFrom([]string{`{}`, `null`, `[]`, malformedField, `{"frames":[null]}`, `{"frames":[]} {}`}))
 		d := fixedQueryResponse(value)
 		if frames, err := d.query(context.Background(), dataQuery("A")); err == nil || frames != nil {
 			ht.Fatalf("accepted invalid envelope %s: %v, %v", value, frames, err)

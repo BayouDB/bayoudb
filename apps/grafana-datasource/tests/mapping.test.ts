@@ -51,10 +51,11 @@ test("TopK range frames preserve literal category and count bounds, and reject i
 test("range frame mapping rejects anything other than one finite point per returned series", () =>
   hegel.test(tc => {
     const count = tc.draw(gs.integers({ minValue: 0, maxValue: 10 }));
-    const point = { bucket: new Date(epoch).toISOString(), value: 0 };
+    const value = tc.draw(gs.floats({ allowNan: false, allowInfinity: false }));
+    const point = { bucket: new Date(epoch).toISOString(), value };
     const points = Array.from({ length: count }, (_, index) => ({ ...point, bucket: new Date(epoch + index * 1000).toISOString() }));
     const response = envelope({ kind: "derived" }, points);
-    if (count === 1) expect(responseToFrames(response, "A", "range")[0]!.fields[0]!.values).toEqual([0]);
+    if (count === 1) expect(responseToFrames(response, "A", "range")[0]!.fields[0]!.values).toEqual([value]);
     else expect(() => responseToFrames(response, "A", "range")).toThrow("invalid range stat");
     const invalid = tc.draw(gs.sampledFrom([{ bucket: "invalid-date", value: 0 }, { ...point, value: NaN }, { ...point, value: Infinity }]));
     expect(() => responseToFrames(envelope({ kind: "derived" }, [invalid]), "A", "range")).toThrow("non-finite point");

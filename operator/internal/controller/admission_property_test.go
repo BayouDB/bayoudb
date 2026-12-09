@@ -230,24 +230,51 @@ func TestAdmissionImmutableDestinationUpdates(t *testing.T) {
 	})
 }
 
-func TestAdmissionHTTPSOriginAndNameBoundaries(t *testing.T) {
+func TestAdmissionLimitsNameLength(t *testing.T) {
 	admission := shippedAdmissionSchema(t)
 	hegel.Test(t, func(t *hegel.T) {
 		c := sample()
-		size := hegel.Draw(t, hegel.SampledFrom([]int{1, 39, 40, 41, 63}))
+		size := hegel.Draw(t, hegel.OneOf(hegel.SampledFrom([]int{39, 40, 41}), hegel.Integers(1, 63)))
 		c.Name = strings.Repeat("a", size)
-		origin := hegel.Draw(t, hegel.SampledFrom([]string{
-			"https://console.example", "https://console.example:443", "https://CONSOLE.example", "",
-			"http://console.example", "https://console.example/", "https://console.example?", "https://console.example#",
-		}))
+		if errs := admission.validate(admissionObject(t, c), nil); (len(errs) == 0) != (size <= 40) {
+			t.Fatalf("name length=%d: errors %v, want accepted=%t", size, errs, size <= 40)
+		}
+	})
+}
+
+func TestAdmissionRequiresBareHTTPSOrigins(t *testing.T) {
+	admission := shippedAdmissionSchema(t)
+	hegel.Test(t, func(t *hegel.T) {
+		c := sample()
+		host := "console-" + strconv.Itoa(hegel.Draw(t, hegel.Integers(0, 999_999))) + ".example"
+		if hegel.Draw(t, hegel.Booleans()) {
+			host = strings.ToUpper(host)
+		}
+		if hegel.Draw(t, hegel.Booleans()) {
+			host += ":" + strconv.Itoa(hegel.Draw(t, hegel.Integers(1, 65535)))
+		}
+		origin := "https://" + host
+		fault := hegel.Draw(t, hegel.SampledFrom([]string{"none", "missing", "http", "path", "query", "fragment"}))
+		switch fault {
+		case "missing":
+			origin = ""
+		case "http":
+			origin = "http://" + host
+		case "path":
+			origin += "/"
+		case "query":
+			origin += "?"
+		case "fragment":
+			origin += "#"
+		}
 		if hegel.Draw(t, hegel.Booleans()) {
 			c.Spec.PublicURL = origin
 		} else {
 			c.Spec.IngestURL = origin
 		}
-		want := size <= 40 && (origin == "https://console.example" || origin == "https://console.example:443" || origin == "https://CONSOLE.example")
+		want := fault == "none"
 		if errs := admission.validate(admissionObject(t, c), nil); (len(errs) == 0) != want {
-			t.Fatalf("name length=%d origin=%q: errors %v, want accepted=%t", size, origin, errs, want)
+			t.Fatalf("origin=%q: errors %v, want accepted=%t", origin, errs, want)
 		}
 	})
 }

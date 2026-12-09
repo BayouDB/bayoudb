@@ -14,11 +14,23 @@ test("duration widths agree with integer seconds through the 31-day cap", () =>
     expect(bucketSeconds(unitsCount * width)).toBe(unitsCount * width);
   }));
 
-test("decimal durations are valid when their exact duration is a whole number of seconds", () =>
+test("decimal durations agree with exact scaled seconds across unit and precision variants", () =>
   hegel.test(tc => {
-    const [suffix, width] = tc.draw(gs.sampledFrom([["m", 60], ["h", 3600], ["d", 86400], ["w", 604800]] as const));
-    const tenths = tc.draw(gs.integers({ minValue: 1, maxValue: Math.floor(maxSeconds * 10 / width) }));
-    expect(bucketSeconds(`${Math.floor(tenths / 10)}.${tenths % 10}${suffix}`)).toBe(tenths * (width / 10));
+    const [suffix, width] = tc.draw(gs.sampledFrom(units));
+    const precision = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
+    const scale = 10 ** precision;
+    const whole = tc.draw(gs.integers({ minValue: 0, maxValue: Math.floor(maxSeconds / width) }));
+    const places = tc.draw(gs.integers({ minValue: 0, maxValue: scale - 1 }));
+    const trailingZeros = "0".repeat(tc.draw(gs.integers({ minValue: 0, maxValue: 12 })));
+    const text = `${whole}.${String(places).padStart(precision, "0")}${trailingZeros}${suffix}`;
+    // The cap and precision keep the scaled oracle below Number.MAX_SAFE_INTEGER.
+    const scaled = (whole * scale + places) * width;
+    const expected = scaled / scale;
+    if (scaled % scale === 0 && expected > 0 && expected <= maxSeconds) {
+      expect(bucketSeconds(text)).toBe(expected);
+    } else {
+      expect(() => bucketSeconds(text)).toThrow("Granularity");
+    }
   }));
 
 test("rejects out-of-range, malformed and fractional-second granularity", () =>

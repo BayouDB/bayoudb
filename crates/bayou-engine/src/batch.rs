@@ -320,7 +320,11 @@ mod tests {
 
     #[test]
     fn malformed_json_and_trailing_content_reject_the_whole_request() {
-        for body in [r#"[{"v":1},{"v":"#, r#"{"v":1}{"v":2}"#] {
+        for body in [
+            r#"[{"v":1},{"v":"#,
+            r#"{"v":1}{"v":2}"#,
+            r#"[{"v":1}] "tail""#,
+        ] {
             assert_eq!(parse(body).unwrap_err().code(), "body_not_json");
         }
     }
@@ -370,7 +374,11 @@ mod properties {
     #[hegel::test]
     fn exact_decimal_spellings_preserve_values_and_original_event_text(tc: TestCase) {
         let scale = tc.draw(gs::integers::<u32>().max_value(28));
-        let coefficient = i128::from(tc.draw(gs::integers::<i64>()));
+        let coefficient = tc.draw(
+            gs::integers::<i128>()
+                .min_value(Decimal::MIN.mantissa())
+                .max_value(Decimal::MAX.mantissa()),
+        );
         let trailing = tc.draw(gs::integers::<u32>().min_value(1).max_value(8));
         let zeros = "0".repeat(trailing as usize);
         let numeric_path = StaticPath::parse("$.fields.x").unwrap();
@@ -451,10 +459,5 @@ mod properties {
             expected_events
         );
         assert_eq!(batch.into_rejected(), expected_rejections);
-        let trailing_value = format!("{body} {quoted}");
-        assert!(matches!(
-            Batch::parse(trailing_value.as_bytes()),
-            Err(BatchError::NotJson { .. })
-        ));
     }
 }

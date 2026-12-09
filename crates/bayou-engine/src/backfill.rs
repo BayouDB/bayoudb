@@ -267,11 +267,19 @@ fn replay_requires_one_complete_object_per_archived_record(tc: hegel::TestCase) 
         _ => "{}, {}",
     };
     let root = tests::snapshot();
-    let page = [ArchivedEvent {
-        event_id: Uuid::nil(),
-        received_at_ms: 0,
-        payload: format!("{whitespace}{raw}{whitespace}"),
-    }];
+    let before = tc.draw(gs::integers::<u8>().max_value(3));
+    let after = tc.draw(gs::integers::<u8>().max_value(3));
+    let page: Vec<_> = (0..=before + after)
+        .map(|index| ArchivedEvent {
+            event_id: Uuid::from_u128(u128::from(index)),
+            received_at_ms: i64::from(index) * 30_000,
+            payload: if index == before {
+                format!("{whitespace}{raw}{whitespace}")
+            } else {
+                r#"{"kind":"measure","items":[{"value":1}]}"#.to_owned()
+            },
+        })
+        .collect();
     assert_eq!(
         extract_page(&root.tenants["default"].schedule, &page),
         Err("evaluation_failed")

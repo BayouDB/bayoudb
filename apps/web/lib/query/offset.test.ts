@@ -142,7 +142,9 @@ test("metric rollups filter incomplete source-time buckets before ranking or res
   if (excludeInProgress) {
     expect(sql).toContain(completion);
     const completionIndex = sql.indexOf(completion);
-    expect(completionIndex).toBeGreaterThan(sql.indexOf("GROUP BY metric_id, output_bucket, projected_labels"));
+    const groupingIndex = sql.indexOf("GROUP BY metric_id, output_bucket, projected_labels");
+    expect(groupingIndex).toBeGreaterThanOrEqual(0);
+    expect(completionIndex).toBeGreaterThan(groupingIndex);
     expect(completionIndex).toBeLessThan(sql.indexOf(`LIMIT ${pointLimit + 1}`));
   } else expect(sql).not.toContain("HAVING");
 }));
