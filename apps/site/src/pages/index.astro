@@ -1,0 +1,90 @@
+---
+import '@fontsource/fraunces/latin-500.css';
+import '@fontsource/fraunces/latin-500-italic.css';
+import '@fontsource/ibm-plex-mono/latin-500.css';
+import '../styles/site.css';
+import poster from '../assets/bayou.png';
+import current from '../assets/current.png';
+const repo = 'https://github.com/BayouDB/bayoudb';
+const gator = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/gator.png`;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1c1724" />
+    <meta name="description" content="Send raw JSON to BayouDB. Define metrics against the stream, then query the aggregates in Grafana without redeploying producers." />
+    <title>BayouDB — An event-first metrics engine</title>
+    <link rel="icon" href={gator} />
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <header><div class="wrap mast">
+      <a class="wordmark" href="#top"><img src={gator} alt="" width="39" height="39" />BayouDB</a>
+      <nav aria-label="Main"><a href="#how">How it works</a><a href="#demo">Local demo</a><a href={repo}>GitHub <span aria-hidden="true">↗</span></a></nav>
+    </div></header>
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="viewport" aria-hidden="true"><div class="painting"><img class="poster" src={poster.src} width={poster.width} height={poster.height} alt="" fetchpriority="high" /><div class="water" style={`--current:url('${current.src}')`}></div></div></div>
+        <div class="wrap hero-inner">
+          <div class="intro"><p class="label hero-label"><i></i> Event-first metrics engine</p>
+            <h1 id="hero-title">Send the event.<br /><em>Shape the metric.</em></h1>
+            <p class="lede">Stream raw JSON into BayouDB. Define what to measure as your questions change, then chart the results in Grafana. No producer redeploy.</p>
+            <div class="actions"><a class="cta" href="#demo">Run the local demo <span aria-hidden="true">↓</span></a><a class="text-link" href="#how">Trace an event <span aria-hidden="true">↘</span></a></div>
+          </div>
+          <div class="plate"><span class="plate-title"><b>Fig. 01</b> <span>/</span> Cypress water at dusk</span><button type="button" id="motion" hidden></button></div>
+        </div>
+      </section>
+      <section class="trace wrap" id="how" aria-labelledby="how-title">
+        <p class="label"><i></i> 01 <span>/</span> The event path</p>
+        <div class="section-head"><h2 id="how-title">From login to <em>p99.</em></h2><p>One stream answers more than one question. Here’s how to measure login latency by region from events you already send.</p></div>
+        <div class="bench">
+          <article><p class="label step"><b>01</b> Ingest</p><h3>Send raw JSON.</h3><p>Post the event directly to the Rust engine. Descriptors identify the event types your rules care about.</p>
+            <div class="sample"><p class="tag">Incoming event</p><pre><code is:raw>{
+  "eventName": <strong>"login"</strong>,
+  "appName": <strong>"web"</strong>,
+  "duration_ms": <b>42</b>,
+  "region": <strong>"us"</strong>
+}</code></pre></div>
+          </article>
+          <article><p class="label step"><b>02</b> Extract</p><h3>Define the metric.</h3><p>Preview a rule on sampled traffic in the console. The engine applies the active rule to matching events.</p>
+            <div class="sample"><p class="tag">Metric definition</p><dl><dt>Match</dt><dd>web / login</dd><dt>Value</dt><dd>$.duration_ms</dd><dt>Label</dt><dd>$.region</dd><dt>Bucket</dt><dd>30 seconds</dd></dl></div>
+          </article>
+          <article><p class="label step"><b>03</b> Query</p><h3>Chart the tail.</h3><p>ClickHouse stores the aggregates. Query p99 latency in Grafana, the BayouDB console, or the API.</p>
+            <figure class="sample"><figcaption class="tag">p99 latency <span>•</span> region: us</figcaption>
+              <svg viewBox="0 0 270 70" preserveAspectRatio="none" role="img" aria-label="Illustrative latency series with one short spike"><path d="M0 14H270M0 35H270M0 56H270" stroke="#574657" stroke-dasharray="2 4"/><path d="M0 49H16V45H32V50H48V40H67V45H84V36H99V41H118V44H137V39H153V33H170V11H179V6H187V24H199V38H215V43H235V37H248V43H270" fill="none" stroke="#ffad72" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg><small>Illustrative series · time →</small>
+            </figure>
+          </article>
+        </div>
+        <details class="system"><summary>Under the hood: two planes, two stores</summary><div class="routes">
+          <div><h4 class="tag">Data plane</h4><p>Producers → Rust engine → ClickHouse. The engine matches events and extracts values; ClickHouse merges the time buckets that back your queries.</p></div>
+          <div><h4 class="tag">Control plane</h4><p>Console → Next.js API → Postgres. Metric definitions live here. The engine fetches and caches them, so incoming events never need a Postgres lookup.</p></div>
+        </div></details>
+        <aside class="history"><strong>A note on history</strong><span>New metrics measure matching traffic after activation. Backfill requires an opt-in raw event archive and only covers its retention window.</span></aside>
+      </section>
+      <section class="demo" id="demo" aria-labelledby="demo-title"><div class="wrap demo-grid">
+        <div><p class="label"><i></i> 02 <span>/</span> Local evaluation</p><h2 id="demo-title">Run a stream<br /><em>of your own.</em></h2><p>Start with Starfall Arena, a synthetic multiplayer game. The demo feeds events into BayouDB and opens up three Grafana dashboards for player activity, the economy, and live ops.</p></div>
+        <div class="terminal"><p class="tag">Terminal <span>/</span> repository root</p><pre><code><span aria-hidden="true">$ </span>just demo --local</code></pre><p>Install the prerequisites first, then follow the URLs printed by the demo. Use a trusted network; the demo serves plain HTTP.</p><a class="text-link" href={`${repo}#prerequisites`}>Read the setup on GitHub <span aria-hidden="true">↗</span></a></div>
+      </div></section>
+    </main>
+    <footer><div class="wrap mast"><a class="wordmark" href="#top"><img src={gator} alt="" width="34" height="34" />BayouDB</a><span class="tag">Self-hosted · Early development</span><a href={repo}>Source on GitHub <span aria-hidden="true">↗</span></a></div></footer>
+    <script>
+      const hero = document.querySelector<HTMLElement>('.hero')!;
+      const toggle = document.querySelector<HTMLButtonElement>('#motion')!;
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+      let playing = !reduced.matches;
+      let visible = true;
+      function render() {
+        hero.classList.toggle('playing', playing && visible && !document.hidden);
+        toggle.textContent = playing ? 'Ⅱ  Pause water' : '▷  Play water';
+      }
+      toggle.hidden = false;
+      toggle.addEventListener('click', () => { playing = !playing; render(); });
+      reduced.addEventListener('change', () => { playing = !reduced.matches; render(); });
+      document.addEventListener('visibilitychange', render);
+      new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; render(); }).observe(hero);
+      render();
+    </script>
+  </body>
+</html>

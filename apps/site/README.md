@@ -1,9 +1,22 @@
 # BayouDB product site
 
-Static HTML and CSS, independent of the control plane. Serve this directory as the web root (or under a path prefix); no build or backend is required.
+Astro builds the public homepage to static HTML. The site runs separately from the console, and serves its own fonts and artwork; visitors do not need a BayouDB instance.
+
+## Local preview
+
+From `apps/site/`, with Node 22.23.4+ and Bun installed:
 
 ```sh
-python3 -m http.server 4173 --bind 127.0.0.1 --directory apps/site
+bun install --frozen-lockfile
+bun run dev --host 127.0.0.1 --port 4173
 ```
 
-Open <http://127.0.0.1:4173/> from the same machine. `/docs/` is intentionally blank, unlinked, and marked `noindex` until the separate documentation work.
+For the production output, run `bun run build`, then `bun run preview --host 127.0.0.1 --port 4173`. Open <http://127.0.0.1:4173/>. Serve **`dist/`**, not this source directory, from a static host.
+
+## Layout
+
+- `src/pages/index.astro` — product page, event walkthrough, and motion control. The page remains readable and navigable with JavaScript off.
+- `src/styles/site.css` — typography, landscape framing, and responsive layout.
+- `art/paint_bayou.py` — source for the original pixel landscape. To repaint with Python and Pillow, run `python3 art/paint_bayou.py`. Commit both generated PNGs in `src/assets/`; Python is not required for builds. The poster is a complete still. Only the water uses an eight-frame sprite sheet; playback pauses offscreen, and starts paused for reduced motion.
+- `public/gator.png` — small rendition of the project's `apps/web/public/brand/bayoudb-gator.png`.
+- `src/content.config.ts` and `astro.config.mjs` — Starlight docs collection and integration. `/docs/` is currently a blank, unlinked, `noindex` placeholder (`public/docs/index.html`). For the separate documentation ticket, replace the placeholder with `src/content/docs/docs/index.md`; put additional `/docs/…` pages alongside it. Leave `/` to the custom product page. Empty collection notices are expected until that work lands.
