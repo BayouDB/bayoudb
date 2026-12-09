@@ -1,0 +1,38 @@
+---
+title: Run the local demo
+description: Start the console, engine, databases, and Grafana with the Starfall Arena workload.
+---
+
+import DocFigure from '../../../components/DocFigure.astro';
+import dashboard from '../../../assets/docs/player-dashboard.webp';
+
+The local demo runs BayouDB with a synthetic game called Starfall Arena. Use it to try the console and Grafana before connecting a producer of your own.
+
+## Prerequisites
+
+Use a throwaway checkout on a trusted machine. Install Git, Docker with Compose v2 (start the daemon), just, rustup, Bun, Node, and Go. Use the pins in `rust-toolchain.toml`, `.bun-version`, `.nvmrc`, and `apps/grafana-datasource/.go-version`. Bun installs frontend dependencies; Node runs the console.
+
+## Start the demo
+
+```sh
+git clone https://github.com/BayouDB/bayoudb.git
+cd bayoudb
+just demo --local
+```
+
+Leave the terminal running until seeding finishes. Open the **console and Grafana URLs printed by the launcher** and sign in with the printed credentials. The `--local` flag advertises loopback addresses for use on this machine. The demo uses HTTP; do not expose it to an untrusted network.
+
+## Verify the installation
+
+| Open | What to check |
+| --- | --- |
+| Console → **Event catalog** | Select **Matched** and **Starfall Arena events**. Session, match, and purchase events should have retained examples. |
+| Grafana → **Starfall Arena · Player & Match Analytics** | The active-player stat should have a value and the session-activity chart should have points. The producer sends fresh events every five seconds. |
+
+<DocFigure image={dashboard} alt="Player and Match Analytics in Grafana, with four populated stats above the session and match charts.">Use the populated charts to verify the read path. Your counts depend on the selected time range.</DocFigure>
+
+**Next:** [Create your first metric](../first-metric/) while the demo is still running.
+
+## Stop the demo
+
+Press Ctrl-C in the demo terminal to stop traffic and application processes. Run `just demo-down` to stop the containers while preserving data. Do not add `--volumes` unless you intend to delete local database storage.

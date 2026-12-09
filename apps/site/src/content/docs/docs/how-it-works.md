@@ -1,27 +1,30 @@
 ---
-title: Follow an event
-description: Understand the division between configuration, extraction, storage, and query-time aggregation.
+title: System overview
+description: Components, storage ownership, and request paths in BayouDB.
 ---
 
-Consider a match-completion event: the match happened in one region, involved ten heroes, and has one overall queue duration. One producer POST can feed a queue-duration metric once and a hero-damage metric ten times. An **event** is what the producer sends; an **observation** is one value a metric extracts.
+BayouDB separates **configuration and reads** from **event ingestion**. Producers send JSON directly to the Rust engine. The console and API are not a proxy for event traffic.
 
-## The write path
+| Component | Owns | Talks to |
+| --- | --- | --- |
+| Web control plane | Console, catalog authoring, authorization, Query API | Postgres for configuration; ClickHouse for analytical reads |
+| Rust engine | Producer authentication, event matching, extraction, writes | Control plane for snapshots; ClickHouse for observations |
+| Postgres | Organizations, namespaces, descriptors, definitions, and versions | Control plane |
+| ClickHouse | Bucketed metric states, catalog samples, and opted-in archives | Engine and control plane |
 
-1. An administrator creates a descriptor and metric in the console. The Next.js control plane stores configuration in **Postgres**. A new metric is a metadata change, not a new analytical table.
-2. Each Rust engine polls the control plane and installs a configuration snapshot. The producer sends JSON directly to the engine, not through Next.js. No Postgres lookup is needed for each event.
-3. The engine resolves descriptors, selects definitions by their index bindings, then evaluates their filters and value expressions. Even if two descriptors select the same definition, it evaluates only once for this event.
-4. For each observation, the engine computes a time bucket and a label set. **ClickHouse** accumulates mergeable aggregate states by metric version, bucket, and label combination. The raw payload is not the unit of metric storage.
+## Configuration path
 
-## The read path
+An administrator saves a definition in the console. The control plane validates it and updates Postgres. Each engine polls for a configuration snapshot, builds its descriptor index, compiles its measurement rules, and installs the result. No per-event Postgres lookup or per-metric ClickHouse table creation is required.
 
-Grafana or an API client asks the control plane for a metric in a namespace over a UTC interval. The control plane authorizes the read, resolves the logical definition to its version(s), and asks ClickHouse to merge the relevant states. An average across two platforms weights every observation equally, not every platform equally.
+## Write path
 
-A **series** is one sequence of points for a version, measurement, and projected label set. Store region and platform together and you can later ask for either, both, or neither. You cannot introduce a new grouping key that the definition never stored.
+1. The producer posts JSON to the engine with an organization’s ingestion key.
+2. Descriptor selectors and index bindings choose candidate definitions. A definition matched by two descriptors is still evaluated only once for that event.
+3. Each rule applies its filter, extracts values and labels, and assigns a time bucket. A queue-duration rule might produce one observation per match; a hero-damage rule might produce one per hero.
+4. ClickHouse accumulates states by tenant, metric version, bucket, and label combination. The engine reports what was accepted and which writes were acknowledged. See [ingestion](../producers/) for partial batches.
 
-## Which clock am I looking at?
+## Read path
 
-- **Arrival time:** when the engine received the event. Useful for “is traffic arriving now?” in Overview.
-- **Metric time:** the descriptor or metric’s configured timestamp, rounded down to a bucket. If a producer sends an old event now, its chart point may be days back.
-- **Configuration time:** when an engine loads an edit. A save is not a simultaneous cutover across replicas.
+Grafana or an API client asks the **control plane** for a source, namespace, time range, and aggregation. The control plane authorizes the request, resolves versions, then reads merged states from ClickHouse. Reducing the grouping or widening buckets does not require a new ingest rule.
 
-Configuration lives independently of analytical storage: being able to save a definition does not prove that any observations have been written. Verify both the ingest report and the stored metric. See [metric history](../history/) for what remains after a definition changes.
+A successful definition save verifies the configuration path only. To verify the whole system, check for acknowledged observations and then read a point for the corresponding metric time. See the [data model](../data-model/) for identities and clocks.

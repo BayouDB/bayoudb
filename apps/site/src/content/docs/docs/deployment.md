@@ -12,7 +12,7 @@ description: Pick a local or Kubernetes topology, initialize storage, and verify
 
 ## Local stack without demo data
 
-From the repository root with the [toolchains installed](../quickstart/#1-start-the-demo), run:
+From the repository root with the [toolchains installed](../quickstart/#prerequisites), run:
 
 ```sh
 just bootstrap

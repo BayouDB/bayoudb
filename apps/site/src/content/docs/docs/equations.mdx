@@ -3,6 +3,9 @@ title: Ratios and equations
 description: Combine aggregated inputs without averaging ratios, duplicating totals, or treating missing data as zero.
 ---
 
+import DocFigure from '../../../components/DocFigure.astro';
+import screenshot from '../../../assets/docs/formula-editor.webp';
+
 Use a **base metric** for work on one event (convert milliseconds to seconds). Use an **equation** for work across observations or series (divide total failures by total attempts). An equation reads existing states at query time. It neither consumes new events nor needs its own ingest backfill.
 
 ## Worked example: crash rate
@@ -21,6 +24,8 @@ Suppose the first minute had one crash in ten sessions and the second had none i
 | Query surface | `POST /api/query/v1/equation` | `POST /api/query/v1`, source kind `derived_metric` |
 
 **Broadcast** means reuse a coarser value for each matching finer group. For example, divide distinct players by region and platform by a denominator grouped only by region. That produces each platform’s share of its own region, not its share of all players. Players active on multiple platforms can belong to several groups; the shares need not sum to 100%.
+
+<DocFigure image={screenshot} alt="Grafana formula inputs with region and platform selected for A and None · total selected for B.">The demo’s player-share formula broadcasts one overall distinct population (B) across the region/platform groups in A.</DocFigure>
 
 ## Publish and maintain a saved equation
 

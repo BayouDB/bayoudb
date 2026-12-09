@@ -3,9 +3,12 @@ title: Audience, reliability, and trend analysis
 description: Compare populations, compute error-budget burn, and interpret paired time-series analyses.
 ---
 
+import DocFigure from '../../../components/DocFigure.astro';
+import screenshot from '../../../assets/docs/queue-latency.webp';
+
 A chart formula combines finalized numbers. Some questions need more information: two distinct counts alone cannot tell you how many players belong to **both** groups. Analysis operations use the underlying metric states or aligned buckets. Explore them in the seeded Grafana dashboards, or send pinned inputs to `POST /api/query/v1/analysis`.
 
-## Which players came back?
+## Audience overlap
 
 Choose the string metric `active_players` for both A and B. Set both to approximate distinct, no grouping, entire-range mode. Select a full UTC day as the range and offset **B** by 86,400 seconds. A represents the selected day; B represents the preceding one.
 
@@ -15,15 +18,17 @@ Choose the string metric `active_players` for both A and B. Set both to approxim
 
 This needs two days of collected history (the fresh demo seeds only one). A partial day compares partial windows. Use the same identifier type on both sides: an identity-domain description does not convert a session ID to a player ID. Clearing grouping matters if a player can switch regions between days.
 
-## Is a reliability objective being met?
+## SLO burn rate
 
 The Live Ops example uses `crash_free_sessions`: 1 for a crash-free session, 0 for a crashed session. Use **sum** for good (A), **count** for total (B), identical filters and grouping, and objective 0.95. Using the same metric means the numerator and denominator have the same historical coverage.
 
 With 930 good sessions out of 1,000, compliance is 93%. The allowed bad fraction is 5%; the observed bad fraction is 7%, so burn rate is **1.4**. Budget remaining in this window is `1 − 1.4 = −0.4`. That is not a forecast of time remaining in a monthly budget. Missing traffic and zero totals do not imply 100% compliance.
 
-## Do CPU and queue wait move together?
+## Correlation and trend
 
 Use numeric inputs for CPU and queue wait, grouped on the same dimensions at a compatible bucket width. **Correlation** pairs observations in corresponding buckets; it needs at least three pairs and nonconstant inputs. A high positive coefficient describes association. It does not show that CPU caused the waits, or that simply adding capacity will fix them.
+
+<DocFigure image={screenshot} alt="Queue latency chart with two recurring spikes over a much lower baseline.">In Live Ops, compare the timing of these queue spikes with CPU for the same region and interval before interpreting a correlation.</DocFigure>
 
 **Trend** fits one numeric input: a fitted line is returned at observed buckets, slope is in units per second, and time-to-threshold estimates time to an upper threshold. A periodic workload like the demo incident can produce a steep local slope with no long-term growth. Check the observed points beside the fit before acting on it.
 

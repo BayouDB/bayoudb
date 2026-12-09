@@ -1,0 +1,20 @@
+---
+interface Props {
+  image: ImageMetadata;
+  alt: string;
+}
+const { image, alt } = Astro.props;
+---
+<figure>
+  <a href={image.src} aria-label={`Open full-size screenshot: ${alt}`}>
+    <img src={image.src} width={image.width} height={image.height} alt={alt} loading="lazy" decoding="async" />
+  </a>
+  <figcaption><slot /></figcaption>
+</figure>
+
+<style>
+  figure { margin: 1.5rem 0; }
+  a { display: block; width: fit-content; max-width: 100%; cursor: zoom-in; }
+  img { display: block; max-width: 100%; height: auto; border: 1px solid var(--sl-color-gray-5); border-radius: .4rem; }
+  figcaption { margin-top: .45rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-2); }
+</style>

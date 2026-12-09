@@ -1,0 +1,46 @@
+---
+title: BayouDB documentation
+description: Set up BayouDB, collect metrics from JSON, and query them from Grafana or the API.
+tableOfContents: false
+---
+
+import { Card, CardGrid, LinkButton } from '@astrojs/starlight/components';
+
+BayouDB extracts metrics from JSON events. Send the events once, define measurements in the console, and query the resulting time series in Grafana or over HTTP.
+
+<section class="docs-start">
+  <span class="docs-kicker">Getting started</span>
+  <h2>Run the local demo</h2>
+  <p>Start a working console and Grafana instance with game traffic. Then turn a session’s frame rate into a chart, without changing the producer.</p>
+  <LinkButton href="./quickstart/" icon="right-arrow">Start the demo</LinkButton>
+  <a href="./first-metric/">Already running? Create a metric</a>
+</section>
+
+## Browse by topic
+
+<CardGrid>
+  <Card title="Architecture" icon="server">
+    Understand the control plane, ingest engine, and storage.
+
+    [System overview](./how-it-works/) · [Data model](./data-model/)
+  </Card>
+  <Card title="Collect metrics" icon="download">
+    Send events and define which values and labels to extract.
+
+    [Ingestion](./producers/) · [Definitions](./authoring/)
+  </Card>
+  <Card title="Read metrics" icon="analytics">
+    Query time series, build panels, and combine metrics.
+
+    [Query API](./query-api/) · [Grafana](./grafana/) · [Equations](./equations/)
+  </Card>
+  <Card title="Deep dives" icon="open-book">
+    Work through aggregation, historical coverage, and population analysis.
+
+    [Rollups](./rollups/) · [Backfill](./history/) · [Analysis](./analysis/)
+  </Card>
+</CardGrid>
+
+## Operations
+
+[Deploy BayouDB](./deployment/) · [Manage access](./access/) · [Troubleshoot missing data](./troubleshooting/)

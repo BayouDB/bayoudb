@@ -3,6 +3,9 @@ title: Grafana panels and alerts
 description: Connect Grafana to BayouDB and choose panel, stat, and alert settings that preserve metric meaning.
 ---
 
+import DocFigure from '../../../components/DocFigure.astro';
+import screenshot from '../../../assets/docs/panel-editor.webp';
+
 If you ran the [demo](../quickstart/), the datasource and dashboards are already provisioned. Open *Starfall Arena · Live Ops* and edit a queue-latency panel to inspect its function, grouping, and granularity.
 
 ## Connect your own Grafana
@@ -14,6 +17,8 @@ If you ran the [demo](../quickstart/), the datasource and dashboards are already
 ## Choose what a panel measures
 
 Select a namespace, source, version, and function. Grouping is **per function**: one target can show a global average beside a p95 split by platform. Use filters to restrict the population without adding a line per filter value.
+
+<DocFigure image={screenshot} alt="BayouDB Grafana editor set to client_fps, 1m granularity, and avg(platform).">The first-metric panel uses the function chip to specify both the aggregate and its grouping.</DocFigure>
 
 - **Time series:** choose a compatible bucket width. A live count can look like it fell simply because the latest bucket is incomplete; enable exclusion of in-progress buckets for that dashboard.
 - **Stat:** choose **Entire range (stat)** for a period total, distinct population, weighted average, or overall percentile. Do not use a Grafana reducer on finalized bucket percentiles to estimate a range percentile.

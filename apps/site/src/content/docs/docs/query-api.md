@@ -5,6 +5,15 @@ description: Discover sources and run a percentile query, then choose the right 
 
 Send reads to the **web/control-plane origin**, not the ingest engine or ClickHouse. The following shell example uses curl, jq, and a read-only `byq_` query key created by an organization administrator on the keys page. It reads the seeded demo metric `queue_seconds`, so it works even before you author your first metric.
 
+## Endpoints
+
+| Method | Path | Use |
+| --- | --- | --- |
+| GET | `/api/query/v1/metadata` | Discover namespaces, definitions, and versions |
+| POST | `/api/query/v1` | Query a base metric or published equation |
+| POST | `/api/query/v1/equation` | Evaluate a panel-owned [equation](../equations/) |
+| POST | `/api/query/v1/analysis` | Run a [set, SLO, correlation, or trend analysis](../analysis/) |
+
 ## Discover the source
 
 ```sh
@@ -21,7 +30,7 @@ METRIC=$(curl -fsS -H "$AUTH" "$API/metadata?namespaceId=$NS" |
 
 These are the **namespace UUID** and the **logical definition UUID**; neither is the metric-version UUID stored with observations. To discover versions, request `metadata?namespaceId=…&kind=metric&definitionId=…`. Names are for discovery and display, not API identity.
 
-## Read queue-wait p95 per region for the last hour
+## Example: p95 by region
 
 ```sh
 jq -n --arg ns "$NS" --arg id "$METRIC" '{

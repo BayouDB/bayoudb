@@ -1,0 +1,39 @@
+---
+title: Create your first metric
+description: Measure client frame rate from a session event and chart it by platform.
+---
+
+import DocFigure from '../../../components/DocFigure.astro';
+import sample from '../../../assets/docs/event-sample.webp';
+import editor from '../../../assets/docs/metric-editor.webp';
+import chart from '../../../assets/docs/client-fps.webp';
+
+**Requires:** the [local demo](../quickstart/) with traffic running. **Result:** one Grafana line per platform showing average frame rate at session end.
+
+## 1. Select the event
+
+Open **Event catalog → Matched**, choose **Starfall Arena events**, then select **session_ended**. In **Payload**, find `device.fps`, `platform`, and `region`. Choose **Create Metric** from the event details so the wizard starts with that event’s descriptor and binding.
+
+<DocFigure image={sample} alt="Event details for session_ended with Create Metric above a JSON payload containing device.fps.">Use the sample to check the field path and type. It is an example, not historical metric data.</DocFigure>
+
+## 2. Configure the measurement
+
+| Wizard step | Selection |
+| --- | --- |
+| Events | **Starfall Arena events**, bound to `eventName = session_ended` |
+| Measurement | **Field value → Each event**, numeric value `device.fps` |
+| Break down by | Event labels `region` and `platform` from the paths of the same names |
+| Time | Inherit the descriptor timestamp; 30-second storage buckets |
+| Review | Name `client_fps`, default namespace, enabled |
+
+<DocFigure image={editor} alt="Measurement editor with Each event selected, device.fps as the value, and a matching session preview showing 82.21.">Compare the preview with the selected session: one numeric value and its two labels.</DocFigure>
+
+Save the metric and wait for fresh sessions. In **Overview**, select the namespace and check that stored observations appear for `client_fps`.
+
+## 3. Chart the result
+
+In Grafana, add a **Time series** panel using the provisioned **BayouDB** datasource. Select the default namespace and `client_fps`, current version. Remove the default sum function; add **avg** grouped by **platform**. Set granularity to **1m** and the time range to the last 15 minutes.
+
+<DocFigure image={chart} alt="Grafana chart of average client frame rate with separate console, mobile, and PC series.">This longer demo window shows the mobile series dipping during recurring incidents. Each point averages observations from completed sessions, not individual frames.</DocFigure>
+
+A new metric starts with a mostly empty window. Allow time for the engine to load the definition and for a bucket to complete. If the chart stays empty, [trace the write and read paths](../troubleshooting/).

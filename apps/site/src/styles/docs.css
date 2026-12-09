@@ -20,9 +20,24 @@
   --sl-color-accent-high: #632d10;
 }
 
-.site-title,
-main h1,
-.sl-markdown-content h2 {
+.site-title {
   font-family: "Fraunces", Georgia, serif;
   font-weight: 500;
 }
+
+.docs-start {
+  padding: clamp(1.25rem, 4vw, 2rem);
+  background: var(--sl-color-bg-nav);
+  border: 1px solid var(--sl-color-gray-5);
+  border-inline-start: 4px solid var(--sl-color-accent);
+  border-radius: .5rem;
+}
+.docs-kicker {
+  font: 500 .75rem var(--sl-font-mono), monospace;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--sl-color-text-accent);
+}
+.docs-start h2 { margin-top: .4rem; font-size: var(--sl-text-h3); }
+.docs-start .sl-link-button { margin-bottom: 0; }
+.docs-start a:not(.sl-link-button) { display: inline-block; font-size: var(--sl-text-sm); }

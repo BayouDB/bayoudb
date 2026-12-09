@@ -3,7 +3,12 @@ title: Descriptors and base metrics
 description: Choose an index, bind a metric, and extract one observation per event or per array item.
 ---
 
+import DocFigure from '../../../components/DocFigure.astro';
+import screenshot from '../../../assets/docs/metric-definition.webp';
+
 A descriptor identifies a family of events. A base metric answers a measurement question about that family. Keep the two separate: many metrics can use one descriptor, and a change to a metric does not require a producer rollout.
+
+<DocFigure image={screenshot} alt="Definition detail in the console showing session_ended, the device.fps value, and region and platform labels.">Inspect a saved definition in Metrics. Read it from top to bottom: which events match, which field supplies the value, and which labels remain available to queries.</DocFigure>
 
 ## Example: checkout duration by region
 

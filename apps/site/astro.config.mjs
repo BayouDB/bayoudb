@@ -10,11 +10,34 @@ export default defineConfig({
       disable404Route: true,
       social: [{ icon: "github", label: "Source on GitHub", href: "https://github.com/BayouDB/bayoudb" }],
       sidebar: [
-        "docs",
-        { label: "Get started", items: ["docs/quickstart", "docs/how-it-works"] },
-        { label: "Collect metrics", items: ["docs/producers", "docs/authoring", "docs/history"] },
-        { label: "Read metrics", items: ["docs/query-api", "docs/equations", "docs/grafana", "docs/analysis"] },
-        { label: "Operate BayouDB", items: ["docs/access", "docs/deployment", "docs/troubleshooting"] },
+        { slug: "docs", label: "Docs home" },
+        { label: "Getting started", items: [
+          { slug: "docs/quickstart", label: "Local demo" },
+          { slug: "docs/first-metric", label: "First metric" },
+        ] },
+        { label: "Architecture", items: [
+          { slug: "docs/how-it-works", label: "System overview" },
+          { slug: "docs/data-model", label: "Data model" },
+        ] },
+        { label: "Collect metrics", items: [
+          { slug: "docs/producers", label: "Ingestion" },
+          { slug: "docs/authoring", label: "Definitions" },
+        ] },
+        { label: "Read metrics", items: [
+          { slug: "docs/query-api", label: "Query API" },
+          { slug: "docs/grafana", label: "Grafana" },
+          { slug: "docs/equations", label: "Equations" },
+        ] },
+        { label: "Deep dives", items: [
+          { slug: "docs/rollups", label: "Rollups" },
+          { slug: "docs/history", label: "History & backfill" },
+          { slug: "docs/analysis", label: "Analysis" },
+        ] },
+        { label: "Operations", items: [
+          { slug: "docs/deployment", label: "Deployment" },
+          { slug: "docs/access", label: "Access control" },
+          { slug: "docs/troubleshooting", label: "Troubleshooting" },
+        ] },
       ],
     }),
   ],
