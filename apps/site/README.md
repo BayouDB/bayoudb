@@ -13,6 +13,20 @@ bun run dev --host 127.0.0.1 --port 4173
 
 For the production output, run `bun run build`, then `bun run preview --host 127.0.0.1 --port 4173`. Open <http://127.0.0.1:4173/>. Serve **`dist/`**, not this source directory, from a static host.
 
+## GitHub Pages
+
+[Product site workflow](../../.github/workflows/pages.yml) builds and checks site changes on pull requests. A matching push to `main` publishes **only `apps/site/dist/`** via the `github-pages` environment. To redeploy without a code change, run **Actions → Product site → Run workflow** on `main`.
+
+One-time repository setting: **Settings → Pages → Build and deployment → Source → GitHub Actions**. The default project-site URL is <https://bayoudb.github.io/bayoudb/>. Publishing reads the actual origin and base path from Pages; ordinary local builds still use `/`. No deploy key, separate publishing branch, or project secrets are required.
+
+To reproduce the pull-request check from `apps/site/`:
+
+```sh
+bun install --frozen-lockfile
+bun run build --site https://bayoudb.github.io --base /bayoudb
+python3 scripts/check-pages.py dist https://bayoudb.github.io /bayoudb
+```
+
 ## Layout
 
 - `src/pages/index.astro` — product landing page and motion control. The page remains readable and navigable with JavaScript off.

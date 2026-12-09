@@ -1,0 +1,76 @@
+name: Product site
+
+on:
+  pull_request:
+    paths:
+      - 'apps/site/**'
+      - '.github/workflows/pages.yml'
+      - '.bun-version'
+      - '.nvmrc'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/site/**'
+      - '.github/workflows/pages.yml'
+      - '.bun-version'
+      - '.nvmrc'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: product-site-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    defaults:
+      run:
+        working-directory: apps/site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Read publishing URL
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: pages
+        uses: actions/configure-pages@v5
+      - name: Build and check the static site
+        env:
+          SITE_ORIGIN: ${{ steps.pages.outputs.origin || 'https://bayoudb.github.io' }}
+          # PRs exercise the project-site prefix without accessing Pages settings.
+          SITE_BASE: ${{ steps.pages.outcome == 'skipped' && '/bayoudb' || steps.pages.outputs.base_path || '/' }}
+        run: |
+          bun run build --site "$SITE_ORIGIN" --base "$SITE_BASE"
+          python3 scripts/check-pages.py dist "$SITE_ORIGIN" "$SITE_BASE"
+      - name: Upload static files
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/site/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy product site
+        id: publish
+        uses: actions/deploy-pages@v4
