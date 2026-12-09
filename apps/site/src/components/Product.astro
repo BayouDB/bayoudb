@@ -1,7 +1,7 @@
 ---
 const views = [
-  { id: 'latency', name: 'Login latency', title: 'P99 login time', unit: 'milliseconds', rule: 'Extract duration_ms · group by region', series: '18,68 45,68 60,58 80,65 109,60 130,52 152,58 170,48 196,57 220,44 243,47 261,20 277,42 302,48 326,40 354,46 382,35 406,38' },
-  { id: 'traffic', name: 'Login volume', title: 'Logins per bucket', unit: 'event count', rule: 'Count matching events · group by region', series: '18,67 45,67 45,59 74,59 74,65 101,65 101,52 138,52 138,39 166,39 166,44 204,44 204,34 237,34 237,40 267,40 267,30 303,30 303,19 338,19 338,24 375,24 375,16 406,16' },
+  { id: 'latency', name: 'Login latency', title: 'P99 login time', unit: 'milliseconds', expression: 'queue_ms + auth_ms', value: '42 ms', rule: '99th percentile of login times · by region', series: '18,68 45,68 60,58 80,65 109,60 130,52 152,58 170,48 196,57 220,44 243,47 261,20 277,42 302,48 326,40 354,46 382,35 406,38' },
+  { id: 'traffic', name: 'Login volume', title: 'Logins per bucket', unit: 'event count', expression: '1', value: '1 login', rule: 'Sum of matching logins · by region', series: '18,67 45,67 45,59 74,59 74,65 101,65 101,52 138,52 138,39 166,39 166,44 204,44 204,34 237,34 237,40 267,40 267,30 303,30 303,19 338,19 338,24 375,24 375,16 406,16' },
 ];
 ---
 <div class="stack"><dl class="wrap" aria-label="BayouDB stack">
@@ -10,7 +10,7 @@ const views = [
 </dl></div>
 <section class="product wrap" id="product" aria-labelledby="product-title">
   <p class="label"><i></i> Inside BayouDB</p>
-  <div class="section-head"><h2 id="product-title">One stream, <em>multiple metrics</em></h2><p>Count logins by region or track p99 latency from the duration field. Both metrics use the same stream; there’s no second event type to instrument.</p></div>
+  <div class="section-head"><h2 id="product-title">One stream, <em>multiple metrics</em></h2><p>BayouDB uses Zen expressions to turn event fields into metric values. Add queue time to authentication time to measure login latency, or count each login in the same stream.</p></div>
   <div class="preview">
     <div class="input">
       <div class="strip"><span>Event stream</span><span>JSON</span></div>
@@ -18,7 +18,8 @@ const views = [
   "eventName": <b>"login"</b>,
   "appName": <b>"web"</b>,
   "region": <b>"us"</b>,
-  "duration_ms": <em>42</em>
+  "queue_ms": <em>7</em>,
+  "auth_ms": <em>35</em>
 }</code></pre>
     </div>
     <div class="output">
@@ -28,6 +29,7 @@ const views = [
       </div></fieldset>
       {views.map(v => <figure class:list={['result',v.id]}>
         <figcaption><strong>{v.title}</strong><small>{v.rule}</small></figcaption>
+        <div class="expression"><small>Zen value for this event</small><div><code>{v.expression}</code> <span>→ {v.value}</span></div></div>
         <svg viewBox="0 0 424 84" preserveAspectRatio="none" role="img" aria-label={`Illustrative ${v.name.toLowerCase()} for US logins over time`}>
           <path d="M0 16H424 M0 42H424 M0 68H424" stroke="#604856" stroke-dasharray="3 5" />
           <polyline points={v.series} fill="none" stroke="#ffb279" stroke-width="2.5" vector-effect="non-scaling-stroke" />
@@ -37,8 +39,8 @@ const views = [
     </div>
   </div>
   <div class="benefits">
-    <article><h3>Preview on real events</h3><p>Try a metric definition against sampled traffic in the console before you activate it.</p></article>
-    <article><h3>Reuse a calculation</h3><p>Save a ratio or rate as an equation so dashboards can use the same calculation.</p></article>
+    <article><h3>Preview on real events</h3><p>Check an expression against sampled traffic in the console. The Rust engine compiles the rule ahead of time and evaluates it as matching events arrive.</p></article>
+    <article><h3>Reuse a calculation</h3><p>Combine existing metrics in a saved equation at query time, so dashboards can share the same ratio or rate.</p></article>
     <article><h3>Backfill from an archive</h3><p>New metrics start with live traffic. Opt into raw event retention to backfill from events still in the archive.</p></article>
   </div>
 </section>
@@ -70,6 +72,11 @@ const views = [
   .output:has(#traffic:checked) .traffic { display:block; }
   figcaption strong { display:block; font:500 1.45rem/1.25 var(--serif); }
   figcaption small { color:var(--muted); font-size:.8rem; }
+  .expression { margin-top:12px; padding:8px 12px; background:#211a28; border-left:2px solid var(--ember); }
+  .expression small { display:block; color:var(--muted); font-size:.74rem; }
+  .expression div { display:flex; flex-wrap:wrap; gap:0 10px; align-items:baseline; }
+  .expression code,.expression span { font:500 .82rem/1.7 var(--mono); }
+  .expression span { color:var(--ember); }
   .result svg { width:100%; height:75px; margin-block:7px; display:block; }
   .chart-key { color:var(--muted); }
   .chart-key i { display:inline-block; width:8px; height:3px; background:var(--ember); vertical-align:middle; }
