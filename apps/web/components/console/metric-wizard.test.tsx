@@ -404,7 +404,7 @@ test("selecting array mode keeps untouched required diagnostics quiet without al
   expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeTrue();
   await user.click(screen.getByRole("button",{name:"Use an expression"}));
   expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
-  expect(screen.getByText("Write an expression")).toBeTruthy();
+  expect(await screen.findByText("Write an expression")).toBeTruthy();
   const content = screen.getByRole("textbox",{name:"Array-source expression"});
   const editor = EditorView.findFromDOM(content)!;
   await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:"results"}}));

@@ -148,8 +148,6 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: dependency audit
-        # No upstream fix for this dev-tool-only braces advisory. Scope and
-        # removal criteria are recorded in docs/testing.md; all other findings fail.
         run: bun run audit
 
       - name: typecheck
@@ -203,7 +201,7 @@ jobs:
 
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.17.56-alpine
+        image: clickhouse/clickhouse-server:26.9.19.9-alpine
         env:
           CLICKHOUSE_USER: bayoudb
           CLICKHOUSE_PASSWORD: bayoudb_dev_password

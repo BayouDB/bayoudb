@@ -264,7 +264,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("option", { name: /^browser_amount v1\b/ }).click();
   await inputEditor.getByRole("button", { name: "Add input" }).click();
   await expect(page.getByText("Result labels follow the Base metric automatically.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
   await page.getByLabel("Formula", { exact: true }).fill("browser_amount * 1");
   await page.getByLabel("Formula", { exact: true }).press("Escape");
   await expect(page.locator("#derived-formula-parsed")).toHaveText("browser_amount × 1");

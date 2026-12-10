@@ -1,7 +1,8 @@
 # Descriptor archives and creation-time backfill
 
-Implemented on `codex/metric-backfill`. Storage schema v4 and Postgres migration
-`0025_metric_backfill.sql` are required.
+Backfill requires a connection provisioned at the current storage schema version
+and Postgres migration `0025_metric_backfill.sql`. The descriptor archive was
+introduced in storage schema v4.
 
 ## Scope and semantics
 

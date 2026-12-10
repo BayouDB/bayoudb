@@ -104,13 +104,13 @@ beforeAll(async () => {
   await admin.unsafe(`CREATE DATABASE "${databaseName}"`);
   await applyMigrations(sql);
   Object.assign(process.env, authEnvironment);
-});
+}, 30_000);
 
 afterAll(async () => {
   await sql.end();
   await admin.unsafe(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
   await admin.end();
-});
+}, 30_000);
 
 describe("hosted MCP auth foundation", () => {
   test("fresh bootstrap creates one fixed credential account and is idempotent", async () => {

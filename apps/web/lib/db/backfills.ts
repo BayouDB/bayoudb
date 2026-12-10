@@ -4,6 +4,7 @@ import { currentTenantId, type Database, type DatabaseTransaction } from "./clie
 import { metricBackfills } from "./schema";
 import type { DefinitionDraft, DefinitionSaveResult } from "./definition-commands";
 import { readTenant } from "../engine/snapshot-store";
+import { STORAGE_SCHEMA_VERSION } from "../storage/provision";
 import { readStorageView } from "../storage/store";
 import { validationError } from "../errors/application-error";
 
@@ -30,7 +31,7 @@ export async function queueBackfill(tx: DatabaseTransaction, draft: DefinitionDr
   }
   // Only safe connection metadata is copied. Credentials never enter a job.
   const storage = await readStorageView();
-  if (!storage || storage.schemaVersion !== 4) throw validationError({ backfillHours: ["configure ClickHouse before requesting a backfill"] });
+  if (!storage || storage.schemaVersion !== STORAGE_SCHEMA_VERSION) throw validationError({ backfillHours: ["configure ClickHouse before requesting a backfill"] });
   const toMs = Date.now();
   await tx.insert(metricBackfills).values({
     tenantId, definitionId: result.definitionId, metricId: result.metricId, namespaceId: draft.namespaceId,

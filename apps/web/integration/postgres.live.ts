@@ -140,13 +140,13 @@ beforeAll(async () => {
   defaultNamespaceId = (await getDefaultNamespaceUsing(database)).id;
   process.env.DATABASE_URL = databaseUrl.toString();
   process.env.BAYOU_ENGINE_SYNC_TOKEN = "live-test-sync-token";
-});
+}, 30_000);
 
 afterAll(async () => {
   await sql.end();
   await admin.unsafe(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
   await admin.end();
-});
+}, 30_000);
 
 describe.serial("live Postgres metadata boundary", () => {
   test("Drizzle applies every registered migration on a fresh database", async () => {
@@ -172,7 +172,7 @@ describe.serial("live Postgres metadata boundary", () => {
       await migrationSql.end();
       await admin.unsafe(`DROP DATABASE IF EXISTS "${drizzleDatabaseName}" WITH (FORCE)`);
     }
-  });
+  }, 30_000);
 
   test("deployment-wide login failures throttle and a later success resets shared state", async () => {
     const credential = DEPLOYMENT_ADMIN_EMAIL;

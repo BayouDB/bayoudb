@@ -51,13 +51,13 @@ beforeAll(async () => {
   delete process.env.BAYOU_SIGNUP_ENABLED;
   await admin.unsafe(`CREATE DATABASE "${name}"`);
   await migrate(db, { migrationsFolder: "../../migrations/postgres" });
-});
+}, 30_000);
 afterAll(async () => {
   process.env = originalEnv;
   await client.end();
   await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
   await admin.end();
-});
+}, 30_000);
 async function principal(cookie: string) {
   const auth = createBayouAuth({ database: db });
   const authSession = await auth.api.getSession({

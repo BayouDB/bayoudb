@@ -91,7 +91,8 @@ async function requiredScopeFromRequest(request: Request): Promise<string | null
 function createProtectedMcpEndpoint() {
   const config = readBayouAuthConfig();
   const resource = new URL(config.resource);
-  const handler = requireMcpAuth(
+  // Host and Origin rejections must not initialize auth or touch the database.
+  const getHandler = singleton(() => requireMcpAuth(
     getAuth(),
     async (request, claims) => {
       const subject = claims.sub;
@@ -150,8 +151,8 @@ function createProtectedMcpEndpoint() {
       jwksUrl: config.jwksUrl,
       challengeScopes: ALL_MCP_SCOPES,
     },
-  );
-  return { resource, handler };
+  ));
+  return { resource, getHandler };
 }
 
 const getProtectedMcpEndpoint = singleton(createProtectedMcpEndpoint);
@@ -172,5 +173,5 @@ export function POST(request: Request): Promise<Response> {
   const rejected = validateOriginAndHost(request, endpoint.resource);
   return rejected
     ? Promise.resolve(rejected)
-    : privateNoStore(endpoint.handler(request));
+    : privateNoStore(endpoint.getHandler()(request));
 }

@@ -7,6 +7,8 @@ COPY apps/web/package.json apps/web/bun.lock ./
 COPY apps/web/patches/ patches/
 RUN bun install --frozen-lockfile
 COPY apps/web/ ./
+# The web typecheck imports this shared Rust/TypeScript extraction fixture.
+COPY fixtures/extraction/array-source-expressions.json /app/fixtures/extraction/array-source-expressions.json
 COPY apps/grafana-datasource/src/ /app/apps/grafana-datasource/src/
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN node node_modules/next/dist/bin/next build

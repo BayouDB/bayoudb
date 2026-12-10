@@ -20,6 +20,8 @@ docker/data
 docker/grafana
 docs
 plans
-fixtures
+fixtures/**
+!fixtures/extraction/
+!fixtures/extraction/array-source-expressions.json
 *.pem
 **/*.tsbuildinfo

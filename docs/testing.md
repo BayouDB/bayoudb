@@ -132,15 +132,8 @@ The web CI job runs `bun run audit`; the Grafana package runs
 overrides in `apps/web/package.json` keep the committed lockfile above the
 audited security floors. Keep Next.js and `eslint-config-next` versions aligned.
 
-The web audit has one advisory-specific exception, reviewed 2026-10-14:
-[`GHSA-vfj7-8cjw-p6xm`](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)
-affects `braces <=3.0.3`, with no published fix. It is reached only through
-development dependencies (`eslint-config-next` and the shadcn CLI), which
-process repository-controlled glob patterns, not application request input.
-This accepts the tooling-only risk; it is not a claim that `braces` is patched.
-Remove the exception when an upstream fix/replacement is available, and revisit
-it if `braces` enters a runtime dependency path. Every other advisory, including
-new advisories against `braces`, still fails the gate. Review again by 2026-11-14.
+Both audits include development dependencies and fail on any reported advisory
+at low severity or above. Neither package uses advisory exceptions.
 
 ## Demo acceptance
 
@@ -318,7 +311,7 @@ MCP acceptance requests and consents to exact scope `validation:write`, invokes 
 
 The checked-in Chromium journey uses the same `FullStackFixture`. It starts Next.js on the Node runtime and the Rust engine on OS-assigned ephemeral ports with collision-resistant per-run Postgres and ClickHouse databases. The fixture pins `RUST_LOG=info,bayou::metrics=off` because snapshot readiness is proved from the engine's info-level replacement event; a developer's ambient log filter cannot silently disable that proof.
 
-Through rendered, role/label-driven controls it logs in and completes the authoring family: create and edit a descriptor through Define → Review with optional test examples, create an enabled metric through Choose → Shape → Review, publish a one-input equation through Inputs → Formula → Review, send the keyless validation event, inspect the Accepted → Matched → Extracted → Stored/retained trace, and follow the retained/collected result. The descriptor journey defines explicit shared fields or typed exact conditions and changes its timestamp default through a disclosure. The metric journey proves searchable observed-field selection, reversible label toggling, direct Basic / Expression / Advanced mode changes, preserved advanced extraction controls, automatic selected-event evidence on Review, and transition blocking without relying on hidden commit controls. Sampling is active from engine startup in both modes; the Phase 5 variant consumes the retained event while Phase 4 proves the fallback path.
+Through rendered, role/label-driven controls it logs in and completes the authoring family: create and edit a descriptor through Define → Review with optional test examples, create an enabled metric through Choose → Shape → Review, publish a one-input equation through Compose → Review, send the keyless validation event, inspect the Accepted → Matched → Extracted → Stored/retained trace, and follow the retained/collected result. The descriptor journey defines explicit shared fields or typed exact conditions and changes its timestamp default through a disclosure. The metric journey proves searchable observed-field selection, reversible label toggling, direct Basic / Expression / Advanced mode changes, preserved advanced extraction controls, automatic selected-event evidence on Review, and transition blocking without relying on hidden commit controls. Sampling is active from engine startup in both modes; the Phase 5 variant consumes the retained event while Phase 4 proves the fallback path.
 
 The Phase 4 journey also contains the local interaction budget sample. It dispatches a descriptor-name edit in Chromium and requires the persistent recipe to reflect it by the next animation frame. The 2026-09-01 local headless sample was **75.30 ms**, under the 100 ms target. Separately, `authoring-evidence.test.ts` drives an injected scheduler without wall-clock sleeps and proves the shared validation callback does not run at 199 ms, runs at exactly 200 ms, and that cancellation removes superseded work.
 
@@ -918,7 +911,7 @@ equations, and unfinished-bucket exclusion. It is included in `test:integration`
   with no databases attached.
 - The **`integration`** job attaches ClickHouse and Postgres as GitHub Actions
   **service containers**, pinned to the same tags as `docker/compose.yaml`
-  (`clickhouse/clickhouse-server:26.3.17.56-alpine`, `postgres:18.4-alpine`),
+  (`clickhouse/clickhouse-server:26.9.19.9-alpine`, `postgres:18.4-alpine`),
   published on the same ports, with the same credentials. It runs both
   `cargo test --workspace -- --include-ignored` and the Phase 4+5 full-stack
   acceptance. Because ports and credentials match local defaults, test code

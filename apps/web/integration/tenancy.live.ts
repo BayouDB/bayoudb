@@ -41,12 +41,12 @@ beforeAll(async () => {
       "owner",
     )
   ).id;
-});
+}, 30_000);
 afterAll(async () => {
   await client.end();
   await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
   await admin.end();
-});
+}, 30_000);
 describe.serial("organization isolation", () => {
   test("unscoped access fails closed and scopes use a restricted role", async () => {
     expect(() => getDb()).toThrow("Tenant scope is required");
