@@ -1,46 +1,28 @@
 ---
 title: BayouDB documentation
-description: Set up BayouDB, collect metrics from JSON, and query them from Grafana or the API.
+description: Learn to turn JSON events into versioned metrics, publish equations, and investigate them in Grafana.
 tableOfContents: false
 ---
 
-import { Card, CardGrid, LinkButton } from '@astrojs/starlight/components';
+import dashboard from '../../../assets/docs/player-dashboard.webp';
 
-BayouDB extracts metrics from JSON events. Send the events once, define measurements in the console, and query the resulting time series in Grafana or over HTTP.
+BayouDB turns incoming JSON into time series. Producers send events to one ingest endpoint. In the console, you choose which events to measure, which values to collect, and which dimensions to keep for queries.
 
 <section class="docs-start">
-  <span class="docs-kicker">Getting started</span>
-  <h2>Run the local demo</h2>
-  <p>Start a working console and Grafana instance with game traffic. Then turn a session’s frame rate into a chart, without changing the producer.</p>
-  <LinkButton href="./quickstart/" icon="right-arrow">Start the demo</LinkButton>
-  <a href="./first-metric/">Already running? Create a metric</a>
+  <div>
+    <h2>From event to chart</h2>
+    <p>Run Starfall Arena, pick a completed session from the catalog, and measure its frame rate. Finish with a Grafana chart that compares mobile, console, and PC players.</p>
+    <a class="docs-primary" href="./quickstart/">Launch the local demo →</a>
+    <a class="docs-secondary" href="./first-metric/">Create your first metric →</a>
+  </div>
+  <a href="./grafana/" aria-label="Read the Grafana panel guide"><img src={dashboard.src} alt="Starfall Arena player analytics in Grafana" width={dashboard.width} height={dashboard.height}/></a>
 </section>
 
-## Browse by topic
+## Work with BayouDB
 
-<CardGrid>
-  <Card title="Architecture" icon="server">
-    Understand the control plane, ingest engine, and storage.
-
-    [System overview](./how-it-works/) · [Data model](./data-model/)
-  </Card>
-  <Card title="Collect metrics" icon="download">
-    Send events and define which values and labels to extract.
-
-    [Ingestion](./producers/) · [Definitions](./authoring/)
-  </Card>
-  <Card title="Read metrics" icon="analytics">
-    Query time series, build panels, and combine metrics.
-
-    [Query API](./query-api/) · [Grafana](./grafana/) · [Equations](./equations/)
-  </Card>
-  <Card title="Deep dives" icon="open-book">
-    Work through aggregation, historical coverage, and population analysis.
-
-    [Rollups](./rollups/) · [Backfill](./history/) · [Analysis](./analysis/)
-  </Card>
-</CardGrid>
-
-## Operations
-
-[Deploy BayouDB](./deployment/) · [Manage access](./access/) · [Troubleshoot missing data](./troubleshooting/)
+<div class="docs-directory">
+  <section><h3>Collect events</h3><p>Route incoming JSON and turn matching payloads into observations.</p><a href="./producers/">Send a batch</a><a href="./descriptors/">Understand descriptor matching</a><a href="./authoring/">Define values and labels</a><a href="./metric-recipes/">Use a metric recipe</a></section>
+  <section><h3>Explore measurements</h3><p>Compare populations, calculate rates, and select an aggregation that preserves the meaning of a measurement.</p><a href="./grafana/">Build a Grafana panel</a><a href="./equations/">Compose a saved equation</a><a href="./analysis/">Analyze populations and trends</a><a href="./query-api/">Query over HTTP</a></section>
+  <section><h3>Understand stored data</h3><p>Trace an event through the engine and learn what you can still change after collection.</p><a href="./how-it-works/">Follow the write and read paths</a><a href="./data-model/">Identify a series</a><a href="./rollups/">Merge time buckets</a><a href="./history/">Plan historical coverage</a></section>
+  <section><h3>Operate an instance</h3><p>Connect storage, grant access, and follow a missing point from ingestion through to a dashboard.</p><a href="./deployment/">Install and verify BayouDB</a><a href="./access/">Choose credentials</a><a href="./alerts/">Configure alert evaluation</a><a href="./troubleshooting/">Investigate missing data</a></section>
+</div>

@@ -1,0 +1,87 @@
+---
+title: How descriptors route events
+description: Follow a JSON event from typed selectors through the shared path index to the exact metrics eligible for extraction.
+---
+
+import DocFigure from '../../../components/DocFigure.astro';
+import rules from '../../../assets/docs/descriptor-selectors.webp';
+
+A descriptor answers “which family does this event belong to?” A binding answers “which members of that family should reach this metric?” A filter answers a question about the payload after the engine has selected the metric. These decisions happen in that order.
+
+## Follow one event
+
+The Starfall Arena descriptor has a **match** selector on `game` equal to the string `starfall_arena` and a **key** selector on `eventName`. Consider this abbreviated event:
+
+```json
+{"game":"starfall_arena","eventName":"session_ended","device":{"fps":74.96}}
+```
+
+| Decision | What happens to this event |
+| --- | --- |
+| Resolve the descriptor | Both selectors succeed. The observed key value is the string `session_ended`. |
+| Schedule definitions | A metric bound to `session_ended` becomes a candidate. A metric bound only to `match_completed` receives no work from this descriptor. An unbound metric associated with this descriptor becomes a candidate too. |
+| Evaluate a candidate | A frame-rate metric reads `device.fps` only after its event filter passes. A candidate can still emit zero observations, for example if its timestamp policy rejects a missing field. |
+
+The demo's real session payload also includes its event timestamp. Changing only `game` to another string prevents this descriptor from resolving. Other descriptors in the same organization can still match.
+
+## Write selectors that distinguish your producers
+
+A descriptor requires **all** its selectors. Paths identify fields in objects. Use a stable producer envelope such as `game` or `source.name` to keep unrelated applications with the same event names apart.
+
+| Value at the path | Key selector | Match selector for string `"1"` |
+| --- | --- | --- |
+| `"1"` | Matches | Matches |
+| `1` | Matches | Misses |
+| `false` or explicit JSON `null` | Matches | Misses |
+| Missing path, object, or array | Misses | Misses |
+
+A match selector can require an explicit null. A missing field still fails. Use a key on fields whose observed values you want to browse or bind. An all-match descriptor has one catalog key combination. With multiple key paths, their values form an ordered tuple. Reordering those paths changes the identity used for catalog samples.
+
+<DocFigure image={rules} alt="The Starfall Arena descriptor indexes eventName and restricts game to the string starfall_arena.">In Descriptors, open Starfall Arena events. Index events by controls the catalog key. Restrict events adds the exact condition. Time settings determine the inherited clock.</DocFigure>
+
+## Bring an unclaimed event into the catalog
+
+The demo sends player feedback outside the main Starfall Arena descriptor. Use it to add a separate family without changing the session or match rules.
+
+1. In **Event catalog → Unclaimed**, inspect a payload with `telemetry: "player_feedback"`. Choose **Create descriptor from event**. If several unclaimed shapes exist, inspect their payloads to identify the feedback example.
+2. Name the descriptor **Player feedback**. Under **Index events by**, add the `telemetry` field. This permits other scalar telemetry names to appear as separate catalog keys. To restrict the descriptor to feedback alone, also add an exact string condition on that path.
+3. Under **Change time**, choose the event's `timestamp` field with epoch milliseconds. Review the behavior for missing or invalid timestamps before using this as the default clock for metrics.
+4. Use **Test examples** to compare the retained payload with a custom example missing `telemetry`. The former qualifies and the latter fails. Review and create the enabled descriptor.
+5. After a fresh feedback event arrives and the engine has loaded the descriptor, select its **Matched** sample and create `feedback_rating`. Bind `telemetry` to `player_feedback`, measure the numeric field `feedback.rating`, and add an event label named `region` from `feedback.region`. Query the average by region.
+
+A catalog sample acquired before creation can remain under Unclaimed until it expires. Verify the new configuration using fresh traffic.
+
+## How the engine skips work
+
+When an engine installs a configuration snapshot, it builds two in-memory indexes. For an accepted event it uses the indexes for that event's organization.
+
+1. **Find matching descriptors.** The resolver builds a tree of selector path segments. Paths such as `source.name` and `source.kind` share the same prefix. As it walks the parsed JSON object, it descends only into branches represented in the tree. At each indexed path, it looks up two lists of descriptor slots: those requiring the exact typed value and those requiring any scalar.
+2. **Count satisfied selectors.** The resolver records a hit for each selector in those lists. It checks only touched descriptor slots against their required selector counts, then clears only touched counters on reuse. Two descriptors can qualify for the same event. The initial JSON parse still reads the payload, so expressions remain free to inspect fields outside the selector tree.
+3. **Find eligible metrics.** Each resolved descriptor has a list of unbound definitions plus lookup tables for bound definitions. Bindings using the same subset of key paths share a table. The engine hashes the event's typed values once per distinct subset on that descriptor and looks up the candidate slots. A thousand definitions bound on the same `eventName` path share that lookup. Evaluating the definitions actually selected still costs work.
+4. **Evaluate each candidate once.** When two descriptor associations select the same logical definition, the scheduler deduplicates it before extraction. An array measurement may subsequently produce several observations by design.
+
+The resolver and scheduler implementations are available in [descriptor.rs](https://github.com/BayouDB/bayoudb/blob/main/crates/bayou-core/src/descriptor.rs) and [index.rs](https://github.com/BayouDB/bayoudb/blob/main/crates/bayou-core/src/index.rs).
+
+## Bind a subset of a compound key
+
+Suppose you index `eventName` and `platform`. Binding `eventName` to either `session_ended` or `match_completed` admits both families across all platforms. Adding a platform binding of `pc` or `mobile` admits four combinations. Values within a path are alternatives. Across bound paths, every condition must hold.
+
+The engine expands those combinations when building the snapshot, up to **1,024 per association**. Leave a path unbound when all its values are acceptable. Use an event filter for comparisons such as `device.fps < 30` that an equality lookup cannot answer.
+
+## Diagnose a missing measurement
+
+- **Unclaimed sample.** Check that the descriptor is enabled, the field exists at the exact path, and the scalar type agrees with the selector. Verify the producer key belongs to the intended organization.
+- **Matched sample, no candidate.** Inspect the metric's descriptor and typed binding values. A sample from another key combination can look almost identical.
+- **Candidate, no row.** Preview the event against the definition. Check its filter, value type, timestamp, array source, and required labels.
+- **No sample to inspect.** Sampling is bounded per replica and may be disabled. A matched descriptor retains at most one example per key combination per five-minute interval per replica. Unmatched sampling groups by top-level field names and types and uses a one-minute interval. Use [ingest diagnostics](../producers/) for the specific request.
+
+## Verify skipping on a running demo
+
+With the seeded Starfall Arena descriptor and its event-name bindings, send each object separately to `POST /ingest?diagnostics=summary` with a demo ingestion key. Both are valid JSON objects. These are selected fields from the responses in a working demo:
+
+| Payload | `accepted` | `diagnostics.descriptor_matches` | `diagnostics.candidate_evaluations` | `rows` |
+| --- | ---: | ---: | ---: | ---: |
+| `{"source":"docs_test","kind":"ping"}` | 1 | 0 | 0 | 0 |
+| `{"game":"starfall_arena","eventName":"docs_ping"}` | 1 | 1 | 0 | 0 |
+
+The second event passes both selectors. None of the seeded metrics binds `docs_ping`, so the engine skips every metric expression. The event can still become a matched catalog sample. If you add an unbound metric to this descriptor, repeat the second request and expect its candidate count to increase.

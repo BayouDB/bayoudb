@@ -4,6 +4,9 @@ description: Connect Grafana to BayouDB and choose panel, stat, and alert settin
 ---
 
 import DocFigure from '../../../components/DocFigure.astro';
+import DocWalkthrough from '../../../components/DocWalkthrough.astro';
+import percentileEditor from '../../../assets/docs/grafana-percentiles.webp';
+import percentileTour from '../../../assets/docs/grafana-percentiles.gif';
 import screenshot from '../../../assets/docs/panel-editor.webp';
 
 If you ran the [demo](../quickstart/), the datasource and dashboards are already provisioned. Open *Starfall Arena · Live Ops* and edit a queue-latency panel to inspect its function, grouping, and granularity.
@@ -25,8 +28,22 @@ Select a namespace, source, version, and function. Grouping is **per function**:
 - **Top groups:** rank by **Entire range** for a merged statistic, **Peak** for the largest chart value, or **Latest** for the last present point per group. The chart keeps the same selected groups across the window.
 - **Dashboard variables:** use discovered label values for filters and a grouping selector to change the split. A label filter changes which observations contribute; a grouping selector changes how they are combined.
 
+## Reproduce a queue-latency panel
+
+Create a **Time series** visualization with the BayouDB datasource. Pick the default namespace, the base metric `queue_seconds`, and its current version. Remove the initial function if it answers a different question. Add percentiles at p50 and p99, group by region, and request one-minute buckets. Set the panel unit to seconds.
+
+Use a last-hour window. With the game demo running, filter region to **eu-west** and platform to **mobile** to isolate a recurring queue incident. The median describes a typical matched observation in each minute. The p99 describes its slow tail. A single worst wait can exceed both. Switch to five minutes and watch how the incident boundaries change in the [interactive dashboard walkthrough](../dashboard-variables/).
+
+For a single number over the same hour, duplicate the panel, choose **Stat**, request **Entire range (stat)**, and keep only p99. The answer can differ from both the largest minute p99 and the average minute p99.
+
+### Change a function on an existing panel
+
+Open **Live Ops → Queue latency by region → Edit**. The panel title follows the dashboard’s **Split by** selection. Under **Queries → Functions**, open the existing percentiles chip and add **p95** alongside p50 and p99. Keep the same grouping and filters. The legend now contains three percentile levels per selected group. This lets you compare distribution tails without maintaining three separate targets.
+
+<DocWalkthrough poster={percentileEditor} animation={percentileTour} title="Edit a Grafana query" alt="Grafana function settings for a queue-latency query with percentile levels and per-function grouping.">The panel preview updates as you edit. Save a copy if you want to keep changes to a provisioned dashboard.</DocWalkthrough>
+
 ## Alerts are evaluated without a dashboard
 
 Create a Grafana-managed rule from a panel or under **Alerting → Alert rules**. Use fixed namespace, source, and filter selections: dashboard variables have no scheduled context. For “p95 queue wait above 2 seconds over the last five minutes,” query p95 in **Entire range** over five minutes and apply a threshold of 2. For “last completed minute above 2,” use one-minute buckets, exclude the in-progress bucket, and reduce the completed series instead. Configure Grafana’s No Data and Error policies separately; neither means queue wait was zero.
 
-See the [datasource guide](https://github.com/BayouDB/bayoudb/blob/main/apps/grafana-datasource/README.md) for platform-specific builds, variable chaining, alert testing, and analysis panels (audience sets, SLO burn, correlation, and fitted trends).
+Follow the [alert rule walkthrough](../alerts/) for the evaluation and missing-data settings. See the [datasource guide](https://github.com/BayouDB/bayoudb/blob/main/apps/grafana-datasource/README.md) for platform-specific builds, variable chaining, alert testing, and analysis panels (audience sets, SLO burn, correlation, and fitted trends).

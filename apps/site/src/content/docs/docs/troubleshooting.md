@@ -30,3 +30,5 @@ Start with one known event and one intended metric. Don’t replay a production 
 **Overview** separates organization traffic (incoming/accepted/rejected/unmatched) from namespace metric activity (evaluations, filtered/missing values, extraction errors, stored observations). Its rolling hour/day summaries use arrival activity, not the historical chart window. They are operational indicators, not billing or exactly-once receipts.
 
 **Logs and telemetry:** for the demo, inspect `.demo/logs/` locally. Optional OpenTelemetry metric export over OTLP/HTTP is off by default; the [observability guide](https://github.com/BayouDB/bayoudb/blob/main/docs/observability.md) describes setup and write-group counters. Share status, stable reason codes, metric version, time range, and sanitized configuration when reporting a problem. Do not share keys or raw customer payloads.
+
+See [Monitor ingestion and storage](../monitoring/) for request-level diagnostics and how to interpret write-group telemetry.

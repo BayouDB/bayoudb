@@ -1,0 +1,45 @@
+---
+interface Props {
+  poster: ImageMetadata;
+  animation: ImageMetadata;
+  alt: string;
+  title: string;
+}
+const { poster, animation, alt, title } = Astro.props;
+---
+<figure class="walkthrough">
+  <a class="still" href={poster.src} aria-label={`Open full-size screenshot: ${alt}`}>
+    <img src={poster.src} width={poster.width} height={poster.height} alt={alt} loading="lazy" decoding="async" />
+  </a>
+  <details>
+    <summary>Watch walkthrough · {title}</summary>
+    <template><img src={animation.src} width={animation.width} height={animation.height} alt={alt} /></template>
+    <a class="full-size" href={animation.src}>Open full-size GIF</a>
+  </details>
+  <figcaption><slot /></figcaption>
+</figure>
+
+<script>
+  for (const details of document.querySelectorAll<HTMLDetailsElement>('.walkthrough details')) {
+    details.addEventListener('toggle', () => {
+      if (details.open && !details.querySelector('img')) {
+        const template = details.querySelector('template');
+        if (template) template.after(template.content.cloneNode(true));
+      } else if (!details.open) {
+        details.querySelector('img')?.remove();
+      }
+    });
+  }
+</script>
+
+<style>
+  .walkthrough { margin: 1.5rem 0; }
+  .walkthrough img { display: block; width: 100%; height: auto; border-radius: .4rem; }
+  .still { display: block; cursor: zoom-in; }
+  .walkthrough:has(details[open]) .still { display: none; }
+  .full-size { display: inline-block; margin-top: .5rem; font-size: var(--sl-text-sm); }
+  details { margin-top: .5rem; padding: .7rem .9rem; border: 1px solid var(--sl-color-hairline); border-radius: .4rem; }
+  summary { cursor: pointer; font-weight: 600; color: var(--sl-color-text-accent); }
+  details[open] summary { margin-bottom: .7rem; }
+  figcaption { margin-top: .45rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-2); }
+</style>

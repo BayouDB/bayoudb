@@ -19,7 +19,7 @@ An administrator saves a definition in the console. The control plane validates 
 ## Write path
 
 1. The producer posts JSON to the engine with an organization’s ingestion key.
-2. Descriptor selectors and index bindings choose candidate definitions. A definition matched by two descriptors is still evaluated only once for that event.
+2. [Descriptor selectors and index bindings](../descriptors/) choose candidate definitions. A definition matched by two descriptors is still evaluated only once for that event.
 3. Each rule applies its filter, extracts values and labels, and assigns a time bucket. A queue-duration rule might produce one observation per match; a hero-damage rule might produce one per hero.
 4. ClickHouse accumulates states by tenant, metric version, bucket, and label combination. The engine reports what was accepted and which writes were acknowledged. See [ingestion](../producers/) for partial batches.
 

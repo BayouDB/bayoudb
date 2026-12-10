@@ -65,3 +65,41 @@ For a numeric source choose count, sum, min/max, weighted average, first/last, p
 - For a stable report select `{"mode":"number","number":1}` (use the actual version number). `current` follows edits. Base metrics also support compatible versions via `all`; equations do not.
 
 The [complete v1 wire reference](https://github.com/BayouDB/bayoudb/blob/main/docs/query-api.md) includes filter operators, offsets, ranking and sampling budgets, ad-hoc equation and analysis bodies, and response examples.
+
+## Select an aggregation
+
+| Measurement | Use it for | What to inspect |
+| --- | --- | --- |
+| `count` | Volume of numeric or string observations | An array metric counts items. A filtered metric counts only the population that passed. |
+| `sum`, `avg`, `min`, `max` | Numeric totals, means and extrema | Choose sum for deltas, such as requests during one tick. Summing repeated gauge readings over time changes their meaning. |
+| `first`, `last` | Opening and closing readings | Event time determines order. Within a tied second, the smaller value wins for first and the larger wins for last. |
+| `variance`, `stddev` | Population spread | A bucket containing one observation has zero spread. |
+| `percentiles` | Approximate quantiles of a numeric distribution | Supply one to eight levels strictly between 0 and 1. Each level returns its own series. |
+| `approx_distinct` | Size of a string population | Drop grouping to count a player across platforms. Adding per-platform counts can count a player twice. |
+| `top_values` | Frequent categories within a string metric | Set a limit of 1–20. Each category has an estimated count, error and total. A category falling out of the result can still have observations. |
+
+### Include and exclude label values
+
+Each filter holds 1–50 unique values. Use `in` for a present key whose value belongs to the set. Use `not_in` to exclude listed literal values. Use `not_like` for exclusion patterns: `%` matches a sequence, `_` matches one character, and backslash escapes a pattern character. Both negative operators also admit a missing key. An explicit empty string is a present value.
+
+### Compare with an earlier interval
+
+Add `"offsetSeconds": 86400` to read the same window one UTC day earlier. Results appear on the requested timeline, so a dashboard can overlay the previous day directly. The offset must be a nonnegative whole number of seconds, at most 366 days and divisible by the stored resolution. A fixed 24-hour offset can differ from the same local clock hour across a daylight-saving change.
+
+### Read a saved equation programmatically
+
+Discover the equation in the namespace's definitions list and select its logical ID. Keep `namespaceId`, UTC bounds, and filters from the base query. Replace `source` with:
+
+```json
+{
+  "kind": "derived_metric",
+  "definitionId": "<equation UUID from metadata>",
+  "version": {"mode": "current"}
+}
+```
+
+Request `timeMode: "range"` and omit `bucketSeconds` for a period statistic. Group by the equation's output dimensions. A missing required input or zero divisor can leave a gap even when the base input has a point.
+
+### Handle failures in a client
+
+Treat a non-success HTTP status as an error before parsing series. A missing or revoked machine key requires new credentials. For a 404, rediscover the source using the same credential and namespace. For a validation or query-budget error, inspect the returned code and fields, then change the request. Reducing the display point count can address a response limit while leaving a large storage scan expensive.

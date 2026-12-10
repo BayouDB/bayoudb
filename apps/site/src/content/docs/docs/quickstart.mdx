@@ -36,3 +36,15 @@ Leave the terminal running until seeding finishes. Open the **console and Grafan
 ## Stop the demo
 
 Press Ctrl-C in the demo terminal to stop traffic and application processes. Run `just demo-down` to stop the containers while preserving data. Do not add `--volumes` unless you intend to delete local database storage.
+
+## Explore the seeded workload
+
+The demo provisions **18 base metrics and three saved equations**. It seeds approximately one day of historical activity on a fresh start, then sends live ticks every five seconds. The dashboard clock runs in real time. The synthetic incident repeats every 20 minutes, so a last-hour view usually contains several examples.
+
+| Dashboard | Try this | What it teaches |
+| --- | --- | --- |
+| Player & Match Analytics | Compare active players across platforms, then inspect win rate by hero. | Distinct audiences overlap. One match can contribute a result per hero. |
+| Economy | Compare net receipts with revenue per payer. | A sum and a distinct population need different aggregations before division. |
+| Live Ops | Filter to eu-west/mobile and compare queue tails, server CPU, and crash rate. | Use the same time range and population across panels when investigating an incident. |
+
+To start with provisioned definitions and dashboards but supply your own traffic, run `just demo --local --no-events`. Historical backfill and live traffic are skipped. Existing stored data remains available. For an empty engine and control plane without demo definitions, use the [local installation instructions](../deployment/#local-stack-without-demo-data).

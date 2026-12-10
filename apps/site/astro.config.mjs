@@ -6,36 +6,40 @@ export default defineConfig({
     starlight({
       title: "BayouDB",
       favicon: "/gator.png",
+      logo: { src: "./public/gator.png", alt: "" },
       customCss: ["./src/styles/docs.css"],
       disable404Route: true,
       social: [{ icon: "github", label: "Source on GitHub", href: "https://github.com/BayouDB/bayoudb" }],
       sidebar: [
-        { slug: "docs", label: "Docs home" },
-        { label: "Getting started", items: [
-          { slug: "docs/quickstart", label: "Local demo" },
-          { slug: "docs/first-metric", label: "First metric" },
+        { slug: "docs", label: "Documentation home" },
+        { label: "Start here", items: [
+          { slug: "docs/quickstart", label: "Launch the demo" },
+          { slug: "docs/first-metric", label: "Create your first metric" },
         ] },
-        { label: "Architecture", items: [
-          { slug: "docs/how-it-works", label: "System overview" },
-          { slug: "docs/data-model", label: "Data model" },
+        { label: "Collect events", items: [
+          { slug: "docs/producers", label: "Send a batch" },
+          { slug: "docs/descriptors", label: "Route events with descriptors" },
+          { slug: "docs/authoring", label: "Define a measurement" },
+          { slug: "docs/metric-recipes", label: "Metric cookbook" },
+          { slug: "docs/history", label: "Versions and backfill" },
         ] },
-        { label: "Collect metrics", items: [
-          { slug: "docs/producers", label: "Ingestion" },
-          { slug: "docs/authoring", label: "Definitions" },
-        ] },
-        { label: "Read metrics", items: [
+        { label: "Query and visualize", items: [
+          { slug: "docs/grafana", label: "Build a Grafana panel" },
+          { slug: "docs/dashboard-variables", label: "Dashboard variables" },
+          { slug: "docs/equations", label: "Compose an equation" },
+          { slug: "docs/analysis", label: "Analyze populations and trends" },
+          { slug: "docs/alerts", label: "Configure alerts" },
           { slug: "docs/query-api", label: "Query API" },
-          { slug: "docs/grafana", label: "Grafana" },
-          { slug: "docs/equations", label: "Equations" },
         ] },
-        { label: "Deep dives", items: [
-          { slug: "docs/rollups", label: "Rollups" },
-          { slug: "docs/history", label: "History & backfill" },
-          { slug: "docs/analysis", label: "Analysis" },
+        { label: "Understand the engine", items: [
+          { slug: "docs/how-it-works", label: "System architecture" },
+          { slug: "docs/data-model", label: "Identities and time" },
+          { slug: "docs/rollups", label: "Aggregation and rollups" },
         ] },
-        { label: "Operations", items: [
-          { slug: "docs/deployment", label: "Deployment" },
-          { slug: "docs/access", label: "Access control" },
+        { label: "Administer BayouDB", items: [
+          { slug: "docs/deployment", label: "Installation and storage" },
+          { slug: "docs/access", label: "Access and credentials" },
+          { slug: "docs/monitoring", label: "Monitor ingestion" },
           { slug: "docs/troubleshooting", label: "Troubleshooting" },
         ] },
       ],

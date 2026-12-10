@@ -3,6 +3,10 @@ title: Ratios and equations
 description: Combine aggregated inputs without averaging ratios, duplicating totals, or treating missing data as zero.
 ---
 
+import DocWalkthrough from '../../../components/DocWalkthrough.astro';
+import poster from '../../../assets/docs/equation-compose.webp';
+import animation from '../../../assets/docs/compose-equation.gif';
+
 import DocFigure from '../../../components/DocFigure.astro';
 import screenshot from '../../../assets/docs/formula-editor.webp';
 
@@ -13,6 +17,16 @@ Use a **base metric** for work on one event (convert milliseconds to seconds). U
 The demo’s `crashed_sessions` is a numeric observation per completed session: 1 for a crash, 0 otherwise. Use its **sum** as input A and its **count** as input B. The formula is `100 * A / B`. Give both inputs the same region grouping to get a rate per region.
 
 Suppose the first minute had one crash in ten sessions and the second had none in ninety. The two minute rates are 10% and 0%. The **entire-range** rate is 1% (one out of 100), not 5% (the mean of the two percentages). Select range mode to merge the inputs before dividing. If B is zero, there is no defined point.
+
+## Create the equation in the console
+
+1. Open **Metrics → New equation** in the default namespace. In **Compose**, choose **Add input**, select `crashed_sessions` v1, name it `crashes`, and choose **Sum**. The first input shapes the output rows.
+2. Add the same metric version again. Name it `sessions` and choose **Count**. Leave filters and offsets empty on both inputs. Open **Alignment and dimensions** and confirm that region maps to region and platform maps to platform.
+3. Enter `100 * crashes / sessions` in **Formula**. In **Equation preview**, select **Whole range**, choose a range with session traffic, and run the preview. Compare one row with a calculator. For example, 238 crashes among 3,457 sessions gives approximately 6.88%.
+4. Continue to **Review**, name the equation `session_crash_percent`, and set **Output unit** to `percent`. The unit is a display hint. The factor of 100 belongs in the expression. Choose **Publish equation**.
+5. In Grafana select the saved equation from the same namespace. Choose its output grouping and time mode. The published definition already specifies both input aggregations.
+
+<DocWalkthrough poster={poster} animation={animation} title="Compose a saved crash-rate equation" alt="The equation editor pins two inputs and calculates a percentage from their aggregated values.">The console uses the aliases you assign to its inputs. The walkthrough uses crashes and sessions and previews a whole-range result per region and platform.</DocWalkthrough>
 
 ## Decide where the formula belongs
 

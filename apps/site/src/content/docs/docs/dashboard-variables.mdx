@@ -1,0 +1,38 @@
+---
+title: Build an interactive Grafana dashboard
+description: Chain label-value variables, change aggregation grain, and repeat panels without changing stored series.
+---
+
+import DocWalkthrough from '../../../components/DocWalkthrough.astro';
+import poster from '../../../assets/docs/queue-granularity.webp';
+import animation from '../../../assets/docs/grafana-granularity.gif';
+
+Open **Starfall Arena · Live Ops**. Choose **eu-west** for Region and **mobile** for Platform, then inspect queue latency. Switch Granularity from **1m** to **5m** over the same time window. A five-minute percentile merges more observations into each point. The entire-range stats still measure the same interval.
+
+<DocWalkthrough poster={poster} animation={animation} title="Change the query granularity" alt="The Live Ops queue chart for eu-west mobile shows recurring peaks at one-minute and five-minute resolution.">The same hour and filters produce three incident peaks. At five minutes, each point summarizes a larger part of the incident.</DocWalkthrough>
+
+## Give each control one job
+
+| Control | Changes | Example |
+| --- | --- | --- |
+| Region or Platform | Which observations contribute | Include only eu-west/mobile |
+| Split by | Which retained labels distinguish output series | Compare platforms as separate lines |
+| Granularity | Time represented by one chart point | Merge ten 30-second states into a five-minute point |
+| Dashboard time picker | Which event-time buckets the query reads | Compare the last hour with the preceding hour |
+| Refresh | When Grafana requests another result | Refresh every 30 seconds while displaying five-minute buckets |
+
+## Add a Region → Platform selector
+
+1. Edit dashboard settings and add a **Query** variable named `region` using the BayouDB datasource. Select label-value discovery, the namespace, a base metric carrying both labels, and the label `region`. Use a metric with coverage over the intended dashboard range.
+2. Add a second label-value variable named `platform`. Choose the same source and filter discovery on `region` using `$region`. Its choices now depend on the region and the dashboard time range.
+3. Edit the panel query. Add label filters on `region` and `platform` with the corresponding variable values. Apply them to **each input** of a chart formula if both should measure the same population.
+4. Enable multi-select or the default **Include All** when appropriate. Select one region, several regions, then All and check the graph in each state. Default All expands the options. A custom All value such as `*` is sent as a literal.
+5. To compare groups in one panel, pick a grouping label on its function. To give each region its own panel, set Grafana's repeat variable to `region`. Each repeated query receives its own scoped value.
+
+Namespace and source selectors need a single identifier. A bucket-width variable must resolve to one positive whole number of seconds or a supported duration such as `5m`. Grouping and filter values can expand to several selections. A variable resolving to zero filter values or more than 50 produces an error.
+
+## Preserve meaning across panels
+
+Use **Entire range (stat)** for period totals and distinct populations. On a series panel, changing the width can change the height or timing of a peak. For a stable comparison of the busiest regions, rank groups over the entire interval. Ranking by latest instead answers which groups were highest at their last observed point.
+
+Dashboard variables are resolved in an interactive dashboard context. For scheduled alerts, save explicit input values. See [alert rules](../alerts/) and [Grafana panel queries](../grafana/).

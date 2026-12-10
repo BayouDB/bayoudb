@@ -3,6 +3,10 @@ title: Create your first metric
 description: Measure client frame rate from a session event and chart it by platform.
 ---
 
+import DocWalkthrough from '../../../components/DocWalkthrough.astro';
+import poster from '../../../assets/docs/metric-review.webp';
+import animation from '../../../assets/docs/create-metric.gif';
+
 import DocFigure from '../../../components/DocFigure.astro';
 import sample from '../../../assets/docs/event-sample.webp';
 import editor from '../../../assets/docs/metric-editor.webp';
@@ -28,7 +32,9 @@ Open **Event catalog → Matched**, choose **Starfall Arena events**, then selec
 
 <DocFigure image={editor} alt="Measurement editor with Each event selected, device.fps as the value, and a matching session preview showing 82.21.">Compare the preview with the selected session: one numeric value and its two labels.</DocFigure>
 
-Save the metric and wait for fresh sessions. In **Overview**, select the namespace and check that stored observations appear for `client_fps`.
+Select **Create and start collecting**. **Save disabled** stores the definition without starting collection. Wait for fresh sessions. In **Overview**, select the namespace and check that stored observations appear for `client_fps`.
+
+<DocWalkthrough poster={poster} animation={animation} title="Create a frame-rate metric" alt="The metric wizard previews one numeric frame-rate measurement with region and platform labels.">Follow a retained session from the catalog through the three wizard steps. On Review, compare the emitted value, labels, and bucket with the source event.</DocWalkthrough>
 
 ## 3. Chart the result
 
