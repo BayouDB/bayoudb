@@ -2,13 +2,13 @@ import { chooseSelectOption } from "./select-helper";
 import { expect, test, type Page } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
 
-type Customer = { organizationId: string; namespaceId: string; catalog: { metrics: Record<string, { id: string }> }; queryKey: string };
+type Customer = { history?: { next: number; end: number; complete: boolean }; organizationId: string; namespaceId: string; catalog: { metrics: Record<string, { id: string }> }; queryKey: string };
 type DemoState = {
   customers: Record<string, Customer>;
   users: Record<string, { email: string; password: string }>;
@@ -31,11 +31,19 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
       BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
     };
-    const run = (command: string) => promisify(execFile)("node", ["scripts/demo-saas.mjs", command], { cwd: sandbox, env, timeout: 120_000 });
+    const run = (...args: string[]) => promisify(execFile)("node", ["scripts/demo-saas.mjs", ...args], { cwd: sandbox, env, timeout: 120_000 });
+    // Exercise real seeding and replay for each tenant, not two full days of load.
+    await run("seed", "--no-events");
+    const statePath = path.join(sandbox, ".demo/saas-state.json");
+    const checkpoint: DemoState = JSON.parse(await readFile(statePath, "utf8"));
+    const end = Math.floor(Date.now() / 5000) * 5000;
+    for (const customer of Object.values(checkpoint.customers)) {
+      customer.history = { next: end - 120_000, end, complete: false };
+    }
+    await writeFile(statePath, JSON.stringify(checkpoint));
     const first = await run("seed");
     expect(first.stdout).toContain("Acme Analytics:");
     expect(first.stdout).toContain("Northstar Commerce:");
-    const statePath = path.join(sandbox, ".demo/saas-state.json");
     const state: DemoState = JSON.parse(await readFile(statePath, "utf8"));
     expect((await stat(statePath)).mode & 0o777).toBe(0o600);
     await run("seed");
