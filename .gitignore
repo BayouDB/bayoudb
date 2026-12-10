@@ -19,7 +19,7 @@ __pycache__/
 
 # Env files
 .env
-.env.local
+.env.*
 !.env.example
 
 # Docker volume mounts
@@ -30,7 +30,10 @@ docker/data/
 docker/grafana/
 .demo/
 
-# Agent scratch
+# Local agent configuration and scratch
+.omp/
+.claude/
+/skills-lock.json
 .superpowers/
 .agents/
 .pi/

@@ -1,7 +1,0 @@
-active_flow: null
-workflow_mode: solo-git
-bug_cycle: null
-handoff:
-  next_skill: survey-context
-release:
-  ci_verified: false

@@ -50,7 +50,7 @@ Validated with Rust 1.97.1, Go 1.27.2, Bun 1.3.14, and temporary ClickHouse 26.9
 
 ## Upstream checklist follow-up
 
-Applied [`hegel-review`](../.agents/skills/hegel-review/SKILL.md), vendored from [upstream `88dc42e`](https://github.com/hegeldev/hegel-skill/tree/88dc42e0751539d8c68208a8210f70f34f3e275d) with its MIT license. The inventory was 107 properties before the review. Findings and minimal changes:
+Applied the upstream [`hegel-review` checklist at `88dc42e`](https://github.com/hegeldev/hegel-skill/tree/88dc42e0751539d8c68208a8210f70f34f3e275d). The inventory was 107 properties before the review. Findings and minimal changes:
 
 | Checklist failure | Prior code | Change |
 |---|---|---|

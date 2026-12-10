@@ -277,7 +277,7 @@ a measurement on representative hardware.
 
 ## Where the cost actually goes
 
-Reviewed against the ClickHouse best-practice rule set (`.agents/skills/clickhouse-best-practices`).
+Reviewed against the `clickhouse-best-practices` rule set from [ClickHouse’s agent skills](https://github.com/ClickHouse/agent-skills).
 
 ### The join is not the bottleneck
 

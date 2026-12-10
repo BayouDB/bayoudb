@@ -51,16 +51,17 @@ mkcert -install
 
 Stop the running demo and launch `just demo --https`. Combine with `--saas`,
 `--release`, or `--local` as needed. The console, OAuth endpoints, and MCP now
-use the printed HTTPS origin, by default port 3443. For the current LAN address:
+use the printed HTTPS origin, by default port 3443. Substitute that origin for
+`https://demo.example:3443` below:
 
 ```sh
 export NODE_EXTRA_CA_CERTS="$PWD/.demo/tls/rootCA.pem"
-pi mcp add bayoudb --url https://192.168.0.232:3443/api/mcp
+pi mcp add bayoudb --url https://demo.example:3443/api/mcp
 pi mcp login bayoudb
 pi
 ```
 
-Use the **printed** host and port if they differ. Keep `NODE_EXTRA_CA_CERTS` set
+Keep `NODE_EXTRA_CA_CERTS` set
 when starting Pi, including later sessions, so tool calls and token refresh
 continue to trust the local CA. Restart an already-running Pi after changing
 the URL or trust configuration. The HTTPS launcher also passes the CA to the
