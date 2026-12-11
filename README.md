@@ -331,9 +331,10 @@ See [the known-risk record](./docs/architecture/operations.md#knowingly-shipping
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](./LICENSE-APACHE) or
-[MIT license](./LICENSE-MIT) at your option.
+BayouDB is licensed under the [Apache License, Version 2.0](./LICENSE).
+Third-party components retain their own licenses. Versions already published
+under MIT or Apache 2.0 remain available under those terms.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in this project by you shall be dual licensed as above, without
-any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution you intentionally
+submit for inclusion in this project is licensed under Apache 2.0, without
+additional terms or conditions.
