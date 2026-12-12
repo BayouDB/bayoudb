@@ -1,0 +1,14 @@
+# Only used when launching from a source checkout.
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+  engine:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.engine
+  grafana:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.grafana-demo

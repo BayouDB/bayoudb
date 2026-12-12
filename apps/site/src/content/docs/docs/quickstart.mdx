@@ -13,13 +13,13 @@ Already have access? [Investigate a slow queue](../query/) with a dashboard alon
 
 ## Start the demo
 
-Use a terminal on Linux, macOS or WSL with **Docker running**, Compose v2 with `--wait`, curl and tar. Allow space for local image builds. From a directory where you can create `bayoudb-demo`, run the following command.
+Use a terminal on Linux, macOS or WSL with **Docker running**, Compose v2 with `--wait`, curl and tar. Use Linux containers on **amd64** or **arm64** (including Apple Silicon). From a directory where you can create `bayoudb-demo`, run the following command.
 
 <DemoCommand />
 
-[Inspect the download script](../../demo.sh) and the [local launcher](https://github.com/BayouDB/bayoudb/blob/main/demo.sh) before running. The script downloads the main branch into a new directory and runs `./demo.sh` there. If you already have a checkout, just run `./demo.sh` at its root.
+[Inspect the download script](../../demo.sh) and the [local launcher](https://github.com/BayouDB/bayoudb/blob/main/demo.sh) before running. The script downloads a small launcher from [GitHub Container Registry](https://github.com/orgs/BayouDB/packages/container/package/bayoudb-demo), unpacks the Compose files and simulator into `bayoudb-demo`, then starts the demo. You don’t need a repository checkout, compiler or GitHub account.
 
-Docker builds the Rust engine, web console and Grafana datasource, starts both databases, loads traffic and checks every seeded metric and equation. **The first build can take several minutes.** Leave it running until you see the URLs and generated admin password. Containers then run in the background.
+Docker pulls the prebuilt engine, web console and Grafana with the BayouDB plugin, plus Postgres, ClickHouse and Node. The first download can take a few minutes. The simulator loads history and checks every seeded metric and equation. Leave it running until you see the URLs and generated admin password. Containers then run in the background.
 
 | Open the printed URL for | Default address | Sign in |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Use the printed host consistently. Only the application ports are published, on 
 
 ## Stop, resume or remove
 
-In the downloaded `bayoudb-demo` directory, or your checkout, run the command for the action you want.
+Run `cd bayoudb-demo` first. Choose the command for the action you want.
 
 ```sh
 ./demo.sh status   # Check the containers
@@ -50,13 +50,19 @@ In the downloaded `bayoudb-demo` directory, or your checkout, run the command fo
 
 Keep `.demo/try.env` private and with the checkout. It pairs your project with its volumes and holds credentials and the storage encryption key. The seeded definitions are reconciled at startup. Use new names for your experiments. Grafana is reprovisioned, so export dashboard edits you want to keep.
 
-**To discard the trial**, run `./demo.sh remove` before deleting the directory. This deletes the demo’s database volumes, traffic state and credential file. Docker retains build caches and images.
+**To discard the trial**, run `./demo.sh remove` before deleting the directory. This deletes the demo’s database volumes, traffic state and credential file. Docker retains the downloaded images.
 
 ## If startup stops
 
 - **Port already allocated.** Run `./demo.sh stop`, then start with a different port, for example `TRY_ENGINE_PORT=28081 ./demo.sh`. You can also set `TRY_WEB_PORT` and `TRY_GRAFANA_PORT`. Repeat the overrides on later starts.
-- **Build failed.** Check Docker’s disk and memory allocation and network access to image and package registries. Retry `./demo.sh` in the same directory to reuse completed build steps.
+- **Image download failed.** Check disk space and access to `ghcr.io` and Docker Hub. If `bayoudb-demo/demo.sh` exists, retry `./demo.sh` in that directory. Otherwise retry the curl command.
 - **Uncertain history write.** The simulator refuses to replay a batch that may already have committed. If the trial is disposable, remove it and start fresh. Otherwise preserve the state and read the [recovery notes](https://github.com/BayouDB/bayoudb/blob/main/docs/demo.md).
+
+## Try a different version
+
+A restart reuses the same application image digests. To try the latest tested version, stop the old demo and run the curl command in a different parent directory. Each demo has independent data and credentials.
+
+To test local code changes, run `./demo.sh` from the root of a **source checkout**. This builds the three images locally with Docker.
 
 ## Prerequisites for development
 

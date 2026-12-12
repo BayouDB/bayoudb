@@ -71,6 +71,21 @@ jobs:
       name: github-pages
       url: ${{ steps.publish.outputs.page_url }}
     steps:
+      - name: Check that visitors can pull the prebuilt demo
+        # On the first deployment the image workflow runs in parallel and
+        # the package owner must enable anonymous pulls. Leave the old site
+        # online if the initial release never becomes available.
+        timeout-minutes: 35
+        run: |
+          for attempt in {1..60}; do
+            if docker buildx imagetools inspect ghcr.io/bayoudb/bayoudb-demo:latest >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for the public demo image ($attempt/60)"
+            sleep 30
+          done
+          echo "::error::Check Demo images and GHCR package visibility, then rerun this job."
+          exit 1
       - name: Deploy product site
         id: publish
         uses: actions/deploy-pages@v4

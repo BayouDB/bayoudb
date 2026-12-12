@@ -13,13 +13,17 @@ new logins without a change to the service that sends them.
 
 ## Try it locally
 
-With Docker and Compose v2 running, use this from a checkout on Linux, macOS or WSL.
+With Docker and Compose v2 running on Linux, macOS or WSL, run this in a new directory.
 
 ```sh
-./demo.sh
+curl -fsSL https://bayoudb.github.io/bayoudb/demo.sh | sh
 ```
 
-The launcher builds the images, starts private Postgres and ClickHouse volumes and loads an hour of Starfall Arena traffic. It prints the loopback console and Grafana URLs and a generated admin password. No host language toolchains are needed. The first build takes several minutes. Use `./demo.sh stop` to keep the data or `./demo.sh remove` to delete this demo's volumes and credentials. Keep `.demo/try.env` to resume. See the [quickstart](https://bayoudb.github.io/bayoudb/docs/quickstart/) for port overrides and the [first query](https://bayoudb.github.io/bayoudb/docs/query/) for a guided investigation.
+The [installer](apps/site/public/demo.sh) pulls prebuilt Linux images for amd64 or arm64. It starts a private stack with an hour of Starfall Arena traffic, prints the console and Grafana URLs and generates a local admin password. Open the [first query](https://bayoudb.github.io/bayoudb/docs/query/) to investigate a recurring queue slowdown.
+
+Run `cd bayoudb-demo`, then `./demo.sh stop` to keep the data or `./demo.sh remove` to delete this trial’s volumes and credentials. Keep `.demo/try.env` to resume. See the [quickstart](https://bayoudb.github.io/bayoudb/docs/quickstart/) for details.
+
+Developing BayouDB? Run `./demo.sh` directly from **this source checkout** to build your changes with Docker.
 
 ## Status
 

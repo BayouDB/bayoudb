@@ -1,6 +1,14 @@
 # Starfall Arena demo
 
-For a local trial, run `./demo.sh` from a checkout with Docker and Compose v2. This builds all three application images, loads an hour of traffic and prints the login. The web console, Grafana and engine listen on loopback ports 13100, 13001 and 18081. Override them with `TRY_WEB_PORT`, `TRY_GRAFANA_PORT` and `TRY_ENGINE_PORT`. The launcher uses its own Compose project, named volumes and private `.demo/try.env`. Keep that file to resume. Use `./demo.sh stop` to stop or `./demo.sh remove` to delete the trial data and credentials.
+For prebuilt images use the [quickstart](https://bayoudb.github.io/bayoudb/docs/quickstart/). To build local changes instead, run `./demo.sh` from a checkout with Docker and Compose v2. Both load an hour of traffic and print the login. The web console, Grafana and engine listen on loopback ports 13100, 13001 and 18081. Override them with `TRY_WEB_PORT`, `TRY_GRAFANA_PORT` and `TRY_ENGINE_PORT`. The launcher uses its own Compose project, named volumes and private `.demo/try.env`. Keep that file to resume. Use `./demo.sh stop` to stop or `./demo.sh remove` to delete the trial data and credentials.
+
+## Publishing the Docker trial
+
+[Demo images](../.github/workflows/demo-images.yml) runs on relevant pushes to `main` or manually on that branch. Native amd64 and arm64 jobs push the three application images as separate tags of `ghcr.io/bayoudb/bayoudb-demo`. The workflow token needs package write access. On first publication, an organization admin must set the [package visibility](https://github.com/orgs/BayouDB/packages/container/bayoudb-demo/settings) to **Public** for anonymous pulls.
+
+Each [installer image](../docker/Dockerfile.demo) returns a tar archive containing the launcher, simulator and Compose files. Its image overlay pins the matching application digests. The source checkout has a build overlay instead. Each platform starts the packaged stack and checks the provisioned Grafana datasource. Only after both pass does the workflow publish the combined `latest` and `sha-<commit>` tags. Keep the referenced application images available for users who resume older trials.
+
+To verify public access from a signed-out Docker client, run `docker pull ghcr.io/bayoudb/bayoudb-demo:latest` and try the website command in a new directory. To inspect a release before starting, run `docker run --rm --network none ghcr.io/bayoudb/bayoudb-demo:sha-<commit> | tar -tf -` with the full commit hash.
 
 ## Contributor demo
 

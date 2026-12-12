@@ -34,7 +34,7 @@ The saved host, port, TLS choice and database become fixed. Validate reachabilit
 The operator manages the console/API and Rust engine independently. Bundled databases are **persistent single-node evaluation services**, not an HA database offering. Choose external databases if you need managed replication, failover, backups, or database upgrades.
 
 1. Prepare Kubernetes 1.30+, Helm, persistent storage for bundled services, DNS, and TLS ingress for the **web and engine origins**. Pods must also reach those origins. Use Metrics Server if enabling CPU autoscaling.
-2. Build the operator, web, and engine images from the checkout and push immutable tags to a registry the cluster can read. There is no published Bayou image release or chart repository to pull these from.
+2. Build the operator, web, and engine images from the checkout and push immutable tags to a registry the cluster can read. The public demo package serves the local trial. For a cluster, use your own versioned images and the chart in the repository.
 3. Use the [install commands and Secret key reference](https://github.com/BayouDB/bayoudb/blob/main/docs/kubernetes.md) and select a [topology manifest](https://github.com/BayouDB/bayoudb/tree/main/deploy/examples). The chart installs the operator; applying a configured `BayouCluster` creates the instance.
 4. Wait for readiness, not just running containers. For the example name and namespace:
 

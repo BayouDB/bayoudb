@@ -1,0 +1,13 @@
+# Small, architecture-specific installer. Each app image is fixed by digest.
+FROM busybox:1.37.0
+WORKDIR /demo
+COPY LICENSE NOTICE demo.sh ./
+COPY docker/compose.try.yaml docker/
+COPY scripts/demo.mjs scripts/demo-dashboards.mjs scripts/demo-game.mjs scripts/
+ARG WEB_IMAGE
+ARG ENGINE_IMAGE
+ARG GRAFANA_IMAGE
+RUN test -n "$WEB_IMAGE" && test -n "$ENGINE_IMAGE" && test -n "$GRAFANA_IMAGE" && \
+    printf 'services:\n  web:\n    image: %s\n  engine:\n    image: %s\n  grafana:\n    image: %s\n' \
+      "$WEB_IMAGE" "$ENGINE_IMAGE" "$GRAFANA_IMAGE" > docker/compose.try.images.yaml
+CMD ["tar", "cf", "-", "LICENSE", "NOTICE", "demo.sh", "docker", "scripts"]
