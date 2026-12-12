@@ -164,7 +164,8 @@ status:
 # Run everything (databases, control plane, engine, Grafana) with sample traffic.
 # Pass --https for LAN TLS, --local for loopback URLs, --saas for tenants, or --release for optimized builds.
 # Pass --no-events to skip historical seeding and automated live traffic.
-# Pass --no-sampling to disable engine event sampling for this run.
+# Pass --engine-port PORT to change the ingest port or --no-sampling to disable sampling for this run.
+[positional-arguments]
 demo *args: check-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -177,9 +178,24 @@ demo *args: check-tools
     demo_https=false
     demo_events=true
     demo_no_sampling=false
+    engine_port_override=""
     seed_args=()
-    for option in {{args}}; do
+    while (( $# )); do
+      option="$1"
+      shift
       case "$option" in
+        --engine-port|--engine-port=*)
+            if [[ "$option" = --engine-port ]]; then
+                engine_port_override="${1:-}"
+                if (( $# )); then shift; fi
+            else
+                engine_port_override="${option#*=}"
+            fi
+            if ! [[ "$engine_port_override" =~ ^[1-9][0-9]{0,4}$ ]] || (( engine_port_override > 65535 )); then
+                echo "--engine-port requires a port number from 1 to 65535" >&2
+                exit 2
+            fi
+            ;;
         --release)
             engine_cargo_args+=(--release)
             engine_build="release"
@@ -202,7 +218,7 @@ demo *args: check-tools
             demo_no_sampling=true
             ;;
         *)
-            echo "usage: just demo [--https] [--local] [--saas] [--release] [--no-events] [--no-sampling]" >&2
+            echo "usage: just demo [--engine-port PORT] [--https] [--local] [--saas] [--release] [--no-events] [--no-sampling]" >&2
             exit 2
             ;;
       esac
@@ -225,10 +241,26 @@ demo *args: check-tools
         echo "==> Engine event sampling disabled for this run"
     fi
     configured_control_url="${BAYOU_CONTROL_PLANE_URL:-http://127.0.0.1:3100}"
-    configured_engine_addr="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
     control_port="$(node -e 'process.stdout.write(new URL(process.argv[1]).port || "3100")' "$configured_control_url")"
-    engine_port="$(node -e 'process.stdout.write(new URL(`http://${process.argv[1]}`).port || "8080")' "$configured_engine_addr")"
+    engine_port="$engine_port_override"
+    if [[ -z "$engine_port" ]]; then
+        configured_engine_addr="${BAYOU_ENGINE_ADDR:-127.0.0.1:8080}"
+        engine_port="$(node -e 'process.stdout.write(new URL(`http://${process.argv[1]}`).port || "8080")' "$configured_engine_addr")"
+    fi
     grafana_port="${GRAFANA_PORT:-3001}"
+    for port in "$control_port" "$grafana_port" "${POSTGRES_PORT:-5432}" "${CLICKHOUSE_HTTP_PORT:-8123}" "${CLICKHOUSE_NATIVE_PORT:-9000}"; do
+        if [[ "$engine_port" = "$port" ]]; then
+            echo "Engine port ${engine_port} conflicts with another demo service. Choose a different --engine-port." >&2
+            exit 2
+        fi
+    done
+    check_engine_port() {
+        if (exec 3<>"/dev/tcp/127.0.0.1/${engine_port}") 2>/dev/null; then
+            echo "Engine port ${engine_port} is already in use. Choose a free port with 'just demo --engine-port PORT'." >&2
+            exit 1
+        fi
+    }
+    check_engine_port
     if $demo_local; then
         demo_host="127.0.0.1"
     else
@@ -357,10 +389,8 @@ demo *args: check-tools
         exit 1
     fi
 
-    if (exec 3<>"/dev/tcp/127.0.0.1/${engine_port}") 2>/dev/null; then
-        echo "==> Engine port ${engine_port} is already in use. Stop that engine before the offline storage upgrade."
-        exit 1
-    fi
+    # Recheck after the build before the offline storage upgrade.
+    check_engine_port
     echo "==> Checking the saved ClickHouse schema and applying offline upgrades"
     just storage-migrate
 

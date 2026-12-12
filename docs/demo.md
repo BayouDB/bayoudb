@@ -16,6 +16,11 @@ For a full day of traffic and local development, run `just demo` (or `just demo 
 **Economy** and **Live Ops**. The console contains **Starfall Arena events**, 18
 base metrics, and three saved equations in the default namespace.
 
+If another service uses port 8080, run `just demo --local --engine-port 8081`.
+This overrides the engine port from `BAYOU_ENGINE_ADDR` for one run. The test
+sender, demo traffic and advertised ingest URL use the chosen port. The saved
+port in `.env` and the console and Grafana ports stay unchanged.
+
 Historical seeding uses bounded batches with four committed requests in flight.
 A local comparison measured about 3× faster backfill with identical stored
 counts, sums, and distinct-player counts; see the
