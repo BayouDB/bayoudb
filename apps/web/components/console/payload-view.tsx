@@ -41,9 +41,12 @@ export function PayloadView({
   highlight?: string;
   label?: string;
 }) {
+  const pretty = useMemo(() => json.trim() ? formatJson(json) ?? json : "", [json]);
   const lines = useMemo(() => {
-    if (!json.trim()) return [];
-    const pretty = formatJson(json) ?? json;
+    if (!pretty) return [];
+    // Keep the entire payload selectable and searchable without mounting
+    // thousands of line, token and gutter nodes for a wide event.
+    if (pretty.length > 32_768 || pretty.split("\n", 301).length > 300) return null;
     // Reconstruct each line's dotted path from its indent depth, which is what
     // makes "highlight the line the operator is authoring against" possible
     // without a second parse into a tree of nodes.
@@ -57,8 +60,9 @@ export function PayloadView({
       stack[depth - 1] = key.replace(/\\(.)/g, "$1");
       return { text, path: stack.slice(0, depth).join(".") };
     });
-  }, [json]);
+  }, [pretty]);
 
+  if (!lines) return <pre className="break-all rounded-md border bg-surface-inset p-3 font-mono text-xs whitespace-pre-wrap" aria-label={label}>{pretty}</pre>;
   if (!lines.length) return <pre className="rounded-md border bg-surface-inset p-3 font-mono text-xs whitespace-pre-wrap">{"// no payload loaded"}</pre>;
 
   return (

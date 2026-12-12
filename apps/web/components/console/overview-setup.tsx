@@ -23,7 +23,7 @@ export function OverviewBanner({ starting = false, access, latest, namespaceId, 
   const journey = useFirstRun();
   return (
     <header className="overview-banner relative isolate flex min-h-48 flex-col items-start justify-center overflow-hidden rounded-xl border px-5 py-6 sm:px-8">
-      <Bayou className="-z-10" />
+      <Bayou still className="-z-10" />
       <h1 className={starting ? "mb-2 text-xs font-semibold tracking-widest text-primary-text uppercase" : "font-display text-4xl tracking-tight"}>Overview</h1>
       {starting ? <h2 className="font-display text-[clamp(1.7rem,3vw,2.5rem)] leading-tight tracking-tight">Welcome to BayouDB</h2> : null}
       <p className="mt-1 max-w-md text-sm text-foreground/90">{starting ? "Turn your first JSON event into a metric." : "Track incoming events and the metrics they feed."}</p>

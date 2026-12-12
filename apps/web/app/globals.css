@@ -278,7 +278,6 @@
 
 .overview-banner .bayou-painting { top: 54%; width: max(min(70cqw, 320cqh), 236.53cqh); left: auto; right: 0; transform: translateY(-54%); }
 .overview-banner .bayou { background: #282139; }
-.overview-banner .bayou-gator { display: none; }
 .overview-banner .bayou::after {
   content: "";
   position: absolute;

@@ -11,13 +11,15 @@ export function Wordmark() {
 }
 
 /** Keep the wildlife on the same native pixel grid as the site's 544 × 230 painting. */
-export function Bayou({ className }: { className?: string }) {
+export function Bayou({ className, still = false }: { className?: string; still?: boolean }) {
   return (
     <div aria-hidden="true" className={cn("bayou", className)}>
       <div className="bayou-painting">
-        <div className="bayou-skiff" />
-        <div className="bayou-gator" />
-        <div className="bayou-flock"><i /><i /><i /></div>
+        {!still && <>
+          <div className="bayou-skiff" />
+          <div className="bayou-gator" />
+          <div className="bayou-flock"><i /><i /><i /></div>
+        </>}
       </div>
     </div>
   );

@@ -99,6 +99,7 @@ test("an administrator publishes an error share without writing SQL or an identi
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  await page.getByRole("button", { name: "Custom formula" }).click();
   // The workspace starts blank and each input is one inline
   // transaction; there is no confirmation checkbox anywhere.
   await expect(page.getByText("No inputs yet")).toBeVisible();
@@ -270,6 +271,7 @@ test("an administrator publishes arithmetic over one pinned metric", async ({ pa
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New equation" }).click();
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
 
+  await page.getByRole("button", { name: "Custom formula" }).click();
   // One input is the driver by construction.
   await page.getByRole("button", { name: "Add input" }).first().click();
   await addInput(page, "acceptance_errors", "acceptance_errors");
@@ -330,6 +332,7 @@ test("the composer runs trend, correlation and whole-range SLO analysis without 
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
+  await page.getByRole("button", { name: "Custom formula" }).click();
   for (const name of ["acceptance_errors", "acceptance_successes"]) {
     await page.getByRole("button", { name: "Add input", exact: true }).click();
     await addInput(page, name, name);
@@ -386,6 +389,7 @@ test("the composer compares whole-range sets with independent offsets", async ({
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
+  await page.getByRole("button", { name: "Custom formula" }).click();
   for (const [alias, offset] of [["current", "0s"], ["reference", "1d"]]) {
     await page.getByRole("button", { name: "Add input", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Add input" });
@@ -449,4 +453,32 @@ test("the composer compares whole-range sets with independent offsets", async ({
   await expect(page.getByText("New version", { exact: true })).toHaveCount(0);
   await page.getByRole("region", { name: "Analysis inputs", exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: "/tmp/composed-equation-desktop.png" });
+});
+
+test("guided calculations preview both denominators and carry grouping into custom authoring", async ({ page, context }) => {
+  page.setDefaultTimeout(20_000);
+  const cookie = await fixture.login();
+  const split = cookie.indexOf("=");
+  await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.controlOrigin }]);
+  await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
+  const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  for (const [role, name] of [["Part", "acceptance_errors"], ["Total", "acceptance_successes"]] as const) {
+    await page.getByRole("combobox", { name: `${role} metric` }).fill(name);
+    await page.getByRole("option").filter({ hasText: name }).click();
+  }
+  await click("region");
+  await click("Preview settings");
+  await page.getByLabel("From (local time)").fill(await localInput(page, "2027-02-10T09:00:00Z"));
+  await page.getByLabel("To (local time)").fill(await localInput(page, "2027-02-10T09:01:00Z"));
+  const row = page.getByRole("table", { name: "Equation preview" }).getByRole("row").filter({ has: page.getByRole("cell", { name: "us", exact: true }) });
+  await expect(row.getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "25"]);
+  await click("Share");
+  await expect(row.getByRole("cell")).toHaveText([/.+/, "us", "2", "8", "20"]);
+  await click("Continue");
+  await expect(page.getByRole("heading", { name: "Review and publish this equation" })).toBeVisible();
+  await click("Back");
+  await click("Custom formula");
+  await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("acceptance_errors / (acceptance_errors + acceptance_successes) * 100");
+  await click("Alignment and dimensions");
+  await expect(page.getByLabel("Dimension name")).toHaveValue("region");
 });

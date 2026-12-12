@@ -1,4 +1,6 @@
 "use client";
+import { EquationBuilder } from "./equation-builder";
+import { chooseOperand, chooseOperation, type Operation } from "@/lib/ui/guided-equation";
 import { saveCalculation, suggestAlias } from "@/lib/ui/derived-authoring-model";
 import { scalarCalculation } from "@/lib/derived/calculations";
 
@@ -85,6 +87,7 @@ function useDebouncedValue<T>(value: T): T {
 export function DerivedWizard({
   namespaces,
   initialNamespaceId,
+  initialSourceId,
   returnTo,
   definition,
 }: {
@@ -94,6 +97,7 @@ export function DerivedWizard({
    * edit, always the definition's persisted namespace.
    */
   initialNamespaceId: string;
+  initialSourceId?: string;
   /** A validated relative browser URL to return to, or null for a direct visit. */
   returnTo: string | null;
   definition?: DerivedView | null;
@@ -104,6 +108,8 @@ export function DerivedWizard({
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [state, setState] = useState<DerivedAuthoringState>(() =>
     (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
+  const [guided, setGuided] = useState(!definition);
+  const [operation, setOperation] = useState<Operation>("percentage");
   const [activeAlignmentSlot, setActiveAlignmentSlot] = useState<number | null>(null);
   const [automaticPreview, setAutomaticPreview] = useState(false);
   const [mode, setMode] = useState("formula");
@@ -136,6 +142,13 @@ export function DerivedWizard({
     [catalogQuery.data],
   );
   const catalogStatus = catalogQuery.isPending ? "loading" : catalogQuery.isError ? "error" : "ready";
+
+  useEffect(() => {
+    if (!guided || !initialSourceId || initialNamespaceId !== namespaceId) return;
+    const source = catalog.find(s => s.definitionId === initialSourceId && s.isCurrent);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resolve a route selection only against the authorized catalog
+    if (source) setState(previous => previous.draft.inputs.length ? previous : chooseOperand(previous, operation, 0, source));
+  }, [catalog, initialNamespaceId, initialSourceId, namespaceId, operation, guided]);
 
   /**
    * Leave authoring. A valid `returnTo` is where the operator came from; a direct
@@ -351,6 +364,7 @@ export function DerivedWizard({
   }
 
   function editStep(step: DerivedStepId) {
+    if (step !== "review") setGuided(false);
     setGuidedStep(step);
     if (step === "align") setAlignmentOpen(true);
     if (step !== "review") setMode("formula");
@@ -360,6 +374,7 @@ export function DerivedWizard({
 
   const previewPanel = (
     <DerivedPreviewPanel
+      compact={guided && guidedStep !== "review"}
       step="calculate"
       stage="calculation"
       draft={draft}
@@ -386,24 +401,27 @@ export function DerivedWizard({
   const publishBlocked = (["inputs", "align", "calculate", "review"] as const)
     .flatMap((step) => publishDiagnostics[step])[0] ?? null;
 
+  const namespaceSelector = (
+    <div className="grid max-w-sm gap-1">
+      <Label htmlFor="derived-namespace" className="text-xs">Namespace</Label>
+      <Select
+        items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
+        value={namespaceId}
+        disabled={Boolean(definition)}
+        onValueChange={(value) => { if (value) void changeNamespace(value); }}
+      >
+        <SelectTrigger id="derived-namespace" size="sm" title={definition ? "Published equations cannot move between namespaces" : undefined}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>{namespaces.map((item) => <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+      </Select>
+      {definition ? <span className="text-muted-foreground text-xs">Published equations cannot move between namespaces.</span> : null}
+    </div>
+  );
   const inputsEditor = (
         <div className="grid min-w-0 max-w-4xl gap-4 rounded-lg border bg-card p-4 sm:p-5">
           {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
-          <div className="grid max-w-sm gap-1">
-            <Label htmlFor="derived-namespace" className="text-xs">Namespace</Label>
-            <Select
-              items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
-              value={namespaceId}
-              disabled={Boolean(definition)}
-              onValueChange={(value) => { if (value) void changeNamespace(value); }}
-            >
-              <SelectTrigger id="derived-namespace" size="sm" title={definition ? "Published equations cannot move between namespaces" : undefined}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>{namespaces.map((item) => <SelectItem key={`namespace:${item.id}`} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
-            </Select>
-            {definition ? <span className="text-muted-foreground text-xs">Published equations cannot move between namespaces.</span> : null}
-          </div>
+          {namespaceSelector}
           <DerivedInputsStep
             state={state}
             catalog={catalog}
@@ -435,14 +453,28 @@ export function DerivedWizard({
   );
   const composeSteps: GuidedAuthoringStep[] = [
     {
-      id: "derived-compose", label: "Compose", title: "Compose an equation",
-      description: "Use a formula to combine metrics, like dividing failed requests by total requests to measure error rate.",
-      blocked: mode === "analysis"
+      id: "derived-compose", label: "Compose", title: guided ? "What do you want to calculate?" : "Compose an equation",
+      description: guided ? undefined : "Use a formula to combine metrics, like dividing failed requests by total requests to measure error rate.",
+      blocked: guided && draft.inputs.length < 2
+        ? "Choose both metrics to preview your calculation."
+        : mode === "analysis"
         ? "Switch to Equation preview to review and publish the arithmetic equation."
         : !draft.inputs.length
           ? "Add a published metric as your first input."
           : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
-      content: <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      content: guided ? (
+        <EquationBuilder state={state} operation={operation} catalog={catalog} status={catalogStatus}
+          namespace={namespaceSelector} preview={previewPanel} onRetry={() => void catalogQuery.refetch()}
+          onChange={next => {
+            if (draft.inputs.length < 2 && next.draft.inputs.length === 2) setAutomaticPreview(true);
+            setState(next);
+          }}
+          onOperation={value => {
+            setOperation(value);
+            setState(chooseOperation(state, value));
+          }}
+        />
+      ) : <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 content-start gap-5">
           {inputsEditor}
           <div hidden={mode === "analysis"}><DerivedCalculateStep state={state} catalog={catalog} onChange={setState} /></div>
@@ -518,7 +550,10 @@ export function DerivedWizard({
         caption={definition
           ? `current v${definition.currentVersion.version} · revision ${definition.revision}`
           : "Combine published metrics with arithmetic"}
-        actions={<Button variant="outline" size="sm" type="button" onClick={() => close()}>Back to equations</Button>}
+        actions={<>
+          {guided && guidedStep !== "review" && <Button variant="outline" size="sm" onClick={() => setGuided(false)}>Custom formula</Button>}
+          <Button variant="ghost" size="sm" type="button" onClick={() => close()}>Back to equations</Button>
+        </>}
       />
       <div className="h-full min-h-0 min-w-0" onKeyDown={(event) => {
         if ((event.target as HTMLElement).closest('[role="dialog"]')) return;
@@ -531,7 +566,7 @@ export function DerivedWizard({
         steps={composeSteps}
         currentStep={guidedStepIndex}
         onStepChange={(index) => setGuidedStep(index === 1 ? "review" : "inputs")}
-        recipe={(
+        recipe={guided && guidedStep !== "review" ? undefined : (
           <>
             <strong>{draft.inputs.length ? draft.inputs.map(({ alias }) => alias).join(" + ") : "No inputs"}</strong>
             <span aria-hidden="true">→</span>

@@ -30,7 +30,7 @@ import type { DerivedPreviewResponse, PreviewStatus } from "./derived-types";
 
 const DERIVED_PREVIEW_PAGE_SIZE = 25;
 
-function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft: DerivedMetricDraft }) {
+function PreviewTable({ result, draft, compact }: { result: DerivedPreviewResponse; draft: DerivedMetricDraft; compact: boolean }) {
   const [page, setPage] = useState(1);
   const dimensions = [...new Set(result.rows.flatMap((row) => Object.keys(row.labels)))];
   const totalPages = Math.ceil(result.rows.length / DERIVED_PREVIEW_PAGE_SIZE);
@@ -67,6 +67,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
                 // An empty alignment map means "no dimensions to align", which
                 // every input has when the metric declares none. Only the
                 // driver slot identifies the driver.
+                if (compact) return <TableHead key={column.slot}>{column.alias}</TableHead>;
                 const entries = Object.entries(column.alignmentByDimension);
                 return (
                   <TableHead key={column.slot}>
@@ -81,7 +82,7 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
                   </TableHead>
                 );
               })}
-              {result.stage === "calculation" ? <TableHead>Value</TableHead> : null}
+              {result.stage === "calculation" ? <TableHead>Value{compact && draft.outputUnit ? ` (${draft.outputUnit})` : ""}</TableHead> : null}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -96,10 +97,10 @@ function PreviewTable({ result, draft }: { result: DerivedPreviewResponse; draft
                   return <TableCell key={column.slot}>{value === null ? "missing" : value}</TableCell>;
                 })}
                 {calculated ? (
-                  <TableCell>
+                  <TableCell title={calculated[rowIndex]!.value?.toString()} className={compact ? "font-medium text-primary" : undefined}>
                     {calculated[rowIndex]!.value === null
                       ? omissionText(calculated[rowIndex]!.omissionReason) ?? "omitted"
-                      : calculated[rowIndex]!.value}
+                      : compact ? Number(calculated[rowIndex]!.value!.toPrecision(6)) : calculated[rowIndex]!.value}
                   </TableCell>
                 ) : null}
               </TableRow>
@@ -155,6 +156,7 @@ export function DerivedPreviewPanel({
   autoPreview = false,
   onAutoPreviewChange,
   controlsOnly = false,
+  compact = false,
   children,
 }: {
   resultDraft?: DerivedMetricDraft;
@@ -163,6 +165,7 @@ export function DerivedPreviewPanel({
   autoPreview?: boolean;
   onAutoPreviewChange?: (enabled: boolean) => void;
   controlsOnly?: boolean;
+  compact?: boolean;
   children?: ReactNode;
   step: DerivedStepId;
   stage: "alignment" | "calculation";
@@ -177,6 +180,7 @@ export function DerivedPreviewPanel({
   onRun: () => void;
   onEditStep: (step: DerivedStepId, focusTarget?: string) => void;
 }) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showChart, setShowChart] = useState(true);
   const previous = status.kind === "loading" || status.kind === "error"
     ? status.previous
@@ -217,6 +221,11 @@ export function DerivedPreviewPanel({
         </Button>
       </div> : null}
 
+      {compact && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span className="mr-auto">{query.fromLocal.replace("T", " ")} – {query.toLocal.replace("T", " ")} · {query.timeMode === "range" ? "Whole range" : `${query.bucketSeconds}s`}</span>
+        <Button size="xs" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)}>Preview settings</Button>
+      </div>}
+      <div className={compact ? (settingsOpen ? "grid gap-2" : "hidden") : "contents"}>
       <div className="flex flex-wrap items-center gap-1" aria-label="Preview time shortcuts">
         {[1, 6, 24].map((hours) => <Button key={hours} variant="ghost" size="xs" type="button" onClick={() => {
           const now = new Date();
@@ -319,6 +328,9 @@ export function DerivedPreviewPanel({
           ))}
       </div>
 
+      </> : null}
+      </div>
+      {!controlsOnly ? <>
       {status.kind === "blocked" && !shown && !draft.inputs.length && !formulaText.trim() ? (
         <div className="mt-3 grid justify-items-center gap-2 rounded-lg border border-dashed bg-surface-inset px-6 py-9 text-center">
           <ChartLine className="size-6 text-ring" aria-hidden />
@@ -382,7 +394,7 @@ export function DerivedPreviewPanel({
             <Button type="button" variant="ghost" size="xs" className="justify-self-start" aria-expanded={showChart} onClick={() => setShowChart(!showChart)}>{showChart ? "Hide chart" : "Show chart"}</Button>
             {showChart ? <EquationResultChart series={series} bucketSeconds={resultBucketSeconds} label="Equation preview chart" /> : null}
           </> : null}
-          <PreviewTable result={shown} draft={resultDraft ?? draft} />
+          <PreviewTable result={shown} draft={resultDraft ?? draft} compact={compact} />
         </>
       ) : status.kind === "idle" ? (
         <Alert>

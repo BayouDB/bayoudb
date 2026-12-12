@@ -1,4 +1,7 @@
 "use client";
+import { SIMPLE_VALUE_PATH, suggestedMetricName, type EventMetric } from "@/lib/ui/event-metric";
+import { FieldPicker, fieldLimitNotice } from "./field-picker";
+import { EventMetricEditor } from "./event-metric-editor";
 import { checkoutJson } from "@/lib/ui/checkout-example";
 import { BackfillStatus } from "./backfill-status";
 
@@ -57,6 +60,7 @@ import {
 } from "@/lib/ui/authoring-model";
 import { arraySourceExpression } from "@/lib/ui/array-source";
 import {
+  BROWSE_PATH_LIMIT,
   arraySourcePaths,
   payloadPaths,
   rankPaths,
@@ -114,8 +118,6 @@ type DefinitionMutationResponse = {
   snapshotVersion: string;
 };
 const EVENT_ROW_SOURCE = { kind: "event" } as const;
-const SIMPLE_VALUE_PATH =
-  /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const blankDraft = (namespaceId: string): DefinitionDraftModel => ({
   namespaceId,
   name: "",
@@ -269,13 +271,13 @@ function PayloadFieldBrowser({
   onUseValue: (path: string) => void;
   onToggleLabel: (path: string) => void;
 }) {
-  const scalar = paths.filter(({ leaf }) => leaf);
+  const scalar = useMemo(() => paths.filter(({ leaf }) => leaf), [paths]);
   const [query, setQuery] = useState("");
   const [focusedPath, setFocusedPath] = useState(selectedValue);
-  const visible = rankPaths(scalar, query, 120);
+  const visible = useMemo(() => rankPaths(scalar, query, 40), [scalar, query]);
   const focused =
-    scalar.find(({ path }) => path === focusedPath) ??
-    scalar.find(({ path }) => path === selectedValue) ??
+    visible.find(({ path }) => path === focusedPath) ??
+    visible.find(({ path }) => path === selectedValue) ??
     visible[0] ??
     null;
   if (!scalar.length) return null;
@@ -425,6 +427,8 @@ export function MetricWizard({
   initialNamespaceId,
   initialAssociation,
   checkoutExample = false,
+  quickStart,
+  onCloseQuick,
   initialEventError,
   returnTo,
   definition,
@@ -435,6 +439,8 @@ export function MetricWizard({
   initialNamespaceId: string;
   initialAssociation?: DefinitionDescriptor;
   checkoutExample?: boolean;
+  quickStart?: EventMetric;
+  onCloseQuick?: () => void;
   initialEventError?: string;
   returnTo: string | null;
   definition?: Definition | null;
@@ -451,9 +457,14 @@ export function MetricWizard({
         : {
             ...blankDraft(initialNamespaceId),
             ...(checkoutExample ? { name: "checkout_amount", valueExpression: "amount" } : {}),
+            ...(quickStart ? {
+              name: suggestedMetricName(quickStart.event, quickStart.field?.path ?? "1"),
+              valueExpression: quickStart.field?.path ?? "1",
+              valueType: quickStart.field?.kind === "string" ? "string" as const : "numeric" as const,
+            } : {}),
             descriptors: initialAssociation ? [initialAssociation] : [],
           },
-    [definition, initialNamespaceId, initialAssociation, checkoutExample],
+    [definition, initialNamespaceId, initialAssociation, checkoutExample, quickStart],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
@@ -463,7 +474,8 @@ export function MetricWizard({
   const { control, register, setValue, trigger } = form;
   const draft = useWatch({ control }) as DefinitionDraftModel;
   const labels = useFieldArray({ control, name: "labels" });
-  const [step, setStep] = useState(definition ? 1 : 0);
+  const [quick, setQuick] = useState(Boolean(quickStart));
+  const [step, setStep] = useState(definition || quickStart ? 1 : 0);
   const [backfillHours, setBackfillHours] = useState<number | null>(null);
   const archiveHours = Math.min(...draft.descriptors.map(association => descriptors.find(item => item.id === association.descriptorId)?.archiveRetentionHours ?? 0), 168);
   const [mode, setMode] = useState<"field" | "expression" | "count">(() =>
@@ -493,7 +505,8 @@ export function MetricWizard({
   const collection = useMetricMatchingExamples(
     draft.descriptors,
     descriptors,
-    canReadSamples,
+    canReadSamples && !quick,
+    quickStart ? [{ id: "selected", source: "Selected event", json: quickStart.json }] :
     checkoutExample ? [{ id: "checkout", source: "Checkout", json: checkoutJson }] : [],
   );
   const { examples, activeId } = collection;
@@ -507,12 +520,12 @@ export function MetricWizard({
   const [valueTypeChosen, setValueTypeChosen] = useState(Boolean(definition));
   const eventJson =
     examples.find((example) => example.id === activeId)?.json ?? "";
-  const parsedPayload = useMemo(() => payloadPaths(eventJson), [eventJson]);
+  const parsedPayload = useMemo(() => payloadPaths(eventJson, BROWSE_PATH_LIMIT), [eventJson]);
   const lookup = useMemo(() => createPayloadLookup(eventJson), [eventJson]);
   const arrayMode = draft.rowSource.kind === "array";
   const arrayDiscovery = useMemo(
-    () => arraySourcePaths(eventJson),
-    [eventJson],
+    () => arraySourcePaths(quick ? "" : eventJson),
+    [eventJson, quick],
   );
   const rowContextPath = draft.rowSource.kind === "array" ? draft.rowSource.expression : null;
   const expressionFeedbackKey = useMemo(
@@ -520,8 +533,8 @@ export function MetricWizard({
     [activeId, eventJson, rowContextPath],
   );
   const eventFields = useMemo(
-    () => metricExpressionFields(examples, activeId),
-    [examples, activeId],
+    () => quick ? [] : metricExpressionFields(examples, activeId),
+    [examples, activeId, quick],
   );
   const validationInput = useMemo(
     () => ({
@@ -562,13 +575,17 @@ export function MetricWizard({
   });
   const staticSource = rowContextPath && SIMPLE_VALUE_PATH.test(rowContextPath) ? rowContextPath : "";
   const computedDiscovery = sourceReadout?.state === "value" && !sourceReadout.stale ? sourceReadout.discovery : null;
-  const localRowDiscovery = useMemo(() => rowContextPaths(eventJson, staticSource), [eventJson, staticSource]);
+  const localRowDiscovery = useMemo(() => rowContextPaths(arrayMode ? eventJson : "", staticSource), [arrayMode, eventJson, staticSource]);
   const rowDiscovery = staticSource ? localRowDiscovery : computedDiscovery ?? localRowDiscovery;
   const valueFields = useMemo(
-    () => metricExpressionFields(examples, activeId, rowContextPath ?? undefined, staticSource ? null : computedDiscovery),
-    [examples, activeId, rowContextPath, staticSource, computedDiscovery],
+    () => rowContextPath === null ? eventFields
+      : metricExpressionFields(examples, activeId, rowContextPath, staticSource ? null : computedDiscovery),
+    [examples, activeId, rowContextPath, staticSource, computedDiscovery, eventFields],
   );
-  const activeValuePaths = valueFields.filter((field) => field.observed);
+  const activeValuePaths = useMemo(() => quick ? [] : arrayMode ? valueFields.filter(field => field.observed)
+    : parsedPayload.paths.filter(field => SIMPLE_VALUE_PATH.test(field.path)), [arrayMode, valueFields, parsedPayload, quick]);
+  const groupingFields = useMemo(() => (arrayMode ? activeValuePaths : parsedPayload.paths)
+    .filter(field => field.leaf && field.kind !== "null"), [activeValuePaths, arrayMode, parsedPayload.paths]);
   const valueReadout = useZenReadout({
     lookup,
     expression: draft.valueExpression,
@@ -672,7 +689,8 @@ export function MetricWizard({
   const reviewBlocked =
     eventsBlocked ?? measurementBlocked ?? structuralErrors.name ?? null;
   const canActivate =
-    selectedDescriptors.some((d) => d.enabled) && examples.length > 0;
+    selectedDescriptors.some((d) => d.enabled) && examples.length > 0 &&
+    (!quick || (exampleResult?.kind === "preview" && exampleResult.value.items[0]?.outcome === "emitted"));
   const update = <K extends keyof DefinitionDraftModel>(
     key: K,
     value: DefinitionDraftModel[K],
@@ -952,6 +970,107 @@ export function MetricWizard({
     </div>
   );
 
+  const identityFields = (
+    <>
+      <Field>
+        <FieldLabel htmlFor="metric-name">Metric name</FieldLabel>
+        <Input
+          id="metric-name"
+          {...register("name")}
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-invalid={Boolean(form.formState.errors.name)}
+          placeholder="login_latency"
+        />
+        <FieldError>{form.formState.errors.name?.message}</FieldError>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="metric-namespace">Namespace</FieldLabel>
+        <Select
+          items={namespaces.map((n) => ({
+            value: n.id,
+            label: n.name,
+          }))}
+          value={draft.namespaceId}
+          onValueChange={(value) => {
+            if (value) update("namespaceId", value);
+          }}
+        >
+          <SelectTrigger id="metric-namespace">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {namespaces.map((n) => (
+              <SelectItem key={n.id} value={n.id}>
+                {n.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {definition &&
+        definition.namespaceId !== draft.namespaceId ? (
+          <FieldDescription>
+            Moving this metric to the selected namespace.
+          </FieldDescription>
+        ) : null}
+      </Field>
+    </>
+  );
+  const saveActions = (
+    <>
+      {draft.enabled ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={saveMutation.isPending || Boolean(reviewBlocked)}
+          onClick={() => void save(false)}
+        >
+          Save disabled
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        disabled={
+          saveMutation.isPending ||
+          Boolean(reviewBlocked) ||
+          (draft.enabled && !canActivate)
+        }
+        onClick={() => void save(draft.enabled)}
+      >
+        {saveMutation.isPending
+          ? "Saving…"
+          : draft.enabled
+            ? definition
+              ? "Save and collect"
+              : "Create and start collecting"
+            : "Save metric"}
+      </Button>
+    </>
+  );
+  if (quick && quickStart && onCloseQuick) {
+    return <EventMetricEditor
+      draft={draft}
+      paths={parsedPayload.paths}
+      limited={parsedPayload.limited}
+      json={quickStart.json}
+      identity={identityFields}
+      scope={scopeSummary}
+      time={timeSummary}
+      actions={saveActions}
+      error={message ?? reviewBlocked}
+      result={exampleResult}
+      onMeasure={expression => {
+        if (draft.name === suggestedMetricName(quickStart.event, draft.valueExpression))
+          update("name", suggestedMetricName(quickStart.event, expression));
+        switchMode(expression === "1" ? "count" : "field");
+        changeValueExpression(expression);
+      }}
+      onToggleLabel={toggleLabel}
+      onClose={onCloseQuick}
+      onEdit={next => { setStep(next); setQuick(false); }}
+      onRetry={testNow}
+    />;
+  }
   return (
     <View hasToolbar={false}>
       <ViewHeader
@@ -1236,6 +1355,14 @@ export function MetricWizard({
                   forceOpen={draft.labels.length > 0}
                 >
                   <div className="grid gap-3">
+                    {groupingFields.length > 0 && <FieldPicker
+                      multiple
+                      paths={groupingFields}
+                      selected={[...new Set(draft.labels.filter(label => label.path).map(label =>
+                        arrayMode ? `${label.source}.${label.path}` : label.path))]}
+                      onChoose={toggleLabel}
+                    />}
+                    {parsedPayload.limited && <FieldDescription>{fieldLimitNotice}</FieldDescription>}
                     {labels.fields.map((field, index) => {
                       const label = draft.labels[index] ?? field;
                       return (
@@ -1276,7 +1403,7 @@ export function MetricWizard({
                                       ...p,
                                       path: p.relativePath,
                                     }))
-                                  : eventFields
+                                  : parsedPayload.paths
                               }
                               payload={label.source === "item" ? "" : eventJson}
                             />
@@ -1567,48 +1694,7 @@ export function MetricWizard({
                     </AlertDescription>
                   </Alert>
                 ) : null}
-                <Field>
-                  <FieldLabel htmlFor="metric-name">Metric name</FieldLabel>
-                  <Input
-                    id="metric-name"
-                    {...register("name")}
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    aria-invalid={Boolean(form.formState.errors.name)}
-                    placeholder="login_latency"
-                  />
-                  <FieldError>{form.formState.errors.name?.message}</FieldError>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="metric-namespace">Namespace</FieldLabel>
-                  <Select
-                    items={namespaces.map((n) => ({
-                      value: n.id,
-                      label: n.name,
-                    }))}
-                    value={draft.namespaceId}
-                    onValueChange={(value) => {
-                      if (value) update("namespaceId", value);
-                    }}
-                  >
-                    <SelectTrigger id="metric-namespace">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {namespaces.map((n) => (
-                        <SelectItem key={n.id} value={n.id}>
-                          {n.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {definition &&
-                  definition.namespaceId !== draft.namespaceId ? (
-                    <FieldDescription>
-                      Moving this metric to the selected namespace.
-                    </FieldDescription>
-                  ) : null}
-                </Field>
+                {identityFields}
                 <div className="grid gap-4 rounded-md border p-3">
                   <div className="grid gap-2">
                     <span className="text-muted-foreground text-xs">
@@ -1698,37 +1784,7 @@ export function MetricWizard({
             ),
           },
         ]}
-        actions={
-          <>
-            {draft.enabled ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={saveMutation.isPending || Boolean(reviewBlocked)}
-                onClick={() => void save(false)}
-              >
-                Save disabled
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              disabled={
-                saveMutation.isPending ||
-                Boolean(reviewBlocked) ||
-                (draft.enabled && !canActivate)
-              }
-              onClick={() => void save(draft.enabled)}
-            >
-              {saveMutation.isPending
-                ? "Saving…"
-                : draft.enabled
-                  ? definition
-                    ? "Save and collect"
-                    : "Create and start collecting"
-                  : "Save metric"}
-            </Button>
-          </>
-        }
+        actions={saveActions}
       />
       {sampleDialog ? (
         <DescriptorSampleDialog

@@ -2,7 +2,7 @@
 
 ## Product character
 
-BayouDB uses a dark workspace inspired by the landing page at dusk. The original pixel landscape and wildlife mark entry and overview. Forms and data sit on quiet ink surfaces. Fraunces connects the wordmark and welcome headings to the site, Geist carries navigation and working text, and IBM Plex Mono distinguishes paths, expressions and data.
+BayouDB uses a dark workspace inspired by the landing page at dusk. The sign-in scene includes animated wildlife and a skiff. The overview uses the still landscape alone. Forms and data sit on quiet ink surfaces. Fraunces connects the wordmark and welcome headings to the site, Geist carries navigation and working text, and IBM Plex Mono distinguishes paths, expressions and data.
 
 The workspace puts event samples, descriptors and metrics in reading order. The overview teaches this sequence with a checkout event, then gives traffic and namespace health priority once metrics exist. A test event is a real write. Examples, previews and saved configuration must remain distinct. Users can start with their own data or go directly to a tool. Navigation and shortcuts respect the same capabilities as their destinations.
 
@@ -79,14 +79,17 @@ The metric detail opens on **Definition**. Its name, description, value type, bu
 
 ## Exploring the event catalog
 
-The catalog starts with one descriptor selected when available. Without a descriptor,
-readers with access to unclaimed samples start with those events so their first
-payload is easy to find. Explicit links take precedence over these defaults.
-An All descriptors option and an All events scope support broader exploration.
+The catalog starts across all matched descriptors. Without a descriptor,
+readers with access to unclaimed samples start with those events. Explicit links
+take precedence. All events includes permitted unclaimed shapes.
 Matched/unclaimed and descriptor filters narrow the server query before pagination.
 Rows show a compact event identity, source descriptor, and sampled time; value chips,
 hashes, expiry details, and full payloads do not compete with browsing. Selecting a
-row opens an inspector with Payload and Details tabs and the relevant authoring action.
+row opens searchable typed fields, with raw JSON and retention details in separate tabs.
+Offer measurement and counting on a selected match and descriptor creation on an unclaimed shape.
+Large payloads require search before pagination. Keep selected grouping fields visible
+independently of the current query and page. Render a bounded number of field controls,
+and disclose field discovery limits. Preserve the complete sample for preview and raw inspection.
 Search covers retained identity values, field names, and permitted descriptor names;
 it does not imply an exhaustive raw-event or payload-text search. Empty results keep
 search and filters available. Sample counts are catalog entries, never traffic counts.

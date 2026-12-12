@@ -16,7 +16,7 @@ import { firstParameter, metricNamespaces, resolveNamespace } from "../../data";
 export default async function NewDerivedMetricPage({
   searchParams,
 }: {
-  searchParams: Promise<{ namespace?: string | string[]; returnTo?: string | string[] }>;
+  searchParams: Promise<{ source?: string | string[]; namespace?: string | string[]; returnTo?: string | string[] }>;
 }) {
   return tenantPage(async () => {
     const session = await getSession();
@@ -46,6 +46,7 @@ export default async function NewDerivedMetricPage({
     return (
       <DerivedWizard
         namespaces={namespaces}
+        initialSourceId={firstParameter(query.source)}
         initialNamespaceId={namespace?.id ?? ""}
         returnTo={firstParameter(query.returnTo) ?? null}
       />

@@ -222,11 +222,13 @@ async function runPreview(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Run preview" }));
 }
 
-test("a new equation opens in the composer with inputs and preview together", async () => {
+test("a new equation starts with the calculation and keeps a blank custom composer one click away", async () => {
   serve();
   renderWithClient(<DerivedWizard namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
   expect(screen.getByRole("heading", { name: "New equation" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Percentage" }).getAttribute("aria-pressed")).toBe("true");
+  await userEvent.setup().click(screen.getByRole("button", { name: "Custom formula" }));
   expect(screen.getByText("No inputs yet")).toBeTruthy();
   // Exactly one input action; later decisions do not compete with it.
   expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);

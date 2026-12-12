@@ -256,6 +256,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   // equation. Automatic alignment has no join question for one source.
   await metricsPane.getByRole("link", { name: "New equation", exact: true }).click();
   await expect(page.getByRole("heading", { name: "New equation", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Custom formula" }).click();
   await page.getByRole("button", { name: "Add input" }).first().click();
   const inputEditor = page.getByRole("dialog", { name: "Add input" });
   const metricVersion = inputEditor.getByLabel("Metric version");
@@ -350,6 +351,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.locator('section[aria-label="Metrics"]').getByRole("link", { name: "New metric" }).click();
   await expect(page.getByRole("heading", { name: "New metric" })).toBeVisible();
 
+  await page.getByRole("link", { name: "Start with a descriptor" }).click();
   await page.getByLabel("Choose descriptor").click();
   await page.getByRole("option", { name: "Browser acceptance edited", exact: true }).click();
   await expect(page.getByLabel("Replace descriptor 1")).toContainText("Browser acceptance edited");

@@ -84,7 +84,10 @@ export function previewOf(value: unknown): string {
   return `{${keys.length} field${keys.length === 1 ? "" : "s"}}`;
 }
 
-export function payloadPaths(json: string): { paths: PayloadPath[]; error: string | null } {
+// Field browsers page through a single event. Expression completion and array
+// discovery retain their smaller budgets because they merge multiple inputs.
+export const BROWSE_PATH_LIMIT = 50_000;
+export function payloadPaths(json: string, limit = MAX_PATHS): { paths: PayloadPath[]; error: string | null; limited?: boolean } {
   if (!json.trim()) return { paths: [], error: null };
   let root: unknown;
   try {
@@ -94,12 +97,13 @@ export function payloadPaths(json: string): { paths: PayloadPath[]; error: strin
   }
 
   const paths: PayloadPath[] = [];
+  let limited = false;
   const walk = (value: unknown, prefix: string, depth: number) => {
-    if (paths.length >= MAX_PATHS || depth > MAX_DEPTH) return;
     if (value === null || typeof value !== "object" || isExactJsonNumber(value) || Array.isArray(value)) return;
+    if (depth > MAX_DEPTH) { limited = true; return; }
     for (const [segment, child] of Object.entries(value as Record<string, unknown>)) {
       if (!segment || UNTYPEABLE_SEGMENT.test(segment)) continue;
-      if (paths.length >= MAX_PATHS) return;
+      if (paths.length >= limit) { limited = true; return; }
       const path = prefix ? `${prefix}.${segment}` : segment;
       const kind = kindOf(child);
       paths.push({
@@ -113,7 +117,7 @@ export function payloadPaths(json: string): { paths: PayloadPath[]; error: strin
     }
   };
   walk(root, "", 1);
-  return { paths, error: null };
+  return { paths, error: null, ...(limited ? { limited: true } : {}) };
 }
 
 /** Bounded expression-only discovery; never expose callback paths as static label paths. */

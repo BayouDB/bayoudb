@@ -3,6 +3,7 @@ import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { notFound, redirect } from "next/navigation";
 
+import { CatalogView } from "@/components/console/catalog-view";
 import { MetricWizard } from "@/components/console/metric-wizard";
 import { Surface, Toolbar, View, ViewHeader } from "@/components/console/primitives";
 import {
@@ -24,6 +25,7 @@ export default async function NewMetricPage({
   searchParams: Promise<{
     namespace?: string | string[];
     example?: string;
+    manual?: string;
     descriptor?: string | string[];
     key?: string | string[];
     returnTo?: string | string[];
@@ -95,6 +97,20 @@ export default async function NewMetricPage({
             </Empty>
           </Surface>
         </View>
+      );
+    }
+    if (namespace && !requestedDescriptor && canReadSamples && query.manual !== "1") {
+      const returnTo = firstParameter(query.returnTo) ?? null;
+      const params = new URLSearchParams({ namespace: namespace.id, manual: "1" });
+      if (returnTo) params.set("returnTo", returnTo);
+      return (
+        <CatalogView
+          descriptors={descriptors.filter(item => item.enabled)}
+          canReadDescriptorCatalog
+          canReadUnmatchedCatalog={false}
+          canCreateMetric
+          metricSetup={{ namespaces, initialNamespaceId: namespace.id, returnTo, manualUrl: `/metrics/new?${params}` }}
+        />
       );
     }
     return (

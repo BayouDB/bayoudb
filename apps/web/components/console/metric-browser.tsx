@@ -893,6 +893,10 @@ function MetricDetail({
             </h2>
             <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
             <span className="ml-auto flex flex-wrap items-center gap-1">
+              {row.kind === "metric" && canWrite && <Link
+                className={buttonVariants({ variant: "outline", size: "xs" })}
+                href={`/metrics/derived/new?namespace=${namespaceId}&source=${row.definitionId}&returnTo=${encodeURIComponent(metricBrowserUrl({ namespaceId, kind: "all", selected: row.definitionId }))}`}
+              ><Sigma />Use in equation</Link>}
               {canQuery && grafanaConfig ? (
                 <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
                   Open in Grafana <span className="sr-only">(opens in a new tab)</span>

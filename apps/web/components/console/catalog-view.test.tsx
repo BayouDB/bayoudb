@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); globalThis.fetch = originalFetch; });
 function render(key?: string) { return renderWithClient(<CatalogView descriptors={[descriptor]} canReadDescriptorCatalog canReadUnmatchedCatalog initialScope="descriptor" initialDescriptorId={descriptor.id} initialKeyHash={key} />); }
 function payload() { return Response.json({ keyHash: "111", keyValues: { eventName: '"checkout"' }, sampledAt: entry.lastSeenAt, expiresAt: "2026-08-14T05:41:37.000Z", payloadBase64: Buffer.from('{"eventName":"checkout"}').toString("base64") }); }
 
-test("one descriptor is selected by default and payloads load only after selecting an event", async () => {
+test("an explicit descriptor scope loads payloads only after selecting an event", async () => {
   const requests: { url: string; body?: string }[] = [];
   globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push({ url: String(input), body: init?.body as string });
@@ -24,8 +24,11 @@ test("one descriptor is selected by default and payloads load only after selecti
   expect(requests).toHaveLength(1);
   expect(screen.queryByText("111")).toBeNull();
   fireEvent.keyDown(row, { key: "Enter" });
+  expect(await screen.findByLabelText("Search fields")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Measure eventName" })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Payload" }));
   expect(await screen.findByLabelText("Retained event payload")).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "Create Metric" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Open full editor" })).toBeNull();
   expect(screen.queryByText("111")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Identity & retention" }));
   expect(await screen.findByText("111")).toBeTruthy();
@@ -67,6 +70,9 @@ test("a deep link fetches the exact payload even beyond the current page", async
   const urls: string[] = [];
   globalThis.fetch = mock(async (input: RequestInfo | URL) => { urls.push(String(input)); return String(input).endsWith("/111") ? payload() : Response.json(empty); }) as unknown as typeof fetch;
   render("111");
+  expect(await screen.findByLabelText("Search fields")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Measure eventName" })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Payload" }));
   expect(await screen.findByLabelText("Retained event payload")).toBeTruthy();
   expect(urls.some(url => url.endsWith("/catalog/111"))).toBeTrue();
 });
@@ -84,8 +90,8 @@ test("changing scope clears the selected payload and uses server scope filtering
   const requests: Record<string, unknown>[] = [];
   globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => { if (String(input).endsWith("/111")) return payload(); requests.push(JSON.parse(init?.body as string)); return Response.json({ entries: [entry], nextCursor: null }); }) as unknown as typeof fetch;
   render("111");
-  await screen.findByLabelText("Retained event payload");
+  await screen.findByLabelText("Search fields");
   fireEvent.click(screen.getByRole("button", { name: "Unclaimed" }));
   await waitFor(() => expect(requests.at(-1)).toEqual({ scope: "unmatched", search: "" }));
-  expect(screen.queryByLabelText("Retained event payload")).toBeNull();
+  expect(screen.queryByLabelText("Search fields")).toBeNull();
 });
