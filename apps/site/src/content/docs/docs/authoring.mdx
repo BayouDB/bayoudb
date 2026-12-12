@@ -1,18 +1,18 @@
 ---
-title: Descriptors and base metrics
+title: Define values and labels
 description: Choose an index, bind a metric, and extract one observation per event or per array item.
 ---
 
 import DocFigure from '../../../components/DocFigure.astro';
 import screenshot from '../../../assets/docs/metric-definition.webp';
 
-A descriptor identifies a family of events. A base metric answers a measurement question about that family. Keep the two separate: many metrics can use one descriptor, and a change to a metric does not require a producer rollout.
+Write down what **one observation** means before opening the wizard. “One duration in milliseconds per checkout, split by region” tells you the event, the value and the label. “Average duration” is a later query choice. The same stored observations can answer p95, count and average.
 
 <DocFigure image={screenshot} alt="Definition detail in the console showing session_ended, the device.fps value, and region and platform labels.">Inspect a saved definition in Metrics. Read it from top to bottom: which events match, which field supplies the value, and which labels remain available to queries.</DocFigure>
 
-## Example: checkout duration by region
+## Measure checkout duration by region
 
-For the [checkout batch](../producers/#send-one-batch), the intended result is a duration in milliseconds for each checkout, grouped by region.
+Use a test organization where you can create descriptors and metrics. The [checkout batch](../producers/#send-one-batch) is independent of Starfall Arena. Its events carry `eventName`, `duration_ms` and `region`.
 
 1. In **Descriptors**, create an enabled descriptor with a **key** selector on `eventName`. Use arrival time as its timestamp: these events carry no event-time field. A key selector requires a scalar at the path and indexes its value. A **match** selector instead requires an exact typed value. Multiple selectors are ANDed; the number `1` and the string `"1"` do not match each other.
 2. In **Metrics**, create an enabled base metric in your namespace named `checkout_duration_ms`. Select the descriptor and bind its `eventName` key to the string `checkout`. If you need an observed key to select, send a checkout after the descriptor is loaded and inspect the catalog.
@@ -20,6 +20,16 @@ For the [checkout batch](../producers/#send-one-batch), the intended result is a
 4. Send a **fresh** batch after the engine polls. Query **avg** grouped by region. For just the two example events in one bucket, expect eu = 42.5 and us = 17. With no grouping, the same observations average to 29.75.
 
 Use a binding when an indexed field chooses the family (`eventName = checkout`). Use an event filter for a condition within that family, such as `duration_ms > 100`. The latter would deliberately skip both example events. Omitting a binding schedules the definition for every value on that index.
+
+## Three ways to measure the same traffic
+
+| Question | Value to collect | How to query it |
+| --- | --- | --- |
+| How long did checkouts take? | `duration_ms` as numeric | Average or percentile by region |
+| What fraction exceeded 100 ms? | `duration_ms > 100 ? 1 : 0` as numeric | Average, displayed as a fraction |
+| How many different buyers checked out? | A stable buyer ID as a string, if your producer sends one | Approximate distinct |
+
+For names, use 1–63 lowercase letters, digits and single underscores, starting with a letter and ending with a letter or digit. Include units where a reader could mistake seconds for milliseconds.
 
 ## One row per array item
 
@@ -40,4 +50,4 @@ Filters run once on the original event. Array values see both `event` and `item`
 - For event-time metrics, choose a field timestamp and its encoding on the descriptor. Epoch seconds and milliseconds are different policies. Decide whether a parse failure should reject the measurement or use arrival time. Multiple descriptors on an inheriting metric must agree on the whole policy; otherwise set an explicit override.
 - Pick the coarsest stored bucket that still answers your finest question. Later queries can merge buckets, not split them. See [versions and archives](../history/) before changing what a published metric means.
 
-For more complete definitions, try the [metric cookbook](../metric-recipes/). For the difference between an unclaimed event and a matched event that schedules no metric, see [descriptor routing](../descriptors/).
+Try [filtering and transforming the array](../zen/) or start with a [metric recipe](../metric-recipes/). For the difference between an unclaimed event and a matched event that schedules no metric, see [descriptor routing](../descriptors/).

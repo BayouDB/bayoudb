@@ -3,9 +3,20 @@ title: Troubleshoot missing or unexpected data
 description: Trace a bad result from producer acknowledgement through matching, storage, and query selection.
 ---
 
-Start with one known event and one intended metric. Don’t replay a production batch to diagnose a gap: a lost response can hide successful writes. Use an expression preview first; send a **fresh** test event only if you intend it to count.
+## I can only see the dashboard
+
+1. Record the exact time range, timezone, namespace, source and version. Check the error shown on the panel. A permission failure, an invalid query and a successful empty result need different fixes.
+2. Clear filters and grouping. Widen the time range and choose a compatible interval. A new metric can have less history than its dashboard. Check whether the latest bucket is still open.
+3. Restore filters one at a time. If the issue affects an equation, inspect each pinned input over its own shifted window. A missing group or a zero denominator can omit the result.
+4. If you still see a gap, give the operator the UTC window, version, filters, granularity and any error code. Leave keys and customer payloads out of the report.
+
+## I cannot start the demo
+
+Use `./demo.sh status` and `./demo.sh logs` from the trial directory. If an application port is taken, [start with an override](../quickstart/#if-startup-stops). The separate developer workflow uses `.demo/logs/`. Keep local credentials with their matching databases.
 
 ## No points after publishing
+
+Preview one known event before sending traffic. Replaying a batch after losing the acknowledgement can duplicate measurements.
 
 1. **Did the event arrive?** Check the producer’s HTTP response, `accepted`, and per-element rejections. A 401 on ingest often means wrong credential type, revoked key, or wrong engine. A 503 can indicate unavailable storage or an engine not yet ready; inspect configuration and engine logs.
 2. **Did it match?** Inspect **Overview** organization traffic and the **Event catalog**. Unmatched examples suggest a descriptor selector mismatch. Compare exact paths and scalar types. A catalog example proves a sample was retained, not that the metric collected a point.
@@ -29,6 +40,6 @@ Start with one known event and one intended metric. Don’t replay a production 
 
 **Overview** separates organization traffic (incoming/accepted/rejected/unmatched) from namespace metric activity (evaluations, filtered/missing values, extraction errors, stored observations). Its rolling hour/day summaries use arrival activity, not the historical chart window. They are operational indicators, not billing or exactly-once receipts.
 
-**Logs and telemetry:** for the demo, inspect `.demo/logs/` locally. Optional OpenTelemetry metric export over OTLP/HTTP is off by default; the [observability guide](https://github.com/BayouDB/bayoudb/blob/main/docs/observability.md) describes setup and write-group counters. Share status, stable reason codes, metric version, time range, and sanitized configuration when reporting a problem. Do not share keys or raw customer payloads.
+Optional OpenTelemetry metric export over OTLP/HTTP is off by default; the [observability guide](https://github.com/BayouDB/bayoudb/blob/main/docs/observability.md) describes setup and write-group counters. Share status, stable reason codes, metric version, time range, and sanitized configuration when reporting a problem. Do not share keys or raw customer payloads.
 
 See [Monitor ingestion and storage](../monitoring/) for request-level diagnostics and how to interpret write-group telemetry.

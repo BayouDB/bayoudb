@@ -1,5 +1,5 @@
 ---
-title: Grafana panels and alerts
+title: Build a Grafana panel
 description: Connect Grafana to BayouDB and choose panel, stat, and alert settings that preserve metric meaning.
 ---
 
@@ -9,13 +9,7 @@ import percentileEditor from '../../../assets/docs/grafana-percentiles.webp';
 import percentileTour from '../../../assets/docs/grafana-percentiles.gif';
 import screenshot from '../../../assets/docs/panel-editor.webp';
 
-If you ran the [demo](../quickstart/), the datasource and dashboards are already provisioned. Open *Starfall Arena · Live Ops* and edit a queue-latency panel to inspect its function, grouping, and granularity.
-
-## Connect your own Grafana
-
-1. Use Grafana **12.4 or later**. From `apps/grafana-datasource` run `bun install --frozen-lockfile` and `bun run check` with the repository’s Go toolchain. Install the entire built `dist` directory as `<grafana-plugins-dir>/bayoudb-datasource`, keeping the backend executables executable.
-2. The plugin is unsigned in this repository. For **local development only**, allow `bayoudb-datasource` via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` and restart Grafana. Sign the plugin for production distribution.
-3. Add the **BayouDB** datasource. Configure the **web API origin** reachable from the Grafana server (loopback inside a container refers to that container) and an organization-scoped **query key**, not a producer key. Choose **Save & test** to verify namespace discovery.
+You need Grafana edit access and a BayouDB datasource. The [demo](../quickstart/) includes one. If you manage Grafana, [install the plugin](#connect-your-own-grafana) first. For a read-only walkthrough, [investigate a slow queue](../query/).
 
 ## Choose what a panel measures
 
@@ -42,8 +36,16 @@ Open **Live Ops → Queue latency by region → Edit**. The panel title follows 
 
 <DocWalkthrough poster={percentileEditor} animation={percentileTour} title="Edit a Grafana query" alt="Grafana function settings for a queue-latency query with percentile levels and per-function grouping.">The panel preview updates as you edit. Save a copy if you want to keep changes to a provisioned dashboard.</DocWalkthrough>
 
-## Alerts are evaluated without a dashboard
+## Compare a line, a total and a formula
 
-Create a Grafana-managed rule from a panel or under **Alerting → Alert rules**. Use fixed namespace, source, and filter selections: dashboard variables have no scheduled context. For “p95 queue wait above 2 seconds over the last five minutes,” query p95 in **Entire range** over five minutes and apply a threshold of 2. For “last completed minute above 2,” use one-minute buckets, exclude the in-progress bucket, and reduce the completed series instead. Configure Grafana’s No Data and Error policies separately; neither means queue wait was zero.
+In **Metrics**, select `crash_rate_pct`, the demo's saved equation. Its inputs and arithmetic are already defined. Split it by region to compare rates, then clear the split for the overall rate. To try a different calculation locally, use **Formula**. To compare audiences or fit a trend, use **Analysis**.
 
-Follow the [alert rule walkthrough](../alerts/) for the evaluation and missing-data settings. See the [datasource guide](https://github.com/BayouDB/bayoudb/blob/main/apps/grafana-datasource/README.md) for platform-specific builds, variable chaining, alert testing, and analysis panels (audience sets, SLO burn, correlation, and fitted trends).
+Use [dashboard variables](../dashboard-variables/) for interactive selection. For [scheduled alerts](../alerts/), use explicit inputs and filters.
+
+## Connect your own Grafana
+
+1. Use Grafana **12.4 or later**. Use the [development toolchains](../quickstart/#prerequisites-for-development). Run `bun install --frozen-lockfile` in **both** `apps/web` and `apps/grafana-datasource`. The plugin imports the web app’s query contracts. In `apps/grafana-datasource` run `bun run check`. Install the entire built `dist` directory as `<grafana-plugins-dir>/bayoudb-datasource`, keeping the backend executables executable.
+2. The plugin is unsigned in this repository. For **local development only**, allow `bayoudb-datasource` via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` and restart Grafana. Sign the plugin for production distribution.
+3. Add the **BayouDB** datasource. Configure the **web API origin** reachable from the Grafana server (loopback inside a container refers to that container) and an organization-scoped **query key**, not a producer key. Choose **Save & test** to verify namespace discovery.
+
+See the [datasource guide](https://github.com/BayouDB/bayoudb/blob/main/apps/grafana-datasource/README.md) for platform builds, provisioning and backend checks.

@@ -1,5 +1,5 @@
 ---
-title: Run BayouDB
+title: Install and verify BayouDB
 description: Pick a local or Kubernetes topology, initialize storage, and verify the write and read paths.
 ---
 
@@ -12,7 +12,7 @@ description: Pick a local or Kubernetes topology, initialize storage, and verify
 
 ## Local stack without demo data
 
-From the repository root with the [toolchains installed](../quickstart/#prerequisites), run:
+From the repository root with the [toolchains installed](../quickstart/#prerequisites-for-development), run:
 
 ```sh
 just bootstrap
@@ -23,7 +23,11 @@ just dev-engine
 
 Bootstrap brings up the Compose databases, installs web dependencies, applies metadata migrations, initializes storage, and creates the deployment administrator. It does not start the two application servers. Open the console (default port 3100); direct producers to the engine (default 8080). Use `just status` to inspect the stack. `just down` stops the databases without removing their data.
 
-**Storage ownership:** Postgres holds configuration and encrypted ClickHouse credentials. In **Settings**, the deployment administrator can set up the ClickHouse HTTP(S) connection. Authoring can work before storage is configured; ingestion and analytical reads cannot. Bootstrap environment values seed an absent connection, not an override of a saved one. Change credentials through Settings. Keep the deployment’s 32-byte, base64-encoded `BAYOU_STORAGE_ENCRYPTION_KEY` with protected backups; losing it makes saved passwords unreadable.
+## Connect storage
+
+Postgres holds configuration and encrypted ClickHouse credentials. In **Settings**, the deployment administrator can set up the ClickHouse HTTP(S) connection. Bootstrap uses environment values only if no connection has been saved. Change credentials through Settings. Keep the deployment’s 32-byte, base64-encoded `BAYOU_STORAGE_ENCRYPTION_KEY` with protected backups. Losing it makes saved passwords unreadable.
+
+The saved host, port, TLS choice and database become fixed. Validate reachability from both web and engine before saving. If storage is unconfigured, the console can still manage metadata while ingestion and analytical requests return 503.
 
 ## Private Kubernetes deployment
 
@@ -39,11 +43,16 @@ The operator manages the console/API and Rust engine independently. Bundled data
    kubectl -n bayou describe bayoucluster bayou
    ```
 
-**Verify end to end:** log in, configure a descriptor and metric, send an event through the engine’s HTTPS ingress, and read a point through the web API. Also try the console test-event action; it exercises the web-to-engine path. A working login alone proves neither path.
+## Verify end to end
 
-## Operational boundaries
+1. Check engine `/health` and `/ready`. Log into the web console and create separate [ingestion and query keys](../access/) in a test organization.
+2. Use the [checkout example](../authoring/) with arrival time. Send the [two-event batch](../producers/#send-one-batch) after the definition reaches the engines. With only the test definition active expect two accepted events and two committed rows.
+3. Discover `checkout_duration_ms` through the [Query API](../query-api/). Use `avg`, entire-range mode and no grouping. With only these two observations included the result should be **29.75 ms**.
+4. Send a fresh synthetic event using the console test-event action as well. This exercises the separate web-to-engine credential and route. Check [Overview](../monitoring/) for new activity.
+
+## Before accepting traffic
 
 - Use TLS-terminating ingress in front of private engine listeners. Do not expose a plaintext engine or the database ports to untrusted networks. Ingress size and timeout limits must accommodate decoded batches and ClickHouse acknowledgements.
 - Protect and back up Postgres, ClickHouse, and the deployment Secret together. A config-only backup is not metric history. A database volume is not a backup.
 - Plan downtime for schema upgrades. A web image or migration revision change pauses both application workloads while initialization runs. On failure inspect the instance status and named Job, not just pod logs. Do not delete completed initialization Jobs as housekeeping.
-- The operator retains database PVCs and generated credentials on instance deletion. Use the [cluster runbook](https://github.com/BayouDB/bayoudb/blob/main/docs/kubernetes.md#scaling-upgrades-and-deletion) for upgrade, retry, and deletion procedures.
+- The operator retains database PVCs and generated credentials on instance deletion. Follow [scaling and recovery](../operations/) and use the [cluster runbook](https://github.com/BayouDB/bayoudb/blob/main/docs/kubernetes.md#scaling-upgrades-and-deletion) for upgrade, retry, and deletion procedures.

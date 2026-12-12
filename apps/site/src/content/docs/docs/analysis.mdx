@@ -8,7 +8,21 @@ import screenshot from '../../../assets/docs/queue-latency.webp';
 
 A chart formula combines finalized numbers. Some questions need more information: two distinct counts alone cannot tell you how many players belong to **both** groups. Analysis operations use the underlying metric states or aligned buckets. Explore them in the seeded Grafana dashboards, or send pinned inputs to `POST /api/query/v1/analysis`.
 
-## Audience overlap
+## Compare people who played and paid
+
+Try this on a fresh demo. In Grafana select **Analysis** and a set comparison. Choose `paying_players` as A and `active_players` as B. Both contain player IDs as strings. Pin versions, choose approximate distinct on both, clear grouping and filters, and merge the entire hour.
+
+| Output | Question |
+| --- | --- |
+| Union | How many players belong to either group? |
+| Intersection | How many both played and paid? |
+| Difference | How many payers have no completed session in this window? |
+| Jaccard | What fraction of the union belongs to both? |
+| Intersection / B | What fraction of active players paid? |
+
+If 80 of 400 active players also paid, **Intersection / B** is approximately **0.20**. Reversing the inputs changes the denominator. Small intersections can have large relative errors. These sets establish membership, with no information about which event happened first.
+
+## Audience overlap across days
 
 Choose the string metric `active_players` for both A and B. Set both to approximate distinct, no grouping, entire-range mode. Select a full UTC day as the range and offset **B** by 86,400 seconds. A represents the selected day; B represents the preceding one.
 
@@ -16,7 +30,7 @@ Choose the string metric `active_players` for both A and B. Set both to approxim
 - **Intersection / B** estimates what fraction of the earlier active population returned. A result of 0.5 means 50%.
 - **Difference** is A minus B: active on the selected day but not the preceding day. Those players are not necessarily new signups.
 
-This needs two days of collected history (the fresh demo seeds only one). A partial day compares partial windows. Use the same identifier type on both sides: an identity-domain description does not convert a session ID to a player ID. Clearing grouping matters if a player can switch regions between days.
+This needs two days of collected history. The Docker demo starts with one hour. A partial day compares partial windows. Use the same identifier type on both sides: an identity-domain description does not convert a session ID to a player ID. Clearing grouping matters if a player can switch regions between days.
 
 ## SLO burn rate
 
@@ -32,8 +46,22 @@ Use numeric inputs for CPU and queue wait, grouped on the same dimensions at a c
 
 **Trend** fits one numeric input: a fitted line is returned at observed buckets, slope is in units per second, and time-to-threshold estimates time to an upper threshold. A periodic workload like the demo incident can produce a steep local slope with no long-term growth. Check the observed points beside the fit before acting on it.
 
+## Publish an analysis inside an equation
+
+In **Metrics → New equation**, add `paying_players` as A and `active_players` as B, with approximate distinct on both. In **Deep analysis**, compare sets and inspect the result. Use **Add analysis input** in the composer to retain an intersection ratio as a named operand such as `payer_share`. Enter `100 * payer_share` for a percentage, run the equation preview, check the output dimensions and publish. An exploratory preview on its own is not saved.
+
+Inputs to a named calculation must map exactly the same dimensions. You cannot broadcast or fill missing values **inside** the calculation. You can broadcast its result across additional base dimensions in the outer formula. Missing counterparts omit the result. Two observed disjoint sets produce zero intersection.
+
+| Calculation in a saved equation | Output mode |
+| --- | --- |
+| Set or SLO | Time series or whole range |
+| Fitted trend line | Time series, at observed buckets only |
+| Slope, time to upper threshold, correlation | Whole range with an explicit interval for the underlying samples |
+
+A fit needs at least three points. Time to threshold starts at the last observed bucket. It is zero if the fitted value already reaches the threshold and absent if the slope is nonpositive below it.
+
 ## Calling the analysis endpoint
 
 Supply each input’s numbered base version, aggregation, `groupBy`, filters, and optional fixed offset. Group names must agree across inputs. SLO and set operations can merge the entire range; trend and correlation need bucketed observations. Missing pairs and undefined results do not turn into zeros. For reusable analyses, publish a [saved equation](../equations/) rather than recreating the settings in every panel.
 
-See the [analysis request example and operation table](https://github.com/BayouDB/bayoudb/blob/main/docs/query-api.md#analysis) for exact operation names, response units, and notices.
+Try the [runnable compliance and burn-rate requests](../calculations/). See the [analysis request example and operation table](https://github.com/BayouDB/bayoudb/blob/main/docs/query-api.md#analysis) for exact operation names, response units, and notices.

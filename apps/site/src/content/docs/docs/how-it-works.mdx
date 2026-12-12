@@ -1,0 +1,109 @@
+---
+title: How the engine works
+description: Trace one match through the descriptor index, compiled Zen rules, ClickHouse aggregate states and a Grafana percentile query.
+---
+
+import ServiceMap from '../../../components/ServiceMap.astro';
+import EngineFlow from '../../../components/EngineFlow.astro';
+
+One match arrives. The demo has **18 base metrics**, but the Rust engine evaluates only **five** of them. With three players in the match, those five rules produce **11 observations**. Here’s how to account for every one.
+
+<EngineFlow />
+
+## Before the event arrives
+
+A metric author saves a definition in the console. The web control plane stores the rule in Postgres alongside descriptors, versions and permissions. A **descriptor** describes an event family. A **binding** associates a metric with particular values in that family.
+
+Each engine polls the control plane for changes, normally every 5–10 seconds. When the configuration changes, the engine compiles the Zen expressions, builds the lookup indexes and swaps in the complete snapshot. Each request keeps one snapshot throughout its lifetime. Replicas can pick up a change at different times.
+
+That work happens when configuration changes. There is no per-event trip to Postgres, rule compilation or new ClickHouse table for each metric. After a failed refresh, a running engine keeps its last good snapshot. This can delay new rules **and key revocations**.
+
+## One match arrives
+
+The producer sends this event directly to the Rust engine’s `POST /ingest` endpoint. The ingestion key selects the organization. The engine parses the object once into typed values that all selected rules can read.
+
+```json
+{
+  "game": "starfall_arena", "eventName": "match_completed",
+  "timestamp": 1767268805000, "region": "eu-west", "platform": "mobile",
+  "match": {"mode":"ranked", "map":"sky_forge", "duration_seconds":600},
+  "matchmaking": {"wait_ms":4200},
+  "results": [
+    {"player_id":"demo-a","hero":"nova","role":"damage","won":true,"damage":1200},
+    {"player_id":"demo-b","hero":"sol","role":"support","won":false,"damage":600},
+    {"player_id":"demo-c","hero":"nova","role":"damage","won":true,"damage":900}
+  ]
+}
+```
+
+### Why only five rules run
+
+The resolver walks a tree of selector paths. Rules interested in the same path share the traversal. Here, `game` matches the string `starfall_arena` and `eventName` supplies a scalar key. Both selectors pass, so the Starfall descriptor matches.
+
+The second index looks up the key `match_completed`. The engine includes unbound definitions for the descriptor and deduplicates candidates reached through multiple descriptors. Session, purchase and heartbeat rules never enter the Zen evaluator for this event. The [descriptor guide](../descriptors/) shows how to test the lookup with different keys.
+
+### Where the eleven rows come from
+
+| Candidate | Value expression | Observations |
+| --- | --- | --- |
+| `queue_seconds` | `matchmaking.wait_ms / 1000` | 4.2 seconds |
+| `match_minutes` | `match.duration_seconds / 60` | 10 minutes |
+| `match_players` | `item.player_id` | demo-a, demo-b, demo-c |
+| `hero_damage` | `item.damage` | 1200, 600, 900 |
+| `hero_wins` | `item.won ? 1 : 0` | 1, 0, 1 |
+
+Two rules emit once and three walk the results array. **2 + 3 × 3 = 11**. A rule can also emit nothing, for example when its filter is false or the selected array is empty. [Try filtering the array](../zen/) to see how that changes the unit of a measurement.
+
+<details>
+<summary>Check the trace against a running demo</summary>
+
+Save the JSON above as `match.json` and set `ENGINE` and `INGEST_KEY` as in [Send events](../producers/). This performs a real write at **12:00:05 UTC on January 1, 2026**. Use a disposable demo with the original seeded definitions.
+
+```sh
+curl -fsS "$ENGINE/ingest?ack=committed&diagnostics=summary" \
+  -H "Authorization: Bearer $INGEST_KEY" \
+  -H 'Content-Type: application/json' --data-binary @match.json |
+  jq '{accepted, rows, diagnostics: (.diagnostics |
+    {descriptor_matches, candidate_evaluations, array_item_candidates, rows_emitted})}'
+```
+
+```json
+{
+  "accepted": 1,
+  "rows": 11,
+  "diagnostics": {
+    "descriptor_matches": 1,
+    "candidate_evaluations": 5,
+    "array_item_candidates": 9,
+    "rows_emitted": 11
+  }
+}
+```
+
+Adding another metric for this event changes the counts. A repeated request writes another copy.
+
+</details>
+
+## What ClickHouse keeps
+
+The timestamp places the queue wait in the 30-second bucket starting at **12:00:00 UTC**. The stored identity includes the organization, metric version, bucket and labels. Here the queue labels are `eu-west`, `mobile` and `ranked`.
+
+The engine sends observations in write groups. ClickHouse materialized views turn them into **aggregate states**, the information needed to combine partial results later. A sum and count suffice for a mean. Percentiles need a distribution sketch. The two Nova damage values can share a state while still contributing two observations.
+
+With the default committed acknowledgement, a successful group has flushed and is queryable. A request with several groups can partially succeed. See [delivery semantics](../producers/) before retrying.
+
+## What happens when Grafana asks for p99
+
+Grafana sends a query to the web API. The control plane checks the caller’s access and resolves the source version. ClickHouse merges states for the requested time and groups before calculating the percentile.
+
+- **One minute by region** combines the two 30-second intervals and all selected platforms and modes within each region.
+- **One number for the hour** merges all selected distributions once. Averaging the minute percentiles would lose information.
+- **By hero** requires a different definition. The queue metric never kept hero as a label.
+
+[Rollups](../rollups/) work without reading raw JSON. The event catalog keeps representative examples for authoring. Only a separately enabled [archive](../history/) can supply earlier events for a new extraction.
+
+## Where to scale
+
+<ServiceMap />
+
+Producers send each request to one replica behind the ingest endpoint. Every replica has its own index and writes to the same ClickHouse store. Add engine replicas for extraction load. Scale the web service for console and query traffic. Both paths still depend on database capacity. See [deployment operations](../operations/) for sizing and failure checks.

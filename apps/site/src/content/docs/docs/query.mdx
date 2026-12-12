@@ -1,0 +1,37 @@
+---
+title: Investigate a slow queue
+description: Read an existing Grafana dashboard, isolate a population and check the metric behind a latency spike.
+---
+
+import DocFigure from '../../../components/DocFigure.astro';
+import chart from '../../../assets/docs/queue-platform.png';
+import source from '../../../assets/docs/query-source.png';
+
+**Did matchmaking slow down for everyone?** You can answer this with dashboard access alone. Open **Starfall Arena · Live Ops** in the [demo](../quickstart/) or follow along with a latency chart on your own instance. No producer key or metric edits are needed.
+
+## Find the affected players
+
+1. Select **Last 1 hour**, **1m** granularity, all regions and all platforms. Set **Split by** to **region**. Find the queue latency chart.
+2. Compare **p50** (the median) and **p99** (the value below which roughly 99% of waits fall). If p99 rises while p50 stays steady, a typical match can look healthy while the slowest matches get much worse.
+3. Select **eu-west** and split by **platform**. Compare mobile with console and PC at the same timestamps. Then filter to **mobile** and compare the peaks with the CPU panel. The demo simulates a recurring incident in that segment. A shared peak is a lead to investigate, not proof of a cause.
+4. Keep the time range fixed and switch to **5m**. Each point now includes more matches. Switch back to **1m** to locate the onset more closely.
+
+<DocFigure image={chart} alt="Queue latency in Grafana with sharp recurring peaks above a low baseline.">Here both mobile percentiles exceed 20 seconds during the incident. The console and PC lines stay below seven seconds. The slowdown affected typical mobile matches too.</DocFigure>
+
+**Filter** changes which matches count. **Split by** keeps those matches and changes how many lines you see. **Granularity** determines how much time each point covers. [Try the dashboard controls](../dashboard-variables/) to see those differences in motion.
+
+## Check what one point measures
+
+If you can browse definitions, open **Metrics** in the console, select the default namespace and search for `queue_seconds`. On **Definition**, check the unit, the event that contributes one observation and the labels available to filter.
+
+<DocFigure image={source} alt="Queue seconds definition showing match_completed, a conversion from milliseconds to seconds, and the region, platform and mode labels.">Each completed match contributes one wait. A six-player match still counts once. The metric stores 30-second buckets.</DocFigure>
+
+One point on the one-minute p99 line merges two 30-second buckets for the selected group. A chart cannot split this metric by hero because the definition kept only region, platform and mode. If the definition is outside your permissions, ask the metric owner for its unit and label list.
+
+## Report the incident
+
+Record the absolute UTC window, source version, filters, grouping, function and units. For one p99 covering the incident, ask for **Entire range (stat)**. Averaging the minute p99 values gives a different answer. For a disappearing last point, check whether the chart excludes the current minute.
+
+- With Grafana edit access, [build the panel](../grafana/) or [set an alert](../alerts/).
+- With a query key, [reproduce the read over HTTP](../query-api/).
+- If a group is missing, [check the query before investigating ingestion](../troubleshooting/).

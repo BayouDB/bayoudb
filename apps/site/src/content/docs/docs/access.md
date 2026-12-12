@@ -5,7 +5,7 @@ description: Choose the right credential for producers, dashboards, people, and 
 
 An **organization** owns its event traffic, catalog, and machine keys. A **namespace** organizes base metrics and equations within that organization and can restrict a person’s access. Descriptors are organization-wide. Two teams that must not see each other’s data need separate organizations, not merely similarly named metrics in different folders.
 
-## Credentials are not interchangeable
+## Choose the narrowest credential
 
 | Caller | Destination | Credential and scope |
 | --- | --- | --- |
@@ -19,19 +19,18 @@ Switching organizations changes the browser’s active session, not the organiza
 
 ## Give a teammate access
 
+For a colleague who only needs charts, grant `queries:read` on the intended namespaces through **Roles**. Add `definitions:read` if they should also inspect the catalog. Check access with their own session. A dashboard backed by a shared query key uses that key’s organization-wide access, so restrict access to the datasource in Grafana as well.
+
 An organization administrator can invite a teammate under **Members** and assign a role. Share the invitation link privately: links expire after seven days and no invitation email is sent. Grant catalog sample access separately from metric query access; raw event examples can contain information absent from aggregate results. The deployment administrator, not each organization administrator, controls shared storage.
 
-Try `just demo --saas --local` in a demo checkout to explore two customer organizations. Use the separately printed account links or different browser profiles to see the same metric names backed by different customer data.
+Try `just demo --saas --local` with the [developer tools](../quickstart/#prerequisites-for-development) in a demo checkout to explore two customer organizations. Use the separately printed account links or different browser profiles to see the same metric names backed by different customer data.
+
+## Replace a machine key
+
+1. Open **Ingestion keys** and use **Create key** for a producer or **Query keys → Create query key** for a dashboard. Name the replacement separately. Save the full key when shown. Use one key per consumer so you can retire it independently.
+2. Move the consumer to the new key. For a query key, test metadata discovery or Grafana **Save & test**. For an ingestion key, wait for a snapshot refresh and check the producer’s next acknowledged write.
+3. Revoke the old key after verifying the replacement. Query revocation applies on the next request. Ingestion keys travel with the engine snapshot, so verify that **every replica** has refreshed. A replica stuck on an old snapshot can still accept the old key.
 
 ## Connect an MCP client
 
-Use the console’s **MCP** page for the resource URL and client setup. For Pi on the same machine as `just demo --local`:
-
-```sh
-pi mcp add bayoudb --url http://127.0.0.1:3100/api/mcp
-pi mcp login bayoudb
-```
-
-Complete browser consent in the intended organization. Start with metadata/query scopes for exploration. Reading samples, editing definitions, and publishing a validation event require distinct grants; each action also checks the person’s current Bayou permissions. Treat sample text as producer data, not instructions.
-
-Use the advertised HTTPS public origin for a deployment. The demo allows dynamic client registration; ordinary deployments do not. Configure an approved client and exact redirect URI instead of weakening TLS or reusing a query key. See the [MCP protocol and scope table](https://github.com/BayouDB/bayoudb/blob/main/docs/architecture/mcp.md) and the [demo certificate instructions](https://github.com/BayouDB/bayoudb/blob/main/docs/demo.md#connecting-pi-over-https).
+[Authorize the MCP client](../mcp/) in the intended organization. Grant read scopes first. Publishing a validation event performs a real write and needs separate permission.

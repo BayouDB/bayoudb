@@ -6,7 +6,10 @@ export function animateBayou(hero: HTMLElement) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const atlas = new Image();
   const ctx = canvas.getContext('2d');
-  const { width, height } = canvas;
+  // Keep the canvas and poster on the same pixel grid at fractional zoom.
+  // Only the water below the bank is painted. The sky stays transparent.
+  const { width } = canvas;
+  const height = Number(canvas.dataset.celHeight);
   let enabled = !reduced.matches, visible = false, ready = false;
   let raf = 0, elapsed = 0, previous: number | undefined, painted = -1;
 
@@ -18,7 +21,7 @@ export function animateBayou(hero: HTMLElement) {
     const frame = Math.floor(elapsed * 30 / 1000) % count;
     if (frame !== painted) {
       ctx!.drawImage(atlas, (frame % cols) * width, Math.floor(frame / cols) * height,
-        width, height, 0, 0, width, height);
+        width, height, 0, canvas.height - height, width, height);
       painted = frame;
     }
     raf = requestAnimationFrame(tick);

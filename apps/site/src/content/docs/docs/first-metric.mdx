@@ -12,7 +12,9 @@ import sample from '../../../assets/docs/event-sample.webp';
 import editor from '../../../assets/docs/metric-editor.webp';
 import chart from '../../../assets/docs/client-fps.webp';
 
-**Requires:** the [local demo](../quickstart/) with traffic running. **Result:** one Grafana line per platform showing average frame rate at session end.
+**Does frame rate drop when matchmaking slows down?** The [demo](../quickstart/) already sends frame rate at the end of every session. You can start measuring it without changing the game. Use an account that can read samples and create metrics, then open Grafana with panel edit access.
+
+The result is one line per platform, showing average frame rate across completed sessions. If you only have dashboard access, [explore the queue data](../query/) instead.
 
 ## 1. Select the event
 
@@ -27,7 +29,7 @@ Open **Event catalog → Matched**, choose **Starfall Arena events**, then selec
 | Events | **Starfall Arena events**, bound to `eventName = session_ended` |
 | Measurement | **Field value → Each event**, numeric value `device.fps` |
 | Break down by | Event labels `region` and `platform` from the paths of the same names |
-| Time | Inherit the descriptor timestamp; 30-second storage buckets |
+| Time | Inherit the descriptor timestamp and set 30-second storage buckets |
 | Review | Name `client_fps`, default namespace, enabled |
 
 <DocFigure image={editor} alt="Measurement editor with Each event selected, device.fps as the value, and a matching session preview showing 82.21.">Compare the preview with the selected session: one numeric value and its two labels.</DocFigure>
@@ -38,8 +40,14 @@ Select **Create and start collecting**. **Save disabled** stores the definition 
 
 ## 3. Chart the result
 
-In Grafana, add a **Time series** panel using the provisioned **BayouDB** datasource. Select the default namespace and `client_fps`, current version. Remove the default sum function; add **avg** grouped by **platform**. Set granularity to **1m** and the time range to the last 15 minutes.
+In Grafana, add a **Time series** panel using the provisioned **BayouDB** datasource. Select the default namespace and `client_fps`, current version. Remove the default sum function and add **avg** grouped by **platform**. Set granularity to **1m** and the time range to the last 15 minutes.
 
 <DocFigure image={chart} alt="Grafana chart of average client frame rate with separate console, mobile, and PC series.">This longer demo window shows the mobile series dipping during recurring incidents. Each point averages observations from completed sessions, not individual frames.</DocFigure>
 
+## 4. Compare the incident
+
+Filter to **eu-west** and keep **platform** as the split. Compare the mobile line with [queue wait](../query/) over the same absolute window. The synthetic incident repeats every 20 minutes. A simultaneous dip and spike can tell you where to investigate, but cannot establish that one caused the other.
+
 A new metric starts with a mostly empty window. Allow time for the engine to load the definition and for a bucket to complete. If the chart stays empty, [trace the write and read paths](../troubleshooting/).
+
+Try a second measurement with a [Zen expression](../zen/) or [send a checkout event](../producers/) from a different service.

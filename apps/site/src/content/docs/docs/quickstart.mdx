@@ -1,50 +1,72 @@
 ---
 title: Run the local demo
-description: Start the console, engine, databases, and Grafana with the Starfall Arena workload.
+description: Start BayouDB, Grafana and a simulated game with Docker Compose. No local Rust, Bun, Go or Node installation needed.
 ---
 
 import DocFigure from '../../../components/DocFigure.astro';
 import dashboard from '../../../assets/docs/player-dashboard.webp';
+import DemoCommand from '../../../components/DemoCommand.astro';
 
-The local demo runs BayouDB with a synthetic game called Starfall Arena. Use it to try the console and Grafana before connecting a producer of your own.
+Try BayouDB with **Starfall Arena**, a simulated multiplayer game. The demo comes with 18 base metrics, three equations and three Grafana dashboards. After an initial hour of history, new matches and sessions arrive every five seconds.
 
-## Prerequisites
-
-Use a throwaway checkout on a trusted machine. Install Git, Docker with Compose v2 (start the daemon), just, rustup, Bun, Node, and Go. Use the pins in `rust-toolchain.toml`, `.bun-version`, `.nvmrc`, and `apps/grafana-datasource/.go-version`. Bun installs frontend dependencies; Node runs the console.
+Already have access? [Investigate a slow queue](../query/) with a dashboard alone. You can also [experiment with a sample event](../../#product) without installing anything.
 
 ## Start the demo
+
+Use a terminal on Linux, macOS or WSL with **Docker running**, Compose v2 with `--wait`, curl and tar. Allow space for local image builds. From a directory where you can create `bayoudb-demo`, run the following command.
+
+<DemoCommand />
+
+[Inspect the download script](../../demo.sh) and the [local launcher](https://github.com/BayouDB/bayoudb/blob/main/demo.sh) before running. The script downloads the main branch into a new directory and runs `./demo.sh` there. If you already have a checkout, just run `./demo.sh` at its root.
+
+Docker builds the Rust engine, web console and Grafana datasource, starts both databases, loads traffic and checks every seeded metric and equation. **The first build can take several minutes.** Leave it running until you see the URLs and generated admin password. Containers then run in the background.
+
+| Open the printed URL for | Default address | Sign in |
+| --- | --- | --- |
+| Console | `http://127.0.0.1:13100` | `admin` and the printed password |
+| Grafana | `http://127.0.0.1:13001` | Same login |
+| Producer endpoint | `http://127.0.0.1:18081/ingest` | An [ingestion key](../producers/) for your own events |
+
+Use the printed host consistently. Only the application ports are published, on loopback. This evaluation uses HTTP, local credentials and an unsigned Grafana plugin. For a shared installation, follow the [deployment guide](../deployment/).
+
+## Verify the installation
+
+1. In Grafana open **Starfall Arena · Player & Match Analytics**. Choose the last hour. Look for active players and a populated session chart.
+2. Open **Live Ops**. Filter to **eu-west** and **mobile**. A recurring incident pushes up queue wait and CPU. [Follow the investigation](../query/).
+3. In the console open **Event catalog → Matched → Starfall Arena events**. Look for `session_ended`. Its payload includes frame rate, a field you can use for [your first metric](../first-metric/).
+
+<DocFigure image={dashboard} alt="Active players, completed sessions, session duration and crash rate above the player analytics charts.">The stats merge the selected period. The charts show how activity changed over time.</DocFigure>
+
+## Stop, resume or remove
+
+In the downloaded `bayoudb-demo` directory, or your checkout, run the command for the action you want.
+
+```sh
+./demo.sh status   # Check the containers
+./demo.sh logs     # Recent startup and service logs
+./demo.sh stop     # Stop the stack and keep database volumes
+./demo.sh          # Resume and print the login again
+```
+
+Keep `.demo/try.env` private and with the checkout. It pairs your project with its volumes and holds credentials and the storage encryption key. The seeded definitions are reconciled at startup. Use new names for your experiments. Grafana is reprovisioned, so export dashboard edits you want to keep.
+
+**To discard the trial**, run `./demo.sh remove` before deleting the directory. This deletes the demo’s database volumes, traffic state and credential file. Docker retains build caches and images.
+
+## If startup stops
+
+- **Port already allocated.** Run `./demo.sh stop`, then start with a different port, for example `TRY_ENGINE_PORT=28081 ./demo.sh`. You can also set `TRY_WEB_PORT` and `TRY_GRAFANA_PORT`. Repeat the overrides on later starts.
+- **Build failed.** Check Docker’s disk and memory allocation and network access to image and package registries. Retry `./demo.sh` in the same directory to reuse completed build steps.
+- **Uncertain history write.** The simulator refuses to replay a batch that may already have committed. If the trial is disposable, remove it and start fresh. Otherwise preserve the state and read the [recovery notes](https://github.com/BayouDB/bayoudb/blob/main/docs/demo.md).
+
+## Prerequisites for development
+
+The source demo offers a full day of initial history, hot reload and optional multi-organization traffic. Install Git, just, Docker with Compose v2, rustup, Bun, Node and Go. Use the pins in `rust-toolchain.toml`, `.bun-version`, `.nvmrc` and `apps/grafana-datasource/.go-version`. Linux recipes call `sudo docker`.
 
 ```sh
 git clone https://github.com/BayouDB/bayoudb.git
 cd bayoudb
+just check-tools
 just demo --local
 ```
 
-Leave the terminal running until seeding finishes. Open the **console and Grafana URLs printed by the launcher** and sign in with the printed credentials. The `--local` flag advertises loopback addresses for use on this machine. The demo uses HTTP; do not expose it to an untrusted network.
-
-## Verify the installation
-
-| Open | What to check |
-| --- | --- |
-| Console → **Event catalog** | Select **Matched** and **Starfall Arena events**. Session, match, and purchase events should have retained examples. |
-| Grafana → **Starfall Arena · Player & Match Analytics** | The active-player stat should have a value and the session-activity chart should have points. The producer sends fresh events every five seconds. |
-
-<DocFigure image={dashboard} alt="Player and Match Analytics in Grafana, with four populated stats above the session and match charts.">Use the populated charts to verify the read path. Your counts depend on the selected time range.</DocFigure>
-
-**Next:** [Create your first metric](../first-metric/) while the demo is still running.
-
-## Stop the demo
-
-Press Ctrl-C in the demo terminal to stop traffic and application processes. Run `just demo-down` to stop the containers while preserving data. Do not add `--volumes` unless you intend to delete local database storage.
-
-## Explore the seeded workload
-
-The demo provisions **18 base metrics and three saved equations**. It seeds approximately one day of historical activity on a fresh start, then sends live ticks every five seconds. The dashboard clock runs in real time. The synthetic incident repeats every 20 minutes, so a last-hour view usually contains several examples.
-
-| Dashboard | Try this | What it teaches |
-| --- | --- | --- |
-| Player & Match Analytics | Compare active players across platforms, then inspect win rate by hero. | Distinct audiences overlap. One match can contribute a result per hero. |
-| Economy | Compare net receipts with revenue per payer. | A sum and a distinct population need different aggregations before division. |
-| Live Ops | Filter to eu-west/mobile and compare queue tails, server CPU, and crash rate. | Use the same time range and population across panels when investigating an incident. |
-
-To start with provisioned definitions and dashboards but supply your own traffic, run `just demo --local --no-events`. Historical backfill and live traffic are skipped. Existing stored data remains available. For an empty engine and control plane without demo definitions, use the [local installation instructions](../deployment/#local-stack-without-demo-data).
+The developer demo defaults to 3100 for the web console, 3001 for Grafana and 8080 for the engine. Use those ports in place of the Docker trial ports in the examples. The developer launcher advertises loopback URLs with `--local` but **still binds the web app, engine and Grafana to all interfaces**. Use a trusted network. Press Ctrl-C and then run `just demo-down`. See [developer demo options](https://github.com/BayouDB/bayoudb/blob/main/docs/demo.md) for HTTPS, tenants and custom traffic.

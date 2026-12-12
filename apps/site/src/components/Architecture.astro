@@ -1,58 +1,52 @@
 ---
-const replicas = ['01', '02', '03'];
+import DemoCommand from './DemoCommand.astro';
+import EngineFlow from './EngineFlow.astro';
 ---
 <section class="architecture" id="architecture" aria-labelledby="architecture-title">
   <div class="wrap">
-    <p class="label"><i></i> Engine architecture</p>
+    <p class="label"><i></i> Inside BayouDB</p>
     <div class="section-head">
-      <h2 id="architecture-title">How the engine <em>scales&nbsp;out</em></h2>
-      <p>Your services keep sending JSON to the same ingest endpoint. When traffic grows, add a Rust engine alongside the others to share the load.</p>
+      <h2 id="architecture-title">How a match<br /> <em>becomes a metric</em></h2>
+      <p>The Rust engine parses each event once. An index sends a match to the rules that measure matches, skipping unrelated work like purchase calculations. You can add rules while events are flowing.</p>
     </div>
-    <figure class="map">
-      <figcaption class="tag"><b>Ingest topology</b> &nbsp;/&nbsp; Scaling from two engines to three</figcaption>
-      <div class="flow">
-        <div class="endpoint"><small>Ingest endpoint</small><strong>POST /ingest</strong></div>
-        <svg class="bus" viewBox="0 0 60 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 150H60 M60 50H25V250H60" /></svg>
-        <ul class="replicas" aria-label="Parallel Rust engine replicas">
-          {replicas.map((id, i) => (
-            <li class:list={['engine', { added: i === replicas.length - 1 }]}>
-              <small>Replica {id}</small><strong>Rust engine</strong>
-              {i === replicas.length - 1 && <span class="badge">+ Added</span>}
-            </li>
-          ))}
-        </ul>
-        <svg class="bus" viewBox="0 0 60 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 50H35V250H0 M0 150H59 M53 145L59 150L53 155" /></svg>
-        <div class="endpoint"><small>Metric aggregates</small><strong>ClickHouse</strong></div>
-      </div>
-      <p class="caption">Each request goes to <b>one</b> engine. Every replica uses its locally cached rules to extract metric values and writes its results to ClickHouse.</p>
-    </figure>
-    <p class="sizing"><strong>On Kubernetes</strong> &nbsp; Set the engine replica count yourself or let CPU-based autoscaling adjust it. Storage capacity is managed separately.</p>
+    <EngineFlow />
+    <div class="paths">
+      <article>
+        <h3>Write a rule</h3>
+        <p>Preview a measurement on a real event. Collect from the next matching events, or backfill a new metric from an archive you enabled earlier.</p>
+        <a class="text-link" href="./docs/first-metric/">Create a metric →</a>
+      </article>
+      <article>
+        <h3>Share a calculation</h3>
+        <p>Define crash rate once. A chart can show it by platform, while a report divides total crashes by total sessions for the whole week.</p>
+        <a class="text-link" href="./docs/equations/">Build an equation →</a>
+      </article>
+      <article>
+        <h3>Run it yourself</h3>
+        <p>Each engine keeps a local copy of the rules. Add replicas behind one ingest endpoint and scale the query API separately.</p>
+        <a class="text-link" href="./docs/how-it-works/">Explore the architecture →</a>
+      </article>
+    </div>
+  </div>
+</section>
+<section class="wrap start" aria-labelledby="start-title">
+  <h2 id="start-title">Try <em>BayouDB</em></h2>
+  <p>With Docker running, start a local instance with an hour of game traffic and three Grafana dashboards. The first run builds the images from source.</p>
+  <DemoCommand />
+  <div class="actions">
+    <a class="cta" href="./docs/quickstart/">Setup and shutdown →</a>
+    <a class="text-link" href="./demo.sh">Inspect the script ↗</a>
   </div>
 </section>
 <style>
   .architecture { padding-block:clamp(54px,6vw,86px); border-block:1px solid var(--rule); background:#302331; }
-  .map { border:1px solid var(--rule); border-top:2px solid #c98a70; background:#211b29; }
-  figcaption,.caption { padding:16px clamp(12px,2.5vw,30px); }
-  figcaption { border-bottom:1px solid var(--rule); }
-  figcaption b,.badge { color:var(--ember); }
-  .flow { display:grid; grid-template-columns:minmax(0,1fr) minmax(12px,.3fr) minmax(0,1.2fr) minmax(12px,.3fr) minmax(0,1fr); align-items:center; max-width:980px; margin:auto; padding:clamp(18px,3vw,36px) clamp(4px,2vw,24px); text-align:center; }
-  .endpoint,.engine { border:1px solid var(--rule); background:#2c2332; padding:12px 4px; }
-  .endpoint { overflow-wrap:anywhere; }
-  strong { color:var(--paper); }
-  .flow strong { display:block; font:500 clamp(1rem,2.1vw,1.55rem)/1.15 var(--serif); }
-  .flow small,.badge { display:block; font:500 clamp(.58rem,1vw,.7rem)/1.5 var(--mono); }
-  .flow small { color:var(--muted); margin-bottom:4px; }
-  .bus { display:block; width:100%; height:100%; min-height:0; align-self:stretch; }
-  .bus path { fill:none; stroke:#c39283; vector-effect:non-scaling-stroke; }
-  .replicas { display:grid; grid-template-rows:repeat(3,1fr); list-style:none; margin:0; padding:0; }
-  .engine { margin:4px 0; align-content:center; }
-  .engine.added { border:1px dashed var(--ember); background:#392933; }
-  .badge { margin-top:5px; }
-  .caption { border-top:1px solid var(--rule); color:var(--muted); font-size:.92rem; }
-  .sizing { color:var(--muted); font-size:.88rem; margin-top:18px; }
-  @media(max-width:520px) {
-    .flow { grid-template-columns:minmax(0,.94fr) 12px minmax(0,1.08fr) 12px minmax(0,1.13fr); }
-    .flow strong { font-size:.92rem; }
-    .endpoint,.engine { padding:10px 2px; }
-  }
+  .paths { display:grid; grid-template-columns:repeat(3,1fr); gap:clamp(24px,4vw,60px); margin-top:40px; }
+  article { display:flex; flex-direction:column; align-items:start; }
+  h3 { font:500 clamp(1.35rem,2vw,1.7rem)/1.2 var(--serif); letter-spacing:-.035em; }
+  article p,.start p { color:var(--muted); margin:12px 0; }
+  article a { margin-top:auto; color:var(--ember); }
+  .start { max-width:42rem; text-align:center; padding-block:clamp(58px,7vw,100px); }
+  .start p { margin:16px auto 26px; }
+  .actions { justify-content:center; flex-wrap:wrap; }
+  @media(max-width:720px) { .paths { grid-template-columns:1fr; } }
 </style>

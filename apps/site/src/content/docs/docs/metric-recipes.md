@@ -1,9 +1,9 @@
 ---
 title: Metric cookbook
-description: Build a filtered duration, a per-hero measurement, and a currency balance using the Starfall Arena demo.
+description: Build a filtered duration, a per-hero measurement, and a net currency flow using the Starfall Arena demo.
 ---
 
-Each recipe starts from a retained event in **Event catalog**. Select **Create Metric**, keep the **Starfall Arena events** descriptor and the indicated event-name binding, and inherit its epoch-millisecond timestamp and 30-second bucket. Keep traffic running while you work. A preview reads examples. A saved, enabled definition collects future matching traffic after the engine loads it.
+Each recipe starts from a retained event in **Event catalog**. Select **Create Metric**, keep the **Starfall Arena events** descriptor and the indicated event-name binding, inherit its epoch-millisecond timestamp and set a 30-second bucket. Keep traffic running while you work. A preview reads examples. A saved, enabled definition collects future matching traffic after the engine loads it.
 
 ## Session minutes for new players
 
@@ -34,8 +34,19 @@ Create two metrics bound to `economy_transaction`. Both read the numeric field `
 
 Use a Grafana formula with **sum** for both inputs and calculate `A - B`. If 300 coins enter and 180 leave, the net change is **+120 coins**. This measures flow during the selected interval. To infer a closing balance you would also need an opening balance. If only one input reports in a bucket, inspect the missing-data semantics before treating the difference as zero.
 
+## Popular offers versus popular buyers
+
+Start from `purchase_attempted` and filter with `commerce.status == "completed"`. The demo already defines two string metrics. Compare them over the same hour.
+
+| Source | Value | Function | Question |
+| --- | --- | --- | --- |
+| `purchased_offers` | `commerce.offer` | Top values | Which offers sold most often? |
+| `paying_players` | `player.id` | Approximate distinct | How many different buyers paid? |
+
+A single buyer making five purchases contributes five offer observations but one distinct buyer. If you want a fixed category for an alert, use a numeric flag such as `commerce.offer == "battle_pass" ? 1 : 0` and sum it. A category can drop out of a top list even while sales continue.
+
 ## Decide what to retain
 
 Use a numeric value for signed arithmetic or a latency distribution. Use a string value for a player identifier when you want approximate distinct players. Put fields in labels only when a future reader needs them for grouping or filtering. Query-time grouping can combine stored labels. It cannot recover an omitted field from aggregate states.
 
-See [definition authoring](../authoring/) for row and timestamp policies and [equations](../equations/) to publish a shared calculation.
+Try [Zen array transformations](../zen/) to select just the winners. See [definition authoring](../authoring/) for row and timestamp policies and [equations](../equations/) to publish a shared calculation.

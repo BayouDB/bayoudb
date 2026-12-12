@@ -1,0 +1,30 @@
+---
+const command = 'curl -fsSL https://bayoudb.github.io/bayoudb/demo.sh | sh';
+---
+<div class="launch not-content">
+  <code>{command}</code>
+  <button hidden type="button" aria-label="Copy demo command">Copy</button>
+  <span aria-live="polite"></span>
+</div>
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.launch button')) {
+    const box = button.parentElement!;
+    if (navigator.clipboard) button.hidden = false;
+    button.addEventListener('click', async () => {
+      const status = box.querySelector('span')!;
+      try {
+        await navigator.clipboard.writeText(box.querySelector('code')!.textContent!);
+        status.textContent = 'Copied';
+      } catch {
+        status.textContent = 'Select the command and copy it manually.';
+      }
+      setTimeout(() => { status.textContent = ''; }, 3000);
+    });
+  }
+</script>
+<style>
+  .launch { display:flex; align-items:center; position:relative; gap:1rem; text-align:left; padding:.9rem 1rem; border:1px solid var(--rule, var(--sl-color-hairline)); background:var(--sl-color-bg-nav,#271e2d); }
+  code { flex:1; min-width:0; overflow-wrap:anywhere; user-select:all; font:500 .9rem/1.65 var(--mono,var(--sl-font-mono)); }
+  button { color:var(--ember,var(--sl-color-text-accent)); background:transparent; font:inherit; border:1px solid currentColor; cursor:pointer; padding:.4rem .75rem; }
+  span:not(:empty) { position:absolute; bottom:95%; right:0; background:var(--sl-color-bg-nav,#271e2d); padding:.35rem .75rem; font-size:.92rem; }
+</style>

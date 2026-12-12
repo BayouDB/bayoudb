@@ -1,0 +1,72 @@
+<figure class="services not-content">
+  <div class="map" aria-hidden="true">
+    <div>Producer</div><span>POST</span>
+    <div class="app">Rust engine</div><span>write</span><div>ClickHouse</div>
+    <div class="poll">poll rules</div>
+    <div class="read">read</div>
+    <div>Grafana</div><span>query</span>
+    <div class="app">Web API</div><span>config</span><div>Postgres</div>
+  </div>
+  <figcaption>
+    Producers send events directly to a Rust engine. Each engine polls the web API for rules and writes to ClickHouse. Grafana calls the web API, which looks up definitions in Postgres and reads measurements from ClickHouse.
+  </figcaption>
+</figure>
+<style>
+  .services {
+    --line:var(--sl-color-hairline);
+    --accent:var(--sl-color-text-accent);
+    margin:1.5rem 0;
+    border:1px solid var(--line);
+    background:var(--sl-color-bg-nav);
+    container-type:inline-size;
+  }
+  .map {
+    display:grid; grid-template-columns:1fr .6fr 1fr .6fr 1fr;
+    grid-template-rows:auto 6em auto;
+    padding:5% 3%;
+    align-items:stretch;
+    text-align:center;
+    font:500 clamp(.73rem,2.75cqw,1.2rem)/1.15 "Fraunces",serif;
+  }
+  .read ~ * { grid-row:3; }
+  .map div:where(:not(.poll,.read)) {
+    padding:.9em 0;
+    display:grid; place-items:center;
+    border:1px solid var(--sl-color-gray-5);
+    overflow-wrap:anywhere;
+  }
+  .map .app { border-color:var(--accent); background:var(--sl-color-accent-low); color:var(--sl-color-accent-high); }
+  span,.poll,.read {
+    position:relative;
+    color:var(--accent);
+    font:500 clamp(.6rem,1.8cqw,.84rem)/1 var(--sl-font-mono);
+  }
+  span { align-self:center; padding-bottom:1.6em; }
+  span::before,.poll::before,.read::before {
+    content:""; position:absolute; top:50%; left:0; right:0; border-top:1px solid;
+  }
+  span::after,.poll::after,.read::after {
+    content:""; position:absolute; right:2px; top:50%; width:.5em; height:.5em;
+    border-top:1px solid; border-right:1px solid;
+    transform:translateY(-42%) rotate(45deg);
+  }
+  .poll { grid-column:3; grid-row:2; padding:1.4em 0 0 10%; }
+  .poll::before { left:6%; bottom:0; top:0; border-left:1px solid; border-top:0; }
+  .poll::after { left:6%; top:auto; bottom:2px; transform:translateX(-45%) rotate(135deg); }
+  /* From the top of the web service to the middle of ClickHouse. */
+  .read {
+    grid-column:3/6; grid-row:2; align-self:stretch;
+    margin:0 19.23% 0 34%; display:grid; place-items:center;
+    padding-bottom:2em;
+    background:linear-gradient(currentColor,currentColor) right top/1px 51% no-repeat;
+  }
+  .read::before { bottom:0; border-left:1px solid; }
+  .read::after { top:2px; right:0; transform:translateX(45%) rotate(-45deg); }
+  @container (max-width: 23rem) {
+    .map { grid-template-columns:.92fr .58fr 1fr .65fr 1.1fr; padding-inline:2%; font-size:.68rem; }
+    .read { margin-inline:33% 20%; }
+    .poll { padding-left:14%; }
+    span,.poll,.read { font-size:.55rem; }
+  }
+  figcaption { padding:1rem 4%; border-top:1px solid var(--line); font-size:.92rem; color:var(--sl-color-gray-2); }
+</style>

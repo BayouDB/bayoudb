@@ -7,7 +7,7 @@ import DocWalkthrough from '../../../components/DocWalkthrough.astro';
 import poster from '../../../assets/docs/queue-granularity.webp';
 import animation from '../../../assets/docs/grafana-granularity.gif';
 
-Open **Starfall Arena · Live Ops**. Choose **eu-west** for Region and **mobile** for Platform, then inspect queue latency. Switch Granularity from **1m** to **5m** over the same time window. A five-minute percentile merges more observations into each point. The entire-range stats still measure the same interval.
+Start with the [queue panel](../grafana/) or open **Starfall Arena · Live Ops** in the demo. Choose **eu-west** for Region and **mobile** for Platform, then inspect queue latency. Switch Granularity from **1m** to **5m** over the same time window. A five-minute percentile merges more observations into each point. The entire-range stats still measure the same interval.
 
 <DocWalkthrough poster={poster} animation={animation} title="Change the query granularity" alt="The Live Ops queue chart for eu-west mobile shows recurring peaks at one-minute and five-minute resolution.">The same hour and filters produce three incident peaks. At five minutes, each point summarizes a larger part of the incident.</DocWalkthrough>
 
@@ -30,6 +30,10 @@ Open **Starfall Arena · Live Ops**. Choose **eu-west** for Region and **mobile*
 5. To compare groups in one panel, pick a grouping label on its function. To give each region its own panel, set Grafana's repeat variable to `region`. Each repeated query receives its own scoped value.
 
 Namespace and source selectors need a single identifier. A bucket-width variable must resolve to one positive whole number of seconds or a supported duration such as `5m`. Grouping and filter values can expand to several selections. A variable resolving to zero filter values or more than 50 produces an error.
+
+## When an option disappears
+
+A label-value list reflects the dashboard interval and its other filters. If **mobile** vanishes after selecting a region, widen the range and clear the parent filter before editing the metric. A custom All value of `*` can accidentally limit discovery to the literal asterisk. For a known-good comparison, substitute fixed values in a copy of the panel.
 
 ## Preserve meaning across panels
 

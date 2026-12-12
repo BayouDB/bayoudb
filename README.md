@@ -1,23 +1,29 @@
 # BayouDB
 
-Most metrics systems make you decide what to measure at instrumentation time. A
-producer calls `counter.increment("login.success", {platform: "pc"})`, that
-choice is baked into deployed code, and when someone later asks for p99 login
-duration by region the answer is: change the producer, redeploy, wait. BayouDB
-moves that decision out of the producer. Producers send whole events as raw
-JSON — no schema, no required fields — and extraction is configured separately,
-**against traffic already flowing**: *"when `eventName` is `login`, extract
-`$.duration_ms` as a numeric value, labeled by `$.platform` and `$.region`,
-bucketed at 30 seconds."* That definition goes live within seconds and can be
-edited or removed without touching a producer.
+BayouDB turns JSON events into metrics you can query in Grafana or over HTTP.
+Send an event when a user signs in. If the team later needs p99 login time by
+region, define the metric in BayouDB. Within seconds the engines start measuring
+new logins without a change to the service that sends them.
 
 ```json
 { "eventName": "login", "appName": "web", "duration_ms": 42, "platform": "pc", "region": "us" }
 ```
 
+[Explore the engine](https://bayoudb.github.io/bayoudb/docs/how-it-works/) or [query existing data](https://bayoudb.github.io/bayoudb/docs/query/).
+
+## Try it locally
+
+With Docker and Compose v2 running, use this from a checkout on Linux, macOS or WSL.
+
+```sh
+./demo.sh
+```
+
+The launcher builds the images, starts private Postgres and ClickHouse volumes and loads an hour of Starfall Arena traffic. It prints the loopback console and Grafana URLs and a generated admin password. No host language toolchains are needed. The first build takes several minutes. Use `./demo.sh stop` to keep the data or `./demo.sh remove` to delete this demo's volumes and credentials. Keep `.demo/try.env` to resume. See the [quickstart](https://bayoudb.github.io/bayoudb/docs/quickstart/) for port overrides and the [first query](https://bayoudb.github.io/bayoudb/docs/query/) for a guided investigation.
+
 ## Status
 
-**Early, but end-to-end.** The engine, control plane, query API, Grafana datasource, event sampling, and hosted MCP are all shipped; the only open work is re-baselining the Playwright acceptance journeys to the console DOM (see [`plans/active/`](./plans/active/)). The Rust `/ingest` endpoint extracts indexed Zen definitions into ClickHouse, and the authenticated Next.js control plane authors definitions, retains bounded samples, and browses/charts aggregate queries.
+BayouDB is in early development. The Rust engine ingests JSON, the console manages definitions and samples, and the Query API serves aggregate data to Grafana, HTTP and MCP clients.
 
 ## Architecture
 
@@ -45,7 +51,7 @@ For private-cluster deployment, see the [Kubernetes operator guide](docs/kuberne
 It supports a fully bundled evaluation stack, existing Postgres and ClickHouse,
 or either database bundled independently, with separate web and engine autoscaling.
 
-### Prerequisites
+### Prerequisites for running from source
 
 Install these yourself — bootstrap does not install toolchains.
 
@@ -68,7 +74,7 @@ so `bun run build` still exits 0, having run `next build` under the Bun runtime,
 and nothing anywhere reports the substitution. `just bootstrap` fails on a
 missing Node for exactly this reason; do not work around it.
 
-### One command: see it working
+### Full developer demo
 
 ```sh
 just demo

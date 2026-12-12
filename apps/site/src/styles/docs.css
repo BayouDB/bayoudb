@@ -20,7 +20,7 @@
   --sl-color-accent: #256946;
   --sl-color-accent-high: #164f40;
 }
-.site-title, h1#_top, .docs-start h2, .docs-directory h3 {
+.site-title, h1#_top, .docs-directory h2 {
   font-family: "Fraunces", Georgia, serif;
   font-weight: 500;
   letter-spacing: -.025em;
@@ -29,27 +29,21 @@
 .sl-markdown-content :is(th,td) { vertical-align: top; padding: .65rem .8rem; }
 .sl-markdown-content th { background: var(--sl-color-bg-nav); }
 .sl-markdown-content h2 { letter-spacing: -.02em; }
-.docs-start, .docs-directory section {
-  border: 1px solid var(--sl-color-hairline);
-  border-radius: .75rem;
-  background: var(--sl-color-bg-nav);
+.docs-directory { display:grid; gap:1.1rem; margin-block:1.6rem 2rem; }
+.docs-directory section {
+  padding:1.25rem;
+  background:var(--sl-color-bg-nav);
+  border:1px solid var(--sl-color-hairline);
+  border-top:3px solid var(--sl-color-accent);
+  border-radius:.5rem;
 }
-.docs-start {
-  display: grid; align-items: center; gap: 1.5rem;
-  padding: clamp(1rem, 3vw, 1.75rem);
-  border-top: 3px solid var(--sl-color-accent);
-}
-.docs-start h2 { margin: 0; }
-.docs-start p, .docs-directory p { line-height: 1.55; }
-.docs-start a, .docs-directory a { text-underline-offset: .18em; }
-.docs-start .docs-primary, .docs-start .docs-secondary { display: block; width: fit-content; font-weight: 600; }
-.docs-start img { width: 100%; height: auto; border-radius: .4rem; box-shadow: 0 3px 16px #0002; }
-.docs-directory { display: grid; gap: .9rem; }
-.docs-directory section { padding: 1.25rem; }
-.docs-directory h3 { margin: 0; font-size: 1.35rem; }
-.docs-directory section a { display: block; margin-top: .5rem; }
-@media(min-width: 44rem) {
-  .docs-directory { grid-template-columns: 1fr 1fr; }
-  .docs-start { grid-template-columns: 1fr 1fr; }
-  .docs-directory section, .docs-start > a { margin-top: 0; }
+.docs-directory h2 { font-size:1.48rem; margin:0; line-height:1.15; }
+.docs-directory p { color:var(--sl-color-gray-2); line-height:1.5; margin:.8rem 0 1rem; }
+.docs-directory a { display:block; width:fit-content; color:var(--sl-color-text-accent); text-decoration:none; margin-top:.4rem; }
+.docs-directory a:first-of-type { font-weight:650; }
+.docs-directory a:hover { text-decoration:underline; text-underline-offset:.2em; }
+.sl-markdown-content :is(td,th) code { overflow-wrap:anywhere; }
+@media(min-width:44rem) {
+  .docs-directory { grid-template-columns:1fr 1fr; }
+  .docs-directory section { display:grid; grid-template-rows:auto 1fr auto auto auto; margin:0; }
 }

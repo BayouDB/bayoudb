@@ -1,0 +1,49 @@
+---
+const stages = [
+  { title: 'Match', detail: 'Look up the event name in the index.', value: 'match_completed' },
+  { title: 'Extract', detail: 'Run the selected Zen rules in Rust.', value: '4200 ms → 4.2 s' },
+  { title: 'Store', detail: 'Group observations in ClickHouse.', value: '30 s per label set' },
+  { title: 'Query', detail: 'Merge the groups a chart needs.', value: 'p99 by region' },
+];
+---
+<figure class="pipeline not-content">
+  <figcaption>Queue time <span>·</span> From JSON to Grafana</figcaption>
+  <ol>
+    {stages.map(({title,detail,value},i) => (
+      <li>
+        <div class="rail"><span>0{i+1}</span></div>
+        <div><strong>{title}</strong><p>{detail}</p><code>{value}</code></div>
+      </li>
+    ))}
+  </ol>
+</figure>
+
+<style>
+  .pipeline {
+    --line:var(--rule,var(--sl-color-gray-5));
+    --accent:var(--ember,var(--sl-color-text-accent));
+    --subtle:var(--muted,var(--sl-color-gray-2));
+    --font:var(--mono,var(--sl-font-mono));
+    margin:0; border:1px solid var(--line); background:var(--ink,var(--sl-color-bg-nav));
+    container-type:inline-size;
+  }
+  :global(.sl-markdown-content) .pipeline { margin:1.5rem 0; }
+  figcaption { font:500 .75rem/1.5 var(--font); color:var(--accent); border-bottom:1px solid var(--line); padding:1rem 4%; }
+  figcaption span { margin:0 .3em; }
+  ol { margin:0; padding:4%; list-style:none; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .rail { display:flex; align-items:center; gap:.65rem; margin-bottom:1rem; }
+  .rail span { font:500 .85rem/1 var(--font); display:grid; place-items:center; width:2.35rem; height:2.35rem; border:1px solid var(--accent); color:var(--accent); border-radius:50%; }
+  li:not(:last-child) .rail::after { content:''; flex:1; height:9px; margin-right:.65rem; background:var(--accent); clip-path:polygon(0 45%,calc(100% - 7px) 45%,calc(100% - 10px) 0,100% 50%,calc(100% - 10px) 100%,calc(100% - 7px) 55%,0 55%); }
+  strong { font:500 clamp(1.35rem,3.5cqw,2rem)/1.2 var(--serif,"Fraunces",serif); letter-spacing:-.03em; }
+  p { max-width:21ch; margin:.6rem 1.1rem .8rem 0; color:var(--subtle); font-size:.94rem; line-height:1.45; }
+  code { font:500 clamp(.72rem,1.7cqw,.86rem)/1.5 var(--font); color:var(--accent); }
+  @container (max-width: 40rem) {
+    ol { grid-template-columns:1fr; padding:1.4rem; }
+    li { display:flex; gap:1rem; }
+    li:not(:last-child) { padding-bottom:1.5rem; }
+    .rail { flex-direction:column; margin:0; }
+    li:not(:last-child) .rail::after { width:1px; margin:0 0 -.9rem; clip-path:none; }
+    p { margin:.2rem 0; max-width:none; }
+    code { font-size:.82rem; }
+  }
+</style>

@@ -1,0 +1,91 @@
+---
+title: Align inputs and time windows
+description: Choose the base input, map labels, broadcast totals, compare periods and diagnose missing points in saved equations and panel formulas.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import DocFigure from '../../../components/DocFigure.astro';
+import screenshot from '../../../assets/docs/formula-editor.webp';
+
+Suppose **60 people played on mobile in Europe**. Is that 60% of the audience or 24%? Both answers can be right. The denominator determines which question the equation answers.
+
+## Try three denominators
+
+In Grafana choose **Formula**. Add the same version of `active_players` twice. For both inputs choose approximate distinct, no filters and **Entire range (stat)**. Split A by `region` and `platform`. Enter `100 * A / B`. Change only the split on B.
+
+<Tabs>
+  <TabItem label="Within a region">
+
+    **B splits by region.** Europe has 100 distinct players across all platforms. Every European row receives that same denominator. The mobile share is **60 ÷ 100 = 60%**.
+
+  </TabItem>
+  <TabItem label="Global share">
+
+    **B uses None · total.** All regions together have 250 distinct players. Every row receives 250. The mobile group in Europe accounts for **60 ÷ 250 = 24%** of everyone.
+
+  </TabItem>
+  <TabItem label="Same split">
+
+    **B splits by region and platform.** Both inputs now select the same people at the same level. The answer is **60 ÷ 60 = 100%**. A flat 100% chart often means you grouped the denominator too finely.
+
+  </TabItem>
+</Tabs>
+
+These are illustrative counts. The demo includes people who play on several platforms. A person can appear in two numerators and only once in the merged denominator. Shares can sum to more than 100%.
+
+<DocFigure image={screenshot} alt="Grafana formula with A split by region and platform and B set to None · total.">The global denominator is computed once for the window and reused across the groups in A. This reuse is called broadcasting.</DocFigure>
+
+## How BayouDB evaluates a formula
+
+1. **Select observations.** For each input, resolve its pinned metric version, shift its time window and apply its filters.
+2. **Aggregate independently.** Merge buckets and labels down to each input’s requested grouping. A sum, a distinct estimate and a percentile each use their own states.
+3. **Start with the base input.** Its combinations of time and labels are the only possible output rows. Another input cannot introduce a new group.
+4. **Align other inputs.** Match the labels they share and broadcast across the others. Resolve missing values using the policy below.
+5. **Calculate.** Evaluate the arithmetic once per remaining row. The entire calculation runs in ClickHouse. Nothing gets inserted into metric history.
+
+### Match names and values
+
+In a saved equation open **Alignment and dimensions**. Suppose your base input has `region` and `platform`, but another metric calls the region `datacenter`. Name an output dimension `region`, map `datacenter` to it and broadcast the second input over `platform`. BayouDB compares the actual strings. Renaming the label cannot make `eu-west` equal `Europe`.
+
+A Grafana panel formula matches by exact label name. The first input in the list determines the result, even after reordering. Each later split must be a subset of that first split. Apply filters separately to each row. Filtering only A to mobile and leaving B unfiltered deliberately changes the denominator.
+
+### Missing data and zero
+
+Suppose you want a failure percentage for every region. Use **attempts as the base** and failures as the other input, with `100 * failures / attempts`. If you started from failures, a region with no failure row could never appear.
+
+| Attempts | Failures | Default omit | Explicit zero on failures |
+| ---: | ---: | ---: | ---: |
+| 100 | 4 | 4% | 4% |
+| 100 | missing | gap | 0% |
+| 0 | 0 | gap | gap |
+| missing | 4 | gap | gap |
+
+Only saved equations can fill an absent non-base value with zero. Use that policy only when collection guarantees that silence means zero. Missing instrumentation can otherwise look like perfect reliability. A missing base row, an undefined analysis or division by zero still leaves a gap. There is no interpolation.
+
+When every session carries a crash flag, the [single-metric crash rate](../equations/) avoids this ambiguity altogether.
+
+## Compare periods
+
+For a change in average wait over one hour, use two inputs of `queue_seconds` with **avg** and identical grouping. Leave A unshifted. Set B’s offset to **3600 seconds** and enter `A - B`. For a relative percentage change use `100 * (A - B) / B`.
+
+- In **Time series**, a point at 14:10 compares with 13:10. Earlier observations shift forward onto the requested timeline.
+- In **Whole range**, a 14:00–15:00 read compares two complete windows after merging each. Positive values mean waits increased.
+- To compare with yesterday use 86400 seconds. Offsets are fixed durations. The same local hour can move during a daylight-saving change. The Docker demo initially has only one hour of history.
+
+A positive offset must be a multiple of the input’s stored width. A query-level offset adds to saved input offsets, up to 366 days in total. Completion checks use each input’s actual source time.
+
+## Pick a valid resolution
+
+For time series take the least common multiple of all stored widths. With 30-second and 45-second inputs the common width is **90 seconds**. Both 90 and 180 work. Neither 45 nor 60 can contain a whole number of both inputs’ buckets. For a whole-range read, omit the interval.
+
+## What you can compose
+
+| Capability | Grafana panel formula | Published equation |
+| --- | --- | --- |
+| Inputs | 1–4 numbered base versions, A–D | 1–8 pinned base versions in one namespace |
+| Output labels | First input’s split | Named dimensions from a selected base input |
+| Other inputs | Same names or a subset | Explicit match, rename or broadcast per dimension |
+| Analyses inside arithmetic | Use a separate Analysis target | Up to eight named [calculations](../analysis/) |
+| Reuse | Saved with the panel | Select by name in the catalog, Grafana and Query API |
+
+Use constants, parentheses, unary minus and `+ - * /`. Use every configured input directly or through a calculation. The formula tree is limited to 64 nodes. Saved equations cannot be nested. For a more complex calculation, combine its base inputs in one definition. [Send the same arithmetic over HTTP](../calculations/) to see how the wire format works.

@@ -7,16 +7,21 @@ import DocWalkthrough from '../../../components/DocWalkthrough.astro';
 import poster from '../../../assets/docs/equation-compose.webp';
 import animation from '../../../assets/docs/compose-equation.gif';
 
-import DocFigure from '../../../components/DocFigure.astro';
-import screenshot from '../../../assets/docs/formula-editor.webp';
+**What percentage of sessions ended in a crash?** The demo already publishes `crash_rate_pct`. With read access, choose it in Grafana under **Metrics** and switch between a time series and **Entire range (stat)**. No new events are needed.
 
-Use a **base metric** for work on one event (convert milliseconds to seconds). Use an **equation** for work across observations or series (divide total failures by total attempts). An equation reads existing states at query time. It neither consumes new events nor needs its own ingest backfill.
+To see the calculation, try a panel formula. To give the definition a shared name and version, publish it from the console. Both use arithmetic on aggregated inputs. [Zen expressions](../zen/) run earlier, on individual events.
 
-## Worked example: crash rate
+## Try it in one panel
 
-The demo’s `crashed_sessions` is a numeric observation per completed session: 1 for a crash, 0 otherwise. Use its **sum** as input A and its **count** as input B. The formula is `100 * A / B`. Give both inputs the same region grouping to get a rate per region.
+In Grafana choose **Formula**. Add `crashed_sessions` twice at the same version. It records 1 for a crash and 0 for every other completed session. Use its **sum** as input A and its **count** as input B. The formula is `100 * A / B`. Give both inputs the same region grouping to get a rate per region.
 
-Suppose the first minute had one crash in ten sessions and the second had none in ninety. The two minute rates are 10% and 0%. The **entire-range** rate is 1% (one out of 100), not 5% (the mean of the two percentages). Select range mode to merge the inputs before dividing. If B is zero, there is no defined point.
+| Window | A · sum | B · count | Crash rate |
+| --- | ---: | ---: | ---: |
+| First minute | 1 | 10 | 10% |
+| Second minute | 0 | 90 | 0% |
+| Entire range | 1 | 100 | **1%** |
+
+The busy minute contributed nine times as many sessions. Averaging the two minute rates would give 5%. For a period statistic select **Entire range** so BayouDB merges the inputs before dividing. A zero denominator leaves a gap.
 
 ## Create the equation in the console
 
@@ -28,23 +33,10 @@ Suppose the first minute had one crash in ten sessions and the second had none i
 
 <DocWalkthrough poster={poster} animation={animation} title="Compose a saved crash-rate equation" alt="The equation editor pins two inputs and calculates a percentage from their aggregated values.">The console uses the aliases you assign to its inputs. The walkthrough uses crashes and sessions and previews a whole-range result per region and platform.</DocWalkthrough>
 
-## Decide where the formula belongs
+## Maintain the published definition
 
-| | Panel formula | Saved equation |
-| --- | --- | --- |
-| Ownership | Lives with one Grafana target; good for exploration | Published, named definition in a namespace; reusable across clients |
-| Group alignment | First input defines the groups. Later inputs group by the same labels or a subset. | Choose a base input, name the output dimensions, and explicitly map or broadcast the other inputs. |
-| Missing input | Missing data omits the point | Non-base inputs can omit or use explicit zero; choose zero only if absence really means none. |
-| Query surface | `POST /api/query/v1/equation` | `POST /api/query/v1`, source kind `derived_metric` |
+Review changes under **Metrics**. A saved equation pins its source versions. A new source version can mark it **needs review** while the old pin remains queryable. Compare the expression, unit, population and label mappings. Check a fixed historical interval and a recent one before re-pinning and publishing. An old version can stop receiving data. An unavailable dependency fails the query.
 
-**Broadcast** means reuse a coarser value for each matching finer group. For example, divide distinct players by region and platform by a denominator grouped only by region. That produces each platform’s share of its own region, not its share of all players. Players active on multiple platforms can belong to several groups; the shares need not sum to 100%.
+Keep inputs in one namespace. A published equation cannot move, and a base metric referenced by any retained equation version cannot move either. A rename preserves identity.
 
-<DocFigure image={screenshot} alt="Grafana formula inputs with region and platform selected for A and None · total selected for B.">The demo’s player-share formula broadcasts one overall distinct population (B) across the region/platform groups in A.</DocFigure>
-
-## Publish and maintain a saved equation
-
-Select inputs from the same namespace, pin their versions, and choose an aggregation per input. Set the base input, confirm output dimensions and the matching or broadcast behavior for each additional input, then preview the formula before publishing. Group and filter a published equation by its **output dimension names**, not by an unmapped input label.
-
-For time series, input bucket boundaries must line up: 30-second and 45-second inputs produce a minimum 90-second output. For whole-range stats there is no common time bucket to choose.
-
-When an input gets a new version, the equation may say **needs review**. An intact old pin still answers the old question. Inspect the changed value, units, granularity, and label mappings before re-pinning and publishing. An unavailable dependency fails the request rather than silently dropping that input.
+[Try three different denominators](../alignment/) for the same population, then [combine an analysis with arithmetic](../analysis/).

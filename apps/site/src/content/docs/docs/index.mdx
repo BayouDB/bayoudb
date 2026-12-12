@@ -1,28 +1,49 @@
 ---
 title: BayouDB documentation
-description: Learn to turn JSON events into versioned metrics, publish equations, and investigate them in Grafana.
+description: Choose a path through BayouDB for dashboard readers, metric authors, developers and deployment administrators.
 tableOfContents: false
+pagination: false
 ---
 
-import dashboard from '../../../assets/docs/player-dashboard.webp';
+BayouDB turns JSON events into time series. Your services send events over HTTP. You choose what to measure as events arrive, then query the results in Grafana or through the API.
 
-BayouDB turns incoming JSON into time series. Producers send events to one ingest endpoint. In the console, you choose which events to measure, which values to collect, and which dimensions to keep for queries.
-
-<section class="docs-start">
-  <div>
-    <h2>From event to chart</h2>
-    <p>Run Starfall Arena, pick a completed session from the catalog, and measure its frame rate. Finish with a Grafana chart that compares mobile, console, and PC players.</p>
-    <a class="docs-primary" href="./quickstart/">Launch the local demo →</a>
-    <a class="docs-secondary" href="./first-metric/">Create your first metric →</a>
-  </div>
-  <a href="./grafana/" aria-label="Read the Grafana panel guide"><img src={dashboard.src} alt="Starfall Arena player analytics in Grafana" width={dashboard.width} height={dashboard.height}/></a>
-</section>
-
-## Work with BayouDB
-
-<div class="docs-directory">
-  <section><h3>Collect events</h3><p>Route incoming JSON and turn matching payloads into observations.</p><a href="./producers/">Send a batch</a><a href="./descriptors/">Understand descriptor matching</a><a href="./authoring/">Define values and labels</a><a href="./metric-recipes/">Use a metric recipe</a></section>
-  <section><h3>Explore measurements</h3><p>Compare populations, calculate rates, and select an aggregation that preserves the meaning of a measurement.</p><a href="./grafana/">Build a Grafana panel</a><a href="./equations/">Compose a saved equation</a><a href="./analysis/">Analyze populations and trends</a><a href="./query-api/">Query over HTTP</a></section>
-  <section><h3>Understand stored data</h3><p>Trace an event through the engine and learn what you can still change after collection.</p><a href="./how-it-works/">Follow the write and read paths</a><a href="./data-model/">Identify a series</a><a href="./rollups/">Merge time buckets</a><a href="./history/">Plan historical coverage</a></section>
-  <section><h3>Operate an instance</h3><p>Connect storage, grant access, and follow a missing point from ingestion through to a dashboard.</p><a href="./deployment/">Install and verify BayouDB</a><a href="./access/">Choose credentials</a><a href="./alerts/">Configure alert evaluation</a><a href="./troubleshooting/">Investigate missing data</a></section>
+<div class="docs-directory not-content">
+  <section>
+    <h2>Query existing metrics</h2>
+    <p>Find out which platforms had the longest queue times. Start with a dashboard and read access.</p>
+    <a href="./query/">Investigate a spike →</a>
+    <a href="./grafana/">Build a Grafana panel</a>
+    <a href="./query-api/">Run a query with curl</a>
+  </section>
+  <section>
+    <h2>Define a metric</h2>
+    <p>Measure frame rate from a session event, or send your own JSON and preview a rule.</p>
+    <a href="./first-metric/">Create your first metric →</a>
+    <a href="./producers/">Connect a producer</a>
+    <a href="./zen/">Filter and transform arrays with Zen</a>
+  </section>
+  <section>
+    <h2>Build an equation</h2>
+    <p>Turn existing metrics into a shared crash rate, compare days or estimate audience overlap.</p>
+    <a href="./equations/">Calculate a percentage →</a>
+    <a href="./alignment/">Match groups and handle gaps</a>
+    <a href="./analysis/">Explore sets, SLOs and trends</a>
+  </section>
+  <section>
+    <h2>Run a deployment</h2>
+    <p>Install BayouDB, connect storage and verify the path from producer to chart.</p>
+    <a href="./deployment/">Choose an installation →</a>
+    <a href="./access/">Grant access and rotate keys</a>
+    <a href="./operations/">Plan upgrades and recovery</a>
+  </section>
 </div>
+
+## New to BayouDB?
+
+[Run Starfall Arena](./quickstart/) to explore a local game simulation with live traffic and three Grafana dashboards. The examples also work as a guide to an existing instance. Substitute your own namespace, metric and labels.
+
+[Look inside the engine](./how-it-works/) to see how one event reaches several metrics, why unrelated rules cost no expression evaluations, and what you can change after collection.
+
+## Missing a point?
+
+[Check a query first](./troubleshooting/). If you operate the instance, [trace a write](./monitoring/) from the producer’s acknowledgement to the stored observation.

@@ -3,7 +3,16 @@ title: Monitor ingestion and storage
 description: Use the overview, request diagnostics and optional OpenTelemetry metrics to locate a collection failure.
 ---
 
-Start in **Overview** for an organization-wide traffic question. Select a namespace when investigating a metric. One incoming event can match several definitions or emit many array items, so the two views count different things.
+import DocFigure from '../../../components/DocFigure.astro';
+import traffic from '../../../assets/docs/overview-traffic.png';
+
+**Did we lose data, or are we comparing different counts?** Start in **Overview → All namespaces**. The top row counts incoming events for the organization. Select a namespace to investigate the observations collected by its current metric versions.
+
+<DocFigure image={traffic} alt="Overview showing 2.6 million accepted events and 12.7 million stored observations in the default namespace.">This run loaded a full day of demo traffic. Each match feeds several metrics, some of which collect a value per player. Stored observations can outnumber accepted events. The three equations contribute no writes.</DocFigure>
+
+**Hourly** and **Daily** cover the last hour and 24 hours, including the current minute. The view refreshes every 30 seconds. It uses arrival activity. A backdated match can register here now while its chart point appears days ago. The counters are operational estimates and retries count again.
+
+## Locate the first unexpected count
 
 | Question | Signal | Interpretation |
 | --- | --- | --- |
@@ -15,9 +24,11 @@ Start in **Overview** for an organization-wide traffic question. Select a namesp
 
 ## Trace a specific request
 
+Start with `GET /health` for engine liveness and `GET /ready` for readiness. A live process can still be waiting for a snapshot or storage verification. Compare the installed snapshot with the expected change before sending a probe.
+
 Use a synthetic event with a known measurement and label set. Preview it first. For a real write, send it once with `ack=committed&diagnostics=summary`. Record the snapshot version, matched descriptors, evaluated candidates and emitted rows. Inspect the group results. Query the current version around the event's metric time with no filters. Add the expected filter only after establishing the baseline.
 
-If the producer lost the response, its write may already have succeeded. Avoid using another copy of the same batch as a health probe. The [producer guide](../producers/) explains retry indices and partial delivery.
+If the producer lost the response, its write may already have succeeded. Avoid using another copy of the same batch as a health probe. See a [complete example with expected counts](../how-it-works/). The [producer guide](../producers/) explains retry indices and partial delivery.
 
 ## Export engine metrics
 

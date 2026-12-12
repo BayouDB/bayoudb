@@ -6,7 +6,9 @@ description: Follow a JSON event from typed selectors through the shared path in
 import DocFigure from '../../../components/DocFigure.astro';
 import rules from '../../../assets/docs/descriptor-selectors.webp';
 
-A descriptor answers “which family does this event belong to?” A binding answers “which members of that family should reach this metric?” A filter answers a question about the payload after the engine has selected the metric. These decisions happen in that order.
+When a producer is already sending JSON, open **Event catalog**. An event under **Unclaimed** needs a descriptor. An event under **Matched** already has a family. You can create a metric from that sample without adding another descriptor.
+
+A **selector** decides whether an event belongs to a family. A **binding** selects the members of that family eligible for a metric. Only then does a **filter** test conditions such as `device.fps < 30`.
 
 ## Follow one event
 
@@ -84,4 +86,4 @@ With the seeded Starfall Arena descriptor and its event-name bindings, send each
 | `{"source":"docs_test","kind":"ping"}` | 1 | 0 | 0 | 0 |
 | `{"game":"starfall_arena","eventName":"docs_ping"}` | 1 | 1 | 0 | 0 |
 
-The second event passes both selectors. None of the seeded metrics binds `docs_ping`, so the engine skips every metric expression. The event can still become a matched catalog sample. If you add an unbound metric to this descriptor, repeat the second request and expect its candidate count to increase.
+The second event passes both selectors. None of the seeded metrics binds `docs_ping`, so the engine skips every metric expression. The event can still become a matched catalog sample. If you add an unbound metric to this descriptor, repeat the second request and expect its candidate count to increase. [Trace a match with 11 observations](../how-it-works/) to see the other end of the spectrum.
