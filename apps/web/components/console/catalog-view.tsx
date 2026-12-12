@@ -9,6 +9,7 @@ import { api, catalogBase, decodePayload, keyValueText, type CatalogPayload, typ
 import { CATALOG_EXPLORER_PAGE_SIZE, catalogEntryId, type CatalogExplorerEntry, type CatalogExplorerPage, type CatalogExplorerRequest } from "@/lib/catalog/explorer-contract";
 import { DataTable } from "./data-table";
 import { PayloadView } from "./payload-view";
+import { checkoutJson } from "@/lib/ui/checkout-example";
 import { useFirstRun } from "./first-run-provider";
 import { Pane, Surface, Toolbar, View, ViewHeader } from "./primitives";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -34,18 +35,21 @@ function EmptyState({ title, description }: { title: string; description: string
   return <Empty><EmptyHeader><EmptyTitle>{title}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty>;
 }
 
-export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnmatchedCatalog, canSendTestEvent = false, initialScope, initialDescriptorId, initialKeyHash }: {
+export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnmatchedCatalog, canSendTestEvent = false, canCreateDescriptor, canCreateMetric, initialScope, initialDescriptorId, initialKeyHash }: {
   descriptors: Descriptor[];
   canReadDescriptorCatalog: boolean;
   canReadUnmatchedCatalog: boolean;
   canSendTestEvent?: boolean;
+  canCreateDescriptor?: boolean;
+  canCreateMetric?: boolean;
   initialScope?: "descriptor" | "unmatched";
   initialDescriptorId?: string;
   initialKeyHash?: string;
 }) {
   const journey = useFirstRun();
   const queryClient = useQueryClient();
-  const defaultScope = initialScope === "unmatched" && canReadUnmatchedCatalog ? "unmatched" : canReadDescriptorCatalog ? "descriptor" : "unmatched";
+  const showUnclaimed = initialScope === "unmatched" || (!initialScope && !initialDescriptorId && descriptors.length === 0);
+  const defaultScope = canReadUnmatchedCatalog && (showUnclaimed || !canReadDescriptorCatalog) ? "unmatched" : "descriptor";
   const defaultDescriptor = descriptors.find(item => item.id === initialDescriptorId) ?? descriptors[0];
   const [scope, setScope] = useState<CatalogExplorerRequest["scope"]>(defaultScope);
   const [descriptorId, setDescriptorId] = useState(defaultDescriptor?.id ?? "");
@@ -105,9 +109,9 @@ export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnma
   const selectionId = selected ? catalogEntryId(selected) : null;
 
   return <View>
-    <ViewHeader title="Event catalog" caption={<span className="hidden md:inline">Explore retained event samples</span>} actions={<>
+    <ViewHeader title="Event catalog" caption={<span className="hidden md:inline">Inspect sampled JSON and turn matching events into metrics.</span>} actions={<>
       <Button variant="outline" size="sm" disabled={!canRead || query.isFetching} onClick={refresh} aria-label="Refresh event catalog"><RefreshCw /><span className="hidden sm:inline">Refresh</span></Button>
-      {canSendTestEvent ? <Button variant="outline" size="sm" aria-label="Send test event" onClick={() => journey.openSender({ eventJson: payloadJson || journey.seed?.eventJson || "{}", descriptorId: selected?.kind === "descriptor" ? selected.scopeId : null, descriptorName: selected?.kind === "descriptor" ? selected.sourceName : null, keyHash: selected?.keyHash ?? null, requiredSnapshotVersion: null, metric: null, equation: null })}><Send /><span className="hidden md:inline">Send test event</span></Button> : null}
+      {canSendTestEvent ? <Button variant="outline" size="sm" aria-label="Send test event" onClick={() => journey.openSender({ eventJson: payloadJson || journey.seed?.eventJson || checkoutJson, descriptorId: selected?.kind === "descriptor" ? selected.scopeId : null, descriptorName: selected?.kind === "descriptor" ? selected.sourceName : null, keyHash: selected?.keyHash ?? null, requiredSnapshotVersion: null, metric: null, equation: null })}><Send /><span className="hidden md:inline">Send test event</span></Button> : null}
     </>} />
     <Toolbar>
       <div className="relative min-w-48 flex-1 max-w-xl">
@@ -127,12 +131,12 @@ export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnma
     </Toolbar>
     {!canRead ? <Surface center label="Event catalog access"><EmptyState title="Event catalog access is unavailable" description="You need permission to view matched or unclaimed samples." /></Surface> :
       <Surface label="Event catalog">
-        <div className={`grid h-full min-h-0 min-w-0 gap-3 bg-background p-3 ${selected ? "min-[1100px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]" : "grid-cols-1"}`}>
+        <div className={`grid h-full min-h-0 min-w-0 gap-4 bg-background px-(--gutter) pb-(--gutter) ${selected ? "min-[1100px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]" : "grid-cols-1"}`}>
           <div className={`grid min-h-0 min-w-0 ${selected ? "max-[1099px]:hidden" : ""}`}><Pane title="Events" aside={<span className="font-normal text-muted-foreground">Retained samples · 50 per page</span>}>
             <div className="flex h-full min-h-0 min-w-0 flex-col">
               {query.isError ? <Alert variant="danger" className="m-3"><AlertDescription>{message(query.error)} <Button size="xs" variant="outline" onClick={() => void query.refetch()}>Retry</Button></AlertDescription></Alert> : null}
               <div aria-busy={query.isFetching || pendingSearch} className={`min-h-0 flex-1 overflow-auto ${pendingSearch ? "opacity-50 pointer-events-none" : ""}`}>
-                {query.isLoading ? <div className="grid min-h-56 place-items-center"><Spinner aria-label="Loading event catalog" /></div> : query.isError && !page ? null : <DataTable tableClassName="table-fixed" label="Events" rows={page?.entries ?? []} columns={columns} getRowId={catalogEntryId} selectedId={selectionId} onSelect={pendingSearch ? undefined : setSelected} empty={<EmptyState title={debouncedSearch ? "No events match your search" : "No retained events"} description={debouncedSearch ? "Try another event name or field, or broaden the descriptor and scope filters." : "Samples appear as traffic arrives. Sampling must be enabled on the engine; event archiving is a separate setting."} />} />}
+                {query.isLoading ? <div className="grid min-h-56 place-items-center"><Spinner aria-label="Loading event catalog" /></div> : query.isError && !page ? null : <DataTable inset tableClassName="table-fixed" label="Events" rows={page?.entries ?? []} columns={columns} getRowId={catalogEntryId} selectedId={selectionId} onSelect={pendingSearch ? undefined : setSelected} empty={<EmptyState title={debouncedSearch ? "No events match your search" : "No retained events"} description={debouncedSearch ? "Try another event name or field, or broaden the descriptor and scope filters." : "Send a test event and refresh. If nothing appears, check your filters and confirm that sampling is enabled on the engine."} />} />}
               </div>
               <div className="flex shrink-0 items-center gap-2 border-t px-3 py-2 text-xs">
                 <span className="text-muted-foreground" role="status">{query.isFetching || pendingSearch ? "Loading events…" : page?.entries.length ? `Showing ${(cursors.length - 1) * CATALOG_EXPLORER_PAGE_SIZE + 1}–${(cursors.length - 1) * CATALOG_EXPLORER_PAGE_SIZE + page.entries.length}${page.nextCursor ? " · more available" : ""}` : "0 events"}</span>
@@ -146,7 +150,9 @@ export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnma
           {selected ? <Pane title="Event details" aside={<Button size="icon-xs" variant="ghost" aria-label="Close event details" onClick={resetSelection}><X /></Button>} pad>
             {!validSelection || payloadQuery.isError ? <div className="grid gap-3"><EmptyState title="Requested retained sample is unavailable" description={payloadQuery.isError ? message(payloadQuery.error) : "This link does not identify an accessible sample."} />{validSelection ? <Button variant="outline" size="sm" onClick={() => void payloadQuery.refetch()}>Retry payload</Button> : null}</div> : payloadQuery.isLoading ? <Spinner aria-label="Loading retained payload" /> : data && "oversized" in data ? <EmptyState title="Payload is too large to display" description={`${data.oversized.encodedBytes.toLocaleString()} encoded bytes exceed the response limit.`} /> : payload ? <div className="grid min-w-0 gap-4">
               <div className="flex flex-wrap items-center gap-2"><Braces className="size-4 text-muted-foreground" /><div className="grid min-w-0 flex-1 gap-1"><h2 className="truncate font-mono text-sm font-medium">{eventIdentity({ kind: selected.kind, keys: Object.entries(payload.keyValues).sort(([left], [right]) => left.localeCompare(right)).slice(0, 3).map(([path, value]) => ({ path, value: value.slice(0, 256) })) })}</h2><span className="text-xs text-muted-foreground">{selected.sourceName}</span></div><Badge variant={selected.kind === "unmatched" ? "warn" : "off"}>{selected.kind === "unmatched" ? "Unclaimed" : "Matched"}</Badge></div>
-              <Link className={buttonVariants({ size: "sm", className: "justify-self-start" })} href={selected.kind === "unmatched" ? `/descriptors/new?source=unmatched&key=${selected.keyHash}` : `/metrics/new?descriptor=${selected.scopeId}&key=${selected.keyHash}`}>{selected.kind === "unmatched" ? "Create descriptor from event" : "Create Metric"}</Link>
+              {selected.kind === "unmatched"
+                ? canCreateDescriptor && <Link className={buttonVariants({ size: "sm", className: "justify-self-start" })} href={`/descriptors/new?source=unmatched&key=${selected.keyHash}`}>Create descriptor from event</Link>
+                : canCreateMetric && descriptors.some(item => item.id === selected.scopeId && item.enabled) && <Link className={buttonVariants({ size: "sm", className: "justify-self-start" })} href={`/metrics/new?descriptor=${selected.scopeId}&key=${selected.keyHash}`}>Create Metric</Link>}
               <Tabs key={selectionId} defaultValue="payload">
                 <TabsList><TabsTrigger value="payload">Payload</TabsTrigger><TabsTrigger value="details">Identity & retention</TabsTrigger></TabsList>
                 <TabsContent value="payload"><PayloadView json={payloadJson} label="Retained event payload" /></TabsContent>

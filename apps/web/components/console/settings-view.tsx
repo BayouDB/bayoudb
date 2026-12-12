@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { StorageSettings } from "./storage-settings";
 import type { ConnectionView } from "@/lib/storage/types";
 import { useState } from "react";
@@ -44,14 +45,15 @@ export function SettingsView({ initialConnectedClients, storage }: { initialConn
   }
 
   return (
-    <View>
+    <View hasToolbar={false}>
       <ViewHeader title="Settings" caption="Storage and connected clients" />
-      {storage && <StorageSettings initialConnection={storage.connection} />}
-      <Surface label="Connected MCP clients">
+      <Surface pad label="Settings">
+        <div className="grid min-w-0 items-start gap-5 xl:grid-cols-2">
+        {storage && <StorageSettings initialConnection={storage.connection} />}
         <Pane title="Connected MCP clients" aside={<span className="font-mono tabular-nums">{clients.length}</span>} pad>
           <div className="grid min-w-0 gap-3">
             <p className="text-xs text-muted-foreground">
-              Sampling is enabled by default and is controlled when the engine starts. BayouDB does not send retained payloads to an AI provider; connect AI clients through MCP.
+              Review the clients you have authorized to use BayouDB. <Link href="/mcp" className="text-primary-text hover:underline">Connect a client →</Link>
             </p>
             {clients.length === 0 ? (
               <Empty>
@@ -88,6 +90,7 @@ export function SettingsView({ initialConnectedClients, storage }: { initialConn
             {message ? <Alert><AlertDescription>{message}</AlertDescription></Alert> : null}
           </div>
         </Pane>
+        </div>
       </Surface>
       {dialog}
     </View>

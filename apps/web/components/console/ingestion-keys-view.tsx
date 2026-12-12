@@ -40,6 +40,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
+import { checkoutEvent } from "@/lib/ui/checkout-example";
 import { copyTextToClipboard } from "@/lib/ui/clipboard";
 import { formatLocalTimestamp } from "@/lib/ui/time";
 import { useConfirmationDialog } from "./confirmation-dialog";
@@ -56,16 +57,11 @@ type CreatedKey = { name: string; apiKey: string };
 const ingestionKeysQueryKey = ["control", "ingestion-keys"] as const;
 
 function ingestExample(ingestUrl: string, apiKey: string | null): string {
+  const authorization = apiKey ? `'Authorization: Bearer ${apiKey}'` : '"Authorization: Bearer $BAYOU_INGEST_KEY"';
   return `curl --request POST '${ingestUrl}' \\
-  --header 'Authorization: Bearer ${apiKey ?? "$BAYOU_INGEST_KEY"}' \\
+  --header ${authorization} \\
   --header 'Content-Type: application/json' \\
-  --data '[
-    {
-      "eventName": "checkout.completed",
-      "appName": "storefront",
-      "duration_ms": 42
-    }
-  ]'`;
+  --data '${JSON.stringify([checkoutEvent], null, 2)}'`;
 }
 
 export function IngestionKeysView({
@@ -258,7 +254,7 @@ export function IngestionKeysView({
     <View>
       <ViewHeader
         title="Ingestion keys"
-        caption="Producer bearer credentials for the ingestion endpoint"
+        caption="Give each app its own key to send events over HTTP."
         actions={
           <>
             <Button
@@ -287,8 +283,11 @@ export function IngestionKeysView({
         <span className="font-mono tabular-nums">{activeKeys}</span>
         <span className="text-muted-foreground">Revoked</span>
         <span className="font-mono tabular-nums">{keys.length - activeKeys}</span>
-        <span className="ml-auto text-muted-foreground">POST</span>
-        <code className="font-mono">{ingestUrl}</code>
+        <div className="flex min-w-0 items-center gap-2 sm:ml-auto">
+          <span className="text-muted-foreground">POST</span>
+          <code className="font-mono">{ingestUrl}</code>
+          <Button size="icon-xs" variant="ghost" aria-label="Copy ingest endpoint" onClick={() => void copy(ingestUrl, "Endpoint copied.")}><Clipboard /></Button>
+        </div>
       </Toolbar>
       <Surface pad label="Ingestion key management">
         {!canRead ? (
@@ -301,24 +300,23 @@ export function IngestionKeysView({
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="grid gap-3">
+          <div className="grid min-w-0 grid-cols-1 gap-4">
             {message || queryMessage ? (
               <Alert variant={keysQuery.error ? "danger" : "default"}>
                 <AlertDescription>{message ?? queryMessage}</AlertDescription>
               </Alert>
             ) : null}
 
-            <Collapsible className="rounded-lg border bg-card">
-              <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
+            <Collapsible defaultOpen={keys.length === 0} className="rounded-lg border bg-card">
+              <CollapsibleTrigger className="flex w-full items-center gap-2 px-5 py-4 text-left text-sm font-semibold before:font-mono before:text-muted-foreground before:content-['›'] data-[panel-open]:before:rotate-90">
                 Send your first event
               </CollapsibleTrigger>
-              <CollapsibleContent className="space-y-2 px-3 pb-3 pl-7 text-xs leading-relaxed text-muted-foreground">
+              <CollapsibleContent className="space-y-3 px-5 pb-5 text-sm leading-relaxed text-muted-foreground">
                 <p>
-                  Create a key for each producer or environment. The plaintext is shown only once.
-                  POST JSON directly to the engine and authenticate with the key as a Bearer token.
+                  Create a key for each app or environment. Copy it when it appears and keep it private.
                 </p>
-                <p>Send one JSON object or batch multiple objects in an array. Batching is recommended.</p>
-                <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                <p>Set <code>BAYOU_INGEST_KEY</code> in your shell to the saved key. Run this example, then check incoming events on Overview. Send one object or a batch in an array.</p>
+                <pre className="overflow-x-auto rounded-lg border bg-surface-inset p-4 font-mono text-xs whitespace-pre text-muted-foreground">
                   <code>{ingestExample(ingestUrl, null)}</code>
                 </pre>
               </CollapsibleContent>

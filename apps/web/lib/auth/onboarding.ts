@@ -130,7 +130,7 @@ export async function signupUsing(
     return {
       cookie: await browserSession(tx, id, org.id),
       organization: org,
-      url: "/users",
+      url: "/",
     };
   });
 }

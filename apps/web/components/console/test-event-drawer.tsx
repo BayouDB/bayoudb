@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, XIcon } from "lucide-react";
 import CodeEditor from "react-simple-code-editor";
 import { useEffect, useRef, useState } from "react";
@@ -110,6 +111,7 @@ function receiptNotice(receipt: TestEventResult | null, pending: boolean): React
 
 export function TestEventDrawer() {
   const firstRun = useFirstRun();
+  const queryClient = useQueryClient();
   const [eventJson, setEventJson] = useState(firstRun.seed?.eventJson ?? "{}");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -147,6 +149,7 @@ export function TestEventDrawer() {
     }
     const currentSeed = firstRun.seed;
     if (!currentSeed) return;
+    firstRun.setReceipt(null);
     setPending(true);
     setError(null);
     firstRun.setSeed({ ...currentSeed, eventJson });
@@ -161,7 +164,13 @@ export function TestEventDrawer() {
         }),
       });
       firstRun.setReceipt(receipt);
-      if (receipt.outcome === "report" && receipt.report.accepted > 0) firstRun.offerExample(eventJson);
+      if (receipt.outcome === "report" && receipt.report.accepted > 0) {
+        firstRun.offerExample(eventJson);
+        void queryClient.invalidateQueries({ queryKey: ["control", "ingest-overview"] });
+        void queryClient.invalidateQueries({ queryKey: ["control", "definition-activity"] });
+        void queryClient.invalidateQueries({ queryKey: ["control", "catalog-explorer"] });
+        void queryClient.invalidateQueries({ queryKey: ["control", "catalog-payload"] });
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not send the test event.");
     } finally {
@@ -174,11 +183,11 @@ export function TestEventDrawer() {
   const eventJsonValid = parseEventJson(eventJson) !== null;
 
   return (
-    <Dialog open={firstRun.isOpen} onOpenChange={(open) => { if (!open) firstRun.closeSender(); }}>
-      <DialogContent variant="drawer" initialFocus={eventRef}>
+    <Dialog open={firstRun.isOpen} onOpenChange={(open) => { if (!open && !pending) firstRun.closeSender(); }}>
+      <DialogContent variant="drawer" initialFocus={eventRef} showCloseButton={!pending}>
         <DialogHeader className="border-b p-4 pr-12">
           <DialogTitle>Send a test event</DialogTitle>
-          <DialogDescription>Send one event once and inspect each collection boundary.</DialogDescription>
+          <DialogDescription>This sends one real event. All matching metrics can record it.</DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-4 overflow-auto p-4">
           <div className="grid gap-2">
@@ -187,13 +196,17 @@ export function TestEventDrawer() {
               ref={(node) => {
                 eventRef.current = node?.querySelector("textarea") ?? null;
               }}
-              className="relative min-h-56 w-full rounded-md border border-input bg-control transition-colors hover:border-input-hover hover:bg-control-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/55"
+              className="relative min-h-40 w-full rounded-md border border-input bg-control transition-colors hover:border-input-hover hover:bg-control-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/55"
             >
               <CodeEditor
                 autoFocus
                 disabled={pending}
                 value={eventJson}
-                onValueChange={setEventJson}
+                onValueChange={next => {
+                  setEventJson(next);
+                  setError(null);
+                  firstRun.setReceipt(null);
+                }}
                 onBlur={() => {
                   const formatted = formatJson(eventJson);
                   if (formatted && formatted !== eventJson) setEventJson(formatted);
@@ -203,10 +216,10 @@ export function TestEventDrawer() {
                 tabSize={2}
                 insertSpaces
                 textareaId="test-event-json"
-                textareaClassName="min-h-56 font-mono text-sm leading-6 outline-none"
+                textareaClassName="min-h-40 font-mono text-sm leading-6 outline-none"
                 preClassName="font-mono text-sm leading-6"
                 style={{
-                  minHeight: "14rem",
+                  minHeight: "10rem",
                   fontFamily: "var(--font-mono)",
                   fontSize: "0.875rem",
                   lineHeight: "1.5rem",
@@ -224,16 +237,21 @@ export function TestEventDrawer() {
                 {eventJsonValid ? <CheckIcon aria-hidden="true" className="size-3.5" /> : <XIcon aria-hidden="true" className="size-3.5" />}
               </span>
             </div>
-            <p className="text-xs text-muted-foreground">JSON is syntax-highlighted and formatted when you leave the editor.</p>
+            <p className="text-xs text-muted-foreground">
+              {seed?.metric ? <>Checking collection for <code className="text-foreground">{seed.metric.name}</code>. Edit the JSON to match its event rules.</> : "Edit the sample or paste one JSON object. Leave out sensitive data."}
+            </p>
           </div>
           {error ? <Alert variant="danger" role="alert"><AlertTitle>Could not send test event</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null}
           <section aria-busy={pending} aria-label="Test event receipt" className="grid gap-4">
             {notice}
-            <ol aria-label="Test event status" className="grid gap-2">
+            {receipt?.outcome === "report" && !receipt.report.diagnostics.descriptor_matches && (
+              <p className="rounded-md bg-surface-inset p-3 text-sm">BayouDB accepted the event, but no descriptor recognized it. In Descriptors, choose New descriptor and add this event to your examples to build a matching rule.</p>
+            )}
+            <ol aria-label="Test event status" className="grid divide-y rounded-lg border bg-surface-inset">
               {boundaries.map((boundary, index) => (
-                <li className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 rounded-lg border p-3" key={boundary.label}>
+                <li className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-2 px-4 py-3" key={boundary.label}>
                   <span aria-hidden="true" className={`grid size-6 place-items-center rounded-full border text-xs ${boundary.tone === "ok" ? "border-status-ok-border bg-status-ok-bg text-status-ok" : boundary.tone === "danger" ? "border-status-danger-border bg-status-danger-bg text-status-danger" : boundary.tone === "warn" ? "border-status-warn-border bg-status-warn-bg text-status-warn" : "border-border bg-muted text-muted-foreground"}`}>{index + 1}</span>
-                  <span className="grid gap-0.5"><strong>{boundary.label}</strong><span className="text-sm">{boundary.text}</span></span>
+                  <span className="grid gap-0.5 sm:grid-cols-[9rem_1fr]"><strong>{boundary.label}</strong><span className="text-sm text-muted-foreground">{boundary.text}</span></span>
                 </li>
               ))}
             </ol>
@@ -260,7 +278,7 @@ export function TestEventDrawer() {
 
         </div>
         <DialogFooter className="m-0 rounded-none border-t p-4">
-          <Button variant="outline" onClick={firstRun.closeSender}>Close</Button>
+          <Button variant="outline" disabled={pending} onClick={firstRun.closeSender}>Close</Button>
           <Button disabled={pending} onClick={() => void send()}>{pending ? "Sending…" : "Send event"}</Button>
         </DialogFooter>
       </DialogContent>

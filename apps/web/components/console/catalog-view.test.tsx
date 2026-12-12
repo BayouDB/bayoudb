@@ -25,9 +25,21 @@ test("one descriptor is selected by default and payloads load only after selecti
   expect(screen.queryByText("111")).toBeNull();
   fireEvent.keyDown(row, { key: "Enter" });
   expect(await screen.findByLabelText("Retained event payload")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Create Metric" })).toBeNull();
   expect(screen.queryByText("111")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Identity & retention" }));
   expect(await screen.findByText("111")).toBeTruthy();
+});
+
+test("without descriptors the catalog opens on accessible unclaimed samples", async () => {
+  const requests: Record<string, unknown>[] = [];
+  globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(JSON.parse(init?.body as string));
+    return Response.json(empty);
+  }) as unknown as typeof fetch;
+  renderWithClient(<CatalogView descriptors={[]} canReadDescriptorCatalog canReadUnmatchedCatalog />);
+  await screen.findByText("No retained events");
+  expect(requests).toEqual([{ scope: "unmatched", search: "" }]);
 });
 
 test("server search resets pagination and empty results keep search usable", async () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowDownToLine, CircleCheck, CircleX, Folder, RefreshCw, ScanSearch } from "lucide-react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, metricBrowserUrl, type Namespace } from "./api";
@@ -24,7 +25,7 @@ function useOverview(window: OverviewWindow, metricId?: string) {
 
 const errors = (metric: OverviewMetric) => metric.filterFailed + metric.extractionFailed;
 const lastReceived = (value: string | null) => value ? new Date(value).toLocaleString() : "—";
-const cell = "px-3 py-3 font-mono tabular-nums text-right whitespace-nowrap";
+const cell = "px-4 py-4 font-mono tabular-nums text-right whitespace-nowrap";
 const link = "text-primary-text hover:underline focus-visible:outline-ring";
 
 export function NamespaceOverviewPanel({ namespaces, namespaceId }: { namespaces: Namespace[]; namespaceId?: string }) {
@@ -40,37 +41,49 @@ export function NamespaceOverviewPanel({ namespaces, namespaceId }: { namespaces
 
   return <section aria-label="Ingest overview" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-center gap-2">
-      <nav aria-label="Overview scope" className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+      <nav aria-label="Overview scope" className="flex min-w-0 items-center gap-2 text-lg font-semibold tracking-tight">
         {namespaceId ? <><Link href="/" className={link}>All namespaces</Link><span className="text-muted-foreground">/</span><span className="break-all">{namespace?.name ?? "Namespace unavailable"}</span></> : <h2>All namespaces</h2>}
       </nav>
-      <div role="group" aria-label="Summary window" className="ml-auto flex gap-1">
-        {(["hour", "day"] as const).map(w => <Button key={w} size="xs" variant={window === w ? "secondary" : "outline"} aria-pressed={window === w} onClick={() => setWindow(w)}>{w === "hour" ? "Hourly" : "Daily"}</Button>)}
+      <span className="ml-auto hidden text-xs text-muted-foreground md:inline">{windowLabel[window]} · refreshes every 30s</span>
+      <div role="group" aria-label="Summary window" className="flex gap-1 rounded-md border bg-card p-1 max-md:ml-auto">
+        {(["hour", "day"] as const).map(w => <Button key={w} size="xs" variant={window === w ? "secondary" : "ghost"} aria-pressed={window === w} onClick={() => setWindow(w)}>{w === "hour" ? "Hourly" : "Daily"}</Button>)}
       </div>
-      <span className="text-muted-foreground text-xs">{windowLabel[window]} · refreshes every 30s</span>
+      <Button variant="outline" size="icon" aria-label="Refresh overview" disabled={query.isFetching} onClick={() => void query.refetch()}>
+        <RefreshCw className={query.isFetching ? "motion-safe:animate-spin" : ""} />
+      </Button>
     </div>
     {query.error ? <Alert variant="warn"><AlertDescription className="flex items-center gap-2">Ingest statistics unavailable.<Button size="xs" variant="outline" onClick={() => void query.refetch()}>Retry</Button></AlertDescription></Alert> : !data ? <p role="status" className="text-xs text-muted-foreground">Loading ingest statistics…</p> : null}
     {namespaceId && !namespace ? <Alert variant="warn"><AlertDescription>This namespace is unavailable or you do not have access. Select All namespaces to continue.</AlertDescription></Alert> : <>
-      {!namespaceId && traffic ? <div aria-label="Organization traffic" className="rounded-lg border bg-card px-3 py-3">
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs"><h3 className="font-semibold">Organization traffic</h3><span className="text-muted-foreground">Before metric extraction · {windowLabel[window]}</span></div>
-        <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">{([
-          ["Incoming events", traffic.received], ["Accepted events", traffic.accepted],
-          ["Rejected elements", traffic.rejected], ["Unmatched events", traffic.unmatched],
-        ] as const).map(([label, count]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg tabular-nums">{number(count)}</dd>{label === "Incoming events" ? <dd className="mt-1 text-[11px] text-muted-foreground">{rate(count)} / sec · {window === "hour" ? "1h" : "24h"} average</dd> : null}</div>)}</dl>
-      </div> : null}
+      {!namespaceId && traffic && (
+        <dl aria-label="Organization traffic" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          {([
+            ["Incoming events", traffic.received, ArrowDownToLine, "text-ring", `${rate(traffic.received)} / sec · ${window === "hour" ? "1h" : "24h"} average`],
+            ["Accepted events", traffic.accepted, CircleCheck, "text-status-ok", "Valid JSON objects"],
+            ["Rejected elements", traffic.rejected, CircleX, traffic.rejected ? "text-status-danger" : "text-muted-foreground", "Skipped before matching"],
+            ["Unmatched events", traffic.unmatched, ScanSearch, traffic.unmatched ? "text-status-warn" : "text-status-info", "No matching descriptor"],
+          ] as const).map(([label, count, Icon, tone, hint]) => (
+            <div key={label} className="min-w-0 rounded-lg border bg-card p-3 sm:p-5">
+              <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Icon aria-hidden className={`size-4 shrink-0 ${tone}`} />{label}</dt>
+              <dd className="my-1.5 text-2xl font-medium tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-3xl">{number(count)}</dd>
+              <dd className="text-xs text-muted-foreground">{hint}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {namespace ? <NamespaceSummary namespace={namespace} metrics={metrics} window={window} /> : null}
       {namespace ? <Pane title={`${namespace.name} metrics`} actions={<Link className={`${link} text-xs font-normal`} href={metricBrowserUrl({ namespaceId: namespace.id, kind: "all" })}>Open catalog →</Link>}>
         {metrics?.length ? <MetricTable metrics={metrics} window={window} /> : <p className="p-4 text-xs text-muted-foreground">{data ? "No base metrics in this namespace. Equations are calculated at query time and do not ingest observations." : "Metric statistics are unavailable until the overview loads."}</p>}
       </Pane> : <Pane title="Namespaces" aside={<span className="font-mono text-muted-foreground">{namespaces.length}</span>}>
         {namespaces.length ? <table className="w-full text-xs">
           <caption className="sr-only">Namespace ingest summaries</caption>
-          <thead className="bg-surface-raised text-muted-foreground"><tr>{["Namespace", "Base metrics", "Equations", "Stored observations", "Avg / sec", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-3 py-2 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+          <thead className="bg-surface-raised text-muted-foreground"><tr>{["Namespace", "Base metrics", "Equations", "Stored observations", "Avg / sec", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-4 py-3 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
           <tbody>{namespaces.map(n => {
             const rows = data?.metrics.filter(m => m.namespaceId === n.id) ?? [];
             const stored = rows.reduce((sum, m) => sum + m.observations, 0);
             const failures = rows.reduce((sum, m) => sum + errors(m), 0);
             const last = rows.reduce<string | null>((latest, m) => m.lastSeen && (!latest || Date.parse(m.lastSeen) > Date.parse(latest)) ? m.lastSeen : latest, null);
             return <tr key={n.id} className="border-t hover:bg-muted">
-              <th scope="row" className="px-3 py-3 text-left font-normal"><Link href={`/?namespace=${encodeURIComponent(n.id)}`} className={`${link} inline-flex items-center gap-2 font-mono`}>{n.name}<span aria-hidden="true">→</span></Link></th>
+              <th scope="row" className="px-4 py-4 text-left font-normal"><Link href={`/?namespace=${encodeURIComponent(n.id)}`} className={`${link} inline-flex items-center gap-2 font-mono`}><Folder className="size-4" aria-hidden />{n.name}<span aria-hidden="true">→</span></Link></th>
               <td className={cell}>{number(n.metricCount)}</td><td className={cell}>{number(n.derivedMetricCount)}</td>
               <td className={cell}>{value(stored)}</td><td className={cell}>{data ? rate(stored) : "—"}</td><td className={`${cell} ${data && failures ? "text-status-warn" : ""}`}>{value(failures)}</td><td className={cell}>{lastReceived(last)}</td>
             </tr>;
@@ -132,9 +145,9 @@ function NamespaceSummary({ namespace, metrics, window }: {
 function MetricTable({ metrics, window }: { metrics: OverviewMetric[]; window: OverviewWindow }) {
   const rate = (value: number) => value > 0 && value / OVERVIEW_WINDOWS[window] < 0.01 ? "<0.01" : (value / OVERVIEW_WINDOWS[window]).toFixed(2);
   return <table className="w-full text-xs"><caption className="sr-only">Metric ingest statistics, {windowLabel[window].toLowerCase()}</caption>
-    <thead className="bg-surface-raised text-muted-foreground"><tr>{["Metric", "Evaluated", "Stored", "Avg / sec", "Series ≈", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-3 py-2 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+    <thead className="bg-surface-raised text-muted-foreground"><tr>{["Metric", "Evaluated", "Stored", "Avg / sec", "Series ≈", "Errors", "Last received"].map((h, i) => <th key={h} scope="col" className={`px-4 py-3 font-medium whitespace-nowrap ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
     <tbody>{metrics.map(m => <tr key={m.metricId} className="border-t hover:bg-muted">
-      <th scope="row" className="px-3 py-3 text-left font-normal"><Link className={`${link} font-mono`} href={metricBrowserUrl({ kind: "metrics", namespaceId: m.namespaceId, selected: m.definitionId })}>{m.name}</Link></th>
+      <th scope="row" className="px-4 py-4 text-left font-normal"><Link className={`${link} font-mono`} href={metricBrowserUrl({ kind: "metrics", namespaceId: m.namespaceId, selected: m.definitionId })}>{m.name}</Link></th>
       <td className={cell}>{number(m.evaluated)}</td><td className={cell}>{number(m.observations)}</td><td className={cell}>{rate(m.observations)}</td><td className={cell}>{number(m.series)}</td><td className={`${cell} ${errors(m) ? "text-status-warn" : ""}`}>{number(errors(m))}</td><td className={cell}>{lastReceived(m.lastSeen)}</td>
     </tr>)}</tbody>
   </table>;

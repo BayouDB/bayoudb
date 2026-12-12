@@ -6,13 +6,13 @@ import { signupEnabled } from "@/lib/auth/onboarding";
 import { SignupForm } from "./signup-form";
 
 export default async function SignupPage() {
-  if (await getSession()) redirect("/users");
+  if (await getSession()) redirect("/");
   return (
     <AuthCard
       title="Create your organization"
       description={
         signupEnabled()
-          ? "Create your account and invite your team to a private metrics workspace."
+          ? "Create a workspace for your events and metrics. You can invite your team later."
           : "Ask your organization administrator for an invitation to join."
       }
     >

@@ -69,6 +69,7 @@ export default async function MetricsPage({
         initialMetrics={metrics}
         initialDerived={derived}
         canWrite={namespaceId ? hasPermission(session, "definitions:write", namespaceId) : false}
+        canSend={hasPermission(session, "validation:write")}
         canQuery={namespaceId ? hasPermission(session, "queries:read", namespaceId) : false}
         grafanaConfig={readGrafanaBridgeConfig()}
       />

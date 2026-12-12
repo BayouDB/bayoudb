@@ -3,14 +3,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ChevronDown } from "lucide-react";
 
-import {
-  Surface,
-  Toolbar,
-  View,
-  ViewHeader,
-} from "@/components/console/primitives";
 import { NamespaceOverviewPanel } from "@/components/console/ingest-overview";
-import { OverviewSetup } from "@/components/console/overview-setup";
+import { GettingStarted, OverviewBanner, OverviewSetup } from "@/components/console/overview-setup";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { buttonVariants } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -18,7 +12,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { getSession } from "@/lib/auth/session";
 import { authorizedNamespaceIds, hasPermission } from "@/lib/auth/authorization";
 import { getDb } from "@/lib/db/client";
-import { cn } from "@/lib/utils";
 import {
   getMetricCatalogNavigationSummaryUsing,
   listDescriptorsUsing,
@@ -39,7 +32,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
     const canReadDefinitions = hasPermission(session, "definitions:read");
     const canReadKeys = hasPermission(session, "ingestion_keys:read");
     const canWriteDescriptors = hasPermission(session, "descriptors:write");
-    const canWriteDefinitions = hasPermission(session, "definitions:write");
+    const canWriteDefinitions = canReadDescriptors && hasPermission(session, "definitions:write");
     const definitionNamespaceScope = canReadDefinitions
       ? authorizedNamespaceIds(session, "definitions:read")
       : new Set<string>();
@@ -63,7 +56,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
       database.select({ version: snapshotState.snapshotVersion }).from(snapshotState).limit(1),
       listNamespacesUsing(database, definitionNamespaceScope),
     ]);
-    const activeDescriptors = descriptors.filter(({ enabled }) => enabled).length;
+    const activeDescriptorIds = descriptors.filter(({ enabled }) => enabled).map(item => item.id);
     const enabledMetricCount = catalog.metricCount - catalog.disabledMetricCount;
     const unscheduled = catalog.unscheduledMetrics;
     const activeKeys = keys.filter(({ revokedAt }) => !revokedAt).length;
@@ -71,80 +64,52 @@ export default async function Overview({ searchParams }: { searchParams: Promise
     const grafanaConfig = readGrafanaBridgeConfig();
     const grafanaDashboard = grafanaConfig ? grafanaDashboardUrl(grafanaConfig) : null;
 
+    const access = {
+      send: hasPermission(session, "validation:write"),
+      descriptors: canReadDescriptors && canWriteDescriptors,
+      metrics: canWriteDefinitions,
+      keys: canReadKeys,
+    };
+    const starting = !selectedNamespace && catalog.metricCount === 0 && (access.descriptors || access.metrics);
+    const preferredNamespace = namespaces.find(item => item.id === selectedNamespace && hasPermission(session, "definitions:write", item.id));
     return (
-      <View>
-        <ViewHeader
-          title="Overview"
-          caption={`snapshot v${snapshot ? String(snapshot.version) : "—"} · organization overview`}
-          actions={
-            <>
-              {canWriteDescriptors ? (
-                <Link
-                  className={cn(buttonVariants({ variant: "outline", size: "sm" }), "hidden sm:inline-flex")}
-                  href="/descriptors/new"
-                >
-                  New descriptor
-                </Link>
-              ) : null}
-              {canWriteDefinitions ? (
-                <Link className={buttonVariants({ size: "sm" })} href="/metrics/new">
-                  New metric
-                </Link>
-              ) : null}
-            </>
-          }
-        />
-        <Toolbar>
-          <span className="text-muted-foreground">Signed in as</span>
-          <span className="font-mono">{session?.subject}</span>
-          <span className="text-muted-foreground ml-auto">Ingest</span>
-          <code className="font-mono">{ingestUrl}</code>
-        </Toolbar>
-        <Surface pad label="Deployment state">
-          <div className="grid gap-3">
-            {canReadDescriptors || canReadDefinitions ? <NamespaceOverviewPanel namespaces={namespaces} namespaceId={selectedNamespace} /> : null}
-
-            <div aria-label="Configuration" className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t pt-3 text-xs text-muted-foreground">
-              {canReadDescriptors ? <span><strong className="font-mono text-foreground">{activeDescriptors}</strong> active descriptors</span> : null}
-              {canReadDefinitions ? <span><strong className="font-mono text-foreground">{enabledMetricCount}</strong> Base metrics enabled</span> : null}
-              {canReadDefinitions ? <span><strong className="font-mono text-foreground">{catalog.derivedMetricCount}</strong> equations</span> : null}
-              {canReadKeys ? <span><strong className="font-mono text-foreground">{activeKeys}</strong> active ingestion keys</span> : null}
-            </div>
-
-            {unscheduled.length ? (
-              <Alert variant="warn" role="alert">
-                <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
-                  <strong className="font-semibold">
-                    {unscheduled.length} enabled metric definitions are not receiving events.
-                  </strong>
-                  <span>
-                    They have no active descriptor:{" "}
-                    {unscheduled.map(({ name }) => name).join(", ")}.
-                  </span>
-                  <Link className="text-primary-text ml-auto hover:underline" href="/metrics">
-                    Fix
-                  </Link>
-                </AlertDescription>
-              </Alert>
-            ) : null}
-
-            <Collapsible defaultOpen={catalog.metricCount === 0} className="overflow-hidden rounded-lg border bg-card">
-              <CollapsibleTrigger className={buttonVariants({ variant: "ghost", className: "group w-full justify-start" })}>
-                <ChevronDown aria-hidden="true" className="size-3 -rotate-90 group-data-panel-open:rotate-0" />
-                Setup and visualization
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-              <OverviewSetup
-                descriptorCount={descriptors.length}
-                enabledMetricCount={enabledMetricCount}
-                latestEnabledMetric={catalog.latestEnabledMetric}
-                grafanaDashboardUrl={grafanaDashboard}
-              />
-              </CollapsibleContent>
-            </Collapsible>
+      <main aria-label="Deployment state" className="min-h-0 min-w-0 overflow-auto">
+        <div className="mx-auto grid max-w-[1550px] grid-cols-1 gap-6 p-(--gutter)">
+          {starting
+            ? <GettingStarted access={access} activeDescriptorIds={activeDescriptorIds} />
+            : <OverviewBanner access={access} latest={catalog.latestEnabledMetric} namespaceId={preferredNamespace?.id} />}
+          {unscheduled.length > 0 && (
+            <Alert variant="warn" role="alert">
+              <AlertDescription className="flex flex-wrap items-baseline gap-2 text-xs text-inherit">
+                <strong>{unscheduled.length} enabled metric definitions are not receiving events.</strong>
+                <span>They have no active descriptor. {unscheduled.map(({ name }) => name).join(", ")}</span>
+                <Link className="ml-auto text-primary-text hover:underline" href="/metrics">Fix</Link>
+              </AlertDescription>
+            </Alert>
+          )}
+          {(canReadDescriptors || canReadDefinitions) && <NamespaceOverviewPanel namespaces={namespaces} namespaceId={selectedNamespace} />}
+          <div aria-label="Configuration" className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-muted-foreground">
+            {canReadDescriptors && <span><strong className="text-foreground">{activeDescriptorIds.length}</strong> active descriptor{activeDescriptorIds.length === 1 ? "" : "s"}</span>}
+            {canReadDefinitions && <span><strong className="text-foreground">{enabledMetricCount}</strong> base metric{enabledMetricCount === 1 ? "" : "s"} enabled</span>}
+            {canReadDefinitions && <span><strong className="text-foreground">{catalog.derivedMetricCount}</strong> equation{catalog.derivedMetricCount === 1 ? "" : "s"}</span>}
+            {canReadKeys && <span><strong className="text-foreground">{activeKeys}</strong> active ingestion key{activeKeys === 1 ? "" : "s"}</span>}
+            <span className="font-mono sm:ml-auto">snapshot v{snapshot ? String(snapshot.version) : "—"}</span>
           </div>
-        </Surface>
-      </View>
+          <Collapsible className="overflow-hidden rounded-lg border bg-card">
+            <CollapsibleTrigger className={buttonVariants({ variant: "ghost", className: "group h-12 w-full justify-start px-4" })}>
+              <ChevronDown aria-hidden className="size-4 -rotate-90 group-data-panel-open:rotate-0" />
+              Setup and visualization
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <OverviewSetup latest={catalog.latestEnabledMetric} grafanaDashboardUrl={grafanaDashboard} canSend={access.send} />
+              <div className="flex flex-wrap items-center gap-2 border-t p-4 text-xs text-muted-foreground">
+                <span>Ingest endpoint</span><code className="break-all">{ingestUrl}</code>
+                {canReadKeys && <Link className="text-primary-text hover:underline" href="/keys">Get a key and cURL example →</Link>}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+        </div>
+      </main>
     );
   });
 }

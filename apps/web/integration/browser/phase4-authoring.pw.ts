@@ -169,7 +169,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await chooseSelectOption(page, page.getByLabel("Expected value 1"), "true");
   await expect(page.getByText("acceptance = true", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByText("1 of 1 examples match", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 of 1 example matched", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Create descriptor" }).click();
   // Creation redirects on its own; there is no link left for the operator to
   // notice, and Back cannot resubmit the committed form.

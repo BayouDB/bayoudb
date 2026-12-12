@@ -15,7 +15,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { PlusIcon } from "lucide-react";
+import { ChartNoAxesCombined, PlusIcon, Send, Sigma } from "lucide-react";
+import { useFirstRun } from "./first-run-provider";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -101,8 +102,8 @@ const DEPENDENCY_TEXT: Record<string, string> = {
 
 /**
  * One pane below this width, two above it. The same number appears in the
- * layout's rail breakpoint, and the browser has to agree with it: at 900px the
- * rail collapses to icons and there is no room for a list beside a detail.
+ * layout's rail breakpoint. At 900px the navigation moves into a drawer
+ * and the catalog shows the list and detail one at a time.
  */
 const TWO_PANE_QUERY = "(min-width: 901px)";
 const CREATE_NAMESPACE_VALUE = "__create_namespace__";
@@ -171,6 +172,7 @@ export function MetricBrowser({
   initialDerived,
   canWrite,
   canQuery,
+  canSend,
   grafanaConfig = null,
 }: {
   initialNamespaces: Namespace[];
@@ -179,9 +181,11 @@ export function MetricBrowser({
   initialDerived: DerivedView[];
   canWrite: boolean;
   canQuery: boolean;
+  canSend: boolean;
   grafanaConfig?: GrafanaBridgeConfig | null;
 }) {
   const router = useRouter();
+  const journey = useFirstRun();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
@@ -433,10 +437,10 @@ export function MetricBrowser({
     : null;
 
   const listActions = canWrite ? (
-    <>
-      <Link ref={emptyActionRef} className={buttonVariants({ size: "xs" })} href={newMetricHref}>New metric</Link>
-      <Link className={buttonVariants({ size: "xs" })} href={newDerivedHref}>New equation</Link>
-    </>
+    <div className="order-last flex w-full flex-wrap gap-2 pt-1">
+      <Link ref={emptyActionRef} className={buttonVariants({ size: "sm" })} href={newMetricHref}><PlusIcon />New metric</Link>
+      <Link className={buttonVariants({ size: "sm", variant: "outline" })} href={newDerivedHref}><Sigma />New equation</Link>
+    </div>
   ) : undefined;
   const list = (
     <MetricList
@@ -458,7 +462,7 @@ export function MetricBrowser({
   return (
     <>
     <View>
-      <ViewHeader title="Metric catalog" caption={namespace ? `${namespace.name} · ${namespace.metricCount} metrics · ${namespace.derivedMetricCount} equations` : "Namespace-scoped catalog"} />
+      <ViewHeader title="Metric catalog" caption="Inspect measurements from events and equations calculated from saved metrics." />
       <Toolbar>
         <Label htmlFor="browser-namespace">Namespace</Label>
         <Select
@@ -533,7 +537,7 @@ export function MetricBrowser({
         <Label htmlFor="browser-search">Search</Label>
         <Input
           id="browser-search"
-          className="h-7 w-44"
+          className="h-8 w-52"
           value={searchDraft}
           placeholder="Filter by name"
           onChange={(event) => {
@@ -559,18 +563,37 @@ export function MetricBrowser({
                 <span>
                   {selected.kind === "metric"
                     ? selected.metric?.enabled
-                      ? `${selected.name} created and active. This metric starts collecting from new matching events. Earlier retained samples are for authoring only and are not backfilled.`
+                      ? `${selected.name} created and active. Send a matching event to verify collection.`
                       : `${selected.name} created but disabled. Enable it before sending events; disabled metrics collect nothing.`
                     : selected.derived?.enabled
                       ? `${selected.name} published`
                       : `${selected.name} saved but disabled`}
                 </span>
+                {canSend && selected.metric?.enabled && journey.seed?.metric?.metricId === selected.metric.metricId && (
+                  <Button size="sm" variant="outline" onClick={() => journey.openSender()}><Send />Send test event</Button>
+                )}
               </AlertDescription>
             </Alert>
           ) : null}
           {failure ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{failure}</AlertDescription></Alert> : null}
-          {twoPane ? (
-            <div className="grid min-h-0 grid-cols-[clamp(18rem,20vw,20rem)_minmax(0,1fr)] gap-3">
+          {twoPane && rows.length === 0 && !catalogQuery.isPending && !catalogError ? (
+            <div className="grid gap-4">
+              {list}
+              <div className="grid grid-cols-2 gap-4">
+                <div className="rounded-lg border bg-card p-5">
+                  <ChartNoAxesCombined className="mb-3 size-5 text-primary" />
+                  <h2 className="font-semibold">Measure an event</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">A metric records a field or counts each event that matches a descriptor. Start here to track checkout amounts or request latency.</p>
+                </div>
+                <div className="rounded-lg border bg-card p-5">
+                  <Sigma className="mb-3 size-5 text-ring" />
+                  <h2 className="font-semibold">Calculate from metrics</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">Once a metric exists, an equation can convert units, compare time periods, or combine values to calculate a rate.</p>
+                </div>
+              </div>
+            </div>
+          ) : twoPane ? (
+            <div className="grid min-h-0 grid-cols-[clamp(19rem,24vw,24rem)_minmax(0,1fr)] items-start gap-4">
               {list}
               <MetricDetail headingRef={detailHeadingRef} row={selected} namespaceId={namespaceId} grafanaConfig={grafanaConfig} editHref={editHref} canWrite={canWrite} canQuery={canQuery} pending={pendingId === selected?.definitionId} onToggle={() => selected && void toggle(selected)} onRemove={() => selected && void remove(selected)} preview={preview} backHref={null} />
             </div>
@@ -607,7 +630,7 @@ function MetricList({
   if (!rows.length) {
     const searching = Boolean(q.trim());
     const emptyTitle = searching ? "No metrics match this search" : kind === "derived" ? `No equations in ${namespaceName}` : `No metrics in ${namespaceName}`;
-    const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create either a metric or equation in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
+    const description = searching ? "Clear the search to see everything in this namespace." : catalogRows === 0 ? "Create a metric to start measuring events in this namespace." : kind === "derived" ? "Transform one published metric or combine several into a reusable calculation." : "Author a metric over a retained event to start collecting.";
     return <Pane title={title} actions={actions} pad><Empty><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{description}</EmptyDescription></EmptyHeader></Empty></Pane>;
   }
   return (
@@ -616,9 +639,9 @@ function MetricList({
         {rows.map((row) => {
           const active = row.definitionId === selectedId;
           const status = catalogStatus(row);
-          return <li key={`${row.kind}:${row.definitionId}`}><Link href={hrefFor(row)} data-definition-id={row.definitionId} aria-current={active ? "true" : undefined} className="focus-visible:ring-ring grid gap-1 border-b px-3 py-2 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent hover:bg-accent/50">
+          return <li key={`${row.kind}:${row.definitionId}`}><Link href={hrefFor(row)} data-definition-id={row.definitionId} aria-current={active ? "true" : undefined} className="focus-visible:ring-ring grid gap-1.5 border-b px-4 py-3.5 text-xs outline-none focus-visible:ring-2 aria-[current]:bg-accent aria-[current]:shadow-[inset_3px_0_var(--ring)] hover:bg-accent/50">
             <span className="flex min-w-0 items-center gap-1.5"><Badge variant="off" className="h-4 shrink-0 px-1.5 py-0 text-[10px] leading-none">{row.kind === "metric" ? "metric" : "equation"}</Badge><strong className="min-w-0 truncate">{row.name}</strong><span className="shrink-0 text-muted-foreground font-mono tabular-nums">v{row.currentVersion}</span><StatusDot tone={status.tone} label={status.label} /></span>
-            <span className="truncate text-muted-foreground">{row.description?.trim() || "No description"}</span>
+            {row.description?.trim() && <span className="truncate text-muted-foreground">{row.description}</span>}
           </Link></li>;
         })}
       </ul>
@@ -865,11 +888,11 @@ function MetricDetail({
       <div className="grid gap-4">
         <div className="grid gap-2">
           <div className="flex flex-wrap items-baseline gap-2">
-            <h2 ref={headingRef} tabIndex={-1} className="min-w-0 font-mono text-sm font-semibold outline-none [overflow-wrap:anywhere]">
+            <h2 ref={headingRef} tabIndex={-1} className="min-w-0 font-mono text-base font-semibold outline-none [overflow-wrap:anywhere]">
               {row.name}
             </h2>
             <span className="text-muted-foreground font-mono text-xs">v{row.currentVersion}</span>
-            <span className="ml-auto flex items-center gap-1">
+            <span className="ml-auto flex flex-wrap items-center gap-1">
               {canQuery && grafanaConfig ? (
                 <a className={buttonVariants({ variant: "outline", size: "xs" })} href={grafanaExploreUrl(grafanaConfig, grafanaSource)} target="_blank" rel="noopener noreferrer">
                   Open in Grafana <span className="sr-only">(opens in a new tab)</span>

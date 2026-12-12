@@ -314,7 +314,7 @@ export function PlatformUsersView({
         />
         <span>{users.length} accounts across the platform</span>
       </Toolbar>
-      <Surface label="Users">
+      <Surface pad label="Users">
         {notice ? (
           <Alert variant="ok" role="status" className="m-2">
             <AlertDescription>{notice}</AlertDescription>

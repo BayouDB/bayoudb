@@ -34,6 +34,7 @@ export default async function DescriptorPage({
     return (
       <DescriptorWizardView
         mode="edit"
+        canCreateMetric={session ? hasPermission(session, "definitions:write") : false}
         initialDescriptor={descriptor}
         initialKeyHash={typeof query.key === "string" ? query.key : undefined}
         initialNotice={typeof query.created === "string" ? CREATED_NOTICE[query.created] : undefined}

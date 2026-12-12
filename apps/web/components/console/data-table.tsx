@@ -54,6 +54,7 @@ export function DataTable<T>({
   label,
   initialSorting,
   pageSize,
+  inset = false,
   tableClassName,
 }: {
   columns: ColumnDef<T, unknown>[];
@@ -67,6 +68,7 @@ export function DataTable<T>({
   initialSorting?: SortingState;
   /** Render large result sets in bounded pages while preserving client sorting. */
   pageSize?: number;
+  inset?: boolean;
   tableClassName?: string;
 }) {
   const [sorting, setSorting] = React.useState<SortingState>(initialSorting ?? []);
@@ -94,8 +96,8 @@ export function DataTable<T>({
   const end = Math.min(start + pageRows.length - 1, rows.length);
 
   return (
-    <div className="grid min-w-0">
-      <Table aria-label={label} className={cn("text-xs", tableClassName)}>
+    <div className={cn("grid min-w-0 overflow-hidden bg-card", !inset && "rounded-lg border")}>
+      <Table aria-label={label} className={cn("text-xs", columns.some(column => column.meta?.actions) && "record-table", tableClassName)}>
       <TableHeader className="bg-surface-raised sticky top-0 z-10">
         <TableRow>
           {table.getHeaderGroups()[0]?.headers.map((header) => {
@@ -109,8 +111,9 @@ export function DataTable<T>({
               <TableHead
                 key={header.id}
                 scope="col"
+                aria-sort={direction ? direction === "asc" ? "ascending" : "descending" : undefined}
                 className={cn(
-                  "text-muted-foreground h-8 text-[11px] font-medium tracking-wide uppercase",
+                  "text-muted-foreground h-10 px-3 text-xs font-medium",
                   meta?.numeric && "text-right",
                   meta?.actions && "text-right",
                 )}
@@ -122,7 +125,7 @@ export function DataTable<T>({
                     variant="ghost"
                     size="xs"
                     className={cn(
-                      "-mx-2 h-7 px-2 text-[11px] font-medium tracking-wide uppercase",
+                      "-mx-2 h-7 px-2 text-xs font-medium",
                       meta?.numeric || meta?.actions ? "flex-row-reverse" : "",
                     )}
                     onClick={header.column.getToggleSortingHandler()}
@@ -157,12 +160,13 @@ export function DataTable<T>({
               className={cn(
                 "data-[muted=true]:text-muted-foreground",
                 onSelect && "cursor-pointer",
-                selected && "bg-muted",
+                selected && "bg-accent shadow-[inset_3px_0_var(--ring)]",
               )}
               onClick={onSelect ? () => onSelect(row.original) : undefined}
               onKeyDown={
                 onSelect
                   ? (event) => {
+                      if (event.currentTarget !== event.target) return;
                       if (event.key !== "Enter" && event.key !== " ") return;
                       event.preventDefault();
                       onSelect(row.original);
@@ -175,8 +179,9 @@ export function DataTable<T>({
                 return (
                   <TableCell
                     key={cell.id}
+                    data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}
                     className={cn(
-                      "px-2 py-1.5",
+                      "px-3 py-3",
                       meta?.numeric && "text-right font-mono tabular-nums",
                       meta?.actions && "text-right",
                     )}

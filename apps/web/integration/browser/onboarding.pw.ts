@@ -82,6 +82,10 @@ test("signup, team invitations, organization switching, and platform administrat
     await owner
       .getByRole("button", { name: "Create organization", exact: true })
       .click();
+    await expect(owner).toHaveURL(`${fixture.controlOrigin}/`);
+    await expect(owner.getByRole("heading", { name: "Your first metric" })).toBeVisible();
+    await owner.getByRole("button", { name: "Open navigation" }).click();
+    await owner.getByRole("link", { name: "Members" }).click();
     await expect(owner).toHaveURL(`${fixture.controlOrigin}/users`);
     await expect(
       owner.getByRole("heading", { name: "Members", exact: true }),

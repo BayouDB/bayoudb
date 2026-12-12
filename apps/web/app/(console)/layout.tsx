@@ -2,7 +2,6 @@ import { OrganizationSwitcher } from "@/components/console/organization-switcher
 import { listOrganizations } from "@/lib/auth/organizations";
 import { tenantPage } from "@/lib/auth/tenant";
 import { readStorageView } from "@/lib/storage/store";
-import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -55,15 +54,10 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     const storageConfigured = (await readStorageView()) !== null;
     const groups: RailGroup[] = [
       {
-        label: "Observe",
+        label: "Workspace",
         items: [
           { href: "/", label: "Overview", icon: "activity" },
           { href: "/catalog", label: "Event catalog", icon: "listTree", disabled: !canReadCatalog },
-        ],
-      },
-      {
-        label: "Shape",
-        items: [
           { href: "/descriptors", label: "Descriptors", icon: "boxes", tally: descriptors.length, disabled: !canReadDescriptors },
           {
             href: "/metrics",
@@ -77,58 +71,51 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         ],
       },
       {
-        label: "Operate",
+        label: "Connections",
         items: [
           { href: "/keys", label: "Ingestion keys", icon: "key", disabled: !hasPermission(session, "ingestion_keys:read") },
-          { href: "/settings", label: "Settings", icon: "settings" },
           { href: "/mcp", label: "MCP", icon: "plug" },
         ],
       },
-      ...(isAdministrator ? [{
-        label: "Organization",
+      {
+        label: "Manage",
         items: [
+          { href: "/settings", label: "Settings", icon: "settings" },
+          ...(isAdministrator ? [
           { href: "/users", label: "Members", icon: "users" as const },
           { href: "/roles", label: "Roles", icon: "shield" as const },
+          ] : []),
+          ...(session.subject === DEPLOYMENT_ADMIN_USER_ID ? [{ href: "/admin/users", label: "Platform admin", icon: "shield" as const }] : []),
         ],
-      }] : []),
-      ...(session.subject === DEPLOYMENT_ADMIN_USER_ID ? [{
-        label: "Platform",
-        items: [{ href: "/admin/users", label: "Platform admin", icon: "shield" as const }],
-      }] : []),
+      },
     ];
 
+    const shortcuts: RailGroup["items"] = [];
+    if (canReadDescriptors && hasPermission(session, "descriptors:write")) shortcuts.push({ href: "/descriptors/new", label: "New descriptor", icon: "boxes" });
+    if (hasPermission(session, "definitions:write")) {
+      if (canReadDescriptors) shortcuts.push({ href: "/metrics/new", label: "New metric", icon: "sigma" });
+      if (canReadDefinitions) shortcuts.push({ href: "/metrics/derived/new", label: "New equation", icon: "sigma" });
+    }
+
     return (
-      <div className="fixed inset-0 grid grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-[52px_minmax(0,1fr)]">
-        <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2 text-sidebar-foreground">
-          <div className="flex h-9 items-center gap-2 px-2">
-            <Image
-              src="/brand/bayoudb-gator.png"
-              alt=""
-              width={32}
-              height={32}
-              className="size-7 shrink-0 object-contain [image-rendering:pixelated]"
-              priority
-            />
-            <strong className="text-sm max-[900px]:hidden">BayouDB</strong>
-            <span className="text-muted-foreground font-mono text-[10px] max-[900px]:hidden">
-              v1
-            </span>
-          </div>
-          {!storageConfigured && <div className="rounded border p-2 text-xs" role="status">{session.subject === DEPLOYMENT_ADMIN_USER_ID ? <Link href="/settings">Connect ClickHouse to start collecting metrics →</Link> : "Storage is not ready. Contact your platform administrator."}</div>}
-          <OrganizationSwitcher organizations={await listOrganizations(session.subject)} activeId={session.tenantId} />
-          <Rail groups={groups}>{null}</Rail>
-          <div className="mt-auto grid gap-2 border-t pt-2">
-            <div className="grid min-w-0 gap-0.5 px-2 leading-tight max-[900px]:hidden">
-              <strong className="truncate text-xs">{session.name}</strong>
-              <span className="truncate text-[10px] text-muted-foreground">{session.email}</span>
-              <span className="truncate text-[10px] text-muted-foreground">{session.roles.map((role) => role.name).join(", ")}</span>
-              {session.subject !== DEPLOYMENT_ADMIN_USER_ID ? (
-                <Link className="mt-1 text-[10px] text-primary-text hover:underline" href="/password/change">Change password</Link>
-              ) : null}
+      <div className="fixed inset-0 grid grid-cols-[242px_minmax(0,1fr)] overflow-hidden max-[900px]:grid-cols-1 max-[900px]:grid-rows-[auto_minmax(0,1fr)]">
+        <Rail groups={groups} shortcuts={shortcuts} organization={
+          <>
+            <OrganizationSwitcher organizations={await listOrganizations(session.subject)} activeId={session.tenantId} />
+            {!storageConfigured && <div className="rounded-md border border-status-warn-border bg-status-warn-bg p-3 text-xs text-status-warn" role="status">
+              {session.subject === DEPLOYMENT_ADMIN_USER_ID ? <Link href="/settings">Connect ClickHouse to start collecting metrics →</Link> : "Storage is not ready. Contact your platform administrator."}
+            </div>}
+          </>
+        }>
+          <div className="flex items-center gap-2 border-t px-1 pt-4">
+            <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-sm font-semibold uppercase">{session.name.slice(0, 1)}</span>
+            <div className="grid min-w-0 flex-1 gap-0.5">
+              <strong className="truncate text-xs" title={session.email}>{session.name}</strong>
+              <span className="truncate text-[11px] text-muted-foreground">{session.roles.map(role => role.name).join(", ")}</span>
             </div>
-            <div className="flex justify-end"><SignOut /></div>
+            <SignOut />
           </div>
-        </aside>
+        </Rail>
         {children}
       </div>
     );

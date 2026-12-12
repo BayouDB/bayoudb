@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { LogOut } from "lucide-react";
 
@@ -9,19 +8,24 @@ import { Button } from "@/components/ui/button";
 import { api } from "./api";
 
 export function SignOut() {
-  const router = useRouter();
   const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
   return (
     <form
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
+        if (pending) return;
         setPending(true);
-        void api("/api/auth/logout", { method: "POST" })
-          .catch(() => undefined)
-          .then(() => {
-            router.replace("/login");
-            router.refresh();
-          });
+        setFailed(false);
+        try {
+          const result = await api<{ loggedOut: boolean }>("/api/auth/logout", { method: "POST" });
+          if (!result.loggedOut) throw new Error("Sign out failed");
+          // Discard the previous user's cached samples and drafts.
+          window.location.replace("/login");
+        } catch {
+          setFailed(true);
+          setPending(false);
+        }
       }}
     >
       <Button
@@ -30,11 +34,12 @@ export function SignOut() {
         type="submit"
         disabled={pending}
         aria-label={pending ? "Signing out" : "Sign out"}
-        className="max-[900px]:size-8 max-[900px]:p-0"
+        title="Sign out" className="size-8 p-0"
       >
-        <LogOut className="hidden size-4 max-[900px]:block" aria-hidden="true" />
-        <span className="max-[900px]:sr-only">{pending ? "Signing out…" : "Sign out"}</span>
+        <LogOut className="size-4" aria-hidden="true" />
+        <span className="sr-only">{pending ? "Signing out…" : "Sign out"}</span>
       </Button>
+      {failed && <p role="alert" className="max-w-24 text-xs text-status-danger">Sign out failed. Try again.</p>}
     </form>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { checkoutJson, checkoutRule } from "@/lib/ui/checkout-example";
 import { createClientId } from "@/lib/ui/client-id";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -119,10 +120,12 @@ function ScalarEditor({
 }
 
 export function DescriptorWizardView({
-  mode, initialDescriptor, initialKeyHash, initialNotice, canRead, canWrite, canReadSamples,
+  mode, initialDescriptor, initialKeyHash, initialNotice, canRead, canWrite, canReadSamples, checkoutExample = false, canCreateMetric = false,
 }: {
   mode: "create" | "edit";
   initialDescriptor?: Descriptor;
+  checkoutExample?: boolean;
+  canCreateMetric?: boolean;
   initialKeyHash?: string;
   initialNotice?: { tone: "ok" | "warn"; text: string };
   canRead: boolean;
@@ -135,9 +138,9 @@ export function DescriptorWizardView({
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
   const [descriptor, setDescriptor] = useState(initialDescriptor ?? null);
   const [draft, setDraft] = useState<DescriptorDraft>(() => ({
-    name: initialDescriptor?.name ?? "",
+    name: initialDescriptor?.name ?? (checkoutExample ? "Completed checkouts" : ""),
     archiveRetentionHours: initialDescriptor?.archiveRetentionHours ?? null,
-    selectors: structuredClone(initialDescriptor?.selectors ?? []),
+    selectors: structuredClone(initialDescriptor?.selectors ?? (checkoutExample ? [checkoutRule] : [])),
     timestampSource: initialDescriptor ? timestampSourceFromColumns(initialDescriptor, "descriptor")! : { kind: "wallClock" },
   }));
   const [step, setStep] = useState(0);
@@ -147,8 +150,8 @@ export function DescriptorWizardView({
   const [timeOpen, setTimeOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [fieldTime, setFieldTime] = useState<FieldTimestamp>(() => draft.timestampSource.kind === "field" ? draft.timestampSource : { kind: "field", path: "", encoding: "iso8601", onFailure: "wallClockFallback" });
-  const [examples, setExamples] = useState<DescriptorExample[]>([]);
-  const [selectedExample, setSelectedExample] = useState<string | null>(null);
+  const [examples, setExamples] = useState<DescriptorExample[]>(checkoutExample ? [{ id: "checkout", json: checkoutJson, source: "Checkout" }] : []);
+  const [selectedExample, setSelectedExample] = useState<string | null>(checkoutExample ? "checkout" : null);
   const [sampleDialog, setSampleDialog] = useState<"traffic" | "json" | null>(null);
   const [referenceDismissed, setReferenceDismissed] = useState(false);
   const [referencePending, setReferencePending] = useState(false);
@@ -167,7 +170,13 @@ export function DescriptorWizardView({
   const validation = useMemo(() => descriptorFormSchema.safeParse(draft), [draft]);
   const issues = validation.success ? [] : validation.error.issues;
   const issue = (...path: Array<string | number>) => issues.find(item => item.path.join(".") === path.join("."))?.message;
-  const blocked = mode === "edit" && !descriptor ? "This descriptor is unavailable." : issues[0]?.message ?? null;
+  const blocked = mode === "edit" && !descriptor
+    ? "This descriptor is unavailable."
+    : !draft.name.trim() && !nameTouched
+      ? "Name the events you want to match."
+      : !selectors.length && draft.name.trim()
+        ? "Add an exact condition or an index field to continue."
+        : issues[0]?.message ?? null;
   const results = useMemo(() => examples.map(example => ({ ...example, result: descriptorExampleMatch(example.json, selectors) })), [examples, selectors]);
   const matching = results.filter(example => example.result.kind === "match").length;
   const activeExample = examples.find(example => example.id === selectedExample);
@@ -260,6 +269,7 @@ export function DescriptorWizardView({
     if (descriptor.enabled && descriptor.definitions.length && !await confirm({ title: `Disable descriptor “${descriptor.name}”?`, description: "Enabled metrics must remain assigned to another active descriptor.", confirmLabel: "Disable descriptor", variant: "destructive" })) return;
     toggle.mutate(descriptor);
   }
+  const useCheckout = descriptor && descriptor.id === journey.seed?.descriptorId && journey.seed.eventJson === checkoutJson;
   const pending = save.isPending || toggle.isPending;
   const recipe = <div className="grid gap-1 text-xs">
     <p>{keySelectors.length ? <>Indexes by {keySelectors.map(({ selector }, index) => <span key={index}>{index ? " + " : ""}<code>{selector.path}</code></span>)}. Values can vary.</> : "No index fields selected."}</p>
@@ -267,7 +277,7 @@ export function DescriptorWizardView({
     <p className="text-muted-foreground">Other payload fields may differ between events.</p>
   </div>;
   const exampleChecks = <div className="grid min-w-0 gap-3">
-    <p className="text-xs" role="status">{examples.length ? `${matching} match · ${examples.length - matching} do not match · ${examples.length} ${examples.length === 1 ? "example" : "examples"}` : "No examples attached. You can still create this descriptor."}</p>
+    <p className="text-xs" role="status">{examples.length ? `${examples.length} ${examples.length === 1 ? "example" : "examples"} · ${matching} matched · ${examples.length - matching} skipped` : "No examples attached. You can still create this descriptor."}</p>
     {results.map((example, index) => <div key={example.id} className="flex min-w-0 items-start gap-1 border-b pb-2">
       <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 flex-col items-start gap-1 whitespace-normal text-left" onClick={() => setSelectedExample(current => current === example.id ? null : example.id)} aria-expanded={selectedExample === example.id}>
         <span className="text-xs">{example.source} · Example {index + 1}</span>
@@ -284,26 +294,34 @@ export function DescriptorWizardView({
   </div>;
 
   return <View hasToolbar={false}>
-    <ViewHeader title={descriptor?.name ?? "New descriptor"} caption={descriptor ? `revision ${descriptor.revision} · ${descriptor.enabled ? "active" : "disabled"}` : "Define shared identity fields. Test with optional examples."} actions={<>
+    <ViewHeader title={descriptor?.name ?? "New descriptor"} caption={descriptor ? `revision ${descriptor.revision} · ${descriptor.enabled ? "active" : "disabled"}` : "Choose the fields that incoming JSON must have."} actions={<>
       <Link className={buttonVariants({ variant: "outline", size: "sm" })} href="/descriptors">Back to descriptors</Link>
-      {descriptor?.enabled && canRead ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/metrics/new?descriptor=${descriptor.id}`}>Create metric</Link> : null}
+      {descriptor?.enabled && canRead && canCreateMetric ? <Link className={buttonVariants({ size: "sm" })} href={`/metrics/new?descriptor=${descriptor.id}${useCheckout ? "&example=checkout" : ""}`}>Create metric</Link> : null}
       {descriptor && canWrite && !descriptor.enabled ? <Button variant="outline" size="sm" disabled={pending} onClick={() => void toggleEnabled()}>Enable</Button> : null}
       {descriptor && canWrite ? <MoreActionsMenu size="sm" disabled={pending} actions={[...(descriptor.enabled ? [{ label: "Disable descriptor…", destructive: true, onSelect: () => void toggleEnabled() }] : []), { label: "Delete descriptor…", destructive: true, onSelect: () => setDeleteOpen(true) }]} /> : null}
     </>} />
-    <GuidedAuthoringWorkspace currentStep={step} onStepChange={setStep} recipe={<><strong>{draft.name || "Unnamed descriptor"}</strong><span>· {keySelectors.length} index fields · {conditions.length} exact conditions</span></>}
+    <GuidedAuthoringWorkspace currentStep={step} onStepChange={setStep} recipe={<><strong>{draft.name || "Unnamed descriptor"}</strong><span>· {conditions.length} exact condition{conditions.length === 1 ? "" : "s"} · {keySelectors.length} index field{keySelectors.length === 1 ? "" : "s"}</span></>}
       steps={[
-        { id: "descriptor-define", label: "Define", title: "What identifies this family of events?", blocked, content: <div className="grid min-w-0 items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        { id: "descriptor-define", label: "Define", title: "What identifies this family of events?", description: checkoutExample ? "Try changing the expected value to checkout.started. Watch the example, then switch back to checkout.completed for the walkthrough." : "Set an exact condition to require a specific value, or index a field to accept different values. Every rule must match.", blocked, content: <div className="grid min-w-0 items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <AuthoringPanel title="Event identity">
             {message ? <Alert variant={message.tone}><AlertDescription>{message.text}</AlertDescription></Alert> : null}
             <Field data-invalid={nameTouched && Boolean(issue("name"))}>
               <FieldLabel htmlFor="descriptor-name">Descriptor name</FieldLabel>
-              <Input id="descriptor-name" value={draft.name} disabled={!canWrite} onBlur={() => setNameTouched(true)} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+              <Input placeholder="Completed checkouts" id="descriptor-name" value={draft.name} disabled={!canWrite} onBlur={() => setNameTouched(true)} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
               {nameTouched ? <FieldError>{issue("name")}</FieldError> : null}
             </Field>
+            <section className="grid gap-3" aria-label="Exact conditions">
+              <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">Exact conditions</h3><Button type="button" size="sm" variant="outline" disabled={!canWrite} onClick={() => setDraft(current => ({ ...current, selectors: [...current.selectors, { path: "", expected: { type: "string", value: "" } }] }))}>Add exact condition</Button></div>
+              <p className="text-xs text-muted-foreground">Require a field to equal a value, like <code>eventName</code> equal to <code>checkout.completed</code>.</p>
+              {conditions.map(({ selector, index }) => <fieldset key={index} disabled={!canWrite} className="grid min-w-0 gap-3 rounded-lg border p-3">
+                <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><PathField id={`condition-path-${index}`} label={`Condition path ${index + 1}`} value={selector.path} onChange={value => updateSelector(index, { ...selector, path: value })} paths={observed} payload={activeExample?.json ?? ""} error={issue("selectors", index, "path")} /></div><Button type="button" variant="ghost" size="icon-sm" disabled={!canWrite} aria-label={`Remove condition ${index + 1}`} onClick={() => removeSelector(index)}><XIcon /></Button></div>
+                <ScalarEditor index={index} value={selector.expected!} onChange={expected => updateSelector(index, { ...selector, expected })} error={issue("selectors", index, "value")} />
+              </fieldset>)}
+            </section>
             <section className="grid gap-2" aria-label="Index events by">
-              <h3 className="text-sm font-medium">Index events by</h3><p className="text-muted-foreground text-xs">Each field must exist with a scalar value. Values can vary.</p>
+              <h3 className="text-sm font-medium">Index events by</h3><p className="text-muted-foreground text-xs">Index a field like region to let each metric choose which regions to include. Its value must be a string, number or boolean.</p>
               {keySelectors.map(({ selector, index }) => <div className="flex min-w-0 items-center gap-2 border-b py-2" key={index}><code className="min-w-0 break-all text-xs">{selector.path}</code><span className="text-muted-foreground flex-1 text-xs">any scalar value</span><Button type="button" variant="ghost" size="icon-sm" disabled={!canWrite} aria-label={`Remove index field ${selector.path}`} onClick={() => removeSelector(index)}><XIcon /></Button></div>)}
-              <div className="flex items-start gap-2"><Input aria-label="Index field path" className="font-mono" placeholder="Search or enter a field path" value={path} disabled={!canWrite} onChange={event => setPath(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); addKey(path); } }} /><Button type="button" variant="outline" disabled={!canWrite} onClick={() => addKey(path)}>Add field</Button></div>
+              <div className="flex items-start gap-2"><Input aria-label="Index field path" className="font-mono" placeholder="region" value={path} disabled={!canWrite} onChange={event => setPath(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); addKey(path); } }} /><Button type="button" variant="outline" disabled={!canWrite} onClick={() => addKey(path)}>Add field</Button></div>
               {pathError ? <FieldError>{pathError}</FieldError> : null}
               <div className="flex flex-wrap gap-1">{suggestions.map(field => <Button type="button" key={field.path} size="sm" variant="ghost" disabled={!canWrite} onClick={() => addKey(field.path)}><PlusIcon /><code>{field.path}</code></Button>)}</div>
               <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setSampleDialog(canReadSamples ? "traffic" : "json")}>Find fields in samples</Button>
@@ -314,15 +332,8 @@ export function DescriptorWizardView({
                 <SelectTrigger id="archive-retention"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="0">Off</SelectItem><SelectItem value="1">1 hour</SelectItem><SelectItem value="24">1 day</SelectItem><SelectItem value="168">7 days</SelectItem></SelectContent>
               </Select>
-              <FieldDescription>Retain every matching event for future metrics. Starts after engines receive this setting; uses additional storage.</FieldDescription>
+              <FieldDescription>Keep matching events so future metrics can use them. Archiving starts when the engine receives this setting and uses extra storage.</FieldDescription>
             </Field>
-            <section className="grid gap-3" aria-label="Exact conditions">
-              <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">Restrict events <span className="text-muted-foreground font-normal">· optional</span></h3><Button type="button" size="sm" variant="outline" disabled={!canWrite} onClick={() => setDraft(current => ({ ...current, selectors: [...current.selectors, { path: "", expected: { type: "string", value: "" } }] }))}>Add exact condition</Button></div>
-              {conditions.map(({ selector, index }) => <fieldset key={index} disabled={!canWrite} className="grid min-w-0 gap-3 rounded-lg border p-3">
-                <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><PathField id={`condition-path-${index}`} label={`Condition path ${index + 1}`} value={selector.path} onChange={value => updateSelector(index, { ...selector, path: value })} paths={observed} payload={activeExample?.json ?? ""} error={issue("selectors", index, "path")} /></div><Button type="button" variant="ghost" size="icon-sm" disabled={!canWrite} aria-label={`Remove condition ${index + 1}`} onClick={() => removeSelector(index)}><XIcon /></Button></div>
-                <ScalarEditor index={index} value={selector.expected!} onChange={expected => updateSelector(index, { ...selector, expected })} error={issue("selectors", index, "value")} />
-              </fieldset>)}
-            </section>
             <Collapsible open={timeOpen} onOpenChange={setTimeOpen} className="grid gap-3 border-t pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs">Time · {timeSummary}</span><CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>Change time</CollapsibleTrigger></div>
               <CollapsibleContent className="grid gap-3"><fieldset disabled={!canWrite} className="grid gap-3">
@@ -352,7 +363,7 @@ export function DescriptorWizardView({
             </Collapsible>
           </AuthoringPanel>
           <AuthoringPanel role="complementary" title="Test examples" aside={<span className="text-muted-foreground text-xs">Optional</span>}>
-            <p className="text-muted-foreground text-xs">Keep a few different cases to check the shared fields.</p>
+            <p className="text-muted-foreground text-xs">Test matching without sending events. Select an example to inspect its fields.</p>
             <div className="flex flex-wrap gap-2">{canReadSamples ? <Button type="button" size="sm" variant="outline" onClick={() => setSampleDialog("traffic")}>Browse traffic</Button> : null}<Button type="button" size="sm" variant="outline" onClick={() => setSampleDialog("json")}>Paste JSON</Button></div>
             {journey.availableExample ? <div className="grid gap-2 rounded-lg border bg-card p-3"><p className="text-xs">A sent test event is available.</p><div className="flex flex-wrap gap-1"><Button type="button" size="sm" variant="outline" onClick={() => { try { addExamples(parseDescriptorExamples(journey.availableExample!.json), "Sent test event", journey.availableExample!.id); journey.dismissExample(); } catch (error) { setMessage({ tone: "danger", text: error instanceof Error ? error.message : "Could not add the example." }); } }}>Add to examples</Button><Button type="button" size="sm" variant="ghost" onClick={journey.dismissExample}>Dismiss</Button></div></div> : null}
             {initialKeyHash && !referenceDismissed && canReadSamples ? <div className="grid gap-2 rounded-lg border p-3"><span className="text-xs">A catalog example is available.</span><div className="flex flex-wrap gap-1"><Button type="button" variant="outline" size="sm" disabled={referencePending} onClick={() => void addReference()}>{referencePending ? "Loading…" : "Add catalog example"}</Button><Button type="button" variant="ghost" size="sm" onClick={() => { referenceRequest.current?.abort(); setReferenceDismissed(true); }}>Dismiss catalog example</Button></div></div> : null}
@@ -364,10 +375,10 @@ export function DescriptorWizardView({
           <div className="rounded-lg border bg-card p-4">{recipe}</div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs"><dt className="text-muted-foreground">Name</dt><dd>{draft.name}</dd><dt className="text-muted-foreground">Timestamp</dt><dd>{timeSummary}</dd><dt className="text-muted-foreground">Sample retention</dt><dd>7 days · sampling controlled at engine startup</dd><dt className="text-muted-foreground">Event archive</dt><dd>{draft.archiveRetentionHours ? `${draft.archiveRetentionHours} hours` : "Off"}</dd></dl>
           {versionWarning ? <Alert variant="warn"><AlertDescription>{versionWarning}</AlertDescription></Alert> : null}
-          <Alert variant={examples.length ? matching === examples.length ? "ok" : "warn" : "info"}><AlertTitle>{examples.length ? `${matching} of ${examples.length} examples match` : "Not tested against examples"}</AlertTitle><AlertDescription>{examples.length ? "These results apply to the attached examples only. They are not a traffic coverage estimate." : "Examples are optional. The identity fields can be saved without one."}</AlertDescription></Alert>
+          <Alert variant={examples.length ? matching === examples.length ? "ok" : "warn" : "info"}><AlertTitle>{examples.length ? `${matching} of ${examples.length} ${examples.length === 1 ? "example" : "examples"} matched` : "Not tested against examples"}</AlertTitle><AlertDescription>{examples.length ? "Only the attached examples were tested. New events must satisfy every rule." : "Examples are optional. The identity fields can be saved without one."}</AlertDescription></Alert>
           {examples.length ? exampleChecks : null}
           {descriptor?.definitions.length ? <Collapsible><CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>Affected metrics ({descriptor.definitions.length})</CollapsibleTrigger><CollapsibleContent><ul className="grid gap-1 p-3 text-xs">{descriptor.definitions.map(definition => <li key={definition.id}>{definition.namespaceName}/{definition.name}{definition.enabled ? "" : " (disabled)"}</li>)}</ul></CollapsibleContent></Collapsible> : null}
-          <p className="text-muted-foreground text-xs">Choose specific app and event values when creating a metric.</p>
+          <p className="text-muted-foreground text-xs">Next, create a metric to measure incoming events that match this descriptor.</p>
         </div> },
       ]}
       status={message?.text ?? "Examples are optional and never change the descriptor."}

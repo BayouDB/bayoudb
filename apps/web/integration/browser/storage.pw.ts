@@ -138,7 +138,7 @@ test("configure storage after startup, preserve secrets, and update credentials 
     await page.getByLabel("Host", { exact: true }).fill(input.host);
     await page.getByLabel("Database", { exact: true }).fill(input.database);
     await page.getByLabel("Username", { exact: true }).fill(input.username);
-    await page.getByLabel("Use TLS (HTTPS)").setChecked(input.secure);
+    await page.getByRole("checkbox", { name: "Use TLS (HTTPS)" }).setChecked(input.secure);
     await page.getByLabel("HTTP(S) port").fill(String(input.port));
     await page.getByLabel("Password", { exact: true }).fill(input.password);
     await page.screenshot({
@@ -221,10 +221,10 @@ test("configure storage after startup, preserve secrets, and update credentials 
       (await (await request(connectionPath)).json()).connection.revision,
     ).toBe(1);
 
-    await page.getByLabel("Replace password").check();
+    await page.getByRole("checkbox", { name: "Replace password" }).check();
     await page.getByLabel("Password", { exact: true }).fill(input.password);
     await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(page.getByLabel("Replace password")).not.toBeChecked();
+    await expect(page.getByRole("checkbox", { name: "Replace password" })).not.toBeChecked();
     expect(
       (await (await request(connectionPath)).json()).connection.revision,
     ).toBe(2);

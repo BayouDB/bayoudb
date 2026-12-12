@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { ChartLine } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -141,6 +142,7 @@ export function DerivedPreviewPanel({
   step,
   stage,
   draft,
+  formulaText,
   query,
   status,
   currentFingerprint,
@@ -317,10 +319,18 @@ export function DerivedPreviewPanel({
           ))}
       </div>
 
-      {status.kind === "blocked" ? (
+      {status.kind === "blocked" && !shown && !draft.inputs.length && !formulaText.trim() ? (
+        <div className="mt-3 grid justify-items-center gap-2 rounded-lg border border-dashed bg-surface-inset px-6 py-9 text-center">
+          <ChartLine className="size-6 text-ring" aria-hidden />
+          <h3 className="text-sm font-semibold">Preview your equation</h3>
+          <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+            Add a metric and write a formula. Run a preview to see values from the selected time range before publishing.
+          </p>
+        </div>
+      ) : status.kind === "blocked" ? (
         <Alert variant="warn">
           <AlertDescription>
-            <span>This preview cannot run yet:</span>
+            <span>Check these settings before previewing</span>
             <ul className="mt-1 grid gap-1">
               {status.reasons.map((reason, index) => (
                 <li key={index} className="flex flex-wrap items-center gap-1.5">

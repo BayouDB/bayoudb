@@ -2,14 +2,6 @@
 import { useState } from "react";
 import { Building2 } from "lucide-react";
 import { api } from "./api";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import {
   Select,
@@ -28,7 +20,6 @@ export function OrganizationSwitcher({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const [switcherOpen, setSwitcherOpen] = useState(false);
   async function switchTo(organizationId: string) {
     setPending(true);
     setError(undefined);
@@ -54,7 +45,7 @@ export function OrganizationSwitcher({
       <div className="grid min-w-0 gap-2">
         <Field>
           <FieldLabel
-            htmlFor={switcherOpen ? "organization-mobile" : "organization"}
+            htmlFor="organization"
           >
             Organization
           </FieldLabel>
@@ -70,7 +61,7 @@ export function OrganizationSwitcher({
             }}
           >
             <SelectTrigger
-              id={switcherOpen ? "organization-mobile" : "organization"}
+              id="organization"
               className="w-full min-w-0"
             >
               <SelectValue />
@@ -94,43 +85,19 @@ export function OrganizationSwitcher({
         role="group"
         aria-label="Organization"
         title={organization.name}
-        className="min-w-0 px-2 py-1"
+        className="flex min-w-0 items-center gap-3 rounded-md border bg-card px-3 py-2.5"
       >
-        <span className="text-xs text-muted-foreground max-[900px]:hidden">
-          Organization
-        </span>
-        <p className="truncate text-sm font-medium max-[900px]:sr-only">
-          {organization.name}
-        </p>
-        <Building2 aria-hidden="true" className="size-4 min-[901px]:hidden" />
+        <Building2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0">
+          <span className="block text-[11px] text-muted-foreground">Organization</span>
+          <p className="truncate text-sm font-medium">{organization.name}</p>
+        </div>
       </div>
     );
   }
   return (
     <>
-      <div className="px-2 py-1 max-[900px]:hidden">
-        {!switcherOpen && picker()}
-      </div>
-      <Button
-        className="min-[901px]:hidden"
-        variant="ghost"
-        size="icon"
-        aria-label="Choose organization"
-        onClick={() => setSwitcherOpen(true)}
-      >
-        <Building2 />
-      </Button>
-      <Dialog open={switcherOpen} onOpenChange={setSwitcherOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Choose organization</DialogTitle>
-            <DialogDescription>
-              Switch between your workspaces.
-            </DialogDescription>
-          </DialogHeader>
-          {switcherOpen && picker()}
-        </DialogContent>
-      </Dialog>
+      {picker()}
       {error && (
         <p role="alert" className="break-words px-2 text-xs text-destructive">
           {error}

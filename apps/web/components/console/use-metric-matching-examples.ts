@@ -227,6 +227,7 @@ export function useMetricMatchingExamples(
   associations: DefinitionDescriptor[],
   descriptors: Descriptor[],
   canReadSamples: boolean,
+  initialExamples: MetricExample[] = [],
 ) {
   const [selectedId, select] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -242,7 +243,7 @@ export function useMetricMatchingExamples(
   const [stored, setStored] = useState<{
     key: string;
     examples: MetricExample[];
-  }>({ key: requestKey, examples: [] });
+  }>({ key: requestKey, examples: initialExamples });
   // Reset scope-owned state before children render, so stale payloads cannot
   // become field suggestions or type inference during the effect cleanup gap.
   if (stored.key !== requestKey) {

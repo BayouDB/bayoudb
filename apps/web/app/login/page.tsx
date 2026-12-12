@@ -1,9 +1,8 @@
 import Link from "next/link";
 import { signupEnabled } from "@/lib/auth/onboarding";
-import Image from "next/image";
+import { AuthCard } from "@/components/auth-card";
 import { redirect } from "next/navigation";
 
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { signedOAuthQuery, type OAuthSearchParams } from "@/lib/auth/oauth-query";
 import { getSession } from "@/lib/auth/session";
 import { LoginForm } from "./login-form";
@@ -22,30 +21,9 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   }
   if (session) redirect("/");
   return (
-    <main className="grid h-dvh place-items-center p-4">
-      <Card className="w-full max-w-[22rem] [--card-spacing:--spacing(5)]">
-        <CardHeader className="gap-2">
-          <span className="flex items-center gap-2">
-            <Image
-              src="/brand/bayoudb-gator.png"
-              alt=""
-              width={40}
-              height={40}
-              className="size-8 shrink-0 object-contain [image-rendering:pixelated]"
-              priority
-            />
-            <strong className="text-sm">BayouDB</strong>
-          </span>
-          <h1 className="text-[15px] leading-snug font-semibold">Sign in to BayouDB</h1>
-          <CardDescription className="text-xs">
-            Sign in to your organization’s metrics workspace.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <LoginForm oauthQuery={oauthQuery} initialIdentifier={email} />
-          {!oauthQuery && signupEnabled() && <p className="mt-4 text-center text-xs text-muted-foreground">New to BayouDB? <Link href="/signup" className="text-primary-text hover:underline">Create an organization</Link></p>}
-        </CardContent>
-      </Card>
-    </main>
+    <AuthCard title="Sign in to BayouDB" description="Access your organization’s metrics workspace.">
+      <LoginForm oauthQuery={oauthQuery} initialIdentifier={email} />
+      {!oauthQuery && signupEnabled() && <p className="mt-4 text-center text-xs text-muted-foreground">New to BayouDB? <Link href="/signup" className="text-primary-text hover:underline">Create an organization</Link></p>}
+    </AuthCard>
   );
 }

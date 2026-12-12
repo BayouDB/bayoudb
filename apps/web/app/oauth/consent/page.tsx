@@ -1,9 +1,8 @@
 import { listOrganizations } from "@/lib/auth/organizations";
 import { eq } from "drizzle-orm";
-import Image from "next/image";
+import { AuthCard } from "@/components/auth-card";
 import { notFound, redirect } from "next/navigation";
 
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import {
   ALL_MCP_SCOPES,
   MCP_SCOPE_DESCRIPTIONS,
@@ -83,30 +82,9 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
   const clientHost = client.uri ? hostname(client.uri) : hostname(clientId);
 
   return (
-    <main className="grid min-h-dvh place-items-center p-4">
-      <Card className="w-full max-w-[30rem] [--card-spacing:--spacing(5)]">
-        <CardHeader className="gap-2">
-          <span className="flex items-center gap-2">
-            <Image
-              src="/brand/bayoudb-gator.png"
-              alt=""
-              width={40}
-              height={40}
-              className="size-8 shrink-0 object-contain [image-rendering:pixelated]"
-              priority
-            />
-            <strong className="text-sm">BayouDB</strong>
-          </span>
-          <h1 className="text-[15px] leading-snug font-semibold">Authorize {clientName}</h1>
-          <CardDescription className="text-xs">
-            {clientHost ? `${clientHost} requests access to this organization.` : "An MCP client requests access to this organization."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <p className="mb-3 text-sm">Organization: {(await listOrganizations(principal.subject)).find(org => org.id === principal.tenantId)?.name}</p>
-          <ConsentForm oauthQuery={oauthQuery} scopes={scopes} />
-        </CardContent>
-      </Card>
-    </main>
+    <AuthCard title={`Authorize ${clientName}`} description={clientHost ? `${clientHost} requests access to this organization.` : "An MCP client requests access to this organization."}>
+      <p className="mb-3 text-sm">Organization: {(await listOrganizations(principal.subject)).find(org => org.id === principal.tenantId)?.name}</p>
+      <ConsentForm oauthQuery={oauthQuery} scopes={scopes} />
+    </AuthCard>
   );
 }

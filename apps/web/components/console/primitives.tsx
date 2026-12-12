@@ -41,17 +41,19 @@ export function ViewHeader({
   actions?: ReactNode;
 }) {
   return (
-    <header className="flex shrink-0 items-baseline gap-3 border-b bg-card px-4 py-3">
-      <h1 className="text-sm font-semibold whitespace-nowrap">{title}</h1>
-      {caption ? <p className="text-muted-foreground text-xs">{caption}</p> : null}
-      {actions ? <div className="ml-auto flex items-center gap-2">{actions}</div> : null}
+    <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-5 gap-y-3 px-(--gutter) pt-5 pb-4 sm:pt-6">
+      <div className="grid min-w-0 gap-1">
+        <h1 className="text-[1.55rem] leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]">{title}</h1>
+        {caption ? <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{caption}</p> : null}
+      </div>
+      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 sm:ml-auto">{actions}</div> : null}
     </header>
   );
 }
 
 export function Toolbar({ children }: { children: ReactNode }) {
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-card px-4 py-1.5 text-xs">
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2.5 px-(--gutter) pb-4 text-xs [&_code]:break-all [&>*]:max-w-full">
       {children}
     </div>
   );
@@ -73,7 +75,7 @@ export function Surface({
     <div
       className={cn(
         "min-h-0 flex-1 overflow-auto overscroll-contain",
-        pad && "p-4",
+        pad && "px-(--gutter) pb-(--gutter)",
         center && "grid place-items-center p-4",
       )}
       aria-label={label}
@@ -95,7 +97,7 @@ export function Split({
   return (
     <div
       className={cn(
-        "grid min-h-0 min-w-0 grid-cols-1 gap-3 bg-background p-3",
+        "grid min-h-0 min-w-0 grid-cols-1 gap-4 bg-background px-(--gutter) pb-(--gutter)",
         weight === "wide-left"
           ? "min-[901px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
           : weight === "wide-right"
@@ -126,12 +128,12 @@ export function Pane({
       className="grid min-w-0 min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card shadow-panel"
       aria-label={title}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b bg-surface-raised px-3 py-2.5 text-xs font-semibold">
+      <div className="flex flex-wrap items-center gap-2 border-b bg-card px-4 py-3.5 text-sm font-semibold">
         <span>{title}</span>
         {actions}
         {aside ? <div className="ml-auto flex min-w-0 max-w-full items-center gap-2 [overflow-wrap:anywhere]">{aside}</div> : null}
       </div>
-      <div className={cn("min-h-0 overflow-auto", pad && "p-3.5")}>{children}</div>
+      <div className={cn("min-h-0 overflow-auto", pad && "p-4")}>{children}</div>
     </section>
   );
 }

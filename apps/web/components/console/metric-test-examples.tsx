@@ -193,7 +193,7 @@ export function MetricTestExamples({
           Matching examples{" "}
           <span className="text-muted-foreground">{examples.length}</span>
         </h3>
-        <Badge variant="off">Automatic</Badge>
+        <Badge variant="off">{examples.some(example => !example.retained) ? "Custom" : "Automatic"}</Badge>
       </CardHeader>
       <div className="grid min-w-0 gap-3 p-4">
         {matching.status === "incomplete" ? (
@@ -211,7 +211,7 @@ export function MetricTestExamples({
             Finding matching examples…
           </p>
         ) : matching.status === "ready" &&
-          matching.retainedCount === 0 &&
+          matching.retainedCount === 0 && examples.length === 0 &&
           !matching.limited ? (
           <p className="text-muted-foreground text-xs">
             No retained examples match this combination. Keep these values for

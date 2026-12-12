@@ -107,7 +107,7 @@ slug with the organization's UUID suffix, so duplicate names and non-Latin names
 work without asking users to choose an identifier.
 
 Public `/signup` creates a local identity, organization, Administrator membership,
-default namespace, sampling settings, and browser session atomically. Existing
+default namespace, sampling settings, and browser session atomically. The owner lands on the overview to set up the first metric. Existing
 accounts sign in to their existing organization. Signup never attaches a
 new password to an existing identity. `BAYOU_SIGNUP_ENABLED=false` disables public
 signup for private installs; invitations remain available. Signup and new-account

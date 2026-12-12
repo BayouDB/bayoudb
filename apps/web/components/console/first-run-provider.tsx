@@ -1,5 +1,6 @@
 "use client";
 
+import { checkoutJson } from "@/lib/ui/checkout-example";
 import { createClientId } from "@/lib/ui/client-id";
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 
@@ -34,7 +35,7 @@ type FirstRunValue = {
 
 const FirstRunContext = createContext<FirstRunValue | null>(null);
 const EMPTY_SEED: TestEventSeed = {
-  eventJson: "{\n  \"eventName\": \"checkout.completed\",\n  \"amount\": 42.5,\n  \"region\": \"us\",\n  \"timestamp\": \"2026-08-04T12:00:00Z\"\n}",
+  eventJson: checkoutJson,
   descriptorId: null,
   descriptorName: null,
   keyHash: null,
@@ -75,6 +76,7 @@ export function FirstRunProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const openSender = useCallback((patch: Partial<TestEventSeed> = {}) => {
     setSeedState((current) => ({ ...(current ?? EMPTY_SEED), ...patch }));
+    setReceipt(null);
     setOpen(true);
   }, []);
   const value = useMemo<FirstRunValue>(() => ({

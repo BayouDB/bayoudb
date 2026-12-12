@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { scalarText } from "@/lib/ui/descriptor-examples";
 import { isKeySelector } from "@/lib/db/metadata-types";
 
 import { api, type Descriptor } from "./api";
@@ -129,7 +130,9 @@ export function DescriptorListView({
             />{" "}
             <strong>{descriptor.name}</strong>
             <br />
-            <code className="text-muted-foreground font-mono">{descriptor.id}</code>
+            <code className="text-muted-foreground font-mono text-xs whitespace-normal [overflow-wrap:anywhere]" title={descriptor.id}>
+              {descriptor.selectors.map(rule => rule.expected ? `${rule.path} = ${scalarText(rule.expected)}` : rule.path).join(" · ")}
+            </code>
           </span>
         );
       },
@@ -231,8 +234,12 @@ export function DescriptorListView({
         <EmptyTitle>
           {query || status !== "all"
             ? "No descriptors match the current filters."
-            : "Create the first descriptor to teach BayouDB how to recognize incoming events."}
+            : "Which events belong together?"}
         </EmptyTitle>
+        {!query && status === "all" && <>
+          <EmptyDescription>A descriptor can recognize a completed checkout by its event name. Try an editable rule with a matching JSON example.</EmptyDescription>
+          {canWrite && <Link className={buttonVariants({ variant: "outline" })} href="/descriptors/new?example=checkout">Try the checkout example</Link>}
+        </>}
       </EmptyHeader>
     </Empty>
   );
@@ -241,7 +248,7 @@ export function DescriptorListView({
     <View>
       <ViewHeader
         title="Descriptors"
-        caption="Descriptors tell BayouDB how to recognize incoming events and which metrics can use them."
+        caption="Recognize incoming events by the fields they contain and the values they share."
         actions={canWrite ? (
           <Link className={buttonVariants({ size: "sm" })} href="/descriptors/new">
             New descriptor
@@ -285,7 +292,7 @@ export function DescriptorListView({
           </Empty>
         </Surface>
       ) : (
-        <Surface label="Descriptors">
+        <Surface pad label="Descriptors">
           {message ? (
             <Alert variant={message.tone}>
               <AlertDescription>{message.text}</AlertDescription>

@@ -2,13 +2,15 @@
 
 ## Product character
 
-BayouDB is a dark-only operator console for a data system, not a marketing site. It uses a fixed rail, dense scroll-contained work surface, real tables, and restrained hierarchy from distinct surface fills, grouping, and spacing. Machine-readable identifiers, paths, expressions, and values use monospace. Near-black charcoal surfaces carry the console; purple marks selection and focus, moss marks successful or ready state, and burnt orange is scarce emphasis for the one primary commit action on a surface. Navigation uses a muted purple selection surface and a narrow brighter indicator. No marketing hero, page-length prose, gradient treatment, theme switch, or alternate information architecture is allowed.
+BayouDB uses a dark workspace inspired by the landing page at dusk. The original pixel landscape and wildlife mark entry and overview. Forms and data sit on quiet ink surfaces. Fraunces connects the wordmark and welcome headings to the site, Geist carries navigation and working text, and IBM Plex Mono distinguishes paths, expressions and data.
+
+The workspace puts event samples, descriptors and metrics in reading order. The overview teaches this sequence with a checkout event, then gives traffic and namespace health priority once metrics exist. A test event is a real write. Examples, previews and saved configuration must remain distinct. Users can start with their own data or go directly to a tool. Navigation and shortcuts respect the same capabilities as their destinations.
 
 ## Namespace scope
 
 A **namespace** is a stable UUID scope over logical base and derived metric definitions, owned by Postgres. It is not a tenant, not a descriptor property, not a ClickHouse key, not an engine-snapshot field, and not part of metric-version identity: descriptors stay global, metric versions stay the only series identity on the write path, and the engine is unaware namespaces exist. It scopes the control plane and, later, authorization — never physical storage.
 
-Visually `/namespaces` is the dedicated management surface in the rail's **Shape** group. The Metrics toolbar retains one namespace scope selector beside its catalog-type toggle and search. Writers see a separated **Create namespace** action at the bottom of that selector; successful creation selects the new namespace in Metrics. A namespace name is display text and is rendered as such; the UUID stays in the URL. Where a scope is missing or gone, the surface says so in place and stays interactive rather than silently substituting another scope.
+Visually `/namespaces` is the dedicated management surface in the rail's **Workspace** group. The Metrics toolbar retains one namespace scope selector beside its catalog-type toggle and search. Writers see a separated **Create namespace** action at the bottom of that selector; successful creation selects the new namespace in Metrics. A namespace name is display text and is rendered as such; the UUID stays in the URL. Where a scope is missing or gone, the surface says so in place and stays interactive rather than silently substituting another scope.
 
 ## Stack and sources of truth
 
@@ -20,7 +22,7 @@ Feature modules MUST compose local `apps/web/components/ui/*` wrappers. When sha
 
 ## Color roles
 
-Near-black charcoal surfaces layer `background`, `card`, `popover`, and `sidebar`. `foreground` and `muted-foreground` provide readable primary and secondary text. `primary` is the one burnt-orange commit-action role used for Create, Save, Publish, and Send; a route must not invent a feature-specific primary color. `secondary`, `accent`, and `control` are charcoal/purple interaction surfaces, and `ring` is the canonical purple focus role. `status-ok`, `status-warn`, `status-info`, and `status-danger` each have foreground, background, and border tokens; success uses moss and never substitutes for an action. `syntax-*` tokens color payload and expression syntax. Expression identifiers remain neutral, functions/callbacks use purple syntax emphasis, strings use the syntax-string role, and literals use the syntax-literal role; action, status, and chart colors are not syntax colors. Red is reserved for settled authoritative diagnostics, never ordinary fields or incomplete browser-parser nodes. Charts use the five `chart-*` tokens. Burnt-orange action fills use `primary`; links and inline orange emphasis use the lighter `primary-text` tint to retain text contrast on raised surfaces and popovers. Purple selection fills are deep and saturated; the focus outline is brighter only while a control is focused. Charcoal surfaces have minimal tint and retain distinct lightness levels, avoiding a pale violet wash across the workspace. Named Tailwind palette utilities are not a product-state color system.
+Dark plum surfaces use warm white text. Apricot marks primary actions and selected navigation. Lavender distinguishes focus and in-workspace selection. Green, gold, blue and rose convey status, always accompanied by text or an icon. Syntax and chart palettes are independent. Keep ordinary expression identifiers neutral and reserve error feedback for settled diagnostics. The illustration may use a scrim for legibility.
 
 ## Surface hierarchy
 
@@ -34,7 +36,7 @@ Focusable controls use the shared direct-control states: control surface and inp
 
 ## Density, radius, and type
 
-Keep compact controls, typography, and work-surface scroll ownership. Use canvas gutters between major panes and larger gaps between independent authoring sections. Controls are dense: standard triggers are 32px and small triggers 28px. Radius is tokenized: controls use `rounded-md`, cards `rounded-lg`, popovers `rounded-xl`, list indicators `rounded-sm`, and badges remain pills. Do not add oversized display type.
+Give page titles, decisions and primary actions space. Keep table rows and secondary controls compact. Shared control, card and dialog radii and text sizes are tokenized. Narrow screens preserve labels through a navigation drawer and wrap actions before sacrificing working space.
 
 ## Accessibility
 
@@ -72,12 +74,14 @@ The metric detail opens on **Definition**. Its name, description, value type, bu
 - Feature controls use local wrappers; no `NativeSelect` or raw user-facing controls.
 - Controls expose labels, keyboard operation, disabled state, and visible focus.
 - Status and chart color retain non-color text/icon/table signals.
-- Rail dimensions, compact density, scroll ownership, and monospace machine data remain intact.
-- No alternate theme, persistence, gradients, or information architecture was introduced.
+- Check desktop and narrow views, reduced motion, keyboard navigation and data overflow.
+- Empty, restricted and unavailable states stay distinct. The onboarding path never requires persistence of a raw event.
 
 ## Exploring the event catalog
 
-The catalog starts with one descriptor selected and a searchable, paginated list.
+The catalog starts with one descriptor selected when available. Without a descriptor,
+readers with access to unclaimed samples start with those events so their first
+payload is easy to find. Explicit links take precedence over these defaults.
 An All descriptors option and an All events scope support broader exploration.
 Matched/unclaimed and descriptor filters narrow the server query before pagination.
 Rows show a compact event identity, source descriptor, and sampled time; value chips,

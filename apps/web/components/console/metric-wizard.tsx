@@ -1,4 +1,5 @@
 "use client";
+import { checkoutJson } from "@/lib/ui/checkout-example";
 import { BackfillStatus } from "./backfill-status";
 
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -423,6 +424,7 @@ export function MetricWizard({
   namespaces,
   initialNamespaceId,
   initialAssociation,
+  checkoutExample = false,
   initialEventError,
   returnTo,
   definition,
@@ -432,6 +434,7 @@ export function MetricWizard({
   namespaces: Namespace[];
   initialNamespaceId: string;
   initialAssociation?: DefinitionDescriptor;
+  checkoutExample?: boolean;
   initialEventError?: string;
   returnTo: string | null;
   definition?: Definition | null;
@@ -447,9 +450,10 @@ export function MetricWizard({
         ? fromDefinition(definition)
         : {
             ...blankDraft(initialNamespaceId),
+            ...(checkoutExample ? { name: "checkout_amount", valueExpression: "amount" } : {}),
             descriptors: initialAssociation ? [initialAssociation] : [],
           },
-    [definition, initialNamespaceId, initialAssociation],
+    [definition, initialNamespaceId, initialAssociation, checkoutExample],
   );
   const form = useForm<DefinitionDraftModel>({
     resolver: zodResolver(definitionDraftSchema),
@@ -490,6 +494,7 @@ export function MetricWizard({
     draft.descriptors,
     descriptors,
     canReadSamples,
+    checkoutExample ? [{ id: "checkout", source: "Checkout", json: checkoutJson }] : [],
   );
   const { examples, activeId } = collection;
   const [sampleDialog, setSampleDialog] = useState(false);
@@ -822,6 +827,7 @@ export function MetricWizard({
             metricExampleInScope(seedExample.json, [association], descriptors),
           )
         : draft.descriptors[0];
+      journey.setReceipt(null);
       journey.setSeed({
         eventJson: seedExample?.json ?? "",
         descriptorId: seedAssociation?.descriptorId ?? null,
@@ -900,7 +906,7 @@ export function MetricWizard({
         {draft.descriptors
           .map(
             (a) =>
-              `${descriptors.find((d) => d.id === a.descriptorId)?.name ?? "Unavailable descriptor"}${a.keyBinding?.length ? ` (${keyBindingLines(a.keyBinding).join("; ")})` : " · any values"}`,
+              `${descriptors.find((d) => d.id === a.descriptorId)?.name ?? "Unavailable descriptor"}${a.keyBinding?.length ? ` (${keyBindingLines(a.keyBinding).join("; ")})` : ""}`,
           )
           .join(" or ") || "Choose events"}
       </span>
@@ -953,7 +959,7 @@ export function MetricWizard({
         caption={
           definition
             ? `v${definition.version}`
-            : "Define measurements across shared events"
+            : "Choose what to measure from each matching event."
         }
         actions={
           <Button
@@ -989,8 +995,9 @@ export function MetricWizard({
             id: "metric-events",
             label: "Events",
             title: "Which events feed this metric?",
-            description:
-              "Choose index values. Matching examples appear automatically.",
+            description: checkoutExample
+              ? "This draft uses the checkout example. Review which events match, then see how the amount becomes a metric."
+              : "Choose a descriptor, then narrow its indexed fields to specific values or allow any value.",
             blocked: eventsBlocked,
             content: layout(
               <>
@@ -1547,7 +1554,7 @@ export function MetricWizard({
               ? "Review and save this metric"
               : "Review collection",
             description:
-              "Live collection starts after engine activation. Optional backfill reads the event archive; test examples are never backfilled.",
+              "Check the output and choose where to save it. Live collection starts with new events after activation.",
             blocked: reviewBlocked,
             content: layout(
               <>
@@ -1560,15 +1567,6 @@ export function MetricWizard({
                     </AlertDescription>
                   </Alert>
                 ) : null}
-                {!definition ? <Field>
-                  <FieldLabel htmlFor="metric-backfill">Backfill retained events</FieldLabel>
-                  <Select items={[{ value: "0", label: "None" }, { value: "1", label: "Past hour" }, { value: "24", label: "Past day" }, { value: "168", label: "Past 7 days" }]} value={String(backfillHours ?? 0)} onValueChange={value => setBackfillHours(Number(value) || null)}>
-                    <SelectTrigger id="metric-backfill"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="0">None</SelectItem>{[[1, "Past hour"], [24, "Past day"], [168, "Past 7 days"]].map(([hours, label]) => <SelectItem key={hours} value={String(hours)} disabled={!draft.descriptors.length || Number(hours) > archiveHours}>{label}</SelectItem>)}</SelectContent>
-                  </Select>
-                  <FieldDescription>Available for enabled new metrics when every selected descriptor has an archive. Reads retained events before creation; earlier gaps cannot be recovered. Saving disabled does not backfill.</FieldDescription>
-                  {backfillHours && backfillHours > archiveHours ? <FieldError>The selected descriptors do not retain this much history.</FieldError> : null}
-                </Field> : null}
                 <Field>
                   <FieldLabel htmlFor="metric-name">Metric name</FieldLabel>
                   <Input
@@ -1650,6 +1648,15 @@ export function MetricWizard({
                     {timeSummary}
                   </div>
                 </div>
+                {!definition && (archiveHours > 0 || backfillHours) ? <Field>
+                  <FieldLabel htmlFor="metric-backfill">Backfill retained events</FieldLabel>
+                  <Select items={[{ value: "0", label: "None" }, { value: "1", label: "Past hour" }, { value: "24", label: "Past day" }, { value: "168", label: "Past 7 days" }]} value={String(backfillHours ?? 0)} onValueChange={value => setBackfillHours(Number(value) || null)}>
+                    <SelectTrigger id="metric-backfill"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="0">None</SelectItem>{[[1, "Past hour"], [24, "Past day"], [168, "Past 7 days"]].map(([hours, label]) => <SelectItem key={hours} value={String(hours)} disabled={!draft.descriptors.length || Number(hours) > archiveHours}>{label}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <FieldDescription>Include archived events from before activation. Only enabled metrics can backfill.</FieldDescription>
+                  {backfillHours && backfillHours > archiveHours ? <FieldError>The selected descriptors do not retain this much history.</FieldError> : null}
+                </Field> : null}
                 <CollapsibleSection label="Description · optional">
                   <Textarea
                     aria-label="Metric description"

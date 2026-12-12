@@ -2,7 +2,6 @@
 
 import { useMemo, useRef, useState } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -315,11 +314,7 @@ export function DerivedCalculateStep({
       </Collapsible>
       <span aria-live="polite" className="sr-only">{announcement}</span>
 
-      {state.draft.inputs.length === 0 ? (
-        <Alert variant="warn">
-          <AlertDescription>Pin an input before writing the calculation.</AlertDescription>
-        </Alert>
-      ) : (
+      {state.draft.inputs.length > 0 && (
         <section className="grid gap-0.5">
           <FieldTitle className="text-xs">Inputs you can name</FieldTitle>
           <span className="text-muted-foreground font-mono text-xs">

@@ -24,6 +24,8 @@ export default async function CatalogPage({
         descriptors={descriptors}
         canReadDescriptorCatalog={canReadDescriptorCatalog}
         canReadUnmatchedCatalog={canReadUnmatchedCatalog}
+        canCreateDescriptor={!!session && hasPermission(session, "descriptors:read") && hasPermission(session, "descriptors:write")}
+        canCreateMetric={!!session && hasPermission(session, "descriptors:read") && hasPermission(session, "definitions:write")}
         canSendTestEvent={session ? hasPermission(session, "validation:write") : false}
         initialScope={query.scope === "descriptor" || query.scope === "unmatched" ? query.scope : undefined}
         initialDescriptorId={typeof query.descriptor === "string" ? query.descriptor : undefined}

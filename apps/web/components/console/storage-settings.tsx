@@ -5,7 +5,8 @@ import type { ConnectionView } from "@/lib/storage/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "./api";
-import { Pane, Surface } from "./primitives";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Pane } from "./primitives";
 
 export function StorageSettings({
   initialConnection,
@@ -69,7 +70,6 @@ export function StorageSettings({
     }
   }
   return (
-    <Surface label="ClickHouse storage">
       <Pane title="ClickHouse storage" pad>
         <form
           className="grid max-w-xl gap-3"
@@ -108,16 +108,16 @@ export function StorageSettings({
               />
             </label>
           ))}
-          <label className="flex gap-2 text-xs">
-            <input
-              type="checkbox"
+          <label htmlFor="storage-secure" className="flex gap-2 text-xs">
+            <Checkbox
+              id="storage-secure"
               checked={form.secure}
               disabled={busy || Boolean(connection)}
-              onChange={(event) =>
+              onCheckedChange={(secure) =>
                 setForm({
                   ...form,
-                  secure: event.target.checked,
-                  port: event.target.checked ? 8443 : 8123,
+                  secure,
+                  port: secure ? 8443 : 8123,
                 })
               }
             />
@@ -138,11 +138,11 @@ export function StorageSettings({
             />
           </label>
           {connection && (
-            <label className="flex gap-2 text-xs">
-              <input
-                type="checkbox"
+            <label htmlFor="storage-password-reset" className="flex gap-2 text-xs">
+              <Checkbox
+                id="storage-password-reset"
                 checked={replacePassword}
-                onChange={(event) => setReplacePassword(event.target.checked)}
+                onCheckedChange={setReplacePassword}
               />
               Replace password
             </label>
@@ -167,7 +167,7 @@ export function StorageSettings({
               requires a separate migration.
             </p>
           )}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="outline"
@@ -191,6 +191,5 @@ export function StorageSettings({
           )}
         </form>
       </Pane>
-    </Surface>
   );
 }

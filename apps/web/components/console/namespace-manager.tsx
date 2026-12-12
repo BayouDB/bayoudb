@@ -252,9 +252,9 @@ export function NamespaceManager({
 
   return (
     <View>
-      <ViewHeader title="Namespaces" caption="A namespace scopes metric and equation names. Renaming one never changes a saved link." actions={canWrite ? <Button type="button" size="sm" onClick={(event) => { dialogTriggerRef.current = event.currentTarget; setCreateOpen(true); }}>New namespace</Button> : undefined} />
+      <ViewHeader title="Namespaces" caption="Group related metrics and equations, and control who can access them." actions={canWrite ? <Button type="button" size="sm" onClick={(event) => { dialogTriggerRef.current = event.currentTarget; setCreateOpen(true); }}>New namespace</Button> : undefined} />
       <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{namespaces.length}</span><span className="text-muted-foreground">{namespaces.length === 1 ? "namespace" : "namespaces"}</span></Toolbar>
-      <Surface label="Namespaces">
+      <Surface pad label="Namespaces">
         {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
         {namespacesQuery.error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{messageOf(namespacesQuery.error, "Could not load namespaces.").message}</AlertDescription></Alert> : null}
         {error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{error.message}{error.detail ? <> {error.detail}</> : null}</AlertDescription></Alert> : null}

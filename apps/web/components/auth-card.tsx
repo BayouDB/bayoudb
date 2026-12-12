@@ -1,11 +1,5 @@
-import Image from "next/image";
 import Link from "next/link";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-} from "@/components/ui/card";
+import { Bayou, Wordmark } from "./bayou";
 
 export function AuthCard({
   title,
@@ -17,27 +11,14 @@ export function AuthCard({
   children: React.ReactNode;
 }) {
   return (
-    <main className="grid min-h-dvh place-items-center p-4">
-      <Card className="w-full max-w-md [--card-spacing:--spacing(5)]">
-        <CardHeader className="gap-2">
-          <Link
-            href="/login"
-            className="flex items-center gap-2 text-sm font-semibold"
-          >
-            <Image
-              src="/brand/bayoudb-gator.png"
-              alt=""
-              width={32}
-              height={32}
-              className="size-8 object-contain [image-rendering:pixelated]"
-            />
-            BayouDB
-          </Link>
-          <h1 className="text-base font-semibold">{title}</h1>
-          <CardDescription>{description}</CardDescription>
-        </CardHeader>
-        <CardContent>{children}</CardContent>
-      </Card>
+    <main className="auth-layout relative isolate grid min-h-dvh items-center">
+      <Bayou className="auth-scene" />
+      <section className="auth-content relative w-full max-w-[25rem]">
+        <Link href="/login" className="mb-10 inline-flex rounded-md"><Wordmark /></Link>
+        <h1 className="font-display text-[clamp(1.9rem,3vw,2.5rem)] leading-tight tracking-[-0.045em]">{title}</h1>
+        <p className="mt-2 mb-7 text-[15px] leading-relaxed text-muted-foreground">{description}</p>
+        {children}
+      </section>
     </main>
   );
 }

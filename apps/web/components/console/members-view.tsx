@@ -181,7 +181,7 @@ export function MembersView({
     <View>
       <ViewHeader
         title="Members"
-        caption={organizationName}
+        caption={`Invite people and manage access to ${organizationName}.`}
         actions={
           <Button
             size="sm"
@@ -210,7 +210,7 @@ export function MembersView({
           {users.length} {users.length === 1 ? "member" : "members"}
         </span>
       </Toolbar>
-      <Surface label="Organization members">
+      <Surface pad label="Organization members">
         {notice && (
           <Alert variant="ok" role="status" className="m-3">
             <AlertDescription>{notice}</AlertDescription>
@@ -241,8 +241,8 @@ export function MembersView({
             </p>
           }
         />
-        <section aria-label="Invitations" className="border-t p-4">
-          <h2 className="text-sm font-semibold">Invitations</h2>
+        <section aria-label="Invitations" className="mt-5 rounded-lg border bg-card p-5">
+          <h2 className="text-base font-semibold">Invitations</h2>
           <p className="mb-3 mt-1 text-xs text-muted-foreground">
             Share an invitation link to add someone new or with an existing
             BayouDB account.

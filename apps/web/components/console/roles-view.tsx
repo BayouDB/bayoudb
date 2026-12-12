@@ -342,9 +342,9 @@ export function RolesView({ initialRoles, initialNamespaces }: { initialRoles: R
 
   return (
     <View>
-      <ViewHeader title="Roles" caption="Roles combine permissions with organization-wide or namespace-scoped grants." actions={<Button size="sm" onClick={() => { setDialogRole(null); setDialogOpen(true); }}>New role</Button>} />
+      <ViewHeader title="Roles" caption="Choose what members can do and which namespaces they can access." actions={<Button size="sm" onClick={() => { setDialogRole(null); setDialogOpen(true); }}>New role</Button>} />
       <Toolbar><span className="text-muted-foreground">Showing</span><span className="font-mono tabular-nums">{roles.length}</span><span className="text-muted-foreground">{roles.length === 1 ? "role" : "roles"}</span></Toolbar>
-      <Surface label="Roles">
+      <Surface pad label="Roles">
         {notice ? <Alert variant="ok" role="status" className="m-2"><AlertDescription>{notice}</AlertDescription></Alert> : null}
         {rolesQuery.error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{messageOf(rolesQuery.error, "Could not load roles.")}</AlertDescription></Alert> : null}
         {error ? <Alert variant="danger" role="alert" className="m-2"><AlertDescription>{error}</AlertDescription></Alert> : null}

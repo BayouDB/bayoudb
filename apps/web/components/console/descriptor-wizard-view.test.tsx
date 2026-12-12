@@ -62,7 +62,7 @@ test("pasted cases never infer fields or advance the wizard and mismatches do no
   await addKey(user, "appName"); await addKey(user, "eventName");
   await paste(user, '[{"appName":"web","eventName":"checkout","timestamp":5},{"appName":"mobile","eventName":"login"},{"other":true}]');
   expect(screen.getByRole("heading", { name: "What identifies this family of events?" })).toBeTruthy();
-  expect(screen.getByText("2 match · 1 do not match · 3 examples")).toBeTruthy();
+  expect(screen.getByText("3 examples · 2 matched · 1 skipped")).toBeTruthy();
   expect(screen.queryByLabelText("Example payload")).toBeNull();
   expect(screen.queryByRole("button", { name: "Remove index field timestamp" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -84,7 +84,7 @@ test("a new sent event is an explicit, dismissible offer and does not change a r
   expect(screen.queryByText("A sent test event is available.")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Simulate accepted event" }));
   await user.click(screen.getByRole("button", { name: "Add to examples" }));
-  expect(screen.getByText("0 match · 1 do not match · 1 example")).toBeTruthy();
+  expect(screen.getByText("1 example · 0 matched · 1 skipped")).toBeTruthy();
   expect((screen.getByLabelText("Expected string for selector 1") as HTMLInputElement).value).toBe("checkout");
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await user.click(screen.getByRole("button", { name: "Save descriptor" }));

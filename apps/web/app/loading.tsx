@@ -11,10 +11,7 @@ export default function Loading() {
           drops the component's default `role="status"`/`aria-label` rather than
           announcing "Loading" twice. */}
       <Spinner aria-hidden="true" role={undefined} aria-label={undefined} />
-      <h1 className="text-sm font-semibold">Loading control plane…</h1>
-      <p className="text-muted-foreground text-xs">
-        Reading descriptors, definitions, and ingestion-key audit records.
-      </p>
+      <h1 className="text-sm font-semibold">Opening your workspace…</h1>
     </main>
   );
 }

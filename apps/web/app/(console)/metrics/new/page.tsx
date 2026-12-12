@@ -1,4 +1,6 @@
 import { tenantPage } from "@/lib/auth/tenant";
+import Link from "next/link";
+import { buttonVariants } from "@/components/ui/button";
 import { notFound, redirect } from "next/navigation";
 
 import { MetricWizard } from "@/components/console/metric-wizard";
@@ -21,6 +23,7 @@ export default async function NewMetricPage({
 }: {
   searchParams: Promise<{
     namespace?: string | string[];
+    example?: string;
     descriptor?: string | string[];
     key?: string | string[];
     returnTo?: string | string[];
@@ -73,8 +76,30 @@ export default async function NewMetricPage({
         }
       }
     }
+    if (!descriptors.some(item => item.enabled)) {
+      return (
+        <View hasToolbar={false}>
+          <ViewHeader title="New metric" />
+          <Surface center label="Metric prerequisites">
+            <Empty className="max-w-xl border border-solid bg-card py-10">
+              <EmptyHeader>
+                <EmptyTitle>Start with a descriptor</EmptyTitle>
+                <EmptyDescription>A metric needs a rule for which events to measure. Create a descriptor or enable an existing one first.</EmptyDescription>
+              </EmptyHeader>
+              {hasPermission(session, "descriptors:write")
+                ? <div className="flex flex-wrap justify-center gap-2">
+                    <Link href="/descriptors/new?example=checkout" className={buttonVariants()}>Start with an example</Link>
+                    <Link href={descriptors.length ? "/descriptors" : "/descriptors/new"} className={buttonVariants({ variant: "outline" })}>{descriptors.length ? "Open descriptors" : "New descriptor"}</Link>
+                  </div>
+                : <p className="text-sm text-muted-foreground">Ask an administrator to enable a descriptor.</p>}
+            </Empty>
+          </Surface>
+        </View>
+      );
+    }
     return (
       <MetricWizard
+        checkoutExample={Boolean(initialDescriptor && !keyHash && query.example === "checkout")}
         descriptors={descriptors}
         initialAssociation={initialAssociation}
         initialEventError={initialEventError}

@@ -4,6 +4,7 @@ import { hasPermission } from "@/lib/auth/authorization";
 import { getSession } from "@/lib/auth/session";
 type SearchParams = Promise<{
   key?: string | string[];
+  example?: string;
 }>;
 
 export default async function NewDescriptorPage({ searchParams }: { searchParams: SearchParams }) {
@@ -14,6 +15,7 @@ export default async function NewDescriptorPage({ searchParams }: { searchParams
     return (
       <DescriptorWizardView
         mode="create"
+        checkoutExample={!keyHash && query.example === "checkout"}
         initialKeyHash={keyHash}
         canRead={session ? hasPermission(session, "descriptors:read") : false}
         canWrite={session ? hasPermission(session, "descriptors:write") : false}

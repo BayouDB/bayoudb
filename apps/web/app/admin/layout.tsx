@@ -1,3 +1,4 @@
+import { Wordmark } from "@/components/bayou";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/session";
@@ -16,7 +17,7 @@ export default async function PlatformLayout({
   return (
     <div className="fixed inset-0 grid grid-rows-[auto_minmax(0,1fr)]">
       <header className="flex flex-wrap items-center gap-4 border-b bg-sidebar px-4 py-3 text-sm">
-        <strong>BayouDB · Platform administration</strong>
+        <Wordmark /><strong>Platform administration</strong>
         <Link href="/admin/users" className="text-primary-text">
           All users
         </Link>

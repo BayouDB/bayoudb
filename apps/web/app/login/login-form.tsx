@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -9,6 +10,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
 export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: string; initialIdentifier?: string }) {
+  const [visible, setVisible] = useState(false);
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -51,21 +53,26 @@ export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: stri
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-3">
+    <form onSubmit={submit} className="grid gap-5">
       <Field>
-        <FieldLabel className="text-xs" htmlFor="identifier">Email or administrator username</FieldLabel>
+        <FieldLabel className="text-sm" htmlFor="identifier">Email or administrator username</FieldLabel>
         <Input id="identifier" name="identifier" autoComplete="username" defaultValue={initialIdentifier} required />
       </Field>
       <Field>
-        <FieldLabel className="text-xs" htmlFor="password">Password</FieldLabel>
-        <Input id="password" name="password" type="password" autoComplete="current-password" required />
+        <FieldLabel className="text-sm" htmlFor="password">Password</FieldLabel>
+        <div className="relative">
+          <Input id="password" name="password" className="pr-12" type={visible ? "text" : "password"} autoComplete="current-password" required />
+          <Button type="button" aria-label={visible ? "Hide characters" : "Show characters"} onClick={() => setVisible(!visible)} variant="ghost" size="icon" className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground">
+            {visible ? <EyeOff /> : <Eye />}
+          </Button>
+        </div>
       </Field>
       {error ? (
         <Alert variant="danger" role="alert">
           <AlertDescription className="text-xs text-inherit">{error}</AlertDescription>
         </Alert>
       ) : null}
-      <Button className="w-full" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</Button>
+      <Button className="w-full" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}{!pending && <ArrowRight />}</Button>
     </form>
   );
 }

@@ -387,7 +387,7 @@ export function DerivedWizard({
     .flatMap((step) => publishDiagnostics[step])[0] ?? null;
 
   const inputsEditor = (
-        <div className="grid max-w-4xl gap-4">
+        <div className="grid min-w-0 max-w-4xl gap-4 rounded-lg border bg-card p-4 sm:p-5">
           {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
           <div className="grid max-w-sm gap-1">
             <Label htmlFor="derived-namespace" className="text-xs">Namespace</Label>
@@ -436,8 +436,12 @@ export function DerivedWizard({
   const composeSteps: GuidedAuthoringStep[] = [
     {
       id: "derived-compose", label: "Compose", title: "Compose an equation",
-      description: "Choose inputs, write arithmetic, and inspect results in one place.",
-      blocked: mode === "analysis" ? "Switch to Equation preview to review and publish the arithmetic equation." : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
+      description: "Use a formula to combine metrics, like dividing failed requests by total requests to measure error rate.",
+      blocked: mode === "analysis"
+        ? "Switch to Equation preview to review and publish the arithmetic equation."
+        : !draft.inputs.length
+          ? "Add a published metric as your first input."
+          : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
       content: <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 content-start gap-5">
           {inputsEditor}
