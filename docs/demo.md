@@ -1,7 +1,10 @@
 # Starfall Arena demo
 
-Run `just demo` (or `just demo --release`). Open the printed Grafana URL: the
-home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
+For a local trial, run `./demo.sh` from a checkout with Docker and Compose v2. This builds all three application images, loads an hour of traffic and prints the login. The web console, Grafana and engine listen on loopback ports 13100, 13001 and 18081. Override them with `TRY_WEB_PORT`, `TRY_GRAFANA_PORT` and `TRY_ENGINE_PORT`. The launcher uses its own Compose project, named volumes and private `.demo/try.env`. Keep that file to resume. Use `./demo.sh stop` to stop or `./demo.sh remove` to delete the trial data and credentials.
+
+## Contributor demo
+
+For a full day of traffic and local development, run `just demo` (or `just demo --release`). The options and host files below apply to this workflow. Open the printed Grafana URL. The home dashboard is **Starfall Arena · Player & Match Analytics**, with links to
 **Economy** and **Live Ops**. The console contains **Starfall Arena events**, 18
 base metrics, and three saved equations in the default namespace.
 

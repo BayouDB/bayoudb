@@ -405,18 +405,18 @@ export function* demoHistoryBatches(start, end, scale = 1) {
  * wave. Completed history is never replayed; restarts fill only unattempted gaps.
  * A failed/ambiguous data POST stops the seed; the operator decides how to recover.
  */
-export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date.now()) {
+export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date.now(), historyMs = HISTORY_MS) {
   await waitForDemoSnapshot(apiKey);
   if (state.history?.pending) throw new Error("A historical batch has an uncertain acknowledgement; refusing to replay it. See docs/demo.md recovery.");
   const end = Math.floor(now / TICK_MS) * TICK_MS;
   if (state.history?.complete) {
-    // Resume only the unattempted tail. After a long stop, one fresh day is
+    // Resume only the unattempted tail. After a long stop, one fresh window is
     // enough; never replay buckets whose events were already sent.
-    const next = Math.max(state.history.end, (state.lastTick ?? 0) + TICK_MS, end - HISTORY_MS);
+    const next = Math.max(state.history.end, (state.lastTick ?? 0) + TICK_MS, end - historyMs);
     if (next >= end) return 0;
     state.history = { next, end, complete: false };
   }
-  state.history ??= { next: end - HISTORY_MS, end, complete: false };
+  state.history ??= { next: end - historyMs, end, complete: false };
   await save();
   let count = 0;
   const start = state.history.next;
@@ -541,7 +541,7 @@ export async function verifyDemoCatalog(namespaceId, catalog, queryKey = require
   console.log(`==> Query API reads back all ${Object.keys(catalog.metrics).length} metrics and ${Object.keys(catalog.equations).length} equations across nine segments`);
 }
 
-async function seed({ events = true } = {}) {
+async function seed({ events = true, hour = false } = {}) {
   const cookie = await login();
   const namespaceId = await defaultNamespaceId(cookie);
   const catalog = await ensureDemoCatalog(cookie, namespaceId);
@@ -556,7 +556,7 @@ async function seed({ events = true } = {}) {
   await save();
   if (events) {
     console.log("==> Waiting for the complete game-metric snapshot; backfilling bounded event batches");
-    const count = await seedDemoHistory(key.apiKey, state, save);
+    const count = await seedDemoHistory(key.apiKey, state, save, 1, Date.now(), hour ? 3_600_000 : HISTORY_MS);
     await postDemoTick(key.apiKey, state, save);
     console.log(`==> Ingested ${count} historical game events (acknowledged history is reused on restart)`);
     await verifyDemoCatalog(namespaceId, catalog);
@@ -585,9 +585,9 @@ const invokedAsScript = process.argv[1]
 if (invokedAsScript) {
   const command = commands[process.argv[2]];
   const flags = process.argv.slice(3);
-  if (!command || flags.some(flag => process.argv[2] !== "seed" || flag !== "--no-events")) {
-    console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}> [--no-events (seed only)]`);
+  if (!command || flags.some(flag => process.argv[2] !== "seed" || !["--no-events", "--hour"].includes(flag))) {
+    console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}> [--no-events (seed only)] [--hour (seed only)]`);
     process.exit(2);
   }
-  await command({ events: !flags.includes("--no-events") });
+  await command({ events: !flags.includes("--no-events"), hour: flags.includes("--hour") });
 }

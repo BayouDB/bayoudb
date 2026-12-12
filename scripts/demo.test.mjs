@@ -481,6 +481,25 @@ describe("demo delivery", () => {
       expect(HISTORY_MS / TICK_MS).toBe(17_280);
     } finally { globalThis.fetch = original; }
   });
+  test("the shorter Docker demo window bounds both first seed and long restarts", async () => {
+    const original = globalThis.fetch;
+    const state = {};
+    const starts = [];
+    globalThis.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (!Array.isArray(body)) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      starts.push(body[0].timestamp);
+      return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
+    };
+    try {
+      for (const end of [HISTORY_MS, 2 * HISTORY_MS]) {
+        await seedDemoHistory("test", state, async () => {}, 1, end, 2 * TICK_MS);
+        expect(state.history.complete).toBe(true);
+      }
+      expect(starts).toEqual([HISTORY_MS - 2 * TICK_MS, 2 * HISTORY_MS - 2 * TICK_MS]);
+    } finally { globalThis.fetch = original; }
+  });
+
   test("an uncertain historical acknowledgement cannot be silently replayed", async () => {
     const original = globalThis.fetch;
     let dataPosts = 0;

@@ -1,0 +1,140 @@
+# Local evaluation only. Launch with ./demo.sh from the repository root.
+services:
+  postgres:
+    image: postgres:18.4-alpine
+    environment:
+      POSTGRES_DB: bayoudb
+      POSTGRES_USER: bayoudb
+      POSTGRES_PASSWORD: ${TRY_POSTGRES_PASSWORD:?}
+    volumes: [postgres:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bayoudb", "-d", "bayoudb"]
+      interval: 3s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.9.19.9-alpine
+    environment:
+      CLICKHOUSE_DB: bayoudb
+      CLICKHOUSE_USER: bayoudb
+      CLICKHOUSE_PASSWORD: ${TRY_CLICKHOUSE_PASSWORD:?}
+    volumes: [clickhouse:/var/lib/clickhouse]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 3s
+      retries: 30
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+    depends_on:
+      postgres: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+    # The engine and simulator share this container's network namespace.
+    # Internal bearer traffic stays on loopback, including snapshot polling.
+    ports:
+      - "127.0.0.1:${TRY_WEB_PORT:-13100}:3100"
+      - "127.0.0.1:${TRY_ENGINE_PORT:-18081}:8080"
+    environment:
+      BAYOU_DEMO_MODE: "1"
+      BAYOU_SIGNUP_ENABLED: "false"
+      BAYOU_PUBLIC_URL: http://127.0.0.1:${TRY_WEB_PORT:-13100}
+      BAYOU_PUBLIC_INGEST_URL: http://127.0.0.1:${TRY_ENGINE_PORT:-18081}/ingest
+      BAYOU_VALIDATION_INGEST_URL: http://127.0.0.1:8080/ingest/validation
+      BAYOU_ADMIN_USERNAME: admin
+      BAYOU_ADMIN_PASSWORD: ${TRY_ADMIN_PASSWORD:?}
+      BAYOU_AUTH_SECRET: ${TRY_AUTH_SECRET:?}
+      BAYOU_ENGINE_SYNC_TOKEN: ${TRY_SYNC_TOKEN:?}
+      BAYOU_VALIDATION_INGEST_TOKEN: ${TRY_VALIDATION_TOKEN:?}
+      BAYOU_STORAGE_ENCRYPTION_KEY: ${TRY_STORAGE_KEY:?}
+      BAYOU_DEMO_QUERY_KEY: ${TRY_QUERY_KEY:?}
+      DATABASE_URL: postgres://bayoudb:${TRY_POSTGRES_PASSWORD}@postgres:5432/bayoudb
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: ${TRY_CLICKHOUSE_PASSWORD}
+      BAYOU_GRAFANA_URL: http://127.0.0.1:${TRY_GRAFANA_PORT:-13001}
+      BAYOU_GRAFANA_DATASOURCE_UID: bayoudb-demo
+      BAYOU_GRAFANA_ORG_ID: "1"
+      BAYOU_GRAFANA_DASHBOARD_UID: bayoudb-demo-dashboard
+    command:
+      - sh
+      - -ec
+      - |
+        node scripts/kubernetes-init.mjs
+        exec node node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port 3100
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/login').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      retries: 36
+
+  engine:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.engine
+    network_mode: service:web
+    depends_on:
+      web: {condition: service_healthy}
+    environment:
+      BAYOU_DEMO_MODE: "1"
+      BAYOU_ENGINE_ADDR: 0.0.0.0:8080
+      BAYOU_CONTROL_PLANE_URL: http://127.0.0.1:3100
+      BAYOU_ENGINE_SYNC_TOKEN: ${TRY_SYNC_TOKEN}
+      BAYOU_VALIDATION_INGEST_TOKEN: ${TRY_VALIDATION_TOKEN}
+
+  traffic:
+    image: node:22-bookworm-slim
+    network_mode: service:web
+    depends_on:
+      engine: {condition: service_started}
+    working_dir: /demo
+    volumes:
+      - ../scripts:/demo/scripts:ro
+      - state:/demo/.demo
+      - provisioning:/demo/docker/grafana/provisioning
+    environment:
+      BAYOU_CONTROL_PLANE_URL: http://127.0.0.1:3100
+      BAYOU_PUBLIC_URL: http://127.0.0.1:${TRY_WEB_PORT:-13100}
+      BAYOU_ADMIN_USERNAME: admin
+      BAYOU_ADMIN_PASSWORD: ${TRY_ADMIN_PASSWORD}
+      BAYOU_DEMO_QUERY_KEY: ${TRY_QUERY_KEY}
+    command:
+      - sh
+      - -ec
+      - |
+        rm -f /tmp/ready
+        node scripts/demo.mjs seed --hour
+        touch /tmp/ready
+        exec node scripts/demo.mjs traffic
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 3s
+      retries: 120
+
+  grafana:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.grafana-demo
+    depends_on:
+      traffic: {condition: service_healthy}
+    ports: ["127.0.0.1:${TRY_GRAFANA_PORT:-13001}:3000"]
+    environment:
+      BAYOU_GRAFANA_API_URL: http://web:3100
+      BAYOU_DEMO_QUERY_KEY: ${TRY_QUERY_KEY}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${TRY_ADMIN_PASSWORD}
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: bayoudb-datasource
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/bayoudb-demo.json
+    volumes: [provisioning:/etc/grafana/provisioning:ro]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      retries: 30
+
+volumes:
+  postgres:
+  clickhouse:
+  state:
+  provisioning:
