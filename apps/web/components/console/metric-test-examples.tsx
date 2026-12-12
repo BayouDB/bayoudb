@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +21,9 @@ import type {
   MetricExample,
   useMetricMatchingExamples,
 } from "./use-metric-matching-examples";
+
+// Typing changes the measurement, not the event being inspected.
+const TestEventJson = memo(PayloadView);
 
 export type ExampleResult =
   | { kind: "outside" }
@@ -154,7 +157,7 @@ export function readableUnixTime(seconds: number): string {
 }
 
 export function MetricTestExamples({
-  measuring = false,
+  stage = "events",
   onTryZen,
   examples,
   activeId,
@@ -168,7 +171,7 @@ export function MetricTestExamples({
   ready,
   matching,
 }: {
-  measuring?: boolean;
+  stage?: "events" | "measurement" | "review";
   onTryZen?: () => void;
   examples: MetricExample[];
   activeId: string | null;
@@ -182,11 +185,15 @@ export function MetricTestExamples({
   ready: boolean;
   matching: ReturnType<typeof useMetricMatchingExamples>["matching"];
 }) {
+  const measuring = stage === "measurement";
+  const testing = stage !== "events";
+  const labels = useMemo(() => examples.map(metricExampleLabel), [examples]);
   const selected = examples.find((example) => example.id === activeId);
   const result = selected ? results[selected.id] : undefined;
   const preview = result?.kind === "preview" ? result.value : null;
-  const showingOutput = ready || Boolean(result);
-  const single = measuring && examples.length === 1;
+  const showingOutput = measuring || ready || Boolean(result);
+  const previous = Boolean(result) && (stale || pending || !ready);
+  const single = testing && examples.length === 1;
   return (
     <Card
       role="complementary"
@@ -195,17 +202,17 @@ export function MetricTestExamples({
     >
       <CardHeader className="flex flex-wrap items-center justify-between gap-2 rounded-none border-b bg-surface-raised px-4 py-3">
         <h3 className="text-sm font-semibold">
-          {measuring ? "Test events" : "Matching examples"}{" "}
+          {testing ? "Test events" : "Matching examples"}{" "}
           {examples.length > 1 && <span className="text-muted-foreground">· {examples.length}</span>}
         </h3>
-        {measuring ? <Button size="xs" variant="outline" onClick={onAdd}>Try custom JSON</Button>
+        {testing ? <Button size="xs" variant="outline" onClick={onAdd}>Try custom JSON</Button>
           : <Badge variant="off">{examples.some(example => !example.retained) ? "Custom" : "Automatic"}</Badge>}
       </CardHeader>
       <div className="grid min-w-0 gap-3 p-4">
         {onTryZen ? (
           <div className="grid justify-items-start gap-3 py-2 text-sm">
             <h4 className="font-medium">Try a calculation</h4>
-            <p className="text-muted-foreground">Convert a checkout amount to cents. Edit the expression and watch the result change.</p>
+            <p className="text-muted-foreground">Load a sample checkout to test your expression. If the editor is empty, we’ll start with this conversion to cents.</p>
             <div className="grid w-full gap-2 rounded-md border bg-surface-inset p-3 font-mono text-xs">
               <span className="text-muted-foreground">amount = 42.5</span>
               <span>amount * 100 <span className="text-primary">→ 4250</span></span>
@@ -213,7 +220,7 @@ export function MetricTestExamples({
             <Button size="sm" variant="secondary" onClick={onTryZen}>Try checkout example</Button>
             <p className="text-xs text-muted-foreground">This example stays in the editor. It sends no traffic.</p>
           </div>
-        ) : single && !selected?.retained ? null : measuring && !examples.length && matching.status === "incomplete" ? (
+        ) : single && !selected?.retained ? null : testing && !examples.length && matching.status === "incomplete" ? (
           <p className="text-muted-foreground text-sm">Paste custom JSON to test your logic now, or choose events to load matching samples.</p>
         ) : matching.status === "incomplete" ? (
           <p className="text-muted-foreground text-xs">
@@ -256,7 +263,7 @@ export function MetricTestExamples({
             available space or duplicate them.
           </p>
         ) : null}
-        {!measuring && <div className="flex flex-wrap items-center justify-between gap-2">
+        {!testing && <div className="flex flex-wrap items-center justify-between gap-2">
           <Button
             size="xs"
             variant="ghost"
@@ -273,19 +280,21 @@ export function MetricTestExamples({
             Try custom JSON
           </Button>
         </div>}
-        {measuring && !single && matching.status !== "unavailable" && matching.status !== "incomplete" && <Button size="xs" variant="ghost" onClick={matching.refresh}>Refresh examples</Button>}
-        {examples.length && (ready || Object.keys(results).length) ? (
+        {examples.length && (testing || ready || Object.keys(results).length) ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge
-              variant={pending || stale ? "off" : "ok"}
-            >
-              {pending || stale
-                ? Object.keys(results).length ? "Previous results" : "Not tested"
-                : "Current"}
-            </Badge>
+            {testing ? (
+              <span className="flex w-28 shrink-0 items-center gap-1.5 text-xs text-muted-foreground" role="status">
+                <span aria-hidden="true" className={`size-1.5 rounded-full motion-safe:transition-colors motion-safe:duration-200 ${result && !previous ? "bg-status-ok" : "bg-muted-foreground/60"}`} />
+                {previous ? "Previous result" : result ? "Current" : "Waiting"}
+              </span>
+            ) : (
+              <Badge variant={pending || stale ? "off" : "ok"}>
+                {pending || stale ? Object.keys(results).length ? "Previous results" : "Not tested" : "Current"}
+              </Badge>
+            )}
             <span className="flex items-center gap-2">
-              {single && matching.status !== "unavailable" && matching.status !== "incomplete" && (
-                <Button size="xs" variant="ghost" onClick={matching.refresh}>Refresh examples</Button>
+              {testing && matching.status !== "unavailable" && matching.status !== "incomplete" && (
+                <Button size="xs" variant="ghost" disabled={matching.status === "loading"} onClick={matching.refresh}>Refresh examples</Button>
               )}
               <Button size="xs" variant="ghost" disabled={!ready || pending} onClick={onTest}>
                 Test now
@@ -307,16 +316,16 @@ export function MetricTestExamples({
                 className={`grid h-auto min-w-0 flex-1 items-start justify-stretch gap-1 rounded-md border p-2.5 text-left text-xs font-normal whitespace-normal ${example.id === activeId ? "border-ring/65 bg-accent" : "border-border bg-surface-inset hover:bg-control-hover"}`}
               >
                 <code className="truncate">
-                  {metricExampleLabel(example, index)}
+                  {labels[index]}
                 </code>
                 {(!single || example.retained) && <span className="text-muted-foreground">
                   {example.retained
                     ? `${example.source} · ${new Date(example.retained.sampledAt).toLocaleString()}`
                     : `${example.source} · custom example`}
                 </span>}
-                {!single && (ready || results[example.id]) ? (
-                  <span className="text-muted-foreground break-words">
-                    {stale && results[example.id] ? "Previous: " : ""}
+                {!single && (testing || ready || results[example.id]) ? (
+                  <span className={testing ? "truncate text-muted-foreground" : "text-muted-foreground break-words"}>
+                    {!testing && stale && results[example.id] ? "Previous: " : ""}
                     {exampleResultText(results[example.id])}
                   </span>
                 ) : null}
@@ -343,103 +352,116 @@ export function MetricTestExamples({
           <h4 className="text-xs font-semibold">
             {showingOutput ? "Output preview" : "Selected event"}
           </h4>
-          {!single && <span className="text-muted-foreground text-xs">
+          {!testing && <span className="text-muted-foreground text-xs">
             {selected.source} ·{" "}
             {stale && result ? "previous result" : "selected example"}
           </span>}
-          {result?.kind === "error" ? (
-            <p role="alert" className="text-status-warn break-words text-xs">
-              {result.message}
-            </p>
-          ) : null}
-          {result?.kind === "outside" ? (
-            <p className="text-muted-foreground text-xs">
-              This example does not match an active descriptor and its selected
-              key values.
-            </p>
-          ) : null}
-          {preview ? (
-            <>
-              {(!single || !preview.summary.emitted) && <p className="text-xs" role="status">
-                {exampleResultText(result)}
-              </p>}
-              <ActualValuePreview actual={preview.failure?.actual} />
-              {preview.rowSource.kind === "array" ? (
-                <p className="text-muted-foreground text-xs">
-                  1 event → {preview.rowSource.candidates} items →{" "}
-                  {preview.summary.emitted} measurements
-                </p>
-              ) : null}
-              <div
-                className="grid max-h-64 gap-2 overflow-auto"
-                aria-label="Extracted measurements"
-              >
-                {preview.items.map((row, index) => (
-                  <div
-                    key={index}
-                    className="grid min-w-0 gap-1 rounded-md border bg-surface-inset p-3 text-xs"
-                  >
-                    {row.outcome === "emitted" ? (
-                      <>
-                        <span className="break-all font-mono text-2xl font-medium text-primary">
-                          {row.value.value}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {row.value.type}
-                          {row.itemIndex !== null
-                            ? ` · item ${row.itemIndex + 1}`
-                            : ""}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {row.labels.length ? row.labels.map(l => <code key={l.name} className="break-all rounded bg-secondary px-2 py-1">
-                            {single && preview.rowSource.kind !== "array" ? `${l.name} = ${l.value}` : `${l.name}=${l.value}`}
-                          </code>) : <span className="text-muted-foreground">One series across all matches</span>}
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-status-warn">
-                          {row.itemIndex !== null
-                            ? `Item ${row.itemIndex + 1}: `
-                            : ""}
-                          {row.failure.message}
-                        </span>
-                        <ActualValuePreview actual={row.failure.actual} />
-                      </>
-                    )}
-                  </div>
-                ))}
+          {/* Keep the event JSON and its scroll position anchored even when
+              the output changes between a scalar, a failure and many rows. */}
+          <div className={measuring
+            ? `grid h-48 min-w-0 content-start gap-3 overflow-auto [scrollbar-gutter:stable] motion-safe:transition-opacity motion-safe:duration-200 ${previous ? "opacity-80" : ""}`
+            : "contents"}>
+            {measuring && !result && (
+              <div className="grid min-h-28 place-items-center rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
+                {matching.status === "incomplete"
+                  ? "Choose events to preview collection. You can test expressions against this sample now."
+                  : "Your measurement will appear here when it’s ready."}
               </div>
-              {preview.truncated ? (
-                <p className="text-muted-foreground text-xs">
-                  Showing the first 100 row outcomes.
-                </p>
-              ) : null}
-              {preview.timestamp ? (
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
-                  <dt className="text-muted-foreground">Event time</dt>
-                  <dd>
-                    {readableUnixTime(preview.timestamp.resolvedUnixSeconds)}
-                  </dd>
-                  <dt className="text-muted-foreground">Storage bucket</dt>
-                  <dd>
-                    {readableUnixTime(preview.timestamp.bucketUnixSeconds)} ·{" "}
-                    {preview.timestamp.granularitySeconds}s
-                  </dd>
-                </dl>
-              ) : null}
-            </>
-          ) : null}
+            )}
+            {result?.kind === "error" ? (
+              <p role="alert" className="text-status-warn break-words text-xs">
+                {result.message}
+              </p>
+            ) : null}
+            {result?.kind === "outside" ? (
+              <p className="text-muted-foreground text-xs">
+                This example does not match an active descriptor and its selected
+                key values.
+              </p>
+            ) : null}
+            {preview ? (
+              <>
+                {(!testing || !preview.summary.emitted || preview.summary.missed > 0 || preview.summary.failed > 0) && <p className="text-xs" role="status">
+                  {exampleResultText(result)}
+                </p>}
+                <ActualValuePreview actual={preview.failure?.actual} />
+                {preview.rowSource.kind === "array" ? (
+                  <p className="text-muted-foreground text-xs">
+                    1 event → {preview.rowSource.candidates} items →{" "}
+                    {preview.summary.emitted} measurements
+                  </p>
+                ) : null}
+                <div
+                  className={measuring ? "grid min-w-0 gap-2" : "grid max-h-64 gap-2 overflow-auto"}
+                  aria-label="Extracted measurements"
+                >
+                  {preview.items.map((row, index) => (
+                    <div
+                      key={index}
+                      className="grid min-w-0 gap-1 rounded-md border bg-surface-inset p-3 text-xs"
+                    >
+                      {row.outcome === "emitted" ? (
+                        <>
+                          <span className="break-all font-mono text-2xl font-medium text-primary">
+                            {row.value.value}
+                          </span>
+                          <span className="text-muted-foreground">
+                            {row.value.type}
+                            {row.itemIndex !== null
+                              ? ` · item ${row.itemIndex + 1}`
+                              : ""}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.labels.length ? row.labels.map(l => <code key={l.name} className="break-all rounded bg-secondary px-2 py-1">
+                              {single && preview.rowSource.kind !== "array" ? `${l.name} = ${l.value}` : `${l.name}=${l.value}`}
+                            </code>) : <span className="text-muted-foreground">One series across all matches</span>}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-status-warn">
+                            {row.itemIndex !== null
+                              ? `Item ${row.itemIndex + 1}: `
+                              : ""}
+                            {row.failure.message}
+                          </span>
+                          <ActualValuePreview actual={row.failure.actual} />
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {preview.truncated ? (
+                  <p className="text-muted-foreground text-xs">
+                    Showing the first 100 row outcomes.
+                  </p>
+                ) : null}
+                {preview.timestamp ? (
+                  <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
+                    <dt className="text-muted-foreground">Event time</dt>
+                    <dd>
+                      {readableUnixTime(preview.timestamp.resolvedUnixSeconds)}
+                    </dd>
+                    <dt className="text-muted-foreground">Storage bucket</dt>
+                    <dd>
+                      {readableUnixTime(preview.timestamp.bucketUnixSeconds)} ·{" "}
+                      {preview.timestamp.granularitySeconds}s
+                    </dd>
+                  </dl>
+                ) : null}
+              </>
+            ) : null}
+          </div>
           <details
             key={selected.id}
-            open={single || (Boolean(selected.retained) && !showingOutput)}
+            open={(measuring && single) || (Boolean(selected.retained) && !showingOutput)}
             className="text-xs"
           >
             <summary className="text-muted-foreground cursor-pointer">
               View test event JSON
             </summary>
             <div className="mt-2 max-h-80 overflow-auto break-all">
-              <PayloadView json={selected.json} label="Selected test event" />
+              <TestEventJson json={selected.json} label="Selected test event" />
             </div>
           </details>
         </section>

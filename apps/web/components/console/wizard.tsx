@@ -69,7 +69,8 @@ export type GuidedAuthoringStep = {
   description?: ReactNode;
   content: ReactNode;
   blocked?: ReactNode;
-  /** A ready-to-use sample can support a direct commit alongside review. */
+  nextLabel?: string;
+  /** A step can route the user back to a missing prerequisite. */
   actions?: ReactNode;
   compact?: boolean;
 };
@@ -158,7 +159,7 @@ export function GuidedAuthoringWorkspace({
           <span className="ml-auto" />
           {active.actions ?? (finalStep ? actions : (
             <Button type="button" size="sm" disabled={Boolean(active.blocked)} onClick={() => onStepChange(currentStep + 1)}>
-              Continue <ArrowRight />
+              {active.nextLabel ?? "Continue"} <ArrowRight />
             </Button>
           ))}
         </div>

@@ -219,7 +219,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   const valueExpression = page.locator("#metric-value-expression");
   await valueExpression.fill("payload.amount +");
   await expect(page.getByText("Syntax needs attention", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Review metric" })).toBeDisabled();
   await valueExpression.fill("payload.amount");
   await valueExpression.press("Escape");
   await page.getByRole("button", { name: "Add event filter" }).click();
@@ -228,9 +228,9 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");
   await expect(page.locator("#metric-filter-expression-status")).toContainText("Syntax valid");
   await expect(page.getByLabel("Extracted measurements")).toContainText("49.5");
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Review metric" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole("heading", { name: "Review collection" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Name and review your metric" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Create and start collecting" })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByLabel("Metric name").fill("Checkout latency");
@@ -332,7 +332,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.locator("#metric-value-expression").press("Escape");
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");
   await expect(page.getByLabel("Extracted measurements")).toContainText("49.5");
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Review metric" }).click();
   await expect(page.getByText(/This changes metric identity/)).toBeVisible();
   await page.getByRole("button", { name: "Save and collect" }).click();
   await page.getByRole("dialog", { name: "Save this identity change as a new metric version?" })
@@ -374,7 +374,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await expect(page.getByLabel("Label 2 name")).toHaveValue("region");
   await expect(page.getByLabel("Extracted measurements")).toContainText("appName=foo");
   await expect(page.getByText("1 event → 2 items → 2 measurements", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Review metric" }).click();
   await page.getByLabel("Metric name").fill("browser_array_amount");
   await page.getByRole("button", { name: "Description · optional" }).click();
   await page.getByLabel("Metric description").fill("Browser-created array numeric metric");
@@ -614,7 +614,7 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("region", { name: "What should each event produce?" }).evaluate((element) => { element.scrollTop = 0; });
   expect(await editor.evaluate((element) => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
-  await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Review metric" })).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("measurement-mobile.png"), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("button", { name: /logout · 2/ }).click();
@@ -623,7 +623,7 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await expect(absentField).toBeVisible();
   await expect(absentField).toHaveAttribute("title", /Not observed in this example: duration_ms/);
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");
-  await expect(page.getByRole("button", { name: "Continue" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Review metric" })).toBeEnabled();
   await page.getByRole("button", { name: /checkout · 1/ }).click();
   await editor.fill("rou");
   await editor.press("Control+Space");

@@ -1,5 +1,5 @@
 "use client";
-import { canMeasure, SIMPLE_VALUE_PATH, suggestedMetricName, type EventMetric } from "@/lib/ui/event-metric";
+import { canMeasure, SIMPLE_VALUE_PATH, type EventMetric } from "@/lib/ui/event-metric";
 import { FieldPicker, fieldLimitNotice } from "./field-picker";
 import { MeasurementWorkbench, type MeasurementMode } from "./measurement-workbench";
 import { checkoutJson } from "@/lib/ui/checkout-example";
@@ -462,9 +462,8 @@ export function MetricWizard({
         ? fromDefinition(definition)
         : {
             ...blankDraft(initialNamespaceId),
-            ...(checkoutExample ? { name: "checkout_amount", valueExpression: "amount" } : {}),
+            ...(checkoutExample ? { valueExpression: "amount" } : {}),
             ...(quickStart ? {
-              name: suggestedMetricName(quickStart.event, startExpression),
               valueExpression: startExpression,
               valueType: quickStart.field?.kind === "string" ? "string" as const : "numeric" as const,
             } : {}),
@@ -699,12 +698,9 @@ export function MetricWizard({
   const testNow = () => setRefresh((value) => value + 1);
   const exampleResult =
     activeId && evidence.current ? evidence.results[activeId] : undefined;
-  const reviewBlocked =
-    eventsBlocked ?? measurementBlocked ?? structuralErrors.name ?? null;
-  const canActivate =
-    selectedDescriptors.some((d) => d.enabled) && examples.length > 0 &&
-    (!quickStart || step === 2 || (exampleResult?.kind === "preview" &&
-      exampleResult.value.summary.emitted > 0 && !exampleResult.value.summary.failed && !exampleResult.value.summary.missed));
+  const reviewBlocked = eventsBlocked ?? measurementBlocked ??
+    (draft.name.trim() ? structuralErrors.name : "Enter a metric name to save.") ?? null;
+  const canActivate = selectedDescriptors.some((d) => d.enabled) && examples.length > 0;
   const update = <K extends keyof DefinitionDraftModel>(
     key: K,
     value: DefinitionDraftModel[K],
@@ -727,9 +723,6 @@ export function MetricWizard({
     if (valueTypeChosen) manualTypes.current[mode] = draft.valueType;
     const value = next === "count" ? "1" : next === "field" ? savedField
       : savedExpression ?? (mode === "field" ? draft.valueExpression : savedField);
-    if (quickStart && !form.getFieldState("name").isDirty) {
-      setValue("name", suggestedMetricName(quickStart.event, next === "expression" ? "" : value));
-    }
     setValueTouched(false);
     update("valueExpression", value);
     const chosenType = manualTypes.current[next];
@@ -737,11 +730,6 @@ export function MetricWizard({
     inferredMeasurement.current = null;
     update("valueType", next === "count" ? "numeric" : chosenType ?? draft.valueType);
     setMode(next);
-  }
-  function chooseField(path: string) {
-    if (quickStart && !form.getFieldState("name").isDirty)
-      setValue("name", suggestedMetricName(quickStart.event, path));
-    changeValueExpression(path);
   }
   function addExamples(json: string[], source: string) {
     try {
@@ -932,9 +920,13 @@ export function MetricWizard({
   }
   const examplePanel = (
     <MetricTestExamples
-      measuring={step === 1}
-      onTryZen={step === 1 && mode === "expression" && !arrayMode && !examples.length && !draft.descriptors.length && !draft.valueExpression.trim()
-        ? () => { if (addExamples([checkoutJson], "Checkout example")) changeValueExpression("amount * 100"); }
+      stage={step === 1 ? "measurement" : step === 2 ? "review" : "events"}
+      onTryZen={step === 1 && mode === "expression" && !arrayMode && !examples.length && !draft.descriptors.length
+        ? () => {
+            if (addExamples([checkoutJson], "Checkout example") && !draft.valueExpression.trim()) {
+              changeValueExpression("amount * 100");
+            }
+          }
         : undefined}
       examples={examples}
       activeId={activeId}
@@ -1006,12 +998,16 @@ export function MetricWizard({
         <Input
           id="metric-name"
           {...register("name")}
+          required
+          autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
           aria-invalid={Boolean(form.formState.errors.name)}
-          placeholder="login_latency"
+          placeholder="Enter a metric name"
         />
-        <FieldError>{form.formState.errors.name?.message}</FieldError>
+        {form.formState.errors.name
+          ? <FieldError>{form.formState.errors.name.message}</FieldError>
+          : <FieldDescription>Use lowercase letters, digits and single underscores. Start with a letter.</FieldDescription>}
       </Field>
       <Field>
         <FieldLabel htmlFor="metric-namespace">Namespace</FieldLabel>
@@ -1045,14 +1041,12 @@ export function MetricWizard({
       </Field>
     </>
   );
-  const direct = Boolean(quickStart && step === 1);
   const saveActions = (
     <>
       {draft.enabled ? (
         <Button
           size="sm"
           variant="outline"
-          className={direct ? "max-sm:hidden" : undefined}
           disabled={saveMutation.isPending || Boolean(reviewBlocked)}
           onClick={() => void save(false)}
         >
@@ -1132,9 +1126,7 @@ export function MetricWizard({
             {eventsBlocked ? "Choose events" : "Edit rules"}
           </Button>
         </> : recipe}
-        status={message ?? (direct ? reviewBlocked ?? (!canActivate
-          ? "Check the sample result or review before collecting."
-          : "Ready to collect new events.") : undefined)}
+        status={message}
         steps={[
           {
             id: "metric-events",
@@ -1211,11 +1203,8 @@ export function MetricWizard({
             title: "What should each event produce?",
             compact: true,
             blocked: eventsBlocked ? "Choose which events to collect before review." : measurementBlocked,
-            actions: eventsBlocked ? <Button size="sm" onClick={() => setStep(0)}>Set up matching rules</Button> : direct ? <>
-              <Button variant="outline" size="sm" disabled={Boolean(measurementBlocked)}
-                onClick={() => setStep(2)}>Review options</Button>
-              {saveActions}
-            </> : undefined,
+            nextLabel: "Review metric",
+            actions: eventsBlocked ? <Button size="sm" onClick={() => setStep(0)}>Set up matching rules</Button> : undefined,
             content: (
               <MeasurementWorkbench
                 mode={mode}
@@ -1224,7 +1213,6 @@ export function MetricWizard({
                 onSource={changeRowSource}
                 onFilter={() => setFilterOpen(true)}
                 examples={examplePanel}
-                identity={direct ? identityFields : undefined}
                 groupingFields={groupingFields}
                 selected={grouped}
                 onToggleLabel={toggleLabel}
@@ -1358,7 +1346,7 @@ export function MetricWizard({
                           <FieldTitle className="text-xs">Value field</FieldTitle>
                           <Button variant="ghost" size="xs" onClick={() => setEnterPath(true)}>Enter path</Button>
                         </div>
-                        <FieldPicker paths={measurementFields} selected={[draft.valueExpression]} onChoose={chooseField} />
+                        <FieldPicker paths={measurementFields} selected={[draft.valueExpression]} onChoose={changeValueExpression} />
                         <span className="text-xs text-muted-foreground">Switch to Zen expression to calculate with this field.</span>
                       </div>
                     ) : (
@@ -1368,7 +1356,7 @@ export function MetricWizard({
                           label={arrayMode ? "Value from each item" : "Value field"}
                           value={draft.valueExpression}
                           onChange={changeValueExpression}
-                          onSelectPath={chooseField}
+                          onSelectPath={changeValueExpression}
                           diagnostics={valueDiagnostics}
                           invalid={valueDiagnostics.length > 0}
                           evaluation={valueReadout}
@@ -1390,7 +1378,7 @@ export function MetricWizard({
                           selectedLabels={draft.labels.map((l) =>
                             arrayMode ? `${l.source}.${l.path}` : l.path,
                           )}
-                          onUseValue={chooseField}
+                          onUseValue={changeValueExpression}
                           onToggleLabel={toggleLabel}
                         />
                       </>
@@ -1714,9 +1702,8 @@ export function MetricWizard({
             label: "Review",
             title: definition
               ? "Review and save this metric"
-              : "Review collection",
-            description:
-              "Check the output and choose where to save it. Live collection starts with new events after activation.",
+              : "Name and review your metric",
+            description: "Check what each matching event will produce and choose where to save the metric.",
             blocked: reviewBlocked,
             content: layout(
               <>
@@ -1729,7 +1716,9 @@ export function MetricWizard({
                     </AlertDescription>
                   </Alert>
                 ) : null}
-                {identityFields}
+                <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+                  {identityFields}
+                </div>
                 <div className="grid gap-4 rounded-md border p-3">
                   <div className="grid gap-2">
                     <span className="text-muted-foreground text-xs">

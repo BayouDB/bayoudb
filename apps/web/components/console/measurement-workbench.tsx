@@ -25,12 +25,11 @@ type Props = {
   labelEditor: ReactNode;
   timing: ReactNode;
   examples: ReactNode;
-  identity?: ReactNode;
 };
 
 export function MeasurementWorkbench({
   mode, onMode, arrayMode, onSource, onFilter, filter, arraySource, measurement,
-  valueType, groupingFields, selected, onToggleLabel, labelEditor, timing, examples, identity,
+  valueType, groupingFields, selected, onToggleLabel, labelEditor, timing, examples,
 }: Props) {
   const editor = useRef<HTMLDivElement>(null);
   const tests = useRef<HTMLDivElement>(null);
@@ -94,7 +93,6 @@ export function MeasurementWorkbench({
           {labelEditor}
         </div>
         {timing}
-        {identity && <div className="grid gap-3 border-t pt-4 sm:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">{identity}</div>}
       </AuthoringPanel>
       <div ref={tests} tabIndex={-1} className="grid min-w-0 scroll-mt-3 gap-2 outline-none lg:sticky lg:top-4">
         <Button size="xs" variant="ghost" className="justify-self-start lg:hidden" onClick={() => jumpTo(editor.current)}>

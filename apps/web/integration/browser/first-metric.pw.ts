@@ -39,8 +39,10 @@ test("a first-time author can explore matching, collect a checkout and navigate 
     await expect(page.getByRole("heading", { name: "Which events feed this metric?" })).toBeVisible();
     await click("Continue");
     await expect(page.getByLabel("Extracted measurements")).toContainText("42.5");
-    await click("Continue");
-    await expect(page.getByLabel("Metric name")).toHaveValue("checkout_amount");
+    await click("Review metric");
+    await expect(page.getByLabel("Metric name")).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Create and start collecting" })).toBeDisabled();
+    await page.getByLabel("Metric name").fill("checkout_amount");
     await click("Create and start collecting");
     await click("Send test event");
     await expect(page.getByLabel("Test event JSON")).toHaveValue(/"amount": 42.5/);

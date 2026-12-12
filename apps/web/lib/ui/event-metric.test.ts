@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CatalogPayload, Descriptor } from "@/components/console/api";
-import { canMeasure, eventMetricSource, suggestedMetricName } from "./event-metric";
+import { canMeasure, eventMetricSource } from "./event-metric";
 import { BROWSE_PATH_LIMIT, payloadPaths } from "./payload-paths";
 
 const descriptor: Descriptor = {
@@ -22,8 +22,6 @@ test("event drafts preserve exact typed keys and reject even a one-unit differen
   expect(eventMetricSource(descriptor, payload, json.replace("0993", "0992"))).toBeNull();
   expect(eventMetricSource(descriptor, { ...payload, keyValues: {} }, json)).toBeNull();
   expect(eventMetricSource({ ...descriptor, enabled: false }, payload, json)).toBeNull();
-  expect(suggestedMetricName(source!.event, "amount")).toBe("order_completed_amount");
-  expect(suggestedMetricName(source!.event, "1")).toBe("order_completed_count");
 });
 
 test("only plain number and text paths offer direct measurement", () => {

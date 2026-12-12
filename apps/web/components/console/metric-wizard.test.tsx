@@ -311,10 +311,10 @@ test("a valid configuration can reach review and save disabled without reading o
   await user.keyboard("{Escape}");
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Review metric" }).hasAttribute("disabled"),
     ).toBeFalse(),
   );
-  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByRole("button", { name: "Review metric" }));
   await user.type(screen.getByLabelText("Metric name"), "latency");
   expect(screen.getByText(/Untested: no examples/)).toBeTruthy();
   expect(
@@ -368,12 +368,12 @@ test("an explicit timestamp override resolves conflicting descriptor defaults", 
     "Selected descriptors have different event-time defaults",
   );
   expect(
-    screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled"),
+    screen.getByRole("button", { name: "Review metric" }).hasAttribute("disabled"),
   ).toBeTrue();
   await user.click(screen.getByRole("button", { name: "Arrival time" }));
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Review metric" }).hasAttribute("disabled"),
     ).toBeFalse(),
   );
   expect(screen.queryByRole("alert")).toBeNull();
@@ -401,7 +401,7 @@ test("selecting array mode keeps untouched required diagnostics quiet without al
   await waitFor(()=>expect(requests.some(body=>body.rowSourceExpression === "")).toBeTrue());
   expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
   expect(screen.queryByText("Enter a value expression.")).toBeNull();
-  expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeTrue();
+  expect(screen.getByRole("button",{name:"Review metric"}).hasAttribute("disabled")).toBeTrue();
   await user.click(screen.getByRole("button",{name:"Use an expression"}));
   expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
   expect(await screen.findByText("Write an expression")).toBeTruthy();
@@ -409,10 +409,10 @@ test("selecting array mode keeps untouched required diagnostics quiet without al
   const editor = EditorView.findFromDOM(content)!;
   await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:"results"}}));
   await user.click(screen.getByRole("button",{name:"Count items"}));
-  await waitFor(()=>expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeFalse());
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Review metric"}).hasAttribute("disabled")).toBeFalse());
   await act(async()=>editor.dispatch({changes:{from:0,to:editor.state.doc.length,insert:""}}));
   await waitFor(()=>expect(screen.getByText("Enter an array-source expression.")).toBeTruthy());
-  expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeTrue();
+  expect(screen.getByRole("button",{name:"Review metric"}).hasAttribute("disabled")).toBeTrue();
   await user.click(screen.getByRole("button",{name:"Each event"}));
   await user.click(screen.getByRole("button",{name:"Each array item"}));
   expect(screen.queryByText("Enter an array-source expression.")).toBeNull();
@@ -449,8 +449,8 @@ test("array-field and expression modes retain their input and save one canonical
   await user.click(screen.getByRole("button",{name:"Use an expression"}));
   expect(EditorView.findFromDOM(screen.getByRole("textbox",{name:"Array-source expression"}))!.state.doc.toString()).toBe("filter(results, #.won)");
   await user.click(screen.getByRole("button",{name:"Count items"}));
-  await waitFor(()=>expect(screen.getByRole("button",{name:"Continue"}).hasAttribute("disabled")).toBeFalse());
-  await user.click(screen.getByRole("button",{name:"Continue"}));
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Review metric"}).hasAttribute("disabled")).toBeFalse());
+  await user.click(screen.getByRole("button",{name:"Review metric"}));
   await user.type(screen.getByLabelText("Metric name"),"winners");
   await user.click(screen.getByRole("button",{name:"Save disabled"}));
   await waitFor(()=>expect(writes).toHaveLength(1));
