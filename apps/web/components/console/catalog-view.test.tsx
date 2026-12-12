@@ -28,7 +28,7 @@ test("an explicit descriptor scope loads payloads only after selecting an event"
   expect(screen.queryByRole("button", { name: "Measure eventName" })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Payload" }));
   expect(await screen.findByLabelText("Retained event payload")).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "Open full editor" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Edit matching rules" })).toBeNull();
   expect(screen.queryByText("111")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Identity & retention" }));
   expect(await screen.findByText("111")).toBeTruthy();

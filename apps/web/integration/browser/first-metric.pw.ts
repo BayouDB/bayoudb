@@ -12,6 +12,16 @@ test("a first-time author can explore matching, collect a checkout and navigate 
       if (request.method() === "POST" && request.url().endsWith("/api/control/test-event")) writes.push(request.url());
     });
     const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    // A fresh workspace can test a calculation before creating any matching rules.
+    await page.goto(`${fixture.controlOrigin}/metrics/new`);
+    await page.getByRole("link", { name: "Write Zen expression" }).click();
+    await click("Try checkout example");
+    await expect(page.getByLabel("Returned value")).toContainText("4250");
+    await click("Set up matching rules");
+    await expect(page.getByRole("link", { name: "New descriptor" })).toHaveAttribute("target", "_blank");
+    await click("Refresh descriptors");
+    await click("Write Zen expression");
+    await expect(page.locator("#metric-value-expression")).toHaveText("amount * 100");
     await page.goto(fixture.controlOrigin);
     await expect(page.getByRole("heading", { name: "Your first metric" })).toBeVisible();
     await click("Started");
@@ -28,7 +38,7 @@ test("a first-time author can explore matching, collect a checkout and navigate 
     await page.getByRole("link", { name: "Create your first metric" }).click();
     await expect(page.getByRole("heading", { name: "Which events feed this metric?" })).toBeVisible();
     await click("Continue");
-    await expect(page.getByLabel("Example results")).toContainText("42.5");
+    await expect(page.getByLabel("Extracted measurements")).toContainText("42.5");
     await click("Continue");
     await expect(page.getByLabel("Metric name")).toHaveValue("checkout_amount");
     await click("Create and start collecting");

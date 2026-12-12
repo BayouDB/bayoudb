@@ -69,6 +69,9 @@ export type GuidedAuthoringStep = {
   description?: ReactNode;
   content: ReactNode;
   blocked?: ReactNode;
+  /** A ready-to-use sample can support a direct commit alongside review. */
+  actions?: ReactNode;
+  compact?: boolean;
 };
 
 /**
@@ -121,8 +124,8 @@ export function GuidedAuthoringWorkspace({
                 onClick={() => onStepChange(index)}
               >
                 <span className={cn("grid size-5 shrink-0 place-items-center rounded-full font-mono text-[11px] sm:size-6",
-                  index === currentStep ? "bg-primary text-primary-foreground" : index < currentStep ? "bg-status-ok-bg text-status-ok" : "bg-muted")}>
-                  {index < currentStep ? <Check className="size-3" /> : index + 1}
+                  index === currentStep ? "bg-primary text-primary-foreground" : index < currentStep && !step.blocked ? "bg-status-ok-bg text-status-ok" : "bg-muted")}>
+                  {index < currentStep && !step.blocked ? <Check className="size-3" /> : index + 1}
                 </span>
                 <span className="truncate">{step.label}</span>
               </Button>
@@ -135,7 +138,7 @@ export function GuidedAuthoringWorkspace({
       </div>
       <section aria-labelledby={`${active.id}-title`} className="min-h-0 min-w-0 overflow-auto">
         <div className={cn("mx-auto grid min-w-0 grid-cols-1 content-start gap-5 px-(--gutter) py-5 sm:py-6", wide ? "max-w-[1600px]" : "max-w-[1260px]")}>
-          <header className="grid gap-1">
+          <header className={active.compact ? "sr-only" : "grid gap-1"}>
             <h2 id={`${active.id}-title`} ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none">
               {active.title}
             </h2>
@@ -146,18 +149,18 @@ export function GuidedAuthoringWorkspace({
       </section>
       <footer className="border-t bg-card px-(--gutter) py-3">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={currentStep === 0} onClick={() => onStepChange(currentStep - 1)}>
+          <Button type="button" variant="outline" size="sm" className={active.actions ? "max-sm:hidden" : undefined} disabled={currentStep === 0} onClick={() => onStepChange(currentStep - 1)}>
             <ArrowLeft /> Back
           </Button>
           <span className="text-muted-foreground min-w-0 flex-1 text-xs [overflow-wrap:anywhere] max-sm:order-first max-sm:max-h-16 max-sm:basis-full max-sm:overflow-auto" role="status">
             {active.blocked ?? status}
           </span>
           <span className="ml-auto" />
-          {finalStep ? actions : (
+          {active.actions ?? (finalStep ? actions : (
             <Button type="button" size="sm" disabled={Boolean(active.blocked)} onClick={() => onStepChange(currentStep + 1)}>
               Continue <ArrowRight />
             </Button>
-          )}
+          ))}
         </div>
       </footer>
     </div>

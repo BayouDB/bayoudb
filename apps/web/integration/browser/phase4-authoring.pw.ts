@@ -215,7 +215,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("option", { name: /payload\.region/ }).click();
   await page.getByRole("button", { name: "Add payload.region as label" }).click();
   await expect(page.getByLabel("Label 1 name")).toHaveValue("region");
-  await page.getByRole("button", { name: "Expression", exact: true }).click();
+  await page.getByRole("button", { name: "Zen expression", exact: true }).click();
   const valueExpression = page.locator("#metric-value-expression");
   await valueExpression.fill("payload.amount +");
   await expect(page.getByText("Syntax needs attention", { exact: true })).toBeVisible();
@@ -327,7 +327,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await page.getByRole("link", { name: "Edit browser_amount" }).click();
   await expect(page.getByRole("heading", { name: "Edit browser_amount" })).toBeVisible();
   if (phase5) await attachRetainedMetricExample(page); else await attachMetricExample(page);
-  await page.getByRole("button", { name: "Expression", exact: true }).click();
+  await page.getByRole("button", { name: "Zen expression", exact: true }).click();
   await page.locator("#metric-value-expression").fill("payload.amount + 0");
   await page.locator("#metric-value-expression").press("Escape");
   await expect(page.locator("#metric-value-expression-status")).toContainText("Syntax valid");
@@ -362,7 +362,7 @@ test("an administrator authors a metric and visibly observes collection", async 
   await choosePathOption(page, rowSourceExpression, "data");
   const arrayValuePath = page.getByRole("combobox", { name: "Value from each item", exact: true });
   await choosePathOption(page, arrayValuePath, "item.value");
-  await page.getByRole("button", { name: "Break down by · no labels" }).click();
+  await page.getByRole("button", { name: "Label settings · names, paths and order" }).click();
   await page.getByRole("button", { name: "Add breakdown", exact: true }).click();
   const eventLabelPath = page.getByRole("combobox", { name: "Label 1 path", exact: true });
   await choosePathOption(page, eventLabelPath, "appName");
@@ -596,7 +596,7 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await page.getByRole("button", { name: "Use any value for appName" }).click();
   await page.getByRole("button", { name: "Use any value for eventName" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("button", { name: "Expression", exact: true }).click();
+  await page.getByRole("button", { name: "Zen expression", exact: true }).click();
   const editor = page.locator("#metric-value-expression");
   await editor.fill("duration_ms");
   await editor.press("Escape");
@@ -639,7 +639,10 @@ test("Zen language assistance preserves edits and evaluates representative examp
   await expect(page.getByLabel("Extracted measurements")).toContainText("37");
   await editor.fill('d("2026-09-05").ye');
   await editor.press("Control+Space");
-  await page.getByRole("option", { name: /^year/ }).click();
+  // Ctrl+Space can refresh an already visible automatic list. CodeMirror
+  // keeps the old options mounted but ignores clicks until the refresh ends.
+  await page.locator(".cm-tooltip-autocomplete:not(.cm-tooltip-autocomplete-disabled)")
+    .getByRole("option", { name: /^year/ }).click();
   await expect(editor).toHaveText('d("2026-09-05").year()');
   await expect(page.getByLabel("Extracted measurements")).toContainText("2026");
   await editor.fill("duration_ms +\n10");

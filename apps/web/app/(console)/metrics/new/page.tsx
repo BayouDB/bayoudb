@@ -26,6 +26,7 @@ export default async function NewMetricPage({
     namespace?: string | string[];
     example?: string;
     manual?: string;
+    mode?: string;
     descriptor?: string | string[];
     key?: string | string[];
     returnTo?: string | string[];
@@ -78,7 +79,12 @@ export default async function NewMetricPage({
         }
       }
     }
-    if (!descriptors.some(item => item.enabled)) {
+    const canCreateDescriptor = hasPermission(session, "descriptors:write");
+    if (!descriptors.some(item => item.enabled) && query.mode !== "zen") {
+      const params = new URLSearchParams({ mode: "zen" });
+      if (namespace) params.set("namespace", namespace.id);
+      const returnTo = firstParameter(query.returnTo);
+      if (returnTo) params.set("returnTo", returnTo);
       return (
         <View hasToolbar={false}>
           <ViewHeader title="New metric" />
@@ -88,18 +94,20 @@ export default async function NewMetricPage({
                 <EmptyTitle>Start with a descriptor</EmptyTitle>
                 <EmptyDescription>A metric needs a rule for which events to measure. Create a descriptor or enable an existing one first.</EmptyDescription>
               </EmptyHeader>
-              {hasPermission(session, "descriptors:write")
+              {canCreateDescriptor
                 ? <div className="flex flex-wrap justify-center gap-2">
                     <Link href="/descriptors/new?example=checkout" className={buttonVariants()}>Start with an example</Link>
                     <Link href={descriptors.length ? "/descriptors" : "/descriptors/new"} className={buttonVariants({ variant: "outline" })}>{descriptors.length ? "Open descriptors" : "New descriptor"}</Link>
                   </div>
                 : <p className="text-sm text-muted-foreground">Ask an administrator to enable a descriptor.</p>}
+              <Link href={`/metrics/new?${params}`} className={buttonVariants({ variant: "secondary" })}>Write Zen expression</Link>
+              <EmptyDescription>You can test a calculation with example JSON before setting up a descriptor.</EmptyDescription>
             </Empty>
           </Surface>
         </View>
       );
     }
-    if (namespace && !requestedDescriptor && canReadSamples && query.manual !== "1") {
+    if (namespace && !requestedDescriptor && canReadSamples && query.manual !== "1" && query.mode !== "zen") {
       const returnTo = firstParameter(query.returnTo) ?? null;
       const params = new URLSearchParams({ namespace: namespace.id, manual: "1" });
       if (returnTo) params.set("returnTo", returnTo);
@@ -115,6 +123,8 @@ export default async function NewMetricPage({
     }
     return (
       <MetricWizard
+        canCreateDescriptor={canCreateDescriptor}
+        startWithZen={query.mode === "zen" && !initialEventError}
         checkoutExample={Boolean(initialDescriptor && !keyHash && query.example === "checkout")}
         descriptors={descriptors}
         initialAssociation={initialAssociation}

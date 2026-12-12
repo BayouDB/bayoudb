@@ -154,6 +154,8 @@ export function readableUnixTime(seconds: number): string {
 }
 
 export function MetricTestExamples({
+  measuring = false,
+  onTryZen,
   examples,
   activeId,
   onSelect,
@@ -166,6 +168,8 @@ export function MetricTestExamples({
   ready,
   matching,
 }: {
+  measuring?: boolean;
+  onTryZen?: () => void;
   examples: MetricExample[];
   activeId: string | null;
   onSelect: (id: string) => void;
@@ -182,6 +186,7 @@ export function MetricTestExamples({
   const result = selected ? results[selected.id] : undefined;
   const preview = result?.kind === "preview" ? result.value : null;
   const showingOutput = ready || Boolean(result);
+  const single = measuring && examples.length === 1;
   return (
     <Card
       role="complementary"
@@ -190,13 +195,27 @@ export function MetricTestExamples({
     >
       <CardHeader className="flex flex-wrap items-center justify-between gap-2 rounded-none border-b bg-surface-raised px-4 py-3">
         <h3 className="text-sm font-semibold">
-          Matching examples{" "}
-          <span className="text-muted-foreground">{examples.length}</span>
+          {measuring ? "Test events" : "Matching examples"}{" "}
+          {examples.length > 1 && <span className="text-muted-foreground">· {examples.length}</span>}
         </h3>
-        <Badge variant="off">{examples.some(example => !example.retained) ? "Custom" : "Automatic"}</Badge>
+        {measuring ? <Button size="xs" variant="outline" onClick={onAdd}>Try custom JSON</Button>
+          : <Badge variant="off">{examples.some(example => !example.retained) ? "Custom" : "Automatic"}</Badge>}
       </CardHeader>
       <div className="grid min-w-0 gap-3 p-4">
-        {matching.status === "incomplete" ? (
+        {onTryZen ? (
+          <div className="grid justify-items-start gap-3 py-2 text-sm">
+            <h4 className="font-medium">Try a calculation</h4>
+            <p className="text-muted-foreground">Convert a checkout amount to cents. Edit the expression and watch the result change.</p>
+            <div className="grid w-full gap-2 rounded-md border bg-surface-inset p-3 font-mono text-xs">
+              <span className="text-muted-foreground">amount = 42.5</span>
+              <span>amount * 100 <span className="text-primary">→ 4250</span></span>
+            </div>
+            <Button size="sm" variant="secondary" onClick={onTryZen}>Try checkout example</Button>
+            <p className="text-xs text-muted-foreground">This example stays in the editor. It sends no traffic.</p>
+          </div>
+        ) : single && !selected?.retained ? null : measuring && !examples.length && matching.status === "incomplete" ? (
+          <p className="text-muted-foreground text-sm">Paste custom JSON to test your logic now, or choose events to load matching samples.</p>
+        ) : matching.status === "incomplete" ? (
           <p className="text-muted-foreground text-xs">
             Choose values for every index key, or explicitly use Any value.
             Matching examples will appear automatically.
@@ -231,13 +250,13 @@ export function MetricTestExamples({
             ))}
           </div>
         ) : null}
-        {matching.limited ? (
+        {matching.limited && !(single && selected?.id === "selected") ? (
           <p className="text-muted-foreground text-xs">
             Some automatic examples are omitted because custom cases use the
             available space or duplicate them.
           </p>
         ) : null}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {!measuring && <div className="flex flex-wrap items-center justify-between gap-2">
           <Button
             size="xs"
             variant="ghost"
@@ -253,7 +272,8 @@ export function MetricTestExamples({
           <Button size="xs" variant="outline" onClick={onAdd}>
             Try custom JSON
           </Button>
-        </div>
+        </div>}
+        {measuring && !single && matching.status !== "unavailable" && matching.status !== "incomplete" && <Button size="xs" variant="ghost" onClick={matching.refresh}>Refresh examples</Button>}
         {examples.length && (ready || Object.keys(results).length) ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge
@@ -263,14 +283,14 @@ export function MetricTestExamples({
                 ? Object.keys(results).length ? "Previous results" : "Not tested"
                 : "Current"}
             </Badge>
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={!ready || pending}
-              onClick={onTest}
-            >
-              Test now
-            </Button>
+            <span className="flex items-center gap-2">
+              {single && matching.status !== "unavailable" && matching.status !== "incomplete" && (
+                <Button size="xs" variant="ghost" onClick={matching.refresh}>Refresh examples</Button>
+              )}
+              <Button size="xs" variant="ghost" disabled={!ready || pending} onClick={onTest}>
+                Test now
+              </Button>
+            </span>
           </div>
         ) : null}
         <div
@@ -289,12 +309,12 @@ export function MetricTestExamples({
                 <code className="truncate">
                   {metricExampleLabel(example, index)}
                 </code>
-                <span className="text-muted-foreground">
+                {(!single || example.retained) && <span className="text-muted-foreground">
                   {example.retained
                     ? `${example.source} · ${new Date(example.retained.sampledAt).toLocaleString()}`
                     : `${example.source} · custom example`}
-                </span>
-                {ready || results[example.id] ? (
+                </span>}
+                {!single && (ready || results[example.id]) ? (
                   <span className="text-muted-foreground break-words">
                     {stale && results[example.id] ? "Previous: " : ""}
                     {exampleResultText(results[example.id])}
@@ -323,10 +343,10 @@ export function MetricTestExamples({
           <h4 className="text-xs font-semibold">
             {showingOutput ? "Output preview" : "Selected event"}
           </h4>
-          <span className="text-muted-foreground text-xs">
+          {!single && <span className="text-muted-foreground text-xs">
             {selected.source} ·{" "}
             {stale && result ? "previous result" : "selected example"}
-          </span>
+          </span>}
           {result?.kind === "error" ? (
             <p role="alert" className="text-status-warn break-words text-xs">
               {result.message}
@@ -340,9 +360,9 @@ export function MetricTestExamples({
           ) : null}
           {preview ? (
             <>
-              <p className="text-xs" role="status">
+              {(!single || !preview.summary.emitted) && <p className="text-xs" role="status">
                 {exampleResultText(result)}
-              </p>
+              </p>}
               <ActualValuePreview actual={preview.failure?.actual} />
               {preview.rowSource.kind === "array" ? (
                 <p className="text-muted-foreground text-xs">
@@ -361,7 +381,7 @@ export function MetricTestExamples({
                   >
                     {row.outcome === "emitted" ? (
                       <>
-                        <span className="break-all font-mono text-xl font-medium">
+                        <span className="break-all font-mono text-2xl font-medium text-primary">
                           {row.value.value}
                         </span>
                         <span className="text-muted-foreground">
@@ -370,11 +390,11 @@ export function MetricTestExamples({
                             ? ` · item ${row.itemIndex + 1}`
                             : ""}
                         </span>
-                        <code className="break-all">
-                          {row.labels
-                            .map((l) => `${l.name}=${l.value}`)
-                            .join(" · ") || "No breakdown labels"}
-                        </code>
+                        <div className="flex flex-wrap gap-1.5">
+                          {row.labels.length ? row.labels.map(l => <code key={l.name} className="break-all rounded bg-secondary px-2 py-1">
+                            {single && preview.rowSource.kind !== "array" ? `${l.name} = ${l.value}` : `${l.name}=${l.value}`}
+                          </code>) : <span className="text-muted-foreground">One series across all matches</span>}
+                        </div>
                       </>
                     ) : (
                       <>
@@ -396,7 +416,7 @@ export function MetricTestExamples({
                 </p>
               ) : null}
               {preview.timestamp ? (
-                <dl className="grid gap-1 text-xs">
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
                   <dt className="text-muted-foreground">Event time</dt>
                   <dd>
                     {readableUnixTime(preview.timestamp.resolvedUnixSeconds)}
@@ -412,7 +432,7 @@ export function MetricTestExamples({
           ) : null}
           <details
             key={selected.id}
-            open={Boolean(selected.retained) && !showingOutput}
+            open={single || (Boolean(selected.retained) && !showingOutput)}
             className="text-xs"
           >
             <summary className="text-muted-foreground cursor-pointer">
@@ -424,9 +444,9 @@ export function MetricTestExamples({
           </details>
         </section>
       ) : null}
-      <p className="text-muted-foreground border-t px-4 py-3 text-[11px]">
-        Results cover these examples only, not all traffic.
-      </p>
+      {examples.length > 0 && <p className="text-muted-foreground border-t px-4 py-3 text-[11px]">
+        Results cover these examples only.
+      </p>}
     </Card>
   );
 }

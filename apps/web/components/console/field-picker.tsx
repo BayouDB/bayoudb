@@ -71,6 +71,7 @@ type PickerProps = {
   paths: readonly FieldOption[];
   selected: string[];
   multiple?: boolean;
+  insert?: boolean;
   maxSelected?: number;
   onChoose: (path: string) => void;
 };
@@ -78,8 +79,8 @@ type PickerProps = {
 export function FieldPicker(props: PickerProps) {
   const [open, setOpen] = useState(false);
   return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger render={<Button size="sm" variant="outline" className="min-w-0 justify-start" />}>
-      <Search /><span className="truncate">{props.multiple ? "Add grouping fields" : props.selected[0] || "Choose a field"}</span>
+    <DialogTrigger render={<Button size={props.insert ? "xs" : "sm"} variant="outline" className="min-w-0 justify-start" />}>
+      <Search /><span className="truncate">{props.insert ? "Insert field" : props.multiple ? "Add grouping fields" : props.selected[0] || "Choose a field"}</span>
     </DialogTrigger>
     <DialogContent className="grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
       {open && <PickerBody {...props} close={() => setOpen(false)} />}
@@ -87,12 +88,12 @@ export function FieldPicker(props: PickerProps) {
   </Dialog>;
 }
 
-function PickerBody({ paths, selected, multiple, maxSelected, onChoose, close }: PickerProps & { close: () => void }) {
-  const page = useFieldPage(paths, multiple ? "Find grouping fields" : "Find measurement field");
+function PickerBody({ paths, selected, multiple, insert, maxSelected, onChoose, close }: PickerProps & { close: () => void }) {
+  const page = useFieldPage(paths, insert ? "Find a field to insert" : multiple ? "Find grouping fields" : "Find measurement field");
   return <>
     <div className="grid gap-2 pr-6">
-      <DialogTitle>{multiple ? "Group by" : "Choose a measurement"}</DialogTitle>
-      <DialogDescription>{multiple ? "Each combination creates a series. Avoid IDs and timestamps." : "Choose a numeric or text field from this event."}</DialogDescription>
+      <DialogTitle>{insert ? "Insert a field" : multiple ? "Group by" : "Choose a measurement"}</DialogTitle>
+      <DialogDescription>{insert ? "Choose a path to insert at the cursor in your Zen expression." : multiple ? "Each combination creates a series. Avoid IDs and timestamps." : "Choose a numeric or text field from this event."}</DialogDescription>
       {multiple && <SelectedFields selected={selected} onRemove={onChoose} />}
     </div>
     {page.controls}

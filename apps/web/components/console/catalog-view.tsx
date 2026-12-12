@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Braces, ChevronLeft, ChevronRight, RefreshCw, Search, Send, X } from "lucide-react";
+import { Braces, CodeXml, ChevronLeft, ChevronRight, RefreshCw, Search, Send, X } from "lucide-react";
 import { api, catalogBase, decodePayload, keyValueText, type CatalogPayload, type Namespace, type Descriptor } from "./api";
 import { CATALOG_EXPLORER_PAGE_SIZE, catalogEntryId, type CatalogExplorerEntry, type CatalogExplorerPage, type CatalogExplorerRequest } from "@/lib/catalog/explorer-contract";
 import { DataTable } from "./data-table";
@@ -134,9 +134,14 @@ export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnma
   }
   return <View>
     <ViewHeader title={manualUrl ? "New metric" : "Event catalog"} caption={manualUrl
-      ? "Pick a sample, then measure a field or count matching events."
+      ? "Start with a sample, write an expression or choose matching rules."
       : "Inspect fields, compare samples and turn events into metrics."} actions={<>
-      {manualUrl && <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={manualUrl}>Start with a descriptor</Link>}
+      {manualUrl && <>
+        <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={manualUrl}>Start with a descriptor</Link>
+        {source
+          ? <Button variant="secondary" size="sm" onClick={() => setDraft({ ...source, mode: "expression" })}><CodeXml />Write Zen expression</Button>
+          : <Link className={buttonVariants({ variant: "secondary", size: "sm" })} href={`${manualUrl}&mode=zen`}><CodeXml />Write Zen expression</Link>}
+      </>}
       <Button variant="outline" size="sm" disabled={!canRead || query.isFetching} onClick={refresh} aria-label="Refresh event catalog"><RefreshCw /><span className="hidden sm:inline">Refresh</span></Button>
       {canSendTestEvent ? <Button variant="outline" size="sm" aria-label="Send test event" onClick={() => journey.openSender({ eventJson: payloadJson || journey.seed?.eventJson || checkoutJson, descriptorId: selected?.kind === "descriptor" ? selected.scopeId : null, descriptorName: selected?.kind === "descriptor" ? selected.sourceName : null, keyHash: selected?.keyHash ?? null, requiredSnapshotVersion: null, metric: null, equation: null })}><Send /><span className="hidden md:inline">Send test event</span></Button> : null}
     </>} />
@@ -189,13 +194,16 @@ export function CatalogView({ descriptors, canReadDescriptorCatalog, canReadUnma
                     <Link className={buttonVariants({ size: "sm" })} href={`/descriptors/new?source=unmatched&key=${selected.keyHash}`}>Create descriptor from event</Link>
                   </div>
                 : canCreateMetric && descriptor && <div className="flex flex-wrap items-center gap-2">
-                    {source && <Button size="sm" onClick={() => setDraft({ ...source, field: null })}>Count events</Button>}
-                    <Link className={buttonVariants({ size: "sm", variant: "outline" })} href={`/metrics/new?${metricParams}`}>Open full editor</Link>
-                    {metricSetup && !source && <p className="text-xs text-muted-foreground">This sample cannot be used directly. Check its size and matching keys in the full editor.</p>}
+                    {source && <>
+                      <Button size="sm" variant="secondary" onClick={() => setDraft({ ...source, mode: "expression" })}><CodeXml />Zen expression</Button>
+                      <Button size="sm" variant="outline" onClick={() => setDraft({ ...source, mode: "count" })}>Count events</Button>
+                    </>}
+                    <Link className={buttonVariants({ size: "sm", variant: "outline" })} href={`/metrics/new?${metricParams}`}>Edit matching rules</Link>
+                    {metricSetup && !source && <p className="text-xs text-muted-foreground">This sample cannot be used directly. Check the sample size and matching rules.</p>}
                   </div>}
               <Tabs key={selectionId} defaultValue="fields" className="min-w-0">
                 <TabsList><TabsTrigger value="fields">Fields</TabsTrigger><TabsTrigger value="payload">Payload</TabsTrigger><TabsTrigger value="details">Identity & retention</TabsTrigger></TabsList>
-                <TabsContent value="fields"><EventFields json={payloadJson} onMeasure={source ? field => setDraft({ ...source, field }) : undefined} /></TabsContent>
+                <TabsContent value="fields"><EventFields json={payloadJson} onMeasure={source ? field => setDraft({ ...source, mode: "field", field }) : undefined} /></TabsContent>
                 <TabsContent value="payload"><PayloadView json={payloadJson} label="Retained event payload" /></TabsContent>
                 <TabsContent value="details"><div className="grid gap-4 text-xs">
                   <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-x-4 gap-y-3">{Object.entries(payload.keyValues).map(([path, value]) => <div key={path} className="contents"><dt className="break-words font-mono text-muted-foreground">{path || "Shape"}</dt><dd className="break-all font-mono">{value}</dd></div>)}</dl>

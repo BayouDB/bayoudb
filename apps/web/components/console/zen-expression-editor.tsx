@@ -58,6 +58,7 @@ import { referenceExample } from "@/lib/zen/examples";
 import type { PayloadPath } from "@/lib/ui/payload-paths";
 import type { ZenDiagnostic } from "./api";
 import type { ExpressionReadout } from "./path-field";
+import { FieldPicker } from "./field-picker";
 import { ZenExpressionResult } from "./zen-expression-result";
 import { useEditorFeedback } from "./use-editor-feedback";
 
@@ -161,6 +162,8 @@ export function ZenExpressionEditor(props: {
   value: string;
   onChange: (value: string) => void;
   fields: readonly ExpressionField[];
+  /** Paged discovery can include paths beyond the autocomplete budget. */
+  insertFields?: readonly PayloadPath[];
   diagnostics: readonly ZenDiagnostic[];
   checking: boolean;
   validationError?: string | null;
@@ -437,9 +440,10 @@ export function ZenExpressionEditor(props: {
       data-editor-expanded={expanded}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={props.id} className="text-xs font-medium">
+        <label htmlFor={props.id} className="mr-auto text-xs font-medium">
           {props.label}
         </label>
+        {props.insertFields?.length ? <FieldPicker insert paths={props.insertFields} selected={[]} onChoose={path => insert(path)} /> : null}
         <Button
           variant="ghost"
           size="xs"
@@ -448,7 +452,7 @@ export function ZenExpressionEditor(props: {
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? <Minimize /> : <Expand />}
-          {expanded ? "Collapse editor" : "Expand editor"}
+          <span className="max-sm:sr-only">{expanded ? "Collapse editor" : "Expand editor"}</span>
         </Button>
       </div>
       <div className="min-w-0 overflow-hidden rounded-md border bg-surface-inset">
