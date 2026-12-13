@@ -41,7 +41,7 @@ export type Operation = keyof typeof operations;
 
 export function chooseOperation(state: DerivedAuthoringState, operation: Operation) {
   const [first, second] = state.draft.inputs;
-  const unit = operation === "percentage" || operation === "share" ? "%" : null;
+  const unit = first && second && (operation === "percentage" || operation === "share") ? "%" : null;
   // Preserve a unit explicitly entered in Review.
   const outputUnit = state.draft.outputUnit && state.draft.outputUnit !== "%" ? state.draft.outputUnit : unit;
   return setFormulaText({ ...state, draft: { ...state.draft, outputUnit } },

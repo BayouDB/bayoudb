@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,6 @@ import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MAX_DERIVED_FORMULA_NODES } from "@/lib/db/metadata-types";
 import { calculationSymbols } from "@/lib/derived/calculations";
-import { EquationCalculationsEditor } from "./equation-calculations-editor";
 import {
   DERIVED_TEMPLATES,
   readableCompilation,
@@ -62,12 +61,14 @@ export function DerivedFormulaEditor({
   compilation,
   maxNodes,
   onChange,
+  templateTrigger,
 }: {
   value: string;
   inputs: readonly { slot: number; alias: string; sourceMetricVersionId?: string; aggregation?: string; inputSlots?: number[] }[];
   catalog: SourceCatalog;
   compilation: FormulaTextCompilation;
   maxNodes: number;
+  templateTrigger?: ReactNode;
   onChange: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -134,12 +135,15 @@ export function DerivedFormulaEditor({
 
   return (
     <Field className="gap-1" data-invalid={showError ? true : undefined}>
-      <FieldLabel htmlFor="derived-formula" className="text-xs">Formula <span className="text-muted-foreground font-normal">Used for preview and publish</span></FieldLabel>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <FieldLabel htmlFor="derived-formula" className="text-sm font-semibold">Formula</FieldLabel>
+        {templateTrigger}
+      </div>
       <CompletionTextarea
         inputRef={inputRef}
         id="derived-formula"
         aria-label="Formula"
-        className="h-24 min-h-24 resize-y font-mono text-sm text-foreground"
+        className="h-20 min-h-20 resize-y bg-surface-inset font-mono text-sm text-foreground"
         value={value}
         placeholder="100 * errors / (errors + successes)"
         spellCheck={false}
@@ -165,7 +169,7 @@ export function DerivedFormulaEditor({
         }}
       />
 
-      <div className="flex flex-wrap items-center gap-1 text-foreground" aria-label="Formula insertion shortcuts">
+      <div className="flex flex-wrap items-center gap-1 text-foreground" role="group" aria-label="Formula insertion shortcuts">
         {inputs.map((input) => (
           <Button key={input.slot} type="button" variant="outline" size="xs" className="font-mono" onClick={() => insert(input.alias, Boolean(fragment.text))}>
             {input.alias}
@@ -184,7 +188,7 @@ export function DerivedFormulaEditor({
       </div>
 
       {compilation.ok ? (
-        <span id={parsedId} className="text-muted-foreground font-mono text-xs">{parsed}</span>
+        <span id={parsedId} className="text-muted-foreground break-all font-mono text-xs">{parsed}</span>
       ) : showError && !compilation.ok ? (
         <div id={errorId}>
           <DiagnosticBlock source={value} start={compilation.start} end={compilation.end} message={compilation.message} />
@@ -196,7 +200,9 @@ export function DerivedFormulaEditor({
         {inputs.map((input) => <Badge key={input.slot} variant={covered.has(input.slot) ? "ok" : "warn"}>{input.alias}{covered.has(input.slot) ? "" : " unused"}</Badge>)}
       </div> : null}
       <FieldDescription className="text-xs">
-        Tab completes an input; Enter adds a line; Ctrl/Cmd+Enter runs preview. Use <code>+ - * /</code>, and brackets. Use every input directly or through an analysis.
+        {inputs.length
+          ? <>Use each input directly or through an analysis.<span className="hidden sm:block">Tab to complete · Enter for a new line · Ctrl/⌘ + Enter to preview</span></>
+          : "Add a metric below, then use its name in the formula."}
       </FieldDescription>
     </Field>
   );
@@ -214,6 +220,7 @@ export function DerivedCalculateStep({
   const [template, setTemplate] = useState<DerivedTemplateId>("error_share");
   const [roleSlots, setRoleSlots] = useState<Record<string, string>>({});
   const [templateOpen, setTemplateOpen] = useState(false);
+  const hasInputs = state.draft.inputs.length > 0;
   const [announcement, setAnnouncement] = useState("");
 
   const definition = DERIVED_TEMPLATES.find(({ id }) => id === template)!;
@@ -224,8 +231,13 @@ export function DerivedCalculateStep({
   );
 
   return (
-    <div className="grid content-start gap-3">
+    <Collapsible open={hasInputs && templateOpen} onOpenChange={setTemplateOpen} className="grid min-w-0 content-start gap-2 rounded-lg border bg-card p-3 sm:p-5">
       <DerivedFormulaEditor
+        templateTrigger={hasInputs && (
+          <CollapsibleTrigger render={<Button variant="outline" size="xs" type="button" />}>
+            Use a template
+          </CollapsibleTrigger>
+        )}
         value={state.formulaText}
         inputs={calculationSymbols(state.draft)}
         catalog={catalog}
@@ -234,94 +246,76 @@ export function DerivedCalculateStep({
         onChange={(text) => onChange(setFormulaText(state, text))}
       />
 
-      <EquationCalculationsEditor state={state} onChange={onChange} />
-
-      {/* Templates are a starting point, not a mode: they write editable text
-          and then get out of the way. */}
-      <Collapsible open={templateOpen} onOpenChange={setTemplateOpen}>
-        <CollapsibleTrigger render={<Button variant="outline" size="xs" type="button" />}>
-          Use a template
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <div className="grid gap-2 rounded-lg border p-3">
-            <FieldTitle className="text-xs">Start from a template</FieldTitle>
-            <FieldDescription className="text-xs">Templates replace the formula; they do not run separately.</FieldDescription>
-            <div className="flex flex-wrap items-end gap-2">
-              <Field className="gap-1">
-                <FieldLabel htmlFor="derived-template" className="text-xs">Template</FieldLabel>
+      <CollapsibleContent>
+        <div className="grid gap-2 rounded-lg border p-3">
+          <FieldTitle className="text-xs">Start from a template</FieldTitle>
+          <FieldDescription className="text-xs">Applying a template replaces the formula with editable text.</FieldDescription>
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="gap-1">
+              <FieldLabel htmlFor="derived-template" className="text-xs">Template</FieldLabel>
+              <Select
+                /* The closed trigger renders the item's `label`, so it has to
+                   be the same text the menu row shows. */
+                items={DERIVED_TEMPLATES.map(({ id, label, summary }) => ({ value: id, label: `${label} — ${summary}` }))}
+                value={template}
+                onValueChange={(value) => {
+                  if (typeof value !== "string") return;
+                  setTemplate(value as DerivedTemplateId);
+                  setRoleSlots({});
+                }}
+              >
+                <SelectTrigger id="derived-template" size="sm"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {DERIVED_TEMPLATES.map(({ id, label, summary }) => (
+                    <SelectItem key={id} value={id}>{label} — {summary}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            {definition.roles.map((role) => (
+              <Field key={role.id} className="gap-1">
+                <FieldLabel htmlFor={`template-${role.id}`} className="text-xs">{role.label}</FieldLabel>
                 <Select
-                  /* The closed trigger renders the item's `label`, so it has to
-                     be the same text the menu row shows. */
-                  items={DERIVED_TEMPLATES.map(({ id, label, summary }) => ({ value: id, label: `${label} — ${summary}` }))}
-                  value={template}
-                  onValueChange={(value) => {
-                    if (typeof value !== "string") return;
-                    setTemplate(value as DerivedTemplateId);
-                    setRoleSlots({});
-                  }}
+                  items={state.draft.inputs.map((input) => ({ value: String(input.slot), label: input.alias }))}
+                  value={roleSlots[role.id] ?? ""}
+                  onValueChange={(value) => { if (typeof value === "string") setRoleSlots({ ...roleSlots, [role.id]: value }); }}
                 >
-                  <SelectTrigger id="derived-template" size="sm"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id={`template-${role.id}`} size="sm"><SelectValue placeholder="Choose an input" /></SelectTrigger>
                   <SelectContent>
-                    {DERIVED_TEMPLATES.map(({ id, label, summary }) => (
-                      <SelectItem key={id} value={id}>{label} — {summary}</SelectItem>
+                    {state.draft.inputs.map((input) => (
+                      <SelectItem key={input.slot} value={String(input.slot)}>{input.alias}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </Field>
-              {definition.roles.map((role) => (
-                <Field key={role.id} className="gap-1">
-                  <FieldLabel htmlFor={`template-${role.id}`} className="text-xs">{role.label}</FieldLabel>
-                  <Select
-                    items={state.draft.inputs.map((input) => ({ value: String(input.slot), label: input.alias }))}
-                    value={roleSlots[role.id] ?? ""}
-                    onValueChange={(value) => { if (typeof value === "string") setRoleSlots({ ...roleSlots, [role.id]: value }); }}
-                  >
-                    <SelectTrigger id={`template-${role.id}`} size="sm"><SelectValue placeholder="Choose an input" /></SelectTrigger>
-                    <SelectContent>
-                      {state.draft.inputs.map((input) => (
-                        <SelectItem key={input.slot} value={String(input.slot)}>{input.alias}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              ))}
-              <Button
-                size="sm"
-                variant="outline"
-                type="button"
-                disabled={candidate === null}
-                onClick={() => {
-                  if (candidate === null) return;
-                  onChange(setFormulaText(state, candidate));
-                  setTemplateOpen(false);
-                  setAnnouncement("Template applied. The formula is editable.");
-                  requestAnimationFrame(() => document.getElementById("derived-formula")?.focus());
-                }}
-              >
-                {state.formulaText.trim() ? "Replace formula" : `Use ${definition.label}`}
-              </Button>
-              {state.formulaText.trim() ? <span className="text-muted-foreground text-xs">This replaces the formula currently shown.</span> : null}
-            </div>
-            {candidate === null ? (
-              <FieldDescription className="text-xs">
-                {definition.label} needs a different input for each of {definition.roles.map(({ label }) => label).join(" and ")}.
-              </FieldDescription>
-            ) : (
-              <FieldDescription className="text-xs font-mono">{candidate}</FieldDescription>
-            )}
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              disabled={candidate === null}
+              onClick={() => {
+                if (candidate === null) return;
+                onChange(setFormulaText(state, candidate));
+                setTemplateOpen(false);
+                setAnnouncement("Template applied. The formula is editable.");
+                requestAnimationFrame(() => document.getElementById("derived-formula")?.focus());
+              }}
+            >
+              {state.formulaText.trim() ? "Replace formula" : `Use ${definition.label}`}
+            </Button>
+            {state.formulaText.trim() ? <span className="text-muted-foreground text-xs">This replaces the formula currently shown.</span> : null}
           </div>
-        </CollapsibleContent>
-      </Collapsible>
+          {candidate === null ? (
+            <FieldDescription className="text-xs">
+              {definition.label} needs a different input for each of {definition.roles.map(({ label }) => label).join(" and ")}.
+            </FieldDescription>
+          ) : (
+            <FieldDescription className="text-xs font-mono">{candidate}</FieldDescription>
+          )}
+        </div>
+      </CollapsibleContent>
       <span aria-live="polite" className="sr-only">{announcement}</span>
-
-      {state.draft.inputs.length > 0 && (
-        <section className="grid gap-0.5">
-          <FieldTitle className="text-xs">Inputs you can name</FieldTitle>
-          <span className="text-muted-foreground font-mono text-xs">
-            {calculationSymbols(state.draft).map(({ alias }) => alias).join(", ")}
-          </span>
-        </section>
-      )}
-    </div>
+    </Collapsible>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
-import { EquationBuilder } from "./equation-builder";
-import { chooseOperand, chooseOperation, type Operation } from "@/lib/ui/guided-equation";
+import { CalculationPicker, EquationBuilder, type Calculation } from "./equation-builder";
+import { chooseOperand, chooseOperation } from "@/lib/ui/guided-equation";
 import { saveCalculation, suggestAlias } from "@/lib/ui/derived-authoring-model";
 import { scalarCalculation } from "@/lib/derived/calculations";
 
@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { EquationCalculationsEditor } from "./equation-calculations-editor";
 import { EquationAnalysisPanel } from "./equation-analysis-panel";
 import { useEquationPreview } from "./use-equation-preview";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -106,10 +107,15 @@ export function DerivedWizard({
   const queryClient = useQueryClient();
   const journey = useFirstRun();
   const { confirm, dialog: confirmationDialog } = useConfirmationDialog();
-  const [state, setState] = useState<DerivedAuthoringState>(() =>
-    (definition ? stateFromDraft(draftFromVersion(definition)) : blankDerivedState(initialNamespaceId)));
-  const [guided, setGuided] = useState(!definition);
-  const [operation, setOperation] = useState<Operation>("percentage");
+  const [calculation, setCalculation] = useState<Calculation>(definition ? "custom" : "percentage");
+  const [preset, setPreset] = useState(() => blankDerivedState(initialNamespaceId));
+  const [custom, setCustom] = useState<DerivedAuthoringState | null>(() =>
+    definition ? stateFromDraft(draftFromVersion(definition)) : null);
+  // Until the first custom edit, opening the editor always follows the current
+  // preset. Keep the full custom draft afterwards, including incomplete text.
+  const guided = calculation !== "custom";
+  const state = guided ? preset : custom ?? preset;
+  const setState = (next: DerivedAuthoringState) => guided ? setPreset(next) : setCustom(next);
   const [activeAlignmentSlot, setActiveAlignmentSlot] = useState<number | null>(null);
   const [automaticPreview, setAutomaticPreview] = useState(false);
   const [mode, setMode] = useState("formula");
@@ -144,11 +150,12 @@ export function DerivedWizard({
   const catalogStatus = catalogQuery.isPending ? "loading" : catalogQuery.isError ? "error" : "ready";
 
   useEffect(() => {
-    if (!guided || !initialSourceId || initialNamespaceId !== namespaceId) return;
+    if (definition || !initialSourceId || initialNamespaceId !== namespaceId) return;
     const source = catalog.find(s => s.definitionId === initialSourceId && s.isCurrent);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resolve a route selection only against the authorized catalog
-    if (source) setState(previous => previous.draft.inputs.length ? previous : chooseOperand(previous, operation, 0, source));
-  }, [catalog, initialNamespaceId, initialSourceId, namespaceId, operation, guided]);
+    if (source) setPreset(previous => previous.draft.inputs.length ? previous :
+      chooseOperand(previous, calculation === "custom" ? "percentage" : calculation, 0, source));
+  }, [catalog, initialNamespaceId, initialSourceId, namespaceId, calculation, definition]);
 
   /**
    * Leave authoring. A valid `returnTo` is where the operator came from; a direct
@@ -168,17 +175,18 @@ export function DerivedWizard({
    */
   async function changeNamespace(nextNamespaceId: string) {
     if (nextNamespaceId === namespaceId) return;
-    if (state.draft.inputs.length) {
+    if (preset.draft.inputs.length || custom?.draft.inputs.length || custom?.formulaText.trim()) {
       const confirmed = await confirm({
         title: "Change namespace and clear the equation?",
-        description: "Changing namespace clears the pinned inputs, alignment, and formula because an equation may only read metrics in its own namespace.",
+        description: "Changing namespace clears the inputs, alignment and formulas in both the preset and custom editor.",
         confirmLabel: "Change namespace",
         variant: "destructive",
       });
       if (!confirmed) return;
     }
     const blank = blankDerivedState(nextNamespaceId);
-    setState({
+    setCustom(null);
+    setPreset({
       ...blank,
       draft: {
         ...blank.draft,
@@ -363,8 +371,40 @@ export function DerivedWizard({
     }
   }
 
+  function changeCalculation(next: Calculation) {
+    if (next === calculation) return;
+    if (next !== "custom") setPreset(chooseOperation(preset, next));
+    setCalculation(next);
+    setMode("formula");
+    setMessage(null);
+    setError(null);
+  }
+
+  async function editPresetFormula() {
+    if (custom) {
+      const replace = await confirm({
+        title: "Replace your custom draft?",
+        description: "Editing this preset replaces your custom formula, inputs and review details. To keep working on that draft, cancel and choose Custom formula.",
+        confirmLabel: "Replace draft",
+        variant: "destructive",
+      });
+      if (!replace) return;
+      setCustom(null);
+      setActiveAlignmentSlot(null);
+      setAlignmentOpen(false);
+    }
+    changeCalculation("custom");
+    requestAnimationFrame(() => {
+      const editor = document.getElementById("derived-formula");
+      if (editor instanceof HTMLTextAreaElement) {
+        editor.focus({ preventScroll: true });
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+        editor.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
   function editStep(step: DerivedStepId) {
-    if (step !== "review") setGuided(false);
     setGuidedStep(step);
     if (step === "align") setAlignmentOpen(true);
     if (step !== "review") setMode("formula");
@@ -402,7 +442,7 @@ export function DerivedWizard({
     .flatMap((step) => publishDiagnostics[step])[0] ?? null;
 
   const namespaceSelector = (
-    <div className="grid max-w-sm gap-1">
+    <div className="flex max-w-sm flex-wrap items-center gap-2">
       <Label htmlFor="derived-namespace" className="text-xs">Namespace</Label>
       <Select
         items={namespaces.map((item) => ({ value: item.id, label: item.name }))}
@@ -419,101 +459,109 @@ export function DerivedWizard({
     </div>
   );
   const inputsEditor = (
-        <div className="grid min-w-0 max-w-4xl gap-4 rounded-lg border bg-card p-4 sm:p-5">
-          {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
-          {namespaceSelector}
-          <DerivedInputsStep
-            state={state}
-            catalog={catalog}
-            catalogStatus={catalogStatus}
-            valueDiscoveryRange={previewQuery}
-            onChange={setState}
-            onRetryCatalog={() => void catalogQuery.refetch()}
-          />
-          {state.alignmentMode === "automatic" && draft.inputs.length === 1 ? (
-            <Alert variant="info">
-              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                <span>Result labels follow the Base metric automatically.</span>
-                <Button type="button" size="xs" variant="outline" onClick={() => { setState((currentState) => ({ ...currentState, alignmentMode: "custom" })); setGuidedStep("align"); setAlignmentOpen(true); }}>Customize dimensions</Button>
-              </AlertDescription>
-            </Alert>
-          ) : null}
-        </div>
+    <div className="grid min-w-0 max-w-4xl gap-4 rounded-lg border bg-card p-3 sm:p-5">
+      {message ? <Alert variant="info" role="status"><AlertDescription>{message}</AlertDescription></Alert> : null}
+      <DerivedInputsStep
+        namespace={namespaceSelector}
+        state={state}
+        catalog={catalog}
+        catalogStatus={catalogStatus}
+        valueDiscoveryRange={previewQuery}
+        onChange={setState}
+        onRetryCatalog={() => void catalogQuery.refetch()}
+      />
+      {mode === "formula" && draft.inputs.length > 0 && (
+        <EquationCalculationsEditor state={state} onChange={setState} />
+      )}
+      {state.alignmentMode === "automatic" && draft.inputs.length === 1 ? (
+        <Alert variant="info">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>Result labels follow the Base metric automatically.</span>
+            <Button type="button" size="xs" variant="outline" onClick={() => { setState({ ...state, alignmentMode: "custom" }); setGuidedStep("align"); setAlignmentOpen(true); }}>Customize dimensions</Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+    </div>
   );
   const alignmentEditor = (
-        <section aria-label="Input alignment" className="max-w-5xl">
-          <DerivedAlignmentStep
-            state={state}
-            catalog={catalog}
-            activeInputSlot={activeAlignmentSlot}
-            onActiveInputChange={setActiveAlignmentSlot}
-            onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
-          />
-        </section>
+    <section aria-label="Input alignment" className="max-w-5xl">
+      <DerivedAlignmentStep
+        state={state}
+        catalog={catalog}
+        activeInputSlot={activeAlignmentSlot}
+        onActiveInputChange={setActiveAlignmentSlot}
+        onChange={(next) => setState({ ...next, alignmentMode: "custom" })}
+      />
+    </section>
+  );
+  const customComposer = (
+    <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid min-w-0 content-start gap-5">
+        <div hidden={mode === "analysis"} className="min-w-0">
+          <DerivedCalculateStep state={state} catalog={catalog} onChange={setState} />
+        </div>
+        {inputsEditor}
+        {showAlignment && mode === "formula" ? <Collapsible open={alignmentOpen} onOpenChange={setAlignmentOpen}>
+          <CollapsibleTrigger render={<Button type="button" size="sm" variant="outline" />}>
+            Alignment and dimensions{publishDiagnostics.align.length ? ` · ${publishDiagnostics.align.length} to resolve` : ""}
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pt-3">{alignmentEditor}</CollapsibleContent>
+        </Collapsible> : null}
+      </div>
+      <div className="grid min-w-0 content-start gap-3 rounded-lg border bg-card p-3">
+        <Tabs value={mode} onValueChange={setMode}>
+          <TabsList><TabsTrigger value="formula">Equation preview</TabsTrigger><TabsTrigger value="analysis">Deep analysis</TabsTrigger></TabsList>
+          <TabsContent value="formula">{previewPanel}</TabsContent>
+          <TabsContent value="analysis" keepMounted>
+            <div className="grid gap-3">
+              {mode === "analysis" ? <DerivedPreviewPanel step="inputs" stage="calculation" draft={draft} formulaText={state.formulaText} query={previewQuery} status={{ kind: "idle" }} currentFingerprint="" onQueryChange={(next) => { if (next.bucketSeconds !== previewQuery.bucketSeconds) setBucketEdited(true); setPreviewQuery(next); }} onRun={() => {}} onEditStep={editStep} controlsOnly /> : null}
+              <EquationAnalysisPanel key={namespaceId} draft={draft} catalog={catalog} query={previewQuery} active={mode === "analysis" && guidedStep !== "review"} onPromote={(candidate, asOutput, context) => {
+                const existing = draft.calculations ?? [];
+                const slot = Array.from({ length: 8 }, (_, i) => i + 8).find(s => !existing.some(c => c.slot === s));
+                if (slot === undefined) { setError("An equation supports at most eight analysis inputs."); return; }
+                const calculation = { ...candidate, slot, alias: suggestAlias(candidate.operation.kind === "correlation" ? "correlation" : candidate.operation.output, [...draft.inputs, ...existing].map(i => i.alias)) };
+                const source = draft.inputs.find(i => i.slot === candidate.inputSlots[0]);
+                const groupBy = context.groupBy.flatMap(label => {
+                  const mapping = source?.labelMappings.find(m => m.sourceLabelName === label);
+                  const dimension = draft.outputDimensions.find(d => d.id === mapping?.outputDimensionId);
+                  return dimension ? [dimension.name] : [];
+                });
+                if (groupBy.length !== context.groupBy.length) { setError("Map every analysis grouping label to an equation dimension before adding this analysis. Open Alignment and dimensions to configure the mappings."); return; }
+                setState(saveCalculation(state, calculation, asOutput));
+                setPreviewQuery(q => ({ ...q, timeMode: scalarCalculation(calculation) ? "range" : context.timeMode, groupBy }));
+                setMode("formula");
+                setMessage(asOutput ? "Analysis selected as equation output. Preview and review before publishing." : `Analysis input ${calculation.alias} added. Use it in the formula.`);
+              }} />
+            </div>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
   );
   const composeSteps: GuidedAuthoringStep[] = [
     {
-      id: "derived-compose", label: "Compose", title: guided ? "What do you want to calculate?" : "Compose an equation",
-      description: guided ? undefined : "Use a formula to combine metrics, like dividing failed requests by total requests to measure error rate.",
+      id: "derived-compose", label: "Compose", title: definition ? "Compose an equation" : "Choose a calculation",
+      description: definition ? "Combine your input names with arithmetic to calculate a value." : undefined,
       blocked: guided && draft.inputs.length < 2
         ? "Choose both metrics to preview your calculation."
         : mode === "analysis"
-        ? "Switch to Equation preview to review and publish the arithmetic equation."
-        : !draft.inputs.length
-          ? "Add a published metric as your first input."
-          : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
-      content: guided ? (
-        <EquationBuilder state={state} operation={operation} catalog={catalog} status={catalogStatus}
-          namespace={namespaceSelector} preview={previewPanel} onRetry={() => void catalogQuery.refetch()}
-          onChange={next => {
-            if (draft.inputs.length < 2 && next.draft.inputs.length === 2) setAutomaticPreview(true);
-            setState(next);
-          }}
-          onOperation={value => {
-            setOperation(value);
-            setState(chooseOperation(state, value));
-          }}
-        />
-      ) : <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="grid min-w-0 content-start gap-5">
-          {inputsEditor}
-          <div hidden={mode === "analysis"}><DerivedCalculateStep state={state} catalog={catalog} onChange={setState} /></div>
-          {showAlignment && mode === "formula" ? <Collapsible open={alignmentOpen} onOpenChange={setAlignmentOpen}>
-            <CollapsibleTrigger render={<Button type="button" size="sm" variant="outline" />}>
-              Alignment and dimensions{publishDiagnostics.align.length ? ` · ${publishDiagnostics.align.length} to resolve` : ""}
-            </CollapsibleTrigger>
-            <CollapsibleContent className="pt-3">{alignmentEditor}</CollapsibleContent>
-          </Collapsible> : null}
-        </div>
-        <div className="grid min-w-0 content-start gap-3 rounded-lg border bg-card p-3">
-          <Tabs value={mode} onValueChange={setMode}>
-            <TabsList><TabsTrigger value="formula">Equation preview</TabsTrigger><TabsTrigger value="analysis">Deep analysis</TabsTrigger></TabsList>
-            <TabsContent value="formula">{previewPanel}</TabsContent>
-            <TabsContent value="analysis" keepMounted>
-              <div className="grid gap-3">
-                {mode === "analysis" ? <DerivedPreviewPanel step="inputs" stage="calculation" draft={draft} formulaText={state.formulaText} query={previewQuery} status={{ kind: "idle" }} currentFingerprint="" onQueryChange={(next) => { if (next.bucketSeconds !== previewQuery.bucketSeconds) setBucketEdited(true); setPreviewQuery(next); }} onRun={() => {}} onEditStep={editStep} controlsOnly /> : null}
-                <EquationAnalysisPanel key={namespaceId} draft={draft} catalog={catalog} query={previewQuery} active={mode === "analysis" && guidedStep !== "review"} onPromote={(candidate, asOutput, context) => {
-                  const existing = draft.calculations ?? [];
-                  const slot = Array.from({ length: 8 }, (_, i) => i + 8).find(s => !existing.some(c => c.slot === s));
-                  if (slot === undefined) { setError("An equation supports at most eight analysis inputs."); return; }
-                  const calculation = { ...candidate, slot, alias: suggestAlias(candidate.operation.kind === "correlation" ? "correlation" : candidate.operation.output, [...draft.inputs, ...existing].map(i => i.alias)) };
-                  const source = draft.inputs.find(i => i.slot === candidate.inputSlots[0]);
-                  const groupBy = context.groupBy.flatMap(label => {
-                    const mapping = source?.labelMappings.find(m => m.sourceLabelName === label);
-                    const dimension = draft.outputDimensions.find(d => d.id === mapping?.outputDimensionId);
-                    return dimension ? [dimension.name] : [];
-                  });
-                  if (groupBy.length !== context.groupBy.length) { setError("Map every analysis grouping label to an equation dimension before adding this analysis. Open Alignment and dimensions to configure the mappings."); return; }
-                  setState(saveCalculation(state, calculation, asOutput));
-                  setPreviewQuery(q => ({ ...q, timeMode: scalarCalculation(calculation) ? "range" : context.timeMode, groupBy }));
-                  setMode("formula");
-                  setMessage(asOutput ? "Analysis selected as equation output. Preview and review before publishing." : `Analysis input ${calculation.alias} added. Use it in the formula.`);
-                }} />
-              </div>
-            </TabsContent>
-          </Tabs>
-        </div>
-      </div>,
+          ? "Switch to Equation preview to review and publish the arithmetic equation."
+          : !draft.inputs.length
+            ? "Add a published metric as your first input."
+            : publishDiagnostics.inputs[0] ?? publishDiagnostics.calculate[0] ?? publishDiagnostics.align[0] ?? null,
+      content: <>
+        {!definition && <CalculationPicker value={calculation} onChange={changeCalculation} hasCustomDraft={Boolean(custom)} />}
+        {guided ? (
+          <EquationBuilder state={state} operation={calculation} catalog={catalog} status={catalogStatus}
+            namespace={namespaceSelector} preview={previewPanel} onRetry={() => void catalogQuery.refetch()}
+            onChange={next => {
+              if (draft.inputs.length < 2 && next.draft.inputs.length === 2) setAutomaticPreview(true);
+              setPreset(next);
+            }}
+            onCustomize={editPresetFormula}
+          />
+        ) : customComposer}
+      </>,
     },
     {
       id: "derived-review",
@@ -549,11 +597,13 @@ export function DerivedWizard({
         title={definition ? `Edit ${definition.name}` : "New equation"}
         caption={definition
           ? `current v${definition.currentVersion.version} · revision ${definition.revision}`
-          : "Combine published metrics with arithmetic"}
-        actions={<>
-          {guided && guidedStep !== "review" && <Button variant="outline" size="sm" onClick={() => setGuided(false)}>Custom formula</Button>}
-          <Button variant="ghost" size="sm" type="button" onClick={() => close()}>Back to equations</Button>
-        </>}
+          : <span className="hidden sm:inline">Write a custom formula or start with a preset.</span>}
+        actions={
+          <Button variant="ghost" size="sm" type="button" aria-label="Back to equations" onClick={() => close()}>
+            <span className="max-[360px]:hidden">Back to equations</span>
+            <span className="min-[360px]:hidden">Equations</span>
+          </Button>
+        }
       />
       <div className="h-full min-h-0 min-w-0" onKeyDown={(event) => {
         if ((event.target as HTMLElement).closest('[role="dialog"]')) return;
@@ -566,7 +616,7 @@ export function DerivedWizard({
         steps={composeSteps}
         currentStep={guidedStepIndex}
         onStepChange={(index) => setGuidedStep(index === 1 ? "review" : "inputs")}
-        recipe={guided && guidedStep !== "review" ? undefined : (
+        recipe={!definition && guidedStep !== "review" ? undefined : (
           <>
             <strong>{draft.inputs.length ? draft.inputs.map(({ alias }) => alias).join(" + ") : "No inputs"}</strong>
             <span aria-hidden="true">→</span>

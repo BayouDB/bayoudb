@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { useMemo, type ReactNode } from "react";
-import { Check, MoveRight } from "lucide-react";
+import { Check, MoveRight, SquareFunction } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -11,6 +11,37 @@ import { FieldPicker, SelectedFields } from "./field-picker";
 import { AGGREGATION_LABELS } from "./derived-input-dialog";
 import { AuthoringPanel } from "./wizard";
 
+export type Calculation = Operation | "custom";
+
+export function CalculationPicker({ value, onChange, hasCustomDraft }: {
+  value: Calculation;
+  onChange: (next: Calculation) => void;
+  hasCustomDraft: boolean;
+}) {
+  const choice = "grid h-auto min-w-0 justify-start gap-0.5 px-2 py-2 text-left sm:gap-1 sm:px-3 aria-pressed:border-primary/70 aria-pressed:bg-primary/10 aria-pressed:text-primary sm:py-3";
+  return (
+    <div role="group" aria-label="Calculation"
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-[1.45fr_1fr_1.15fr_1fr_1fr_1fr]">
+      <Button type="button" variant="outline" aria-label="Custom formula" aria-pressed={value === "custom"}
+        className={`${choice} bg-surface-raised`} onClick={() => onChange("custom")}>
+        <span className="flex items-center gap-1.5 text-xs font-semibold sm:text-sm">
+          <SquareFunction className="text-primary max-[360px]:hidden" />Custom formula
+        </span>
+        <span className="text-xs font-normal opacity-85">
+          {value !== "custom" && hasCustomDraft ? "Resume draft" : "Write your own"}
+        </span>
+      </Button>
+      {(Object.keys(operations) as Operation[]).map(key => (
+        <Button key={key} type="button" variant="outline" aria-pressed={value === key}
+          aria-label={operations[key].name} className={choice} onClick={() => onChange(key)}>
+          <span className="text-xs font-semibold sm:text-sm">{operations[key].name}</span>
+          <code className="text-[10px] opacity-85 sm:text-xs">{operations[key].notation}</code>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 type Props = {
   state: DerivedAuthoringState;
   operation: Operation;
@@ -19,11 +50,11 @@ type Props = {
   namespace: ReactNode;
   preview: ReactNode;
   onChange: (state: DerivedAuthoringState) => void;
-  onOperation: (operation: Operation) => void;
+  onCustomize: () => void;
   onRetry: () => void;
 };
 
-export function EquationBuilder({ state, operation, catalog, status, namespace, preview, onChange, onOperation, onRetry }: Props) {
+export function EquationBuilder({ state, operation, catalog, status, namespace, preview, onChange, onCustomize, onRetry }: Props) {
   const recipe = operations[operation];
   const sources = catalog.filter(source => source.isCurrent);
   const { inputs, outputDimensions } = state.draft;
@@ -36,16 +67,7 @@ export function EquationBuilder({ state, operation, catalog, status, namespace, 
   const groups = outputDimensions.map(d => d.name);
   const toggle = (label: string) => onChange(groupOperands(state, groups.includes(label)
     ? groups.filter(g => g !== label) : [...groups, label]));
-  return <div className="grid min-w-0 gap-5">
-    <div className="grid grid-cols-2 gap-2 md:grid-cols-5" role="group" aria-label="Calculation">
-      {(Object.keys(operations) as Operation[]).map(key =>
-        <Button key={key} variant="outline" aria-pressed={operation === key} aria-label={operations[key].name}
-          className="grid h-auto min-w-0 justify-start gap-1.5 px-3 py-3 text-left aria-pressed:border-primary/70 aria-pressed:bg-primary/10 aria-pressed:text-primary sm:px-4"
-          onClick={() => onOperation(key)}>
-          <span className="text-sm font-semibold">{operations[key].name}</span>
-          <code className="text-[11px] opacity-85 lg:text-xs">{operations[key].notation}</code>
-        </Button>)}
-    </div>
+  return (
     <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <AuthoringPanel title={recipe.name} aside={namespace}>
         <p className="text-sm text-muted-foreground">{recipe.description}</p>
@@ -109,10 +131,12 @@ export function EquationBuilder({ state, operation, catalog, status, namespace, 
               <p className="text-xs text-muted-foreground">{shared.length ? "Each group needs data from both metrics." : "No shared labels. Use a custom formula to map different labels."} Missing pairs are omitted.</p>
             </div>}
           </>}
-        <p className="text-xs text-muted-foreground">Use a custom formula for more inputs, filters, older versions, percentiles or advanced analysis.</p>
       </AuthoringPanel>
       {second ? <div className="grid min-w-0 gap-3">
-        <code className="break-all rounded-lg border bg-surface-inset px-4 py-3 text-sm text-primary">{state.formulaText}</code>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-surface-inset px-4 py-3">
+          <code className="min-w-0 flex-1 basis-44 break-all text-sm text-primary">{state.formulaText}</code>
+          <Button type="button" size="xs" variant="outline" onClick={onCustomize}>Edit formula</Button>
+        </div>
         {preview}
       </div> : <AuthoringPanel title="How it works">
         <div className="grid gap-4 rounded-lg border bg-surface-inset p-5">
@@ -126,5 +150,5 @@ export function EquationBuilder({ state, operation, catalog, status, namespace, 
         <p className="text-sm text-muted-foreground">Choose two metrics to preview the result on your data. Each input is summarized over the same time interval before the calculation runs.</p>
       </AuthoringPanel>}
     </div>
-  </div>;
+  );
 }

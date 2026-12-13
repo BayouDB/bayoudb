@@ -462,6 +462,9 @@ test("guided calculations preview both denominators and carry grouping into cust
   await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.controlOrigin }]);
   await page.goto(`${fixture.controlOrigin}/metrics/derived/new?namespace=${defaultNamespaceId}`);
   const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const picker = page.getByRole("group", { name: "Calculation", exact: true });
+  const custom = picker.getByRole("button", { name: "Custom formula" });
+  await expect(custom).toBeInViewport();
   for (const [role, name] of [["Part", "acceptance_errors"], ["Total", "acceptance_successes"]] as const) {
     await page.getByRole("combobox", { name: `${role} metric` }).fill(name);
     await page.getByRole("option").filter({ hasText: name }).click();
@@ -477,8 +480,31 @@ test("guided calculations preview both denominators and carry grouping into cust
   await click("Continue");
   await expect(page.getByRole("heading", { name: "Review and publish this equation" })).toBeVisible();
   await click("Back");
-  await click("Custom formula");
-  await expect(page.getByLabel("Formula", { exact: true })).toHaveValue("acceptance_errors / (acceptance_errors + acceptance_successes) * 100");
+  await click("Edit formula");
+  const formula = page.getByLabel("Formula", { exact: true });
+  await expect(formula).toBeFocused();
+  await expect(formula).toHaveValue("acceptance_errors / (acceptance_errors + acceptance_successes) * 100");
+  await formula.fill("acceptance_errors + ");
+  await click("Ratio");
+  await expect(page.getByRole("combobox", { name: "Numerator metric" })).toHaveValue("acceptance_errors");
+  await expect(page.getByRole("combobox", { name: "Denominator metric" })).toHaveValue("acceptance_successes");
+  await expect(page.getByRole("button", { name: "region", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await click("Edit formula");
+  await click("Cancel");
+  await custom.click();
+  await expect(formula).toHaveValue("acceptance_errors + ");
   await click("Alignment and dimensions");
   await expect(page.getByLabel("Dimension name")).toHaveValue("region");
+  await click("Ratio");
+  await click("Edit formula");
+  await click("Replace draft");
+  await expect(formula).toHaveValue("acceptance_errors / acceptance_successes");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(custom).toBeInViewport();
+  await custom.click();
+  await expect(formula).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Add input", exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

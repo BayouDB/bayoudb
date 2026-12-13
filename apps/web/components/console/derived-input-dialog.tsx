@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -577,6 +577,7 @@ export function DerivedInputDialog({
 type PendingRemoval = { slot: number; alias: string; clears: string[] };
 
 export function DerivedInputsStep({
+  namespace,
   state,
   catalog,
   catalogStatus,
@@ -584,6 +585,7 @@ export function DerivedInputsStep({
   onChange,
   onRetryCatalog,
 }: {
+  namespace?: ReactNode;
   state: DerivedAuthoringState;
   catalog: SourceCatalog;
   catalogStatus: "loading" | "error" | "ready";
@@ -677,16 +679,25 @@ export function DerivedInputsStep({
     <div className="grid content-start gap-3">
       <span aria-live="polite" className="sr-only">{announcement}</span>
 
-      <div className="grid gap-0.5">
-        <h3 className="text-sm font-semibold">Inputs</h3>
-        {draft.inputs.length === 0 ? (
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="mr-auto grid gap-0.5">
+          <h3 className="text-sm font-semibold">Inputs</h3>
           <p className="text-muted-foreground text-xs">
-            <span className="text-foreground block font-medium">No inputs yet</span>
-            Add the first metric this equation reads.
+            {draft.inputs.length ? `${draft.inputs.length} of ${MAX_DERIVED_INPUTS}` : "No inputs yet"}
           </p>
-        ) : (
-          <p className="text-muted-foreground text-xs">Each input pins one metric version.</p>
-        )}
+        </div>
+        <Button
+          aria-label="Add input"
+          type="button"
+          size="sm"
+          variant={draft.inputs.length ? "outline" : "secondary"}
+          disabled={atCapacity}
+          onClick={() => setEditing({ mode: "add" })}
+        >
+          <Plus />
+          {atCapacity ? "Input limit reached" : "Add input"}
+        </Button>
+        {namespace && <div className="min-w-0 max-sm:w-full">{namespace}</div>}
       </div>
 
       <div
@@ -755,19 +766,6 @@ export function DerivedInputsStep({
             </article>
           );
         })}
-
-        <Button
-          aria-label="Add input"
-          type="button"
-          variant="outline"
-          disabled={atCapacity}
-          className="h-8 w-full self-start gap-2 border-dashed bg-transparent"
-          onClick={() => setEditing({ mode: "add" })}
-        >
-          <Plus className="size-4" />
-          <span>{atCapacity ? "Input limit reached" : "Add input"}</span>
-          <span className="text-muted-foreground text-xs font-normal">{draft.inputs.length} of {MAX_DERIVED_INPUTS}</span>
-        </Button>
       </div>
 
       {removal ? (

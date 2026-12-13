@@ -247,8 +247,7 @@ test("one pinned input is enough to write the calculation", async () => {
   render(<CalculateSingle />);
 
   expect(screen.queryByText("Pin an input before writing the calculation.")).toBeNull();
-  expect(screen.getByText("Inputs you can name")).toBeTruthy();
-  expect(screen.getAllByText("requests").length).toBeGreaterThan(0);
+  expect(screen.getByRole("button", { name: "requests" })).toBeTruthy();
 
   await user.type(formulaField(), "requests * 100");
 

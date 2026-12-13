@@ -16,6 +16,12 @@ test("only pins a current source in this namespace and never fills the second sl
   expect(chooseOperand(blank, "sum", 0, { ...first, valueType: "string" }).draft.inputs[0]?.aggregation).toBe("approx_distinct");
 });
 
+test("switching to custom with a single metric does not inherit a percentage unit", () => {
+  const partial = chooseOperand(blank, "percentage", 0, second);
+  expect(partial.draft.outputUnit).toBeNull();
+  expect(chooseOperand(partial, "percentage", 1, first).draft.outputUnit).toBe("%");
+});
+
 test("all guided operations use the real formula compiler and preserve pins", () => {
   const state = chooseOperand(chooseOperand(blank, "ratio", 0, second), "ratio", 1, first);
   const examples: Record<Operation, string> = {

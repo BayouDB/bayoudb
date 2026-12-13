@@ -222,19 +222,29 @@ async function runPreview(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Run preview" }));
 }
 
-test("a new equation starts with the calculation and keeps a blank custom composer one click away", async () => {
+test("Custom formula is the first calculation choice and preserves unfinished work across presets", async () => {
   serve();
+  const user = userEvent.setup();
   renderWithClient(<DerivedWizard namespaces={namespaces} initialNamespaceId="00000000-0000-4000-8000-000000000001" returnTo={null} />);
 
   expect(screen.getByRole("heading", { name: "New equation" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Percentage" }).getAttribute("aria-pressed")).toBe("true");
-  await userEvent.setup().click(screen.getByRole("button", { name: "Custom formula" }));
+  const picker = within(screen.getByRole("group", { name: "Calculation" }));
+  const custom = picker.getByRole("button", { name: "Custom formula" });
+  expect(picker.getAllByRole("button")[0]).toBe(custom);
+  expect(picker.getByRole("button", { name: "Percentage" }).getAttribute("aria-pressed")).toBe("true");
+  await user.click(custom);
+  expect(custom.getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByText("No inputs yet")).toBeTruthy();
   // Exactly one input action; later decisions do not compete with it.
   expect(screen.getAllByRole("button", { name: "Add input" })).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Run preview" }).hasAttribute("disabled")).toBeTrue();
-  expect(screen.getByRole("region", { name: "Compose an equation" })).toBeTruthy();
-  expect(screen.getByLabelText("Formula")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Choose a calculation" })).toBeTruthy();
+  await user.type(screen.getByLabelText("Formula"), "cost * ");
+  await user.click(picker.getByRole("button", { name: "Sum" }));
+  expect(screen.queryByLabelText("Formula")).toBeNull();
+  expect(within(custom).getByText("Resume draft")).toBeTruthy();
+  await user.click(custom);
+  expect(screen.getByLabelText("Formula")).toHaveProperty("value", "cost * ");
 });
 
 test("the explicit authoring preview always asks the calculation question", async () => {
