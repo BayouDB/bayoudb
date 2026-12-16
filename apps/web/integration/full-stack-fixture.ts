@@ -86,7 +86,7 @@ export class FullStackFixture {
   private engine?: ProcessRecord;
   private processEnvironment?: NodeJS.ProcessEnv;
 
-  private constructor(token: string, controlPort: number, enginePort: number, publicOrigin?: string) {
+  private constructor(token: string, controlPort: number, enginePort: number, publicOrigin?: string, private readonly release = false) {
     this.databaseName = `bayou_test_p4_${token}`;
     this.clickhouseDatabase = `${this.databaseName}_ch`;
     this.controlOrigin = `http://127.0.0.1:${controlPort}`;
@@ -101,9 +101,9 @@ export class FullStackFixture {
     this.nextDistDir = `.next-test-${token}`;
   }
 
-  static async start(options: { configureStorage?: boolean; publicOrigin?: string } = {}): Promise<FullStackFixture> {
+  static async start(options: { configureStorage?: boolean; publicOrigin?: string; release?: boolean } = {}): Promise<FullStackFixture> {
     const [controlPort, enginePort] = await Promise.all([ephemeralPort(), ephemeralPort()]);
-    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, options.publicOrigin);
+    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, options.publicOrigin, options.release);
     try {
       await fixture.initializeDatabases();
       fixture.configureProcessEnvironment();
@@ -161,7 +161,7 @@ export class FullStackFixture {
       CLICKHOUSE_DB: this.clickhouseDatabase,
       CLICKHOUSE_USER: this.clickhouseUser,
       CLICKHOUSE_PASSWORD: this.clickhousePassword,
-      BAYOU_NEXT_DIST_DIR: this.nextDistDir,
+      BAYOU_NEXT_DIST_DIR: this.release ? ".next" : this.nextDistDir,
     };
   }
 
@@ -209,7 +209,7 @@ export class FullStackFixture {
     const controlPort = new URL(this.controlOrigin).port;
     this.web = startProcess(
       "node",
-      ["node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", controlPort],
+      ["node_modules/next/dist/bin/next", this.release ? "start" : "dev", "--hostname", "127.0.0.1", "--port", controlPort],
       webRoot,
       this.processEnvironment,
     );
@@ -217,7 +217,9 @@ export class FullStackFixture {
 
   private startEngine(): void {
     if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
-    this.engine = startProcess("cargo", ["run", "-p", "bayou-engine", "--locked"], root, {
+    const command = this.release ? path.join(root, "target/release/bayou-engine") : "cargo";
+    const args = this.release ? [] : ["run", "-p", "bayou-engine", "--locked"];
+    this.engine = startProcess(command, args, root, {
       ...this.processEnvironment,
       BAYOU_CONTROL_PLANE_URL: this.controlOrigin,
       BAYOU_ENGINE_ADDR: `127.0.0.1:${new URL(this.engineOrigin).port}`,

@@ -6,19 +6,26 @@ description: Single-host BayouDB measurements from 1 to 192 concurrent HTTP clie
 import MetricResults from '../../../components/MetricResults.astro';
 import IngestResults from '../../../components/IngestResults.astro';
 
-BayouDB processed **4.21 million events/s** at 192 concurrent clients on one Intel Core i5-14600K. Each request carried 10,000 events, each matching one metric. During that run, 95% of queries completed in **47 ms** and 95% of ingest requests completed in **670 ms**.
+The highest measured rate was **4.21 million events/s** with 192 concurrent clients, 10,000 events per request and one metric per event. Query API latency at the 95th percentile was **47 ms**. Sending one event per request with the same client count yielded **1,056 events/s** over 20 seconds.
 
-Batch size matters. With the same 192 clients sending **one event per request**, the engine processed **1,056 events/s** over 20 seconds. Query p95 was 14 ms and ingest p95 was 185 ms.
+| Test host | December 16, 2026 |
+| --- | --- |
+| Processor | Intel Core i5-14600K, 6 performance cores and 8 efficiency cores |
+| Parallelism | 14 physical cores, 20 hardware threads |
+| Maximum frequency | 5.3 GHz on performance cores, 4.0 GHz on efficiency cores |
+| Cache and memory | 24 MiB shared L3, 31 GiB usable RAM |
+
+The OS reported these frequency limits. Clock speeds during the runs were not recorded. All services and the load generator shared this host.
 
 ## Scaling with concurrent clients
 
-Each client keeps one HTTP request in flight. The engine uses the same 20 logical CPUs throughout. Each point represents one 30-second run with 10,000 events per request and 10 queries per second. Lines connect measured points.
+Each client keeps one HTTP request in flight. The engine uses the same 20 logical CPUs throughout. Each point represents one 30-second run with 10,000 events per request and 10 queries per second. Hover or tap for exact values. Select a legend entry to hide or restore a series.
 
 <IngestResults />
 
 ### Reading the client results
 
-Throughput rose from 140,164 events/s with one client to 1.90 million with 32 clients and 4.21 million with 192. That’s a 30-fold increase across the full range. Over the same range, query p95 rose from 11.09 ms to 46.99 ms.
+The 64-client run reached 3.82 million events/s, **91% of the highest measured rate**. Increasing concurrency to 192 raised ingest p95 from 213 to 670 ms and query p95 from 31.55 to 46.99 ms. The 96- and 128-client runs both fell below the 64-client result.
 
 The 192-client run delivered 128.19 million events in 30.42 seconds. The Query API returned the same increase in the metric sum. With ingestion idle, query p95 was 11.07 ms across 50 requests.
 
@@ -30,13 +37,13 @@ This experiment keeps **96 clients and 4,000 events per request** fixed. Every e
 
 The median event rate held near 3.08 million events/s for one and two metrics. At 16 metrics it fell to **750,107 events/s**, while total extraction throughput reached **12.00 million observations/s**. The median query p95 rose from 22.93 ms to 143.47 ms.
 
-<MetricResults />
-
 Each point shows the median of three 10-second trials after a 3-second warmup. Vertical bars span the observed range. The engine loaded definitions in increasing order. The reader queried the first metric throughout and checked the sum for every metric before and after each group of trials.
+
+<MetricResults />
 
 ## Test setup
 
-- **Host** — Intel Core i5-14600K, 20 logical CPUs, 31 GiB usable RAM. The client, engine, web server and both databases shared the machine with other local services. All requests used loopback HTTP.
+- **Host** — All requests used loopback HTTP. Other local services were running during the tests.
 - **Software** — Tested December 16, 2026 with [BayouDB d1390c3](https://github.com/BayouDB/bayoudb/commit/d1390c339bbfdebfe504eae9e6adf18a07c7e5bc), Rust 1.97.1 release build, Next.js 16.4.6 production build on Node 26.14.0, Bun 1.4.4 load generator, ClickHouse 26.9.19.9 and PostgreSQL 18.4 in Docker.
 - **Ingest** — One descriptor matched `eventName`. Each numeric metric extracted `amount` without labels or filters. The engine assigned wall-clock timestamps to 30-second buckets. Every client waited for the default committed response from `POST /ingest` before sending its next batch.
 
@@ -47,6 +54,20 @@ Each point shows the median of three 10-second trials after a 3-second warmup. V
 - **Query** — One authenticated reader targeted 10 sum queries per second through [POST /api/query/v1](../query-api/). It waited for each response before starting another query, so slow reads could reduce the actual query rate. The range started an hour before the test and ended one minute beyond each request's start time. It included the open bucket. Only the test populated this series.
 - **Timing** — Throughput divides completed events by elapsed time including the final responses. Query timing runs from dispatch through reading and parsing the response. It excludes scheduling delays. Percentiles use nearest rank. After each run, the reader checked the change in the first metric’s sum against the event count.
 - **Scope** — This measures small, identical events with one series per metric over a short period. More labels, larger payloads, additional expressions, remote producers and queries over long histories change the workload.
+
+## Reproduce the measurements
+
+From a current source checkout with the [development prerequisites](https://github.com/BayouDB/bayoudb#prerequisites-for-running-from-source), run the following command at the repository root. Use a local development stack with Docker Compose and the default ports available. Stop any web build using `apps/web/.next` first.
+
+```sh
+just benchmark-http
+```
+
+The [benchmark script](https://github.com/BayouDB/bayoudb/blob/main/apps/web/scripts/benchmark-http.ts) runs both experiments. Allow about 10 minutes plus build time. The command starts PostgreSQL and ClickHouse, builds the release engine and production web server, verifies metric sums and writes four CSVs under `target/benchmark-results/http/<run-id>/`. It removes the test databases and leaves the Compose services running.
+
+Use `just benchmark-http --smoke` for a short setup check. The smoke test uses fewer clients and shorter runs.
+
+The original measurements used the engine revision above. The reusable command was added afterward. Record your checkout, runtime versions and hardware when comparing runs.
 
 ## Measurement data
 

@@ -22,16 +22,16 @@ const counts = summarize("queries");
 const latency = summarize("api_p95_ms");
 const rates = (name: string, data: typeof events) => ({
   name,
-  values: data.map(r => r.median / 1e6),
-  ranges: data.map(r => [r.min / 1e6, r.max / 1e6]),
+  values: data.map(r => r.median),
+  ranges: data.map(r => [r.min, r.max]),
 });
 const format = (n: number) => n.toLocaleString("en-US");
 ---
-<ScalingChart title="Throughput · millions/s" axis="Matching metrics per event" positions={positions} step={2}
+<ScalingChart title="Throughput per second" unit="rate" axis="Matching metrics per event" positions={positions} step={2e6}
   series={[rates("Events", events), rates("Observations", observations)]} />
-<ScalingChart title="Query API latency · p95 ms" axis="Matching metrics per event" positions={positions} step={20}
+<ScalingChart title="Query API latency, p95 (ms)" unit="ms" axis="Matching metrics per event" positions={positions} step={20}
   series={[{
-    name: "p95 ms",
+    name: "p95",
     values: latency.map(r => r.median),
     ranges: latency.map(r => [r.min, r.max]),
   }]} />

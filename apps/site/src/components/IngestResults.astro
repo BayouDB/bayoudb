@@ -9,17 +9,16 @@ const rows = measurements("ingest")
 const axis = {
   axis: "Concurrent ingest clients",
   positions: rows.map(r => r.clients),
-  labels: [1, 16, 32, 48, 64, 96, 128, 160, 192],
 };
 const latency = ["p50", "p95", "p99"].map(name => ({
   name, values: rows.map(r => r[`api_${name}_ms`])
 }));
 ---
-<ScalingChart title="Throughput · million events/s" {...axis} step={1}
-  series={[{name: "million events/s", values: rows.map(r => r.events_s / 1e6)}]} />
-<ScalingChart title="Query API latency · ms" {...axis} step={10} series={latency} />
-<ScalingChart title="Ingest acknowledgment · p95 ms" {...axis} step={100}
-  series={[{name: "p95 ms", values: rows.map(r => r.ingest_p95_ms)}]} />
+<ScalingChart title="Ingest throughput (events/s)" {...axis} unit="rate" step={1e6}
+  series={[{name: "Events", values: rows.map(r => r.events_s)}]} />
+<ScalingChart title="Query API latency (ms)" unit="ms" {...axis} step={10} series={latency} />
+<ScalingChart title="Ingest acknowledgment, p95 (ms)" unit="ms" {...axis} step={100}
+  series={[{name: "p95", values: rows.map(r => r.ingest_p95_ms)}]} />
 <BenchmarkTable
   caption="Elapsed time includes the last batch. All latencies are in milliseconds."
   columns={["Clients", "Seconds", "Events/s", "Ingest p95", "API p50", "API p95", "API p99"]}

@@ -697,3 +697,19 @@ test-clean:
             "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)"
     done
     echo "==> Done."
+
+# Reproduce the site benchmarks with committed ingestion and live Query API reads.
+[positional-arguments]
+benchmark-http *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker compose {{ env_file_arg }} -f docker/compose.yaml up -d --wait postgres clickhouse
+    export BAYOU_TEST_POSTGRES_URL="${BAYOU_TEST_POSTGRES_URL:-${DATABASE_URL:-postgres://bayoudb:bayoudb_dev_password@127.0.0.1:5432/postgres}}"
+    export BAYOU_TEST_CLICKHOUSE_URL="${BAYOU_TEST_CLICKHOUSE_URL:-${CLICKHOUSE_URL:-http://127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}}}"
+    export BAYOU_TEST_CLICKHOUSE_USER="${BAYOU_TEST_CLICKHOUSE_USER:-${CLICKHOUSE_USER:-bayoudb}}"
+    export BAYOU_TEST_CLICKHOUSE_PASSWORD="${BAYOU_TEST_CLICKHOUSE_PASSWORD:-${CLICKHOUSE_PASSWORD:-bayoudb_dev_password}}"
+    cargo build --release --locked -p bayou-engine
+    cd apps/web
+    bun install --frozen-lockfile
+    BAYOU_NEXT_DIST_DIR=.next bun run build
+    bun scripts/benchmark-http.ts "$@"
