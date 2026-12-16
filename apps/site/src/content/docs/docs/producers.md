@@ -7,6 +7,8 @@ A producer can send JSON objects without registering a schema. For your first re
 
 Send from a trusted service. Anyone who can read a key bundled with a browser or mobile app can submit events. Review which fields you send because [catalog sampling and optional archives](../history/) can retain raw payloads.
 
+See how [batch size and concurrent producers affect throughput and query latency](../benchmarks/).
+
 ## Send one batch
 
 To collect the example below, [define a metric](../authoring/) for checkout duration first. You can also send it before authoring to get a catalog example. Collection starts once a matching definition is enabled.

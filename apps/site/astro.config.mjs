@@ -40,6 +40,7 @@ export default defineConfig({
           { slug: "docs/deployment", label: "Install and verify" },
           { slug: "docs/access", label: "Manage access and keys" },
           { slug: "docs/monitoring", label: "Monitor ingestion" },
+          { slug: "docs/benchmarks", label: "Ingest and query benchmarks" },
           { slug: "docs/operations", label: "Scale, upgrade and recover" },
           { slug: "docs/troubleshooting", label: "Troubleshoot missing data" },
         ] },

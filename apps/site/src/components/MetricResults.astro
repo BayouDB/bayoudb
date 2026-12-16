@@ -1,0 +1,45 @@
+---
+import { measurements } from "./benchmark-data";
+import BenchmarkTable from "./BenchmarkTable.astro";
+import ScalingChart from "./ScalingChart.astro";
+
+const runs = measurements("metrics").filter(r => r.trial > 0);
+const positions = [1, 2, 4, 8, 16];
+const groups = positions.map(n => runs.filter(r => r.metrics === n));
+function summarize(field: string) {
+  return groups.map(group => {
+    const values = group.map(r => r[field]).sort((a, b) => a - b);
+    if (values.length !== 3 || !values.every(Number.isFinite)) {
+      throw new Error(`Expected three trials for ${field}`);
+    }
+    const [min, median, max] = values;
+    return { min, median, max };
+  });
+}
+const events = summarize("events_s");
+const observations = summarize("observations_s");
+const counts = summarize("queries");
+const latency = summarize("api_p95_ms");
+const rates = (name: string, data: typeof events) => ({
+  name,
+  values: data.map(r => r.median / 1e6),
+  ranges: data.map(r => [r.min / 1e6, r.max / 1e6]),
+});
+const format = (n: number) => n.toLocaleString("en-US");
+---
+<ScalingChart title="Throughput · millions/s" axis="Matching metrics per event" positions={positions} step={2}
+  series={[rates("Events", events), rates("Observations", observations)]} />
+<ScalingChart title="Query API latency · p95 ms" axis="Matching metrics per event" positions={positions} step={20}
+  series={[{
+    name: "p95 ms",
+    values: latency.map(r => r.median),
+    ranges: latency.map(r => [r.min, r.max]),
+  }]} />
+<BenchmarkTable
+  caption="Medians across three trials. The range shows the lowest and highest event rates."
+  columns={["Metrics", "Events/s", "Range (events/s)", "Observations/s", "API p95 (ms)", "Queries/s"]}
+  rows={events.map((r, i) => [
+    positions[i], format(r.median), `${format(r.min)}–${format(r.max)}`,
+    format(observations[i].median), latency[i].median.toFixed(2), (counts[i].median / 10).toFixed(1)
+  ])}
+/>
