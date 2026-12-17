@@ -16,14 +16,14 @@ const latency = ["p50", "p95", "p99"].map(name => ({
 ---
 <ScalingChart title="Ingest throughput (events/s)" {...axis} unit="rate" step={1e6}
   series={[{name: "Events", values: rows.map(r => r.events_s)}]} />
-<ScalingChart title="Query API latency (ms)" unit="ms" {...axis} step={10} series={latency} />
+<ScalingChart title="Query API latency (ms)" unit="ms" {...axis} step={50} series={latency} />
 <ScalingChart title="Ingest acknowledgment, p95 (ms)" unit="ms" {...axis} step={100}
   series={[{name: "p95", values: rows.map(r => r.ingest_p95_ms)}]} />
 <BenchmarkTable
-  caption="Elapsed time includes the last batch. All latencies are in milliseconds."
-  columns={["Clients", "Seconds", "Events/s", "Ingest p95", "API p50", "API p95", "API p99"]}
+  caption="Elapsed time includes the final acknowledgments. Latencies are in milliseconds. The reader targeted 300 queries per run."
+  columns={["Clients", "Seconds", "Events/s", "Ingest p95", "Queries", "API p50", "API p95", "API p99"]}
   rows={rows.map(r => [
     r.clients, r.elapsed_s.toFixed(2), r.events_s.toLocaleString("en-US"),
-    r.ingest_p95_ms.toFixed(2), r.api_p50_ms.toFixed(2), r.api_p95_ms.toFixed(2), r.api_p99_ms.toFixed(2)
+    r.ingest_p95_ms.toFixed(2), r.queries, r.api_p50_ms.toFixed(2), r.api_p95_ms.toFixed(2), r.api_p99_ms.toFixed(2)
   ])}
 />
