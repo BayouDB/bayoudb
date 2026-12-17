@@ -38,6 +38,8 @@ tracing-opentelemetry.workspace = true
 url.workspace = true
 uuid.workspace = true
 tracing-subscriber.workspace = true
+rayon.workspace = true
+smallvec.workspace = true
 zen-types.workspace = true
 
 [dev-dependencies]

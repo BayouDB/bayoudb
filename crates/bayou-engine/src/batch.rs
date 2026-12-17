@@ -1,7 +1,5 @@
 //! Raw JSON boundary parsing followed by independent Zen `Variable` conversion.
 
-use std::borrow::Borrow;
-
 use bayou_core::JsonKind;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -18,13 +16,13 @@ pub struct RejectedEvent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Event {
+pub struct Event<'a> {
     index: usize,
     value: Variable,
-    raw: Box<str>,
+    raw: &'a str,
 }
 
-impl Event {
+impl Event<'_> {
     #[must_use]
     pub const fn index(&self) -> usize {
         self.index
@@ -38,18 +36,22 @@ impl Event {
     /// Original per-element JSON text, preserved exactly for sampling.
     #[must_use]
     pub const fn raw(&self) -> &str {
-        &self.raw
+        self.raw
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Batch {
-    events: Vec<Event>,
+pub struct Batch<'a> {
+    events: Vec<Event<'a>>,
     rejected: Vec<RejectedEvent>,
 }
 
-impl Batch {
-    pub fn parse(body: &[u8]) -> Result<Self, BatchError> {
+impl<'a> Batch<'a> {
+    pub fn parse(body: &'a [u8]) -> Result<Self, BatchError> {
+        Ok(Self::convert(&Self::elements(body)?, 0))
+    }
+
+    pub(crate) fn elements(body: &[u8]) -> Result<Vec<&RawValue>, BatchError> {
         let first = body
             .iter()
             .copied()
@@ -58,46 +60,49 @@ impl Batch {
                 message: "EOF while parsing a value".to_owned(),
             })?;
 
-        let elements: Vec<Box<RawValue>> = match first {
+        let elements: Vec<&RawValue> = match first {
             b'{' => vec![serde_json::from_slice(body).map_err(not_json)?],
             b'[' => serde_json::from_slice(body).map_err(not_json)?,
             _ => {
                 // Validate the complete document before classifying it. This
                 // keeps malformed scalars/trailing bytes as `body_not_json`.
-                let raw: Box<RawValue> = serde_json::from_slice(body).map_err(not_json)?;
+                let raw: &RawValue = serde_json::from_slice(body).map_err(not_json)?;
                 return Err(BatchError::NotObjectOrArray {
                     kind: raw_kind(raw.get()),
                 });
             }
         };
 
-        Self::from_raw_elements(elements.into_iter())
+        Self::check_size(elements.len())?;
+        Ok(elements)
     }
 
     /// Parse an archive page without letting one record span element boundaries.
-    pub(crate) fn parse_records<'a>(
+    pub(crate) fn parse_records(
         records: impl Iterator<Item = &'a str>,
     ) -> Result<Self, BatchError> {
         let elements = records
             .map(|record| serde_json::from_str::<&RawValue>(record).map_err(not_json))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_raw_elements(elements.into_iter())
+        Self::check_size(elements.len())?;
+        Ok(Self::convert(&elements, 0))
     }
 
-    fn from_raw_elements(
-        elements: impl ExactSizeIterator<Item = impl Borrow<RawValue>>,
-    ) -> Result<Self, BatchError> {
-        if elements.len() > MAX_EVENTS_PER_REQUEST {
+    fn check_size(count: usize) -> Result<(), BatchError> {
+        if count > MAX_EVENTS_PER_REQUEST {
             return Err(BatchError::TooManyEvents {
-                count: elements.len(),
+                count,
                 limit: MAX_EVENTS_PER_REQUEST,
             });
         }
+        Ok(())
+    }
 
+    pub(crate) fn convert(elements: &[&'a RawValue], offset: usize) -> Self {
         let mut events = Vec::with_capacity(elements.len());
         let mut rejected = Vec::new();
-        for (index, raw) in elements.enumerate() {
-            let raw = raw.borrow();
+        for (local, raw) in elements.iter().enumerate() {
+            let index = offset + local;
             if raw.get().trim_start().as_bytes().first() != Some(&b'{') {
                 rejected.push(RejectedEvent {
                     index,
@@ -110,7 +115,7 @@ impl Batch {
                     events.push(Event {
                         index,
                         value,
-                        raw: raw.get().into(),
+                        raw: raw.get(),
                     })
                 }
                 _ => rejected.push(RejectedEvent {
@@ -120,11 +125,11 @@ impl Batch {
             }
         }
 
-        Ok(Self { events, rejected })
+        Self { events, rejected }
     }
 
     #[must_use]
-    pub fn events(&self) -> &[Event] {
+    pub fn events(&self) -> &[Event<'a>] {
         &self.events
     }
     #[must_use]
@@ -138,6 +143,10 @@ impl Batch {
     #[must_use]
     pub fn into_rejected(self) -> Vec<RejectedEvent> {
         self.rejected
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<Event<'a>>, Vec<RejectedEvent>) {
+        (self.events, self.rejected)
     }
 }
 
@@ -191,7 +200,7 @@ impl BatchError {
 mod tests {
     use super::*;
 
-    fn parse(body: &str) -> Result<Batch, BatchError> {
+    fn parse(body: &str) -> Result<Batch<'_>, BatchError> {
         Batch::parse(body.as_bytes())
     }
 

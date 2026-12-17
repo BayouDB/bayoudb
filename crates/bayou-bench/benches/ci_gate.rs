@@ -92,16 +92,20 @@ fn main() {
 
     // Warm all code and allocator paths before collecting samples.
     for _ in 0..5 {
-        let batch = Batch::parse(&body).unwrap();
-        let extracted = evaluate_batch(&schedule, batch.events(), NOW).unwrap();
-        black_box(extracted.rows.len());
+        let extracted = bayou_engine::process_body(&schedule, &body, NOW)
+            .unwrap()
+            .extracted
+            .unwrap();
+        assert_eq!(extracted.rows.len(), 1_000);
     }
     let parse_schedule_extract_ns = median(
         (0..31)
             .map(|_| {
                 let started = Instant::now();
-                let batch = Batch::parse(black_box(&body)).unwrap();
-                let extracted = evaluate_batch(&schedule, batch.events(), NOW).unwrap();
+                let extracted = bayou_engine::process_body(&schedule, black_box(&body), NOW)
+                    .unwrap()
+                    .extracted
+                    .unwrap();
                 black_box(extracted.rows.len());
                 started.elapsed().as_nanos() as u64 / 1_000
             })

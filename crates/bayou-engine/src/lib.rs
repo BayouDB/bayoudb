@@ -10,11 +10,10 @@
 //! ```text
 //!   POST /ingest, body as Bytes
 //!         |
-//!   batch::Batch::parse    one parse for element boundaries; per-element
-//!         |                conversion after it. A whole-request failure here
-//!         |                is a 4xx and reports no elements.
-//!   rule::ExtractionRule   one hardcoded path to one number, wall clock,
-//!         |                30s buckets. A miss is not a rejection.
+//!   Batch::elements        validate the body and borrow raw element boundaries.
+//!         |
+//!   process::process       convert and evaluate against the pinned schedule,
+//!         |                merging worker results in source order when parallel.
 //!   MetricWriter::write    rows grouped by partition, each group acknowledged
 //!         |                on its own.
 //!   report::IngestReport   accepted/rejected elements, plus every write
@@ -75,6 +74,7 @@ pub use config::{
     validation_ingest_token_from_env,
 };
 pub use poller::{PollOutcome, SnapshotClient, SnapshotPollError};
+pub use process::{Processed, process_body};
 pub use report::{Delivery, GroupReport, IngestReport, RETRY_NOTE, RetryAdvice, UnwritableRow};
 pub use rule::{
     BatchEvaluationError, DefinitionStats, EXTRACTED_ROWS_LIMIT_CODE, Extracted, METRIC_ID,
@@ -84,3 +84,4 @@ pub use snapshot::RuntimeSchedule;
 pub use telemetry::{DEFAULT_LOG_FILTER, METRICS_TARGET};
 
 mod event_json;
+mod process;

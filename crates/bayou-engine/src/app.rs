@@ -21,12 +21,12 @@ use tower_http::decompression::RequestDecompressionLayer;
 use crate::auth::{
     ValidationIngestToken, require_ingestion_api_key, require_validation_ingest_token,
 };
-use crate::batch::{Batch, BatchError};
+use crate::batch::BatchError;
 use crate::report::{
     DiagnosticSampleScopeKind, IngestDiagnostics, IngestReport, PlannedSampleDiagnostic,
     TargetIngestDiagnostic, TargetOutcome, TargetSampleDiagnostic, TargetSampleOutcome,
 };
-use crate::rule::{BatchEvaluationError, Extracted, evaluate_batch};
+use crate::rule::{BatchEvaluationError, Extracted};
 use crate::sample_queue::SampleQueue;
 use crate::sampling::{
     MAX_SAMPLE_PAYLOAD_BYTES, QuotaRoot, Reservation, SampleSkip, SamplingLimiter,
@@ -352,42 +352,49 @@ async fn ingest(
     // and drop it before the ClickHouse await so the axum future remains Send.
     let request_millis = now_unix_millis();
     let (accepted, rejected, extracted, samples, archive) = {
-        let batch = match Batch::parse(&body) {
+        let sampling = state.sampling_enabled
+            && (snapshot.sampling.unmatched.is_some() || !snapshot.sampling.descriptors.is_empty());
+        let batch = match crate::process::process(
+            &snapshot.schedule,
+            &body,
+            request_millis / 1000,
+            sampling.then_some(snapshot.sampling.as_ref()),
+        ) {
             Ok(batch) => batch,
             Err(error) => return request_rejection(&error),
         };
         if emit_telemetry {
-            telemetry::record_batch(batch.accepted(), batch.rejected());
+            telemetry::record_batch(batch.accepted, &batch.rejected);
         }
         let tenant = snapshot.tenant_id.as_deref().expect("authenticated tenant");
-        if batch.accepted() > 0 || !batch.rejected().is_empty() {
+        if batch.accepted > 0 || !batch.rejected.is_empty() {
             state.summary_queue.enqueue(
                 &storage.summary_writer,
                 crate::summary::traffic(
                     tenant,
                     request_millis,
-                    batch.accepted(),
-                    batch.rejected().len(),
+                    batch.accepted,
+                    batch.rejected.len(),
                 ),
             );
         }
-        let accepted = batch.accepted();
-        let extracted =
-            match evaluate_batch(&snapshot.schedule, batch.events(), request_millis / 1000) {
-                Ok(extracted) => extracted,
-                Err(error) => return extracted_rows_rejection(error, emit_telemetry),
-            };
+        let accepted = batch.accepted;
+        let extracted = match batch.extracted {
+            Ok(extracted) => extracted,
+            Err(error) => return extracted_rows_rejection(error, emit_telemetry),
+        };
         for row in crate::summary::extraction(tenant, request_millis, &extracted) {
             state.summary_queue.enqueue(&storage.summary_writer, row);
         }
         let mut archive = Vec::new();
         let mut archive_bytes = 0usize;
-        for (event, resolution) in batch.events().iter().zip(&extracted.resolutions) {
+        for resolution in &extracted.resolutions {
+            let raw = batch.elements[resolution.event_index].get();
             // Allocate an identity only when archived, shared across overlapping descriptors.
             let mut event_id = None;
             for descriptor in &resolution.descriptor_ids {
                 if let Some(hours) = snapshot.archive_retention.get(descriptor) {
-                    archive_bytes = archive_bytes.saturating_add(event.raw().len() + 256);
+                    archive_bytes = archive_bytes.saturating_add(raw.len() + 256);
                     if archive_bytes > 32 * 1024 * 1024 || archive.len() >= 100_000 {
                         return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"error":{"code":"archive_limit_exceeded","message":"Split the batch or reduce overlapping archived descriptors"}}))).into_response();
                     }
@@ -397,23 +404,31 @@ async fn ingest(
                         event_id: *event_id.get_or_insert_with(uuid::Uuid::new_v4),
                         received_at_ms: request_millis,
                         expires_at_ms: request_millis + i64::from(*hours) * 3_600_000,
-                        payload: event.raw().to_owned(),
+                        payload: raw.to_owned(),
                     });
                 }
             }
         }
         let samples = PendingSamples {
-            entries: plan_samples(
+            entries: plan_samples_from(
                 &snapshot,
                 &state.sample_limiter,
-                state.sampling_enabled,
-                batch.events(),
+                sampling,
+                |index, source| {
+                    (
+                        batch.elements[source].get(),
+                        batch
+                            .sampling_events
+                            .as_ref()
+                            .map(|events| events[index].value()),
+                    )
+                },
                 &extracted,
                 request_millis,
             ),
             limiter: &state.sample_limiter,
         };
-        let rejected = batch.into_rejected();
+        let rejected = batch.rejected;
         (accepted, rejected, extracted, samples, archive)
     };
     if storage.archive.write(&archive).await.is_err() {
@@ -992,18 +1007,7 @@ fn now_unix_seconds() -> i64 {
     now_unix_millis() / 1000
 }
 
-/// Decide which accepted events become catalog entries, and reserve their quota.
-///
-/// The sample scope is a **key combination**, not a descriptor, so this walks
-/// each event's already-computed descriptor resolution and turns it into one key
-/// per eligible scope. Descriptor resolution is never recomputed here — the
-/// resolver ran once in [`evaluate_batch`] and its result arrives in
-/// [`Extracted::resolutions`].
-///
-/// The event's Zen `Variable` is read straight off [`crate::batch::Event`],
-/// which has owned it since `Batch::parse`. Nothing is parsed a second time: the
-/// key paths are a bounded number of direct lookups into that same value, paid
-/// only while the engine startup sampling policy is enabled.
+#[cfg(test)]
 fn plan_samples(
     snapshot: &RuntimeSnapshot,
     limiter: &SamplingLimiter,
@@ -1012,17 +1016,41 @@ fn plan_samples(
     extracted: &Extracted,
     now_millis: i64,
 ) -> Vec<(SampleRow, Reservation, usize)> {
+    plan_samples_from(
+        snapshot,
+        limiter,
+        sampling_enabled,
+        |i, _| (events[i].raw(), Some(events[i].value())),
+        extracted,
+        now_millis,
+    )
+}
+
+/// Reserve quota in request order, using the existing descriptor resolution.
+/// Only exact-match descriptors can omit the worker-local Zen value.
+fn plan_samples_from<'a>(
+    snapshot: &RuntimeSnapshot,
+    limiter: &SamplingLimiter,
+    sampling_enabled: bool,
+    event_at: impl Fn(usize, usize) -> (&'a str, Option<&'a zen_types::variable::Variable>),
+    extracted: &Extracted,
+    now_millis: i64,
+) -> Vec<(SampleRow, Reservation, usize)> {
     // Scope UUIDs are globally unique; pruning is performed against the full
     // catalog during authentication, never against another tenant's schedule.
+    // An exact-match scope has one key and one request timestamp. Make one
+    // quota decision for its first eligible payload, not one lock per event.
+    let mut exact_scopes = std::collections::HashSet::new();
     let mut rows = Vec::new();
-    for (event, resolution) in events.iter().zip(&extracted.resolutions) {
+    for (index, resolution) in extracted.resolutions.iter().enumerate() {
         if resolution.descriptor_ids.is_empty() {
             telemetry::record_unmatched_events(1);
         }
         if !sampling_enabled {
             continue;
         }
-        let scopes: Vec<_> = if resolution.descriptor_ids.is_empty() {
+        let (raw, value) = event_at(index, resolution.event_index);
+        let scopes: smallvec::SmallVec<[_; 1]> = if resolution.descriptor_ids.is_empty() {
             snapshot
                 .sampling
                 .unmatched
@@ -1055,7 +1083,7 @@ fn plan_samples(
         if scopes.is_empty() {
             continue;
         }
-        if event.raw().len() > MAX_SAMPLE_PAYLOAD_BYTES {
+        if raw.len() > MAX_SAMPLE_PAYLOAD_BYTES {
             telemetry::record_sample_oversize_skip();
             continue;
         }
@@ -1068,9 +1096,19 @@ fn plan_samples(
             // many kinds of unclaimed traffic arrive.
             let key = match kind {
                 SampleScopeKind::Descriptor => {
-                    descriptor_sample_key(&scope.key_paths, event.value())
+                    if scope.key_paths.is_empty() && !exact_scopes.insert(scope_id) {
+                        telemetry::record_sample_quota_skip();
+                        continue;
+                    }
+                    debug_assert!(value.is_some() || scope.key_paths.is_empty());
+                    descriptor_sample_key(
+                        &scope.key_paths,
+                        value.unwrap_or(&zen_types::variable::Variable::Null),
+                    )
                 }
-                SampleScopeKind::Unmatched => Some(shape_sample_key(event.value())),
+                SampleScopeKind::Unmatched => Some(shape_sample_key(
+                    value.expect("shape sampling retains event values"),
+                )),
             };
             let Some(key) = key else {
                 // Unreachable by construction: this descriptor resolved, and it
@@ -1093,6 +1131,7 @@ fn plan_samples(
                     continue;
                 }
                 Err(SampleSkip::KeyCardinality) => {
+                    exact_scopes.remove(&scope_id);
                     telemetry::record_sample_key_cardinality_skip();
                     continue;
                 }
@@ -1108,11 +1147,11 @@ fn plan_samples(
                     key_values: key.values,
                     sampled_at_millis: now_millis,
                     sample_id: uuid::Uuid::new_v4(),
-                    payload: event.raw().to_owned(),
+                    payload: raw.to_owned(),
                     expires_at_millis,
                 },
                 reservation,
-                event.index(),
+                resolution.event_index,
             ));
         }
     }
@@ -1121,6 +1160,7 @@ fn plan_samples(
 
 #[cfg(test)]
 mod tests {
+    use crate::{Batch, evaluate_batch};
     use axum::body::Body;
     use axum::http::Request;
     use bayou_clickhouse::ClickHouseConfig;
@@ -1773,6 +1813,60 @@ mod tests {
                 .is_err(),
             "tenant planning does not prune other tenants' descriptor scopes"
         );
+    }
+
+    #[test]
+    fn parallel_exact_samples_keep_first_payload_and_shape_samples_keep_values() {
+        let id = DescriptorId::from_u128(999);
+        let scope = crate::snapshot::SamplingScope {
+            ttl_hours: 24,
+            key_paths: std::sync::Arc::from([]),
+        };
+        let snapshot = indexed_snapshot_with_sampling(
+            1,
+            Vec::new(),
+            Vec::new(),
+            crate::snapshot::SamplingConfiguration {
+                descriptors: std::collections::HashMap::from([(id, scope.clone())]),
+                unmatched: Some((uuid::Uuid::from_u128(123), scope)),
+            },
+        );
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let body = format!(
+                r#"[null,{{ "value": 1.20 }}{}]"#,
+                r#",{"value":2}"#.repeat(512)
+            );
+            let process = |body| {
+                crate::process::process_with_load(
+                    &snapshot.schedule,
+                    body,
+                    1,
+                    Some(&snapshot.sampling),
+                    0,
+                )
+                .unwrap()
+            };
+            let result = process(body.as_bytes());
+            assert!(result.sampling_events.is_none());
+            let planned = plan_samples_from(
+                &snapshot,
+                &SamplingLimiter::default(),
+                true,
+                |_, i| (result.elements[i].get(), None),
+                &result.extracted.unwrap(),
+                1000,
+            );
+            assert_eq!(planned.len(), 1);
+            assert_eq!(planned[0].0.payload, r#"{ "value": 1.20 }"#);
+            assert_eq!(planned[0].2, 1);
+            let unmatched = body.replace("null", "{}");
+            let fallback = process(unmatched.as_bytes());
+            assert_eq!(fallback.sampling_events.unwrap().len(), 514);
+        });
     }
 
     #[test]

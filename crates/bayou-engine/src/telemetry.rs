@@ -735,7 +735,7 @@ mod tests {
         super::capture::capture_with(filter, body).0
     }
 
-    fn batch(body: &str) -> Batch {
+    fn batch(body: &str) -> Batch<'_> {
         Batch::parse(body.as_bytes()).unwrap()
     }
 

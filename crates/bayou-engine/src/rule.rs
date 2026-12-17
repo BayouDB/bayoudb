@@ -28,7 +28,7 @@ pub struct Extracted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventResolution {
     pub event_index: usize,
-    pub descriptor_ids: Vec<DescriptorId>,
+    pub descriptor_ids: smallvec::SmallVec<[DescriptorId; 1]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +118,15 @@ pub fn evaluate_with_clock(
     events: &[Event],
     clock: impl Fn(&Event) -> i64,
 ) -> Result<Extracted, BatchEvaluationError> {
+    evaluate_partition(schedule, events, clock, 1)
+}
+
+pub(crate) fn evaluate_partition(
+    schedule: &RuntimeSchedule,
+    events: &[Event],
+    clock: impl Fn(&Event) -> i64,
+    partitions: usize,
+) -> Result<Extracted, BatchEvaluationError> {
     let mut extracted = Extracted {
         rows: Vec::with_capacity(events.len()),
         row_events: Vec::with_capacity(events.len()),
@@ -134,7 +143,7 @@ pub fn evaluate_with_clock(
         let descriptor_ids = resolver.resolve(event.value(), &mut descriptor_scratch);
         extracted.resolutions.push(EventResolution {
             event_index: event.index(),
-            descriptor_ids: descriptor_ids.to_vec(),
+            descriptor_ids: smallvec::SmallVec::from_slice(descriptor_ids),
         });
         for definition in index.candidates(descriptor_ids, event.value(), &mut candidate_scratch) {
             evaluate_definition(
@@ -144,6 +153,7 @@ pub fn evaluate_with_clock(
                 &mut extracted,
                 &mut stats_by_definition,
                 &mut rendered_bytes,
+                partitions,
             )?;
         }
     }
@@ -158,6 +168,7 @@ fn evaluate_definition(
     extracted: &mut Extracted,
     stats_by_definition: &mut HashMap<Uuid, usize>,
     rendered_bytes: &mut usize,
+    partitions: usize,
 ) -> Result<(), BatchEvaluationError> {
     let stats_slot = *stats_by_definition
         .entry(definition.definition_id())
@@ -176,8 +187,8 @@ fn evaluate_definition(
         event.value(),
         wall_clock_unix_seconds,
         &mut extracted.rows,
-        MAX_EXTRACTED_ROWS_PER_REQUEST,
-        MAX_RENDERED_ROW_BYTES,
+        MAX_EXTRACTED_ROWS_PER_REQUEST / partitions,
+        MAX_RENDERED_ROW_BYTES / partitions,
         rendered_bytes,
     );
     if summary.output_limit_exceeded {
@@ -581,8 +592,8 @@ mod tests {
             Batch::parse(br#"{"eventName":"nothing-binds-this","value":7}"#).unwrap();
         let extracted = evaluate_batch(&schedule, unbound_value.events(), 100).unwrap();
         assert_eq!(
-            extracted.resolutions[0].descriptor_ids,
-            vec![DescriptorId::from_u128(1)],
+            extracted.resolutions[0].descriptor_ids.as_slice(),
+            &[DescriptorId::from_u128(1)],
             "the key selector must still resolve; only the binding narrows"
         );
         assert!(extracted.definitions.is_empty());
@@ -747,6 +758,44 @@ mod tests {
     }
 
     #[test]
+    fn parallel_chunks_preserve_order_rejections_and_array_stats() {
+        let schedule = array_schedule();
+        let cases = [
+            r#"{"kind":"a","data":[{"value":1.25},{"value":2}]}"#,
+            "false",
+            r#"{"kind":"b","data":[]}"#,
+            r#"{"kind":"c"}"#,
+            r#"{"n":1e-100}"#,
+            r#"{"kind":"d","data":[{}]}"#,
+            "{}",
+        ];
+        let body = format!(
+            "[{}]",
+            cases
+                .into_iter()
+                .cycle()
+                .take(1031)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let batch = Batch::parse(body.as_bytes()).unwrap();
+        let expected = evaluate_batch(&schedule, batch.events(), 100).unwrap();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| {
+                let actual =
+                    crate::process::process_with_load(&schedule, body.as_bytes(), 100, None, 0)
+                        .unwrap();
+                assert_eq!(actual.extracted.unwrap(), expected);
+                let serial = Batch::parse(body.as_bytes()).unwrap();
+                assert_eq!(actual.rejected, serial.rejected());
+                assert_eq!(actual.accepted, serial.accepted());
+            });
+    }
+
+    #[test]
     fn extracted_row_limit_rejects_the_complete_evaluation() {
         let schedule = array_schedule();
         let body_for_rows = |rows: usize| {
@@ -762,22 +811,32 @@ mod tests {
                     .join(",");
                 events.push(format!(r#"{{"kind":"measure","data":[{items}]}}"#));
             }
+            // Concentrate all rows in the first partition to force a full-budget retry.
+            events.resize(512, "{}".to_owned());
             format!("[{}]", events.join(","))
         };
-
-        let exact = Batch::parse(body_for_rows(MAX_EXTRACTED_ROWS_PER_REQUEST).as_bytes()).unwrap();
-        let extracted = evaluate_batch(&schedule, exact.events(), 100).unwrap();
-        assert_eq!(extracted.rows.len(), MAX_EXTRACTED_ROWS_PER_REQUEST);
-        assert_eq!(extracted.row_events.len(), MAX_EXTRACTED_ROWS_PER_REQUEST);
-
-        let over =
-            Batch::parse(body_for_rows(MAX_EXTRACTED_ROWS_PER_REQUEST + 1).as_bytes()).unwrap();
-        assert_eq!(
-            evaluate_batch(&schedule, over.events(), 100),
-            Err(BatchEvaluationError::ExtractedRowsLimitExceeded {
-                limit: MAX_EXTRACTED_ROWS_PER_REQUEST
-            })
-        );
+        for count in [
+            MAX_EXTRACTED_ROWS_PER_REQUEST,
+            MAX_EXTRACTED_ROWS_PER_REQUEST + 1,
+        ] {
+            let body = body_for_rows(count);
+            let result =
+                crate::process::process_with_load(&schedule, body.as_bytes(), 100, None, 0)
+                    .unwrap();
+            assert_eq!(
+                result.extracted.map(|rows| {
+                    assert_eq!(rows.rows.len(), rows.row_events.len());
+                    rows.rows.len()
+                }),
+                if count == MAX_EXTRACTED_ROWS_PER_REQUEST {
+                    Ok(count)
+                } else {
+                    Err(BatchEvaluationError::ExtractedRowsLimitExceeded {
+                        limit: MAX_EXTRACTED_ROWS_PER_REQUEST,
+                    })
+                }
+            );
+        }
     }
 
     #[hegel::test]
@@ -814,7 +873,8 @@ mod tests {
             definition: compiled,
             associations: vec![DescriptorAssociation::every(DescriptorId::from_u128(1))],
         }]);
-        let batch = Batch::parse(json!(values).to_string().as_bytes()).unwrap();
+        let body = json!(values).to_string();
+        let batch = Batch::parse(body.as_bytes()).unwrap();
         let extracted =
             evaluate_with_clock(&schedule, batch.events(), |event| 30 + event.index() as i64)
                 .unwrap();

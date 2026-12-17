@@ -292,7 +292,8 @@ mod tests {
     fn the_extracted_values_are_the_ones_the_fixture_wrote() {
         // Guards against the rule finding some other number and the benchmark
         // measuring an accident.
-        let batch = Batch::parse(&realistic_batch_body(4)).unwrap();
+        let body = realistic_batch_body(4);
+        let batch = Batch::parse(&body).unwrap();
         let extracted =
             evaluate_batch(&schedule(), batch.events(), NOW).expect("the fixture evaluates");
         let values: Vec<f64> = extracted

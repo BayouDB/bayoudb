@@ -2,17 +2,8 @@
 //!
 //! # What the measured span covers
 //!
-//! Exactly two calls, which together are the work the engine owns between
-//! receiving a body and handing rows to ClickHouse:
-//!
-//! ```text
-//!   Batch::parse(body)                    one JSON parse for element boundaries,
-//!                                         then the per-element object check.
-//!   evaluate_batch(indexed_schedule, ..) descriptor resolution, indexed
-//!                                         candidate lookup, definition
-//!                                         extraction, timestamp bucketing,
-//!                                         label hashing, and MetricRow build.
-//! ```
+//! process_body validates JSON, converts events and evaluates the indexed schedule,
+//! including ordered merging for parallel batches without sampling scopes.
 //!
 //! # What it deliberately excludes, and why
 //!
@@ -23,7 +14,7 @@
 //! tests instead, where it belongs.
 //!
 //! **axum's routing, body collection and JSON response serialization.** The
-//! handler's overhead around these two calls would reintroduce network and
+//! handler's overhead around this call would reintroduce network and
 //! server scheduling variance.
 //!
 //! The array fixture measures one parsed event with 1,024 object items and
@@ -123,9 +114,12 @@ fn array_schedule() -> RuntimeSchedule {
 }
 
 fn parse_schedule_extract(schedule: &RuntimeSchedule, body: &[u8]) -> usize {
-    let batch = Batch::parse(body).expect("the fixture parses");
-    let extracted = evaluate_batch(schedule, batch.events(), NOW).expect("the fixture evaluates");
-    extracted.rows.len()
+    bayou_engine::process_body(schedule, body, NOW)
+        .unwrap()
+        .extracted
+        .unwrap()
+        .rows
+        .len()
 }
 
 fn array_schedule_extract(schedule: &RuntimeSchedule, body: &[u8]) -> usize {
