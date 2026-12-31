@@ -110,20 +110,34 @@ async fn main() -> anyhow::Result<()> {
         "bayou-engine listening"
     );
 
-    let (shutdown, mut stop) = tokio::sync::watch::channel(());
-    let mut grpc_stop = stop.clone();
+    let (shutdown, stop) = tokio::sync::watch::channel(());
     tokio::spawn(async move {
         shutdown_signal().await;
         drop(shutdown);
     });
-    let grpc = axum::serve(
-        bayou_engine::grpc::listener(grpc_listener),
-        bayou_engine::grpc::router(state.clone()),
+    serve(
+        listener,
+        router(state.clone()),
+        grpc_listener,
+        bayou_engine::grpc::router(state),
+        stop,
     )
-    .with_graceful_shutdown(async move {
-        let _ = grpc_stop.changed().await;
-    });
-    let http = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
+    .await
+}
+
+async fn serve(
+    listener: tokio::net::TcpListener,
+    http_router: axum::Router,
+    grpc_listener: tokio::net::TcpListener,
+    grpc_router: axum::Router,
+    mut stop: tokio::sync::watch::Receiver<()>,
+) -> anyhow::Result<()> {
+    let mut grpc_stop = stop.clone();
+    let grpc = axum::serve(bayou_engine::grpc::listener(grpc_listener), grpc_router)
+        .with_graceful_shutdown(async move {
+            let _ = grpc_stop.changed().await;
+        });
+    let http = axum::serve(listener, http_router).with_graceful_shutdown(async move {
         let _ = stop.changed().await;
     });
     tokio::try_join!(async { http.await }, async { grpc.await }).context("serve ingestion")?;
@@ -150,4 +164,64 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("shutdown requested; draining in-flight HTTP and gRPC requests");
+}
+
+#[tokio::test]
+async fn shutdown_drains_both_listeners() {
+    use axum::{
+        extract::Request,
+        middleware::{self, Next},
+    };
+    use bayou_engine::grpc::v1::{PublishRequest, ingest_service_client::IngestServiceClient};
+    use std::sync::Arc;
+    use tokio::{
+        net::TcpListener,
+        sync::{Barrier, watch},
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let grpc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http.local_addr().unwrap();
+        let grpc_addr = grpc.local_addr().unwrap();
+        let gate = Arc::new(Barrier::new(3));
+        let requests = gate.clone();
+        let hold = middleware::from_fn(move |request: Request, next: Next| {
+            let gate = requests.clone();
+            async move {
+                gate.wait().await;
+                gate.wait().await;
+                next.run(request).await
+            }
+        });
+        let state = EngineState::unconfigured();
+        let (shutdown, stop) = watch::channel(());
+        let server = tokio::spawn(serve(
+            http,
+            router(state.clone()).layer(hold.clone()),
+            grpc,
+            bayou_engine::grpc::router(state).layer(hold),
+            stop,
+        ));
+        let mut client = IngestServiceClient::connect(format!("http://{grpc_addr}"))
+            .await
+            .unwrap();
+        let health = tokio::spawn(reqwest::get(format!("http://{http_addr}/health")));
+        let publish = tokio::spawn(async move { client.publish(PublishRequest::default()).await });
+        gate.wait().await;
+        shutdown.send(()).unwrap();
+        shutdown.closed().await;
+        assert!(!server.is_finished());
+        gate.wait().await;
+        assert_eq!(health.await.unwrap().unwrap().status(), 200);
+        let error = publish.await.unwrap().unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert_eq!(error.message(), "snapshot_unavailable");
+        server.await.unwrap().unwrap();
+        for addr in [http_addr, grpc_addr] {
+            assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        }
+    })
+    .await
+    .expect("HTTP and gRPC listeners failed to drain");
 }
