@@ -61,6 +61,9 @@ async fn grpc_write() {
     assert_eq!(result.delivery(), Delivery::Committed);
     assert_eq!(result.groups[0].event_indices, [0]);
     assert_eq!(result.rejected[0].index, 1);
+    support::Aggregates::read(&db)
+        .await
+        .assert_is(1, 42.5, 42.5, 42.5, 42.5);
 }
 
 #[tokio::test]
