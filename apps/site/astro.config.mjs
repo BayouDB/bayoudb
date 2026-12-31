@@ -24,14 +24,16 @@ export default defineConfig({
         { label: "Collect and measure events", items: [
           { slug: "docs/first-metric", label: "Create your first metric" },
           { slug: "docs/producers", label: "Send your own JSON" },
-          { slug: "docs/grpc", label: "Publish over gRPC" },
-          { slug: "docs/python", label: "Python SDK" },
-          { slug: "docs/typescript", label: "TypeScript SDK" },
           { slug: "docs/descriptors", label: "Route events with descriptors" },
           { slug: "docs/authoring", label: "Define values and labels" },
           { slug: "docs/zen", label: "Write Zen expressions" },
           { slug: "docs/metric-recipes", label: "Metric cookbook" },
           { slug: "docs/history", label: "Versions and backfill" },
+        ] },
+        { label: "SDK examples", items: [
+          { slug: "docs/grpc", label: "Publish over gRPC" },
+          { slug: "docs/python", label: "Python SDK" },
+          { slug: "docs/typescript", label: "TypeScript SDK" },
         ] },
         { label: "Equations and analysis", items: [
           { slug: "docs/equations", label: "Build a crash rate" },
