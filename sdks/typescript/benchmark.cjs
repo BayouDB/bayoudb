@@ -13,21 +13,29 @@ async function bench(batch) {
     batching: { maxEvents: batch, lingerMs: linger, concurrency },
   });
   try {
-    await client.publish(event);
+    function checkAck(receipt) {
+      if (receipt.status !== ack)
+        throw new Error(`expected ${ack}, received ${receipt.status}`);
+    }
+    checkAck(await client.publish(event));
     const start = performance.now(),
       cpu = process.cpuUsage();
     const timings = [];
     let calls = 0;
     const futures = Array.from({ length: events }, () =>
       client.publish(event).then((r) => {
-        if (!r.index) calls++;
         timings.push(performance.now() - start);
+        return r;
       }),
     );
     await client.flush();
-    await Promise.all(futures);
+    const receipts = await Promise.all(futures);
     const elapsed = (performance.now() - start) / 1000,
       usage = process.cpuUsage(cpu);
+    for (const receipt of receipts) {
+      checkAck(receipt);
+      if (!receipt.index) calls++;
+    }
     timings.sort((a, b) => a - b);
     console.log(
       JSON.stringify({

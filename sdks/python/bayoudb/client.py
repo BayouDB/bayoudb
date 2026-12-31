@@ -352,7 +352,7 @@ class _Publisher:
 
     def _done(self, batch, task):
         self.tasks.discard(task)
-        if task.cancelled():
+        if task.cancelled() and not self.aborting:
             for index, (future, _) in enumerate(batch):
                 self._finish(future, Receipt("unknown", index, "cancelled"))
         self._pump()
@@ -390,6 +390,8 @@ class _Publisher:
                 ):
                     status = "rejected"
             results = [Receipt(status, i, code) for i in range(len(batch))]
+        if self.aborting:
+            return
         for (future, _), result in zip(batch, results):
             self._finish(future, result)
 
@@ -494,10 +496,18 @@ class _Publisher:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.channel.close()
 
-    def drain(self, close=False, timeout=None):
-        return self._wait_for_window(self.capture(close), close, timeout)
+    def drain(self, close, deadline):
+        return self._wait_for_window(self.capture(close), close, deadline)
 
-    async def _wait_for_window(self, window, close, timeout):
+    async def _cleanup(self):
+        try:
+            # Let the timeout reach the shielded caller before bulk settlement.
+            await self.close_returned.wait()
+        finally:
+            self.abort_pending()
+            await self.disconnect()
+
+    async def _wait_for_window(self, window, close, deadline):
         if close:
             self.changed.set()
 
@@ -511,7 +521,7 @@ class _Publisher:
         completed = False
         try:
             if not self.complete(window):
-                await asyncio.wait_for(wait(), timeout)
+                await asyncio.wait_for(wait(), _remaining(deadline))
             completed = True
         finally:
             self.changed.set()
@@ -519,8 +529,11 @@ class _Publisher:
                 self.retire(window, completed)
             finally:
                 if close:
-                    self.abort_pending()
-                    await self.disconnect()
+                    self.aborting = True
+                    if completed:
+                        await self.disconnect()
+                    else:
+                        self.cleanup = self.loop.create_task(self._cleanup())
 
     def wait_sync(self, window, deadline):
         # An Event needs no admission lock to wake after a deadline.
@@ -594,16 +607,19 @@ class AsyncClient:
         return asyncio.gather(*self._publisher.enqueue_many(events))
 
     async def flush(self, timeout=None):
-        _deadline(timeout)
-        await self._publisher.drain(timeout=timeout)
+        await self._publisher.drain(False, _deadline(timeout))
 
     async def close(self, timeout=None):
-        _deadline(timeout)
+        deadline = _deadline(timeout)
         if self._shutdown is None:
-            self._shutdown = asyncio.create_task(self._publisher.drain(True, timeout))
-            await asyncio.shield(self._shutdown)
+            self._publisher.close_returned = asyncio.Event()
+            self._shutdown = asyncio.create_task(self._publisher.drain(True, deadline))
+            try:
+                await asyncio.shield(self._shutdown)
+            finally:
+                self._publisher.close_returned.set()
         else:
-            await asyncio.wait_for(asyncio.shield(self._shutdown), timeout)
+            await asyncio.wait_for(asyncio.shield(self._shutdown), _remaining(deadline))
 
     async def __aenter__(self):
         return self

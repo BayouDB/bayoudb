@@ -316,6 +316,7 @@ export class BayouClient {
         this.metadata,
         { deadline: Date.now() + this.timeout },
         (err, report) => {
+          if (this.closeFinished) return;
           let results: Receipt[] | undefined;
           if (!err) {
             try {
@@ -390,6 +391,12 @@ export class BayouClient {
   flush(timeoutMs?: number): Promise<void> {
     if (invalidTimer(timeoutMs))
       return Promise.reject(new RangeError("timeoutMs"));
+    return this.drain(
+      timeoutMs === undefined ? undefined : performance.now() + timeoutMs,
+    );
+  }
+
+  private drain(deadline?: number): Promise<void> {
     this.seal();
     const window = this.current;
     this.current = { through: Infinity, count: 0 };
@@ -407,8 +414,8 @@ export class BayouClient {
       };
       if (!this.pending.size) return barrier.complete();
       this.barriers.push(barrier);
-      if (timeoutMs !== undefined)
-        timer = setTimeout(() => {
+      if (deadline !== undefined) {
+        const expire = () => {
           // Late results and any failures already observed belong to the next flush.
           const i = this.barriers.indexOf(barrier);
           this.barriers.splice(i, 1);
@@ -416,7 +423,11 @@ export class BayouClient {
           next.count += barrier.count;
           next.first = barrier.first ?? next.first;
           reject(new Error("flush timeout"));
-        }, timeoutMs);
+        };
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) expire();
+        else timer = setTimeout(expire, Math.ceil(remaining));
+      }
     });
   }
 
@@ -427,21 +438,27 @@ export class BayouClient {
     if (invalidTimer(timeoutMs))
       return Promise.reject(new RangeError("timeoutMs"));
     if (!this.closing) {
+      const deadline =
+        timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
       this.closed = true;
       this.wake();
-      this.closing = this.flush(timeoutMs).finally(() => {
+      this.closing = this.drain(deadline).finally(() => {
+        this.closeFinished = true;
         this.ready.length = 0;
-        for (const entry of this.pending)
-          this.finish(entry, {
-            index: entry.index,
-            status: "unknown",
-            code: "shutdown",
-            groups: [],
-            unwritableRows: [],
+        if (this.pending.size)
+          setImmediate(() => {
+            for (const entry of this.pending)
+              this.finish(entry, {
+                index: entry.index,
+                status: "unknown",
+                code: "shutdown",
+                groups: [],
+                unwritableRows: [],
+              });
           });
         for (const call of this.calls) call.cancel();
+        this.calls.clear();
         this.client.close();
-        this.closeFinished = true;
         for (const done of this.closeWaiters) done(this.closing!);
         this.closeWaiters.clear();
       });

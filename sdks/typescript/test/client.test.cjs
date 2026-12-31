@@ -448,3 +448,25 @@ test("bulk capacity includes in-flight bytes", async (t) => {
   await client.close();
   assert.equal(calls.length, 3);
 });
+
+test("close deducts dispatch time before waiting and defers bulk settlement", async (t) => {
+  const { client, calls } = stalled(t, { maxEvents: 100, lingerMs: 60000 });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const receipt = client.publish({});
+  const seal = client.seal.bind(client);
+  t.mock.method(client, "seal", () => {
+    seal();
+    now += 31000;
+  });
+  const closing = client.close(30000);
+  assert.equal(calls.length, 1);
+  await assert.rejects(
+    Promise.race([closing, new Promise(setImmediate)]),
+    /timeout/,
+  );
+  assert.equal(client.pending.size, 1);
+  calls[0].callback(null, accepted);
+  assert.equal((await receipt).status, "unknown");
+  assert.equal(client.pending.size, 0);
+});

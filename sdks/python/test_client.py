@@ -802,3 +802,35 @@ def test_bulk_capacity_includes_inflight_bytes():
         assert sent == [{}, {}, {}]
 
     asyncio.run(run())
+
+
+def test_async_close_uses_original_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    import bayoudb.client as module
+
+    async def run():
+        started = asyncio.Event()
+        clock = [0]
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+        async def stall(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
+        )
+        c._publisher.rpc = stall
+        receipt = c.publish({})
+        await started.wait()
+        owner = asyncio.create_task(c.close(30))
+        asyncio.get_running_loop().call_soon(clock.__setitem__, 0, 31)
+        done, _ = await asyncio.wait([owner], timeout=1)
+        assert owner in done
+        with pytest.raises(asyncio.TimeoutError):
+            await owner
+        assert (await asyncio.wait_for(receipt, 1)).status == "unknown"
+        await c._publisher.cleanup
+
+    asyncio.run(run())

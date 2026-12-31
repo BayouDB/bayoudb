@@ -71,6 +71,12 @@ def baseline(name, count):
                 response.status != 200
                 or report.get("rows") != n
                 or report.get("rejected")
+                or not report.get("groups")
+                or any(
+                    not group.get(ack)
+                    or group.get("buffered" if ack == "committed" else "committed")
+                    for group in report["groups"]
+                )
             ):
                 raise RuntimeError("unexpected HTTP ingest result")
         else:
@@ -111,9 +117,15 @@ def baseline(name, count):
         )
 
 
+def check_ack(receipt):
+    if receipt.status != ack:
+        raise RuntimeError(f"expected {ack}, received {receipt.status}")
+    return receipt.index == 0
+
+
 def sync(count, opts):
     with Client(**opts) as client:
-        client.publish(event).result()
+        check_ack(client.publish(event).result())
         begin, cpu = clock(), time.process_time()
         timings = []
 
@@ -137,13 +149,13 @@ def sync(count, opts):
             clock() - begin,
             time.process_time() - cpu,
             timings,
-            sum(f.result().index == 0 for f in futures),
+            sum(check_ack(f.result()) for f in futures),
         )
 
 
 async def aio(count, opts):
     async with AsyncClient(**opts) as client:
-        await client.publish(event)
+        check_ack(await client.publish(event))
         begin, cpu = clock(), time.process_time()
         timings = []
         futures = []
@@ -159,7 +171,7 @@ async def aio(count, opts):
             clock() - begin,
             time.process_time() - cpu,
             timings,
-            sum(f.result().index == 0 for f in futures),
+            sum(check_ack(f.result()) for f in futures),
         )
 
 
