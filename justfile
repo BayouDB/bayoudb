@@ -442,6 +442,12 @@ demo *args: check-tools
     echo "  Grafana         ${BAYOU_GRAFANA_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
+    grpc_addr="$(sed -n 's/.* grpc_addr=\([^[:space:]]*\).*/\1/p' .demo/logs/engine.log | tail -n 1)"
+    if [ -n "$grpc_addr" ]; then
+        echo "  gRPC ingest     ${grpc_addr}  (local only, disable TLS in the SDK)"
+    else
+        echo "  gRPC ingest     See grpc_addr in .demo/logs/engine.log"
+    fi
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
     if $demo_https; then
         echo "  Pi setup        pi mcp add bayoudb --url ${BAYOU_PUBLIC_URL}/api/mcp"
