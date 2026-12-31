@@ -899,3 +899,42 @@ def test_async_close_zero_checks_before_ready_rpc_resumes(already_done):
             await c._publisher.cleanup
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("resume_at", [1, 31])
+def test_rpc_resuming_before_shutdown_task_observes_close_deadline(
+    monkeypatch, resume_at
+):
+    from types import SimpleNamespace
+
+    import bayoudb.client as module
+
+    async def run():
+        clock = [0]
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def rpc(*args, **kwargs):
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
+        )
+        c._publisher.rpc = rpc
+        receipt = c.publish({})
+        await started.wait()
+        asyncio.get_running_loop().call_soon(clock.__setitem__, 0, resume_at)
+        gate.set()
+        if resume_at < 30:
+            await c.close(30)
+            assert (await receipt).status == "nothing_to_write"
+        else:
+            with pytest.raises(asyncio.TimeoutError):
+                await c.close(30)
+            assert (await receipt).status == "unknown"
+            await c._publisher.cleanup
+
+    asyncio.run(run())

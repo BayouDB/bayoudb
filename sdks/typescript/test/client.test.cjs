@@ -498,3 +498,11 @@ test("expired shutdown stops dispatch before promise cleanup", async (t) => {
     ["unknown", "unknown"],
   );
 });
+
+test("expired shutdown never dispatches a lingering batch", async (t) => {
+  const { client, calls } = stalled(t, { maxEvents: 2, lingerMs: 60000 });
+  const pending = client.publish({});
+  await assert.rejects(client.close(0), /timeout/);
+  assert.equal(calls.length, 0);
+  assert.equal((await pending).status, "unknown");
+});

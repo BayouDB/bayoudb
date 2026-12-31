@@ -299,9 +299,15 @@ export class BayouClient {
     this.bytes = 2;
     this.pump();
   }
-  private aborting = false;
+  private closeDeadline?: number;
+  private shutdownExpired() {
+    return (
+      this.closeDeadline !== undefined &&
+      performance.now() >= this.closeDeadline
+    );
+  }
   private pump() {
-    if (this.aborting) return;
+    if (this.shutdownExpired()) return;
     while (this.ready.length && this.calls.size < this.options.concurrency) {
       const batch = this.ready.shift()!;
 
@@ -313,12 +319,13 @@ export class BayouClient {
               ...batch.flatMap((e, i) => (i ? [comma, e.data] : [e.data])),
               Buffer.from("]"),
             ]);
+      if (this.shutdownExpired()) return;
       const call = this.client.publish(
         { json, ack: this.ack },
         this.metadata,
         { deadline: Date.now() + this.timeout },
         (err, report) => {
-          if (this.aborting) return;
+          if (this.shutdownExpired()) return;
           let results: Receipt[] | undefined;
           if (!err) {
             try {
@@ -423,7 +430,7 @@ export class BayouClient {
       this.barriers.push(barrier);
       if (deadline !== undefined) {
         const expire = () => {
-          if (shutdown) this.aborting = true;
+          if (shutdown) this.closeDeadline = -Infinity;
           // Late results and any failures already observed belong to the next flush.
           const i = this.barriers.indexOf(barrier);
           this.barriers.splice(i, 1);
@@ -448,6 +455,7 @@ export class BayouClient {
     if (!this.closing) {
       const deadline =
         timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
+      this.closeDeadline = deadline;
       this.closed = true;
       this.wake();
       this.closing = this.drain(deadline, true).finally(() => {

@@ -223,6 +223,7 @@ class _Publisher:
         self.ready = deque()
         self.closed = False
         self.aborting = False
+        self.close_deadline = None
         self.barriers = []
         self.current = _FailureWindow()
         self.tasks = set()
@@ -330,10 +331,15 @@ class _Publisher:
         if len(self.batch) >= opts.max_events or self.batch_size >= opts.max_bytes:
             self._seal()
 
+    def shutdown_expired(self):
+        return self.aborting or (
+            self.close_deadline is not None and time.monotonic() >= self.close_deadline
+        )
+
     def _pump(self):
         with self.lock:
             self.scheduled = False
-            if self.aborting:
+            if self.shutdown_expired():
                 return
             if self.timer:
                 self.timer.cancel()
@@ -352,7 +358,7 @@ class _Publisher:
 
     def _done(self, batch, task):
         self.tasks.discard(task)
-        if task.cancelled() and not self.aborting:
+        if task.cancelled() and not self.shutdown_expired():
             for index, (future, _) in enumerate(batch):
                 self._finish(future, Receipt("unknown", index, "cancelled"))
         self._pump()
@@ -366,7 +372,7 @@ class _Publisher:
             )
             # The worker can resume a queued task after a synchronous close
             # has already abandoned its receipts. Check after JSON assembly.
-            if self.aborting:
+            if self.shutdown_expired():
                 return
             report = await self.rpc(
                 wire.PublishRequest(json=data, ack=self.ack),
@@ -394,7 +400,7 @@ class _Publisher:
                 ):
                     status = "rejected"
             results = [Receipt(status, i, code) for i in range(len(batch))]
-        if self.aborting:
+        if self.shutdown_expired():
             return
         for (future, _), result in zip(batch, results):
             self._finish(future, result)
@@ -442,6 +448,7 @@ class _Publisher:
                 raise RuntimeError("closed")
             if close:
                 self.closed = True
+                self.close_deadline = deadline
                 self.lock.notify_all()
             self._seal()
             window = self.current
@@ -501,7 +508,7 @@ class _Publisher:
         await self.channel.close()
 
     def drain(self, close, deadline):
-        window = self.capture(close)
+        window = self.capture(close, deadline)
         # Capture a zero deadline before a ready RPC can resume on the loop.
         expired = _remaining(deadline) == 0 and not self.complete(window)
         if close and expired:
