@@ -667,8 +667,6 @@ class Client:
             owner = self._shutdown is None
             if owner:
                 self._shutdown = concurrent.futures.Future()
-            elif self._shutdown.done():
-                return
             shutdown = self._shutdown
         if not owner:
             return shutdown.result(timeout=_remaining(deadline))

@@ -420,3 +420,31 @@ live("RPC deadline releases capacity without closing the client", async () => {
     await client.close();
   }
 });
+
+test("bulk capacity includes in-flight bytes", async (t) => {
+  const client = new BayouClient({
+    endpoint: "localhost:1",
+    apiKey: "key",
+    tls: false,
+    batching: { queueBytes: 4, maxEvents: 1 },
+  });
+  const calls = [];
+  const success = { accepted: 1, groups: [], rejected: [], unwritableRows: [] };
+  t.mock.method(
+    client.client,
+    "publish",
+    (request, metadata, options, callback) => {
+      calls.push(callback);
+      if (calls.length > 1) queueMicrotask(() => callback(null, success));
+    },
+  );
+  const first = client.publish({});
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 1);
+  assert.throws(() => client.publishMany([{}, {}]), QueueFull);
+  calls[0](null, success);
+  await first;
+  await client.publishMany([{}, {}]);
+  await client.close();
+  assert.equal(calls.length, 3);
+});

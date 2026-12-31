@@ -536,6 +536,8 @@ def test_close_waits_for_owner_result_after_worker_exits(monkeypatch):
             release.set()
         with pytest.raises(DeliveryError):
             owner.result(2)
+        with pytest.raises(DeliveryError):
+            c.close(0)
 
 
 def test_deadline_includes_admission_lock():
@@ -559,6 +561,9 @@ def test_deadline_includes_admission_lock():
             c.flush(0.01)
         with pytest.raises(asyncio.TimeoutError):
             c.close(0.01)
+        with pytest.raises(asyncio.TimeoutError):
+            c.close(0)
+        assert not receipt.done()
         assert worker.is_alive()
     finally:
         release.set()
@@ -764,3 +769,36 @@ def test_shutdown_cleanup_runs_outside_expired_deadline(monkeypatch):
     assert receipts[-1].result(5).status == "unknown"
     assert threading.current_thread() not in threads
     assert all(f.result(2).index == i % 1000 for i, f in enumerate(receipts))
+
+
+def test_bulk_capacity_includes_inflight_bytes():
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+        sent = []
+
+        async def rpc(request, **kwargs):
+            sent.append(json.loads(request.json))
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        async with AsyncClient(
+            "localhost:1",
+            "key",
+            tls=False,
+            batching=BatchOptions(queue_bytes=4, max_events=1),
+        ) as client:
+            client._publisher.rpc = rpc
+            first = client.publish({})
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                with pytest.raises(QueueFull):
+                    client.publish_many([{}, {}])
+            finally:
+                gate.set()
+            await first
+            await client.publish_many([{}, {}])
+        assert sent == [{}, {}, {}]
+
+    asyncio.run(run())
