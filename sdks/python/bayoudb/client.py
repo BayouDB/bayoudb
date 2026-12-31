@@ -68,9 +68,19 @@ class Receipt:
 @dataclass(eq=False)
 class _FailureWindow:
     ready: threading.Event = field(default_factory=threading.Event)
+    # None for work already complete at capture, including zero-timeout drains.
+    ready_at: float | None = None
+
     through: int = 0
     count: int = 0
     first: Receipt | None = None
+
+    def late(self, deadline):
+        return (
+            deadline is not None
+            and self.ready_at is not None
+            and self.ready_at >= deadline
+        )
 
 
 class DeliveryError(Exception):
@@ -432,7 +442,10 @@ class _Publisher:
     def _signal_waiters(self):
         self.lock.notify_all()
         if self.barriers and self.complete(self.barriers[0]):
-            self.barriers[0].ready.set()
+            window = self.barriers[0]
+            if not window.ready.is_set():
+                window.ready_at = time.monotonic()
+                window.ready.set()
 
     def acquire(self, deadline):
         return self.lock.acquire(
@@ -540,6 +553,8 @@ class _Publisher:
                 raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
             if not self.complete(window):
                 await asyncio.wait_for(wait(), _remaining(deadline))
+            if window.late(deadline):
+                raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
             completed = True
         finally:
             self.changed.set()
@@ -571,6 +586,7 @@ class _Publisher:
                 self.loop.call_soon_threadsafe(self.retire, window, False)
             raise
         try:
+            completed = completed and not window.late(deadline)
             self.retire(window, completed)
             if not completed:
                 raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10

@@ -506,3 +506,40 @@ test("expired shutdown never dispatches a lingering batch", async (t) => {
   assert.equal(calls.length, 0);
   assert.equal((await pending).status, "unknown");
 });
+
+test("late failure transfers past a delayed flush timer", async (t) => {
+  const { client, calls } = stalled(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  client.publish({});
+  const drain = client.flush(100);
+  now = 101;
+  calls[0].callback(new Error("lost"));
+  await assert.rejects(drain, /timeout/);
+  await assert.rejects(client.flush(0), DeliveryError);
+  await client.close();
+});
+
+test("late close waiter times out independently before timer turn", async (t) => {
+  const { client, calls } = stalled(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  client.publish({});
+  const owner = client.close();
+  const second = client.close(100);
+  now = 101;
+  calls[0].callback(null, accepted);
+  await assert.rejects(second, /timeout/);
+  await owner;
+});
+
+test("bulk serialization failure admits no prefix", async (t) => {
+  const { client, calls } = stalled(t);
+  assert.throws(() => client.publishMany([{}, { value: NaN }]), TypeError);
+  await client.flush(0);
+  assert.equal(calls.length, 0);
+  const pending = client.publishMany([{}]);
+  calls[0].callback(null, accepted);
+  await pending;
+  await client.close();
+});

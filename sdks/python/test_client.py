@@ -938,3 +938,56 @@ def test_rpc_resuming_before_shutdown_task_observes_close_deadline(
             await c._publisher.cleanup
 
     asyncio.run(run())
+
+
+def test_sync_late_failure_transfers_before_wait(monkeypatch):
+    from types import SimpleNamespace
+
+    import bayoudb.client as module
+
+    clock = [0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    with Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+    ) as c:
+        gate = asyncio.Event()
+
+        async def fail(*args, **kwargs):
+            await gate.wait()
+            raise ValueError("lost")
+
+        c._publisher.rpc = fail
+        receipt = c.publish({})
+        wait = c._publisher.wait_sync
+
+        def delayed(window, deadline):
+            clock[0] = 31
+            c._publisher.loop.call_soon_threadsafe(gate.set)
+            assert receipt.result(2).status == "unknown"
+            wait(window, deadline)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(c._publisher, "wait_sync", delayed)
+            with pytest.raises(asyncio.TimeoutError):
+                c.flush(30)
+        with pytest.raises(DeliveryError):
+            c.flush(0)
+
+
+def test_bulk_serialization_failure_admits_no_prefix():
+    sent = []
+
+    async def rpc(request, **kwargs):
+        sent.append(json.loads(request.json))
+        return wire.PublishResponse(accepted=1)
+
+    with Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
+    ) as c:
+        c._publisher.rpc = rpc
+        with pytest.raises(ValueError):
+            c.publish_many([{}, {"value": float("nan")}])
+        c.flush(2)
+        assert not sent
+        c.publish_many([{}])
+    assert sent == [{}]

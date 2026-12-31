@@ -399,7 +399,7 @@ export class BayouClient {
     if (this.barriers.length) {
       const oldest = this.pending.values().next().value?.sequence ?? Infinity;
       while (this.barriers.length && this.barriers[0].through < oldest)
-        this.barriers.shift()!.complete();
+        this.barriers[0].complete();
     }
   }
   flush(timeoutMs?: number): Promise<void> {
@@ -416,29 +416,35 @@ export class BayouClient {
     this.current = { through: Infinity, count: 0 };
     return new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
+      const pending = this.pending.size > 0;
+      const expire = () => {
+        if (shutdown) this.closeDeadline = -Infinity;
+        // Late results and any failures already observed belong to the next flush.
+        const i = this.barriers.indexOf(barrier);
+        this.barriers.splice(i, 1);
+        const next = this.barriers[i] ?? this.current;
+        next.count += barrier.count;
+        next.first = barrier.first ?? next.first;
+        reject(new Error("flush timeout"));
+      };
       const barrier = {
         ...window,
         through: this.sequence,
         complete: () => {
           clearTimeout(timer);
+          if (pending) {
+            if (deadline !== undefined && performance.now() >= deadline)
+              return expire();
+            this.barriers.shift();
+          }
           if (barrier.first)
             reject(new DeliveryError(barrier.count, barrier.first));
           else resolve();
         },
       };
-      if (!this.pending.size) return barrier.complete();
+      if (!pending) return barrier.complete();
       this.barriers.push(barrier);
       if (deadline !== undefined) {
-        const expire = () => {
-          if (shutdown) this.closeDeadline = -Infinity;
-          // Late results and any failures already observed belong to the next flush.
-          const i = this.barriers.indexOf(barrier);
-          this.barriers.splice(i, 1);
-          const next = this.barriers[i] ?? this.current;
-          next.count += barrier.count;
-          next.first = barrier.first ?? next.first;
-          reject(new Error("flush timeout"));
-        };
         const remaining = deadline - performance.now();
         if (remaining <= 0) expire();
         else timer = setTimeout(expire, Math.ceil(remaining));
@@ -485,9 +491,11 @@ export class BayouClient {
       return this.closing;
     if (timeoutMs === 0) return Promise.reject(new Error("close timeout"));
     return new Promise<void>((resolve, reject) => {
+      const deadline = performance.now() + timeoutMs;
       const done = (result: Promise<void>) => {
         clearTimeout(timer);
-        resolve(result);
+        if (performance.now() >= deadline) reject(new Error("close timeout"));
+        else resolve(result);
       };
       const timer = setTimeout(() => {
         this.closeWaiters.delete(done);
