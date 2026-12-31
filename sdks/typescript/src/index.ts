@@ -351,6 +351,7 @@ export class BayouClient {
               },
             ),
           );
+          this.finishBatch();
           this.calls.delete(call);
           this.pump();
         },
@@ -380,6 +381,10 @@ export class BayouClient {
       };
     }
     entry.resolve(result);
+  }
+
+  private finishBatch() {
+    // A flush seals its batch, so no barrier can split an RPC.
     this.wake();
     // Set iteration follows admission order, even if RPCs finish out of order.
     if (this.barriers.length) {
@@ -455,6 +460,7 @@ export class BayouClient {
                 groups: [],
                 unwritableRows: [],
               });
+            this.finishBatch();
           });
         for (const call of this.calls) call.cancel();
         this.calls.clear();
@@ -464,7 +470,9 @@ export class BayouClient {
       });
       return this.closing;
     }
-    if (this.closeFinished || timeoutMs === undefined) return this.closing;
+    if (this.closeFinished || timeoutMs === undefined || !this.pending.size)
+      return this.closing;
+    if (timeoutMs === 0) return Promise.reject(new Error("close timeout"));
     return new Promise<void>((resolve, reject) => {
       const done = (result: Promise<void>) => {
         clearTimeout(timer);

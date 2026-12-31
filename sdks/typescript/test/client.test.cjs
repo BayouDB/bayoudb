@@ -470,3 +470,18 @@ test("close deducts dispatch time before waiting and defers bulk settlement", as
   assert.equal((await receipt).status, "unknown");
   assert.equal(client.pending.size, 0);
 });
+
+test("zero-timeout close checks pending work before same-turn delivery", async (t) => {
+  const { client, calls } = stalled(t, { maxEvents: 2 });
+  const finished = t.mock.method(client, "finishBatch");
+  const pending = client.publishMany([{}, {}]);
+  const owner = client.close();
+  const second = client.close(0);
+  calls[0].callback(null, { ...accepted, accepted: 2 });
+  await client.close(0);
+  await assert.rejects(second, /timeout/);
+  await owner;
+  assert.equal((await pending).length, 2);
+  assert.equal(finished.mock.callCount(), 1);
+  assert.equal(calls[0].cancel.mock.callCount(), 0);
+});
