@@ -223,6 +223,7 @@ export class FullStackFixture {
       ...this.processEnvironment,
       BAYOU_CONTROL_PLANE_URL: this.controlOrigin,
       BAYOU_ENGINE_ADDR: `127.0.0.1:${new URL(this.engineOrigin).port}`,
+      BAYOU_ENGINE_GRPC_ADDR: "127.0.0.1:0",
     });
   }
 

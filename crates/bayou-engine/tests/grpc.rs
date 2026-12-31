@@ -97,3 +97,62 @@ async fn limit_and_ack_errors_are_stable() {
         }
     }
 }
+
+#[test]
+fn delivery_report_preserves_failure_details() {
+    use bayou_engine::{
+        GroupReport, IngestReport, RetryAdvice, UnwritableRow, grpc::v1::PublishResponse,
+    };
+    let group = |id: &str, retryable: Option<bool>| GroupReport {
+        group: id.to_owned(),
+        partition: "202612".into(),
+        event_indices: vec![1, 3],
+        committed: retryable.is_none(),
+        buffered: false,
+        retryable,
+        error_kind: retryable.map(|_| "server"),
+    };
+    let mut report = IngestReport {
+        accepted: 4,
+        rejected: vec![],
+        rows: 7,
+        groups: vec![
+            group("g0", None),
+            group("g1", Some(true)),
+            group("g2", Some(false)),
+        ],
+        unwritable_rows: vec![UnwritableRow {
+            event_index: 2,
+            code: "too_large",
+            message: "row is too large".into(),
+        }],
+        retry: Some(RetryAdvice {
+            event_indices: vec![1, 3],
+            note: "duplicates possible",
+        }),
+        diagnostics: None,
+    };
+    let wire = PublishResponse::from(report.clone());
+    assert_eq!(wire.delivery(), Delivery::Partial);
+    assert_eq!(wire.groups[0].retryable, None);
+    assert_eq!(wire.groups[1].retryable, Some(true));
+    assert_eq!(wire.groups[2].retryable, Some(false));
+    assert_eq!(wire.groups[2].error_kind.as_deref(), Some("server"));
+    assert_eq!(wire.groups[1].event_indices, [1, 3]);
+    assert_eq!(wire.unwritable_rows[0].event_index, 2);
+    assert_eq!(wire.unwritable_rows[0].code, "too_large");
+    let retry = wire.retry.unwrap();
+    assert_eq!(retry.event_indices, [1, 3]);
+    assert_eq!(retry.note, "duplicates possible");
+    report.groups.remove(0);
+    assert_eq!(
+        PublishResponse::from(report.clone()).delivery(),
+        Delivery::NothingSubmitted
+    );
+    report.groups.clear();
+    report.retry = None;
+    assert_eq!(
+        PublishResponse::from(report).delivery(),
+        Delivery::AllRowsUnwritable
+    );
+}

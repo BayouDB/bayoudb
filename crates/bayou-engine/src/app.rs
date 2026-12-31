@@ -507,6 +507,7 @@ pub(crate) async fn publish(
             "Archive acknowledgement failed; metric writes were not attempted. Retrying may duplicate archived events.",
         ));
     }
+    drop(archive);
     // Body buffered and parsed; the `Variable` intermediates are already gone
     // (the block above scoped them out). Release the body-memory admission
     // permit now, before `writer.write().await`, so an in-flight write no

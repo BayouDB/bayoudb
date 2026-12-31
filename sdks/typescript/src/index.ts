@@ -128,7 +128,13 @@ function receipts(count: number, report: Report): Receipt[] {
   return results;
 }
 
+interface FailureWindow {
+  through: number;
+  count: number;
+  first?: Receipt;
+}
 interface Entry {
+  sequence: number;
   data: Buffer;
   resolve: (result: Receipt) => void;
   promise: Promise<Receipt>;
@@ -159,13 +165,14 @@ export class BayouClient {
   private batch: Entry[] = [];
   private size = 0;
   private bytes = 2;
-  private active = 0;
+  private readonly calls = new Set<grpc.ClientUnaryCall>();
   private deadline = 0;
   private timer?: NodeJS.Timeout;
   private closed = false;
   private closing?: Promise<void>;
-  private failures = 0;
-  private first?: Receipt;
+  private sequence = 0;
+  private readonly barriers: FailureWindow[] = [];
+  private current: FailureWindow = { through: Infinity, count: 0 };
   private readonly waiters = new Set<() => void>();
 
   constructor(config: ClientOptions) {
@@ -219,6 +226,12 @@ export class BayouClient {
       encoded.push(data);
     }
     if (this.closed) throw new Error("closed");
+    // The iterator can reenter publish even after yielding its final item.
+    if (
+      bytes + this.size > this.options.queueBytes ||
+      encoded.length + this.pending.size > this.options.queueEvents
+    )
+      throw new QueueFull("queue full");
     return Promise.all(encoded.map((data) => this.enqueue(data)));
   }
   async publishWait(event: object): Promise<Receipt> {
@@ -250,7 +263,7 @@ export class BayouClient {
     const promise = new Promise<Receipt>((r) => {
       resolve = r;
     });
-    const entry = { data, promise, resolve };
+    const entry = { data, promise, resolve, sequence: ++this.sequence };
     this.pending.add(entry);
     this.size += data.length;
     this.bytes += data.length + Number(!!this.batch.length);
@@ -269,9 +282,9 @@ export class BayouClient {
     this.pump();
   }
   private pump() {
-    while (this.ready.length && this.active < this.options.concurrency) {
+    while (this.ready.length && this.calls.size < this.options.concurrency) {
       const batch = this.ready.shift()!;
-      this.active++;
+
       const json =
         batch.length === 1
           ? batch[0].data
@@ -280,7 +293,7 @@ export class BayouClient {
               ...batch.flatMap((e, i) => (i ? [comma, e.data] : [e.data])),
               Buffer.from("]"),
             ]);
-      this.client.publish(
+      const call = this.client.publish(
         { json, ack: this.ack },
         this.metadata,
         { deadline: Date.now() + this.timeout },
@@ -319,10 +332,11 @@ export class BayouClient {
               },
             ),
           );
-          this.active--;
+          this.calls.delete(call);
           this.pump();
         },
       );
+      this.calls.add(call);
     }
   }
   private wake() {
@@ -335,14 +349,20 @@ export class BayouClient {
     if (
       !["committed", "buffered", "nothing_to_write"].includes(result.status)
     ) {
-      this.failures++;
-      this.first ??= result;
+      const window =
+        this.barriers.find((b) => entry.sequence <= b.through) ?? this.current;
+      window.count++;
+      window.first ??= result;
     }
     entry.resolve(result);
     this.wake();
   }
   async flush(timeoutMs?: number): Promise<void> {
     this.seal();
+    const window = this.current;
+    window.through = this.sequence;
+    this.barriers.push(window);
+    this.current = { through: Infinity, count: 0 };
     const drained = Promise.all(Array.from(this.pending, (e) => e.promise));
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -357,15 +377,18 @@ export class BayouClient {
             );
           }),
         ]);
+    } catch (error) {
+      // Keep unreported failures for the next barrier on timeout.
+      const next =
+        this.barriers[this.barriers.indexOf(window) + 1] ?? this.current;
+      next.count += window.count;
+      next.first = window.first ?? next.first;
+      throw error;
     } finally {
       clearTimeout(timer);
+      this.barriers.splice(this.barriers.indexOf(window), 1);
     }
-    if (this.first) {
-      const error = new DeliveryError(this.failures, this.first);
-      this.failures = 0;
-      this.first = undefined;
-      throw error;
-    }
+    if (window.first) throw new DeliveryError(window.count, window.first);
   }
   close(timeoutMs?: number): Promise<void> {
     if (!this.closing) {
@@ -381,6 +404,7 @@ export class BayouClient {
             groups: [],
             unwritableRows: [],
           });
+        for (const call of this.calls) call.cancel();
         this.client.close();
       });
     }

@@ -64,6 +64,13 @@ class Receipt:
     retry_note: str | None = None
 
 
+@dataclass(eq=False)
+class _FailureWindow:
+    through: int = 0
+    count: int = 0
+    first: Receipt | None = None
+
+
 class DeliveryError(Exception):
     def __init__(self, count: int, first: Receipt):
         self.count, self.first = count, first
@@ -163,8 +170,8 @@ class _Publisher:
         self.batch_size = 2
         self.ready = deque()
         self.closed = False
-        self.failures = 0
-        self.first = None
+        self.barriers = []
+        self.current = _FailureWindow()
         self.tasks = set()
         self.timer = None
         self.scheduled = False
@@ -318,10 +325,14 @@ class _Publisher:
         with self.lock:
             if future not in self.pending:
                 return
-            self.size -= self.pending.pop(future)[0]
+            size, sequence = self.pending.pop(future)
+            self.size -= size
             if result.status not in ("committed", "buffered", "nothing_to_write"):
-                self.failures += 1
-                self.first = self.first or result
+                window = next(
+                    (b for b in self.barriers if sequence <= b.through), self.current
+                )
+                window.count += 1
+                window.first = window.first or result
             self.lock.notify_all()
         if not future.cancelled():
             future.set_result(result)
@@ -335,6 +346,10 @@ class _Publisher:
                 self.changed.set()
             self._seal()
             barrier = self.sequence
+            window = self.current
+            window.through = barrier
+            self.barriers.append(window)
+            self.current = _FailureWindow()
 
         async def wait():
             while True:
@@ -351,7 +366,15 @@ class _Publisher:
 
         try:
             await asyncio.wait_for(wait(), timeout)
+        except BaseException:
+            # Preserve unreported failures when a caller cancels or times out.
+            i = self.barriers.index(window) + 1
+            following = self.barriers[i] if i < len(self.barriers) else self.current
+            following.count += window.count
+            following.first = window.first or following.first
+            raise
         finally:
+            self.barriers.remove(window)
             if close:
                 with self.lock:
                     self.ready.clear()
@@ -362,10 +385,8 @@ class _Publisher:
                     task.cancel()
                 await asyncio.gather(*self.tasks, return_exceptions=True)
                 await self.channel.close()
-        if self.failures:
-            error = DeliveryError(self.failures, self.first)
-            self.failures, self.first = 0, None
-            raise error
+        if window.first:
+            raise DeliveryError(window.count, window.first)
 
 
 class AsyncClient:
@@ -424,6 +445,7 @@ class Client:
                     raise
 
         self._closing = threading.Lock()
+        self._shutdown = None
         self._thread = threading.Thread(target=run, daemon=True, name="bayoudb")
         self._thread.start()
         self._publisher = ready.result()
@@ -432,7 +454,11 @@ class Client:
         return self._publisher.enqueue(_serialize(event), sync=True)
 
     def publish_wait(self, event):
-        return self._publisher.enqueue(_serialize(event), sync=True, wait=True)
+        return self._publisher.enqueue(
+            _serialize(event),
+            sync=True,
+            wait=threading.current_thread() is not self._thread,
+        )
 
     def publish_many(self, events):
         return self._publisher.enqueue_many(events, sync=True)
@@ -442,25 +468,39 @@ class Client:
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot flush from a receipt callback")
         with self._closing:
-            if not self._thread.is_alive():
+            if self._shutdown is not None:
                 raise RuntimeError("closed")
-            asyncio.run_coroutine_threadsafe(p.drain(timeout=timeout), p.loop).result()
+            draining = asyncio.run_coroutine_threadsafe(
+                p.drain(timeout=timeout), p.loop
+            )
+        draining.result()
 
     def close(self, timeout=None):
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot close from a receipt callback")
-        with self._closing:
-            self._close(timeout)
-
-    def _close(self, timeout):
-        if not self._thread.is_alive():
-            return
         p = self._publisher
+        with self._closing:
+            owner = self._shutdown is None
+            if owner:
+                with p.lock:
+                    p.closed = True
+                    p.lock.notify_all()
+                self._shutdown = asyncio.run_coroutine_threadsafe(
+                    p.drain(True, timeout), p.loop
+                )
+                self._shutdown.add_done_callback(
+                    lambda _: p.loop.call_soon_threadsafe(self._stop.set)
+                )
+            elif not self._thread.is_alive():
+                return
+            shutdown = self._shutdown
         try:
-            asyncio.run_coroutine_threadsafe(p.drain(True, timeout), p.loop).result()
+            # The initiating drain owns its deadline and settles outstanding
+            # receipts before returning. Concurrent callers only bound their wait.
+            shutdown.result(timeout=None if owner else timeout)
         finally:
-            p.loop.call_soon_threadsafe(self._stop.set)
-            self._thread.join()
+            if shutdown.done():
+                self._thread.join()
 
     def __enter__(self):
         return self

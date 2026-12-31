@@ -136,3 +136,92 @@ def test_order_capacity_and_deadline(monkeypatch):
             assert [[e["id"] for e in batch] for batch in batches] == [[0, 1], [2], [3]]
 
     asyncio.run(run())
+
+
+def test_flush_excludes_later_failures():
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def rpc(request, **kwargs):
+            if started.is_set():
+                raise ValueError("lost")
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        async with AsyncClient(
+            "localhost:1",
+            "key",
+            tls=False,
+            batching=BatchOptions(linger_ms=60000, max_events=2),
+        ) as c:
+            c._publisher.rpc = rpc
+            c.publish({})
+            barrier = asyncio.create_task(c.flush())
+            await started.wait()
+            await c.publish_many([{}, {}])
+            gate.set()
+            await barrier
+            with pytest.raises(DeliveryError) as error:
+                await c.flush()
+            assert error.value.count == 2
+
+    asyncio.run(run())
+
+
+def test_callback_cannot_wait_for_capacity(monkeypatch):
+    async def rpc(request, **kwargs):
+        return wire.PublishResponse(accepted=2)
+
+    with Client(
+        "localhost:1",
+        "key",
+        tls=False,
+        batching=BatchOptions(linger_ms=60000, queue_bytes=7),
+    ) as c:
+        c._publisher.rpc = rpc
+        first, second = c.publish_many([{}, {}])
+        blocked = []
+
+        def callback(_):
+            try:
+                c.publish_wait({"x": 1})
+            except QueueFull:
+                blocked.append("rejected")
+
+        first.add_done_callback(callback)
+
+        # Detect an attempted blocking wait without hanging the worker.
+        def forbidden():
+            blocked.append("blocked")
+            raise QueueFull()
+
+        monkeypatch.setattr(c._publisher.lock, "wait", forbidden)
+        c.flush(2)
+        assert blocked == ["rejected"]
+        assert second.result().status == "nothing_to_write"
+
+
+def test_close_interrupts_concurrent_flush():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    started = threading.Event()
+
+    async def rpc(request, **kwargs):
+        started.set()
+        await asyncio.sleep(0.5)
+        return wire.PublishResponse(accepted=1)
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c._publisher.rpc = rpc
+    receipt = c.publish({})
+    with ThreadPoolExecutor(1) as pool:
+        flush = pool.submit(c.flush)
+        assert started.wait(2)
+        with pytest.raises(TimeoutError):
+            c.close(timeout=0.01)
+        assert receipt.result().status == "unknown"
+        with pytest.raises(DeliveryError):
+            flush.result(timeout=1)

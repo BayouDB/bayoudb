@@ -136,3 +136,65 @@ test("out of order batches preserve partial reports and enforce capacity", async
   );
   await client.close();
 });
+
+function stalled(t, batching = {}) {
+  const client = new BayouClient({
+    endpoint: "localhost:1",
+    apiKey: "key",
+    tls: false,
+    batching: { maxEvents: 1, ...batching },
+  });
+  const calls = [];
+  t.mock.method(
+    client.client,
+    "publish",
+    (request, metadata, options, callback) => {
+      const call = {
+        body: JSON.parse(request.json),
+        callback,
+        cancel: t.mock.fn(),
+      };
+      calls.push(call);
+      return call;
+    },
+  );
+  return { client, calls };
+}
+const accepted = { accepted: 1, groups: [], rejected: [], unwritableRows: [] };
+test("bulk rechecks capacity after generator completion", async (t) => {
+  const { client, calls } = stalled(t, { queueEvents: 2 });
+  function* events() {
+    yield { id: 0 };
+    yield { id: 1 };
+    client.publish({ id: 2 });
+  }
+  assert.throws(() => client.publishMany(events()), QueueFull);
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [{ id: 2 }],
+  );
+  calls[0].callback(null, accepted);
+  await client.close();
+});
+test("flush excludes later failures", async (t) => {
+  const { client, calls } = stalled(t);
+  client.publish({});
+  const barrier = client.flush();
+  client.publish({});
+  calls[1].callback(new Error("lost"));
+  calls[0].callback(null, accepted);
+  await barrier;
+  await assert.rejects(client.flush(), DeliveryError);
+  await client.close();
+});
+test("close deadline cancels active calls and settles queued receipts", async (t) => {
+  const { client, calls } = stalled(t, { concurrency: 1 });
+  const receipts = client.publishMany([{}, {}]);
+  await assert.rejects(client.close(1), /timeout/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cancel.mock.callCount(), 1);
+  assert.deepEqual(
+    (await receipts).map((r) => r.status),
+    ["unknown", "unknown"],
+  );
+});
