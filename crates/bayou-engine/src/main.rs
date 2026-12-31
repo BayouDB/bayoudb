@@ -69,6 +69,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind {addr}"))?;
 
+    let addr = listener.local_addr().context("read HTTP address")?;
+    let grpc_addr = grpc_listener.local_addr().context("read gRPC address")?;
+
     let write_concurrency: usize = std::env::var("CLICKHOUSE_WRITE_CONCURRENCY")
         .unwrap_or_else(|_| {
             bayou_clickhouse::ClickHouseConfig::default()
@@ -140,5 +143,5 @@ async fn shutdown_signal() {
         () = interrupt => {},
         () = terminate => {},
     }
-    tracing::info!("shutdown requested; draining in-flight HTTP requests");
+    tracing::info!("shutdown requested; draining in-flight HTTP and gRPC requests");
 }

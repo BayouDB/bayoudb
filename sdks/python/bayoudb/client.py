@@ -188,6 +188,8 @@ class _Publisher:
             or not api_key.isprintable()
         ):
             raise ValueError("invalid api_key")
+        if not isinstance(tls, bool):
+            raise TypeError("tls must be a boolean")
         self.options = batching
         self.timeout = timeout
         self.ack = (
@@ -440,8 +442,10 @@ class AsyncClient:
     def publish(self, event: dict[str, Any]) -> asyncio.Future[Receipt]:
         return self._publisher.enqueue(_serialize(event))
 
-    async def publish_wait(self, event):
-        data = _serialize(event)
+    def publish_wait(self, event):
+        return self._publish_wait(_serialize(event))
+
+    async def _publish_wait(self, data):
         p = self._publisher
         if len(data) > p.options.queue_bytes:
             raise QueueFull("event exceeds queue capacity")

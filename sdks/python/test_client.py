@@ -402,3 +402,39 @@ def test_unwritable_rows():
                 "too_large",
                 "row too large",
             )
+
+
+def test_tls_requires_explicit_boolean():
+    for tls in (None, "", 0, "false"):
+        with (
+            pytest.raises(TypeError, match="tls"),
+            Client("localhost:1", "key", tls=tls),
+        ):
+            pass
+
+
+def test_async_wait_snapshots_at_submission():
+    async def run():
+        sent = []
+
+        async def rpc(request, **kwargs):
+            sent.append(json.loads(request.json))
+            return wire.PublishResponse(accepted=1)
+
+        async with AsyncClient(
+            "localhost:1",
+            "key",
+            tls=False,
+            batching=BatchOptions(queue_events=1, max_events=1),
+        ) as c:
+            c._publisher.rpc = rpc
+            event = {}
+            tasks = []
+            for i in range(3):
+                event["id"] = i
+                tasks.append(asyncio.create_task(c.publish_wait(event)))
+            event.clear()
+            await asyncio.gather(*tasks)
+            assert sorted(e.get("id", -1) for e in sent) == [0, 1, 2]
+
+    asyncio.run(run())
