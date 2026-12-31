@@ -12,26 +12,34 @@ The examples send checkout events. Without a matching metric definition, expect 
 
 ## Publish from synchronous code
 
-Reuse a thread-safe `Client` across producer threads. It runs gRPC on a background event loop. Each submission returns a future, so submit several events before waiting.
+Create one thread-safe `Client` at service startup and pass it to your handlers. It runs gRPC on a background event loop. Each submission returns a future, so several requests can submit events before you wait for delivery. Close the client at service shutdown, not after each request.
 
 ```python
 import os
-from bayoudb import BatchOptions, Client, DeliveryError
+from bayoudb import Client
 
-events = [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]
-with Client(
-    endpoint=os.environ["BAYOU_ENDPOINT"],
-    api_key=os.environ["BAYOU_API_KEY"],
-    batching=BatchOptions(max_events=1000, linger_ms=5),
-) as client:
-    pending = client.publish_many(events)
+
+def record_checkout(client: Client, *, duration_ms: float):
+    return client.publish({"eventName": "checkout", "duration_ms": duration_ms})
+
+
+def main():
+    client = Client(
+        endpoint=os.environ["BAYOU_ENDPOINT"],
+        api_key=os.environ["BAYOU_API_KEY"],
+    )
     try:
-        client.flush(timeout=10)
-    except DeliveryError as error:
-        print(error.count, error.first.status)
-        raise
-    for event, future in zip(events, pending):
-        print(event, future.result().status)
+        # Simulate two request handlers using the same client.
+        first = record_checkout(client, duration_ms=42.5)
+        second = record_checkout(client, duration_ms=17)
+        for future in (first, second):
+            print(future.result().status)
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 - `publish(event)` returns a `concurrent.futures.Future[Receipt]`. Waiting with `future.result(timeout=...)` only limits that wait.
@@ -41,30 +49,34 @@ with Client(
 
 ## Publish with asyncio
 
-Create an `AsyncClient` inside its running event loop. Use one client per loop. Await the bulk result for receipts in input order. Context exit drains the client and reports any delivery failures.
+Create one `AsyncClient` in the running event loop and reuse it for each batch the worker receives. Await the bulk result for receipts in input order. At shutdown, `await client.close()` drains pending events and reports delivery failures.
 
 ```python
 import asyncio
 import os
-from bayoudb import AsyncClient, DeliveryError
+from bayoudb import AsyncClient
 
 
 async def main():
+    client = AsyncClient(
+        endpoint=os.environ["BAYOU_ENDPOINT"],
+        api_key=os.environ["BAYOU_API_KEY"],
+    )
     try:
-        async with AsyncClient(
-            endpoint=os.environ["BAYOU_ENDPOINT"],
-            api_key=os.environ["BAYOU_API_KEY"],
-        ) as client:
-            receipts = await client.publish_many(
-                [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]
-            )
-            print([r.status for r in receipts])
-    except DeliveryError as error:
-        print(error.count, error.first.code)
-        raise
+        # Simulate two batches arriving at the same worker.
+        for durations_ms in ((42.5, 17), (31, 24.5)):
+            events = [
+                {"eventName": "checkout", "duration_ms": duration_ms}
+                for duration_ms in durations_ms
+            ]
+            receipts = await client.publish_many(events)
+            print([receipt.status for receipt in receipts])
+    finally:
+        await client.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
 `publish(event)` returns an asyncio future immediately. `await client.publish_wait(event)` waits for capacity and then delivery. Bound the number of waiting tasks because their snapshots sit outside the queue. Await both `flush()` and `close()` on an async client.
