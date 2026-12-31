@@ -31,13 +31,13 @@ export interface ClientOptions {
 }
 
 export interface Group {
-  group: string;
-  partition: string;
-  eventIndices: number[];
-  committed: boolean;
-  buffered: boolean;
-  retryable?: boolean;
-  errorKind?: string;
+  readonly group: string;
+  readonly partition: string;
+  readonly eventIndices: readonly number[];
+  readonly committed: boolean;
+  readonly buffered: boolean;
+  readonly retryable?: boolean;
+  readonly errorKind?: string;
 }
 export interface UnwritableRow {
   eventIndex: number;
@@ -112,8 +112,11 @@ function receipts(count: number, report: Report): Receipt[] {
     groups: [],
     unwritableRows: [],
   }));
-  for (const group of report.groups)
+  for (const group of report.groups) {
+    Object.freeze(group.eventIndices);
+    Object.freeze(group);
     for (const i of group.eventIndices) results[i].groups.push(group);
+  }
   for (const row of report.unwritableRows)
     results[row.eventIndex].unwritableRows.push(row);
   for (const result of results) {

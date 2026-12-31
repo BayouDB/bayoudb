@@ -322,3 +322,19 @@ test("unwritable rows count toward delivery failures", async (t) => {
   );
   await client.close();
 });
+
+test("group details shared across receipts are immutable", async (t) => {
+  const { client, calls } = stalled(t, { maxEvents: 2, lingerMs: 60000 });
+  const receipts = client.publishMany([{}, {}]);
+  calls[0].callback(null, {
+    ...accepted,
+    accepted: 2,
+    groups: [{ committed: true, eventIndices: [0, 1] }],
+  });
+  const [a, b] = await receipts;
+  await client.close();
+  assert.equal(Reflect.set(a.groups[0], "committed", false), false);
+  assert.throws(() => a.groups[0].eventIndices.pop(), TypeError);
+  assert.equal(b.groups[0].committed, true);
+  assert.deepEqual(b.groups[0].eventIndices, [0, 1]);
+});

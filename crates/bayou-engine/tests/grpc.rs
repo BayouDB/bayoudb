@@ -17,8 +17,10 @@ fn request(json: impl Into<prost::bytes::Bytes>) -> Request<PublishRequest> {
 }
 
 #[tokio::test]
+#[ignore = "requires ClickHouse"]
 async fn grpc_ingestion() {
-    let engine = support::TestEngine::start(bayou_clickhouse::ClickHouseConfig::default()).await;
+    let db = bayou_testkit::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
     let mut client = IngestServiceClient::connect(engine.endpoint())
         .await
         .unwrap()
@@ -62,8 +64,10 @@ async fn grpc_write() {
 }
 
 #[tokio::test]
+#[ignore = "requires ClickHouse"]
 async fn limit_and_ack_errors_are_stable() {
-    let engine = support::TestEngine::start(bayou_clickhouse::ClickHouseConfig::default()).await;
+    let db = bayou_testkit::clickhouse().await;
+    let engine = support::TestEngine::start(db.config()).await;
     let mut client = IngestServiceClient::connect(engine.endpoint())
         .await
         .unwrap();
