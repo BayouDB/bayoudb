@@ -82,7 +82,13 @@ def baseline(name, count):
 
     with concurrent.futures.ThreadPoolExecutor(concurrency) as workers, channel:
         begin = clock()
-        send(1)
+        ready = threading.Barrier(concurrency, timeout=30)
+
+        def warm(_):
+            ready.wait()
+            send(1)
+
+        list(workers.map(warm, range(concurrency)))
         begin, cpu = clock(), time.process_time()
         timings = list(
             workers.map(send, [min(size, count - i) for i in range(0, count, size)])

@@ -198,3 +198,55 @@ test("close deadline cancels active calls and settles queued receipts", async (t
     ["unknown", "unknown"],
   );
 });
+
+test("a second close bounds only its own wait", async (t) => {
+  const { client, calls } = stalled(t);
+  const pending = client.publish({});
+  const closing = client.close();
+  const second = client.close(1);
+  setTimeout(() => calls[0].callback(null, accepted), 40);
+  await assert.rejects(second, /timeout/);
+  await closing;
+  assert.equal((await pending).status, "nothing_to_write");
+  assert.equal(calls[0].cancel.mock.callCount(), 0);
+});
+test("flush timeout removes waiters without attaching receipt handlers", async (t) => {
+  const { client, calls } = stalled(t);
+  const pending = client.publish({});
+  const then = t.mock.method(pending, "then");
+  for (let i = 0; i < 3; i++) await assert.rejects(client.flush(1), /timeout/);
+  assert.equal(then.mock.callCount(), 0);
+  assert.equal(client.barriers.length, 0);
+  calls[0].callback(null, accepted);
+  await client.close();
+});
+live("invalid key is a definitive rejection", async () => {
+  const client = new BayouClient({ ...config, apiKey: "byu_invalid" });
+  const receipt = await client.publish({});
+  assert.equal(receipt.status, "rejected");
+  assert.equal(receipt.code, "invalid_api_key");
+  await assert.rejects(client.flush(), DeliveryError);
+  await client.close();
+});
+test("resource limits distinguish known rejection from ambiguous errors", async (t) => {
+  const { client, calls } = stalled(t);
+  const receipts = client.publishMany([{}, {}]);
+  const { status } = require("@grpc/grpc-js");
+  calls[0].callback({
+    code: status.RESOURCE_EXHAUSTED,
+    details: "body_too_large",
+  });
+  calls[1].callback({
+    code: status.RESOURCE_EXHAUSTED,
+    details: "transport capacity",
+  });
+  assert.deepEqual(
+    (await receipts).map((r) => r.status),
+    ["rejected", "unknown"],
+  );
+  await assert.rejects(
+    client.flush(),
+    (e) => e instanceof DeliveryError && e.count === 2,
+  );
+  await client.close();
+});

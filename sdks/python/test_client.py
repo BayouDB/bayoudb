@@ -225,3 +225,60 @@ def test_close_interrupts_concurrent_flush():
         assert receipt.result().status == "unknown"
         with pytest.raises(DeliveryError):
             flush.result(timeout=1)
+
+
+def test_receipt_wait_in_callback():
+    async def rpc(request, **kwargs):
+        return wire.PublishResponse(accepted=2)
+
+    with Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+    ) as c:
+        c._publisher.rpc = rpc
+        first, second = c.publish_many([{}, {}])
+        errors = []
+
+        def callback(_):
+            for method in (second.result, second.exception):
+                try:
+                    method(timeout=0.05)
+                except (RuntimeError, TimeoutError) as exc:
+                    errors.append(type(exc))
+
+        first.add_done_callback(callback)
+        c.flush(2)
+        assert second.result().status == "nothing_to_write"
+        assert errors == [RuntimeError, RuntimeError]
+
+
+@live
+def test_invalid_key():
+    with Client(**{**config, "api_key": "byu_invalid"}) as c:
+        receipt = c.publish({}).result(timeout=5)
+        assert receipt.status == "rejected"
+        assert receipt.code == "invalid_api_key"
+        with pytest.raises(DeliveryError):
+            c.flush()
+
+
+def test_resource_limits():
+    import grpc
+
+    async def rpc(request, **kwargs):
+        code = "body_too_large" if b"large" in request.json else "transport capacity"
+        raise grpc.aio.AioRpcError(
+            grpc.StatusCode.RESOURCE_EXHAUSTED,
+            grpc.aio.Metadata(),
+            grpc.aio.Metadata(),
+            code,
+        )
+
+    with Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
+    ) as c:
+        c._publisher.rpc = rpc
+        results = c.publish_many([{"large": True}, {}])
+        with pytest.raises(DeliveryError) as error:
+            c.flush()
+        assert error.value.count == 2
+        assert [r.result().status for r in results] == ["rejected", "unknown"]

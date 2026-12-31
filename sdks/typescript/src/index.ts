@@ -137,7 +137,6 @@ interface Entry {
   sequence: number;
   data: Buffer;
   resolve: (result: Receipt) => void;
-  promise: Promise<Receipt>;
 }
 
 function encode(event: object) {
@@ -171,7 +170,7 @@ export class BayouClient {
   private closed = false;
   private closing?: Promise<void>;
   private sequence = 0;
-  private readonly barriers: FailureWindow[] = [];
+  private readonly barriers: (FailureWindow & { complete: () => void })[] = [];
   private current: FailureWindow = { through: Infinity, count: 0 };
   private readonly waiters = new Set<() => void>();
 
@@ -263,7 +262,7 @@ export class BayouClient {
     const promise = new Promise<Receipt>((r) => {
       resolve = r;
     });
-    const entry = { data, promise, resolve, sequence: ++this.sequence };
+    const entry = { data, resolve, sequence: ++this.sequence };
     this.pending.add(entry);
     this.size += data.length;
     this.bytes += data.length + Number(!!this.batch.length);
@@ -356,40 +355,47 @@ export class BayouClient {
     }
     entry.resolve(result);
     this.wake();
+    // Set iteration follows admission order, even if RPCs finish out of order.
+    if (this.barriers.length) {
+      const oldest = this.pending.values().next().value?.sequence ?? Infinity;
+      while (this.barriers.length && this.barriers[0].through < oldest)
+        this.barriers.shift()!.complete();
+    }
   }
-  async flush(timeoutMs?: number): Promise<void> {
+  flush(timeoutMs?: number): Promise<void> {
     this.seal();
     const window = this.current;
-    window.through = this.sequence;
-    this.barriers.push(window);
     this.current = { through: Infinity, count: 0 };
-    const drained = Promise.all(Array.from(this.pending, (e) => e.promise));
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      if (timeoutMs === undefined) await drained;
-      else
-        await Promise.race([
-          drained,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("flush timeout")),
-              timeoutMs,
-            );
-          }),
-        ]);
-    } catch (error) {
-      // Keep unreported failures for the next barrier on timeout.
-      const next =
-        this.barriers[this.barriers.indexOf(window) + 1] ?? this.current;
-      next.count += window.count;
-      next.first = window.first ?? next.first;
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      this.barriers.splice(this.barriers.indexOf(window), 1);
-    }
-    if (window.first) throw new DeliveryError(window.count, window.first);
+    return new Promise<void>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const barrier = {
+        ...window,
+        through: this.sequence,
+        complete: () => {
+          clearTimeout(timer);
+          if (barrier.first)
+            reject(new DeliveryError(barrier.count, barrier.first));
+          else resolve();
+        },
+      };
+      if (!this.pending.size) return barrier.complete();
+      this.barriers.push(barrier);
+      if (timeoutMs !== undefined)
+        timer = setTimeout(() => {
+          // Late results and any failures already observed belong to the next flush.
+          const i = this.barriers.indexOf(barrier);
+          this.barriers.splice(i, 1);
+          const next = this.barriers[i] ?? this.current;
+          next.count += barrier.count;
+          next.first = barrier.first ?? next.first;
+          reject(new Error("flush timeout"));
+        }, timeoutMs);
+    });
   }
+
+  private readonly closeWaiters = new Set<(result: Promise<void>) => void>();
+  private closeFinished = false;
+
   close(timeoutMs?: number): Promise<void> {
     if (!this.closing) {
       this.closed = true;
@@ -406,8 +412,23 @@ export class BayouClient {
           });
         for (const call of this.calls) call.cancel();
         this.client.close();
+        this.closeFinished = true;
+        for (const done of this.closeWaiters) done(this.closing!);
+        this.closeWaiters.clear();
       });
+      return this.closing;
     }
-    return this.closing;
+    if (this.closeFinished || timeoutMs === undefined) return this.closing;
+    return new Promise<void>((resolve, reject) => {
+      const done = (result: Promise<void>) => {
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        this.closeWaiters.delete(done);
+        reject(new Error("close timeout"));
+      }, timeoutMs);
+      this.closeWaiters.add(done);
+    });
   }
 }

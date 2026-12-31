@@ -133,6 +133,32 @@ def _serialize(event):
     return data
 
 
+class _ReceiptFuture(concurrent.futures.Future):
+    """Never block the event loop that must deliver the next receipt."""
+
+    def __init__(self, worker):
+        super().__init__()
+        self._worker = worker
+
+    def _check_wait(self, timeout):
+        if (
+            timeout != 0
+            and threading.current_thread() is self._worker
+            and not self.done()
+        ):
+            raise RuntimeError(
+                "cannot wait for another receipt from a receipt callback"
+            )
+
+    def result(self, timeout=None):
+        self._check_wait(timeout)
+        return super().result(timeout)
+
+    def exception(self, timeout=None):
+        self._check_wait(timeout)
+        return super().exception(timeout)
+
+
 class _Publisher:
     """A single scheduler, owned by the caller's loop or a dedicated sync-client thread."""
 
@@ -175,6 +201,7 @@ class _Publisher:
         self.tasks = set()
         self.timer = None
         self.scheduled = False
+        self.worker = threading.current_thread()
         self.loop = asyncio.get_running_loop()
         self.changed = asyncio.Event()
         opts = {
@@ -245,7 +272,7 @@ class _Publisher:
                 self.lock.wait()
             if self.closed:
                 raise RuntimeError("closed")
-            future = concurrent.futures.Future() if sync else self.loop.create_future()
+            future = _ReceiptFuture(self.worker) if sync else self.loop.create_future()
             if sync:
                 future.set_running_or_notify_cancel()
             if self.batch and time.monotonic() >= self.deadline:
