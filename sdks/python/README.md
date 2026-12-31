@@ -6,7 +6,7 @@ python -m pip install ./sdks/python
 
 In the console, create an ingestion key for the target organization and store the raw key in `BAYOU_API_KEY`. Set `BAYOU_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The client adds the Bearer prefix. Keep the key in a trusted service.
 
-TLS is enabled by default. For a private CA, pass PEM bytes as `ca_certificates`. For a standalone engine on trusted loopback, set `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls=False` to the constructors below. With `just demo`, use the current `grpc_addr` in `.demo/logs/engine.log`. The downloadable demo's HTTP port cannot serve gRPC.
+TLS is enabled by default. For a private CA, pass PEM bytes as `ca_certificates`. For a standalone engine on trusted loopback, set `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls=False` to the constructors below. With `just demo`, use the printed gRPC address and `BAYOU_API_KEY` instead of creating a key, and set `tls=False`. The downloadable demo's HTTP port cannot serve gRPC.
 
 The examples send checkout events. Without a matching metric definition, expect `nothing_to_write`. To see committed rows, enable a metric that extracts `duration_ms` from checkout events before running the example.
 
@@ -20,8 +20,8 @@ from bayoudb import BatchOptions, Client, DeliveryError
 
 events = [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]
 with Client(
-    os.environ["BAYOU_ENDPOINT"],
-    os.environ["BAYOU_API_KEY"],
+    endpoint=os.environ["BAYOU_ENDPOINT"],
+    api_key=os.environ["BAYOU_API_KEY"],
     batching=BatchOptions(max_events=1000, linger_ms=5),
 ) as client:
     pending = client.publish_many(events)
@@ -52,7 +52,8 @@ from bayoudb import AsyncClient, DeliveryError
 async def main():
     try:
         async with AsyncClient(
-            os.environ["BAYOU_ENDPOINT"], os.environ["BAYOU_API_KEY"]
+            endpoint=os.environ["BAYOU_ENDPOINT"],
+            api_key=os.environ["BAYOU_API_KEY"],
         ) as client:
             receipts = await client.publish_many(
                 [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]

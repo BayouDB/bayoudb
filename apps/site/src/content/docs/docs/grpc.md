@@ -7,7 +7,7 @@ Use the [Python SDK](../python/) for synchronous or asyncio producers and the [T
 
 ## Connect to the engine
 
-The standalone engine binds a separate cleartext HTTP/2 listener at `127.0.0.1:9090`. Set `BAYOU_ENGINE_GRPC_ADDR` to change it. The development command `just demo` overrides this setting with an ephemeral port. Read `grpc_addr` in `.demo/logs/engine.log`. The downloadable demo and Kubernetes operator expose no public gRPC route. Use [HTTP ingestion](../producers/) on the demo's published engine port.
+The standalone engine binds a separate cleartext HTTP/2 listener at `127.0.0.1:9090`. Set `BAYOU_ENGINE_GRPC_ADDR` to change it. The development command `just demo` prints the local gRPC address on an ephemeral port (`BAYOU_ENDPOINT`) and a ready-to-use ingestion key (`BAYOU_API_KEY`). Disable TLS in the SDK for this loopback listener. The downloadable demo and Kubernetes operator expose no public gRPC route. Use [HTTP ingestion](../producers/) on the demo's published engine port.
 
 For shared deployments, terminate TLS at a trusted HTTP/2 proxy. Preserve authorization metadata, the full RPC path and response trailers. Forward to the private listener over cleartext HTTP/2. Allow 16 MiB of JSON plus protobuf and transport framing. For a non-loopback bind, set `BAYOU_TRUSTED_TLS_PROXY=true` and restrict direct engine access to the proxy. Keep HTTP health and readiness probes on the HTTP listener.
 

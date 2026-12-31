@@ -441,10 +441,12 @@ demo *args: check-tools
     echo "  Control plane   ${BAYOU_PUBLIC_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "  Grafana         ${BAYOU_GRAFANA_URL}  (${BAYOU_ADMIN_USERNAME} / ${BAYOU_ADMIN_PASSWORD})"
     echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"
+    ingestion_key="$(node scripts/demo.mjs ingestion-key)"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
+    echo "  BAYOU_API_KEY   ${ingestion_key}  (demo ingestion only)"
     grpc_addr="$(sed -n 's/.* grpc_addr=\([^[:space:]]*\).*/\1/p' .demo/logs/engine.log | tail -n 1)"
     if [ -n "$grpc_addr" ]; then
-        echo "  gRPC ingest     ${grpc_addr}  (local only, disable TLS in the SDK)"
+        echo "  gRPC ingest     ${grpc_addr}  (BAYOU_ENDPOINT; local only, disable TLS in the SDK)"
     else
         echo "  gRPC ingest     See grpc_addr in .demo/logs/engine.log"
     fi

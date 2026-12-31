@@ -2,7 +2,7 @@
 
 The engine listens on `127.0.0.1:9090` by default. Set `BAYOU_ENGINE_GRPC_ADDR` to change it. HTTP remains on its own listener. Create an ingestion key in BayouDB and pass it as `BAYOU_API_KEY` in these examples. The SDKs default to TLS. Only disable it for a trusted local development endpoint.
 
-With `just demo`, the launcher overrides `BAYOU_ENGINE_GRPC_ADDR` and chooses an ephemeral loopback port. Set `BAYOU_ENDPOINT` to the `grpc_addr` logged in `.demo/logs/engine.log` for the current run.
+With `just demo`, the launcher overrides `BAYOU_ENGINE_GRPC_ADDR` and chooses an ephemeral loopback port. Use the printed local gRPC address as `BAYOU_ENDPOINT` and the printed `BAYOU_API_KEY` instead of creating a key in the console. Disable TLS in the SDK for this loopback listener.
 
 ## Choose a producer
 

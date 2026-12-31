@@ -27,9 +27,15 @@ counts, sums, and distinct-player counts; see the
 [backfill benchmark](benchmarks/demo-backfill-2026-10-17.md). This applies
 automatically on the next startup, including `--saas`.
 
+For SDK ingestion, copy `BAYOU_API_KEY` and set `BAYOU_ENDPOINT` to the gRPC
+address printed at startup. Disable TLS in the SDK and run it on the demo host.
+The same key works as a Bearer token at the printed HTTP `/ingest` URL. No
+console setup is needed. Treat the printed key as a credential and don't share
+the startup output publicly. See the [SDK guides](grpc.md).
+
 Run `just demo --no-events` to start the stack without automated event ingestion.
-This skips historical backfill, startup event probes/ticks, and continuous traffic
-while still provisioning demo definitions and Grafana dashboards. It also disables
+This skips historical backfill, startup ticks, and continuous traffic while still
+provisioning the demo definitions, ingestion key, and Grafana dashboards. It also disables
 customer event generation when combined with `--saas`, and works with `--https`,
 `--local`, and `--release`. Existing stored events and history checkpoints are kept;
 this flag does not reset the database. Stop the current demo with Ctrl-C before

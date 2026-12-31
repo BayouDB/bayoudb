@@ -462,7 +462,10 @@ describe("demo delivery", () => {
     const state = { history: { next: 0, end: 2 * 60_000, complete: false } };
     globalThis.fetch = async (_url, options) => {
       const body = JSON.parse(options.body);
-      if (!Array.isArray(body)) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      if (_url.endsWith("?diagnostics=summary")) {
+        expect(body).toEqual([]);
+        return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      }
       events += body.length; batches++;
       expect(Buffer.byteLength(options.body)).toBeLessThanOrEqual(8 * 1024 * 1024);
       return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
@@ -487,7 +490,7 @@ describe("demo delivery", () => {
     const starts = [];
     globalThis.fetch = async (_url, options) => {
       const body = JSON.parse(options.body);
-      if (!Array.isArray(body)) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+      if (_url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
       starts.push(body[0].timestamp);
       return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
     };
@@ -504,8 +507,8 @@ describe("demo delivery", () => {
     const original = globalThis.fetch;
     let dataPosts = 0;
     const state = { history: { next: 0, end: 60_000, complete: false } };
-    globalThis.fetch = async (_url, options) => {
-      if (!Array.isArray(JSON.parse(options.body))) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    globalThis.fetch = async (url) => {
+      if (url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
       dataPosts++;
       throw new Error("response lost after possible commit");
     };
@@ -540,8 +543,8 @@ describe("demo delivery", () => {
     const pending = [];
     let saved;
     const save = async () => { saved = structuredClone(state); };
-    globalThis.fetch = async (_url, options) => {
-      if (!Array.isArray(JSON.parse(options.body))) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    globalThis.fetch = async (url) => {
+      if (url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
       expect(saved.history.pending.end).toBeGreaterThan(start);
       return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     };
@@ -572,8 +575,8 @@ describe("demo delivery", () => {
     const original = globalThis.fetch;
     let dataPosts = 0;
     const state = { history: { next: start, end: start + 60_000, complete: false } };
-    globalThis.fetch = async (_url, options) => {
-      if (Array.isArray(JSON.parse(options.body))) dataPosts++;
+    globalThis.fetch = async (url) => {
+      if (!url.endsWith("?diagnostics=summary")) dataPosts++;
       return Response.json({ diagnostics: { snapshot_version: "999999" } });
     };
     try {

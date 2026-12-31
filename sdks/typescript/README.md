@@ -9,7 +9,7 @@ npm install /path/to/bayoudb/sdks/typescript/bayoudb-sdk-0.1.0.tgz
 
 Create an ingestion key for the target organization in the console. Set `BAYOU_API_KEY` to the raw key and `BAYOU_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The SDK adds the Bearer prefix. Keep keys in trusted server processes and out of browser bundles.
 
-TLS is enabled by default. For a private CA, pass a PEM `Buffer` in `caCertificates`. For a standalone engine on trusted loopback, use `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls: false` to the options below. With `just demo`, use the current `grpc_addr` in `.demo/logs/engine.log`. The downloadable demo's HTTP port cannot serve gRPC.
+TLS is enabled by default. For a private CA, pass a PEM `Buffer` in `caCertificates`. For a standalone engine on trusted loopback, use `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls: false` to the options below. With `just demo`, use the printed gRPC address and `BAYOU_API_KEY` instead of creating a key, and set `tls: false`. The downloadable demo's HTTP port cannot serve gRPC.
 
 The examples send checkout events. Without a matching metric definition, expect `nothing_to_write`. To see committed rows, enable a metric that extracts `duration_ms` from checkout events before running the example.
 

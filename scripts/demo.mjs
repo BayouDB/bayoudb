@@ -6,11 +6,11 @@
 //   node scripts/demo.mjs seed     author game metrics/equations, backfill a day of
 //                                  events, and write Grafana provisioning
 //                                  (--no-events provisions without sending events)
+//   node scripts/demo.mjs ingestion-key  print the provisioned demo producer key
 //   node scripts/demo.mjs traffic  keep posting live events until killed
 //
-// Everything it writes outside .env lands in git-ignored paths: the demo query
-// key is a real credential for the running deployment, so it never becomes a
-// committed constant.
+// Demo credentials are real credentials for the running deployment. They are
+// stored in git-ignored files rather than committed as constants.
 
 import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -359,12 +359,12 @@ export async function ingest(apiKey, events, diagnostics = false) {
   return result;
 }
 
-/** Only unmatched readiness probes are retried; replaying a failed data POST can double counts. */
+/** Only empty readiness probes are retried; replaying a failed data POST can double counts. */
 export async function waitForDemoSnapshot(apiKey, timeoutMillis = 90_000) {
   const deadline = Date.now() + timeoutMillis;
   for (;;) {
     try {
-      const result = await ingest(apiKey, { _bayouDemoReadiness: true }, true);
+      const result = await ingest(apiKey, [], true);
       if (BigInt(result.diagnostics?.snapshot_version ?? "0") >= desiredSnapshotVersion) return;
     } catch (error) {
       if (![401, 403, 503].includes(error.status)) throw error;
@@ -560,6 +560,9 @@ async function seed({ events = true, hour = false } = {}) {
     await postDemoTick(key.apiKey, state, save);
     console.log(`==> Ingested ${count} historical game events (acknowledged history is reused on restart)`);
     await verifyDemoCatalog(namespaceId, catalog);
+  } else {
+    // Wait for the producer key and catalog without generating any events.
+    await waitForDemoSnapshot(key.apiKey);
   }
   await writeProvisioning(namespaceId, catalog);
   console.log("==> Wrote Grafana provisioning: Player & Match Analytics, Economy, Live Ops");
@@ -579,7 +582,13 @@ async function printHost() {
   console.log(await detectDemoHost());
 }
 
-const commands = { env: ensureEnv, host: printHost, seed, traffic };
+async function printIngestionKey() {
+  const { ingestionKey } = await readState();
+  if (!ingestionKey) throw new Error("No demo ingestion key — run 'just demo' first");
+  console.log(ingestionKey);
+}
+
+const commands = { env: ensureEnv, host: printHost, seed, "ingestion-key": printIngestionKey, traffic };
 const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsScript) {

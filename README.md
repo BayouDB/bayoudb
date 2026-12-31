@@ -125,7 +125,7 @@ on the same trusted LAN; do not replace the host with `localhost`.
 | --- | ---: | --- |
 | Control plane | 3100 | Printed control-plane URL — `admin` / `bayoudb-demo-admin` on a fresh `.env` |
 | Grafana | 3001 | Printed Grafana URL — same login, home dashboard *Starfall Arena · Player & Match Analytics* |
-| Ingest engine | 8080 | Printed `/ingest` URL for remote producers |
+| Ingest engine | 8080 | Printed `/ingest` URL and `BAYOU_API_KEY`; for local SDKs, use the printed gRPC address as `BAYOU_ENDPOINT` and disable TLS |
 | MCP resource | 3100 | Printed `/api/mcp` URL |
 
 The demo-only MCP surface enables Dynamic Client Registration so a generic MCP

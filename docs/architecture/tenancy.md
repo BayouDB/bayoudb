@@ -136,7 +136,9 @@ that organization; it does not disable the person's shared login.
 Create organization query credentials under Keys. Only SHA-256 digests are stored;
 the secret appears once. Revocation applies on the next request without a restart.
 Producer-key changes propagate through engine snapshot polling. `just demo` seeds
-its generated Grafana key into the default organization's key table.
+its generated Grafana key into the default organization's key table. It also provisions
+a regular producer key for the default organization, keeps it in private demo state,
+and prints it with the ingest endpoints after the engine has loaded it.
 
 Email delivery, email verification for public signup, SSO, billing, usage quotas, tenant deletion, and dedicated
 per-organization infrastructure are outside this implementation. Organizations share
