@@ -2024,14 +2024,23 @@ mod tests {
 
     #[tokio::test]
     async fn failed_archive_acknowledgement_does_not_spend_sample_quota() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let fail_first_archive = Arc::new(AtomicBool::new(true));
+        let fail_archive = fail_first_archive.clone();
+        let submissions = Arc::new(AtomicUsize::new(0));
+        let requests = submissions.clone();
         let clickhouse = axum::Router::new().route(
             "/",
             post(move |RawQuery(query): RawQuery| {
+                if !query
+                    .as_deref()
+                    .is_some_and(|q| q.contains("ingest_summary"))
+                {
+                    requests.fetch_add(1, Ordering::Relaxed);
+                }
                 let fail = query.is_some_and(|query| query.contains("event_archive"))
                     && fail_first_archive.swap(false, Ordering::Relaxed);
                 async move {
@@ -2054,7 +2063,19 @@ mod tests {
         let id = DescriptorId::from_u128(999);
         let mut snapshot = indexed_snapshot_with_sampling(
             1,
-            Vec::new(),
+            vec![
+                bayou_core::CompiledDefinition::compile(
+                    uuid::Uuid::from_u128(1),
+                    crate::rule::METRIC_ID,
+                    1,
+                    "value",
+                    None,
+                    bayou_core::ValueType::Numeric,
+                    bayou_core::Granularity::BAYOU,
+                    bayou_core::RowSource::Event,
+                )
+                .unwrap(),
+            ],
             vec![crate::auth::IngestionApiKeyHash::hash("unit-test-api-key")],
             crate::snapshot::SamplingConfiguration {
                 descriptors: std::collections::HashMap::from([(
@@ -2071,6 +2092,33 @@ mod tests {
         );
         snapshot.archive_retention.insert(id, 1);
         state.install_schedule(snapshot);
+        let grpc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", grpc_listener.local_addr().unwrap());
+        let grpc = crate::grpc::router(state.clone());
+        let grpc_server =
+            tokio::spawn(async move { axum::serve(grpc_listener, grpc).await.unwrap() });
+        let mut client =
+            crate::grpc::v1::ingest_service_client::IngestServiceClient::connect(endpoint)
+                .await
+                .unwrap();
+        let mut input = tonic::Request::new(crate::grpc::v1::PublishRequest {
+            json: r#"{"value":49.5}"#.into(),
+            ack: 0,
+        });
+        input
+            .metadata_mut()
+            .insert("authorization", "Bearer unit-test-api-key".parse().unwrap());
+        let error = client.publish(input).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert_eq!(error.message(), "archive_write_failed");
+        assert_eq!(
+            submissions.load(Ordering::Relaxed),
+            1,
+            "only the archive and ingestion summary should be submitted"
+        );
+        grpc_server.abort();
+
+        fail_archive.store(true, Ordering::Relaxed);
         let mut service = router(state).into_service::<Body>();
         for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK] {
             let response = service
@@ -2089,6 +2137,7 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(actual_status, status, "{body}");
             if status == StatusCode::OK {
+                assert_eq!(body["rows"], 1);
                 assert_eq!(body["diagnostics"]["planned_sample_count"], 1, "{body}");
             } else {
                 assert_eq!(body["error"]["code"], "archive_write_failed");

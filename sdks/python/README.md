@@ -48,6 +48,7 @@ import asyncio
 import os
 from bayoudb import AsyncClient, DeliveryError
 
+
 async def main():
     try:
         async with AsyncClient(
@@ -60,6 +61,7 @@ async def main():
     except DeliveryError as error:
         print(error.count, error.first.code)
         raise
+
 
 asyncio.run(main())
 ```

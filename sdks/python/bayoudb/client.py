@@ -724,11 +724,17 @@ class Client:
             raise RuntimeError("cannot close from a receipt callback")
         deadline = _deadline(timeout)
         p = self._publisher
-        with self._closing:
+        if not self._closing.acquire(
+            timeout=-1 if deadline is None else _remaining(deadline)
+        ):
+            raise concurrent.futures.TimeoutError()
+        try:
             owner = self._shutdown is None
             if owner:
                 self._shutdown = concurrent.futures.Future()
             shutdown = self._shutdown
+        finally:
+            self._closing.release()
         if not owner:
             return shutdown.result(timeout=_remaining(deadline))
         try:

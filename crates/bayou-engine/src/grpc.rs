@@ -232,3 +232,10 @@ fn internal_rejections_do_not_feed_telemetry_back_into_ingestion() {
         }
     });
 }
+
+#[test]
+fn archive_capacity_is_a_definitive_rejection() {
+    let error = status(PublishError::ArchiveLimit);
+    assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(error.message(), "archive_limit_exceeded");
+}

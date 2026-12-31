@@ -1075,3 +1075,15 @@ def test_shutdown_deadline_between_receipt_callbacks(monkeypatch):
         c.close(0.1)
     assert first.result(2).status == "nothing_to_write"
     assert second.result(2).status == "unknown"
+
+
+def test_zero_timeout_close_during_ownership_initialization():
+    c = Client("localhost:1", "key", tls=False)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool, c._closing:
+        attempt = pool.submit(c.close, 0)
+        done, _ = concurrent.futures.wait([attempt], timeout=1)
+        assert attempt in done
+        with pytest.raises(concurrent.futures.TimeoutError):
+            attempt.result()
+        assert c._shutdown is None
+    c.close(2)
