@@ -37,7 +37,7 @@ with Client(
 - `publish(event)` returns a `concurrent.futures.Future[Receipt]`. Waiting with `future.result(timeout=...)` only limits that wait.
 - `publish_many(events)` returns a list of futures in input order.
 - `publish_wait(event)` blocks for capacity and returns a future once admitted.
-- Keep callbacks short. Callbacks registered before completion run on the publisher thread. There, waiting on an unfinished receipt, flushing or closing raises `RuntimeError`, and blocked admission raises `QueueFull`. Callbacks registered after completion run on the registering thread.
+- Keep callbacks short. Callbacks registered before completion run on the publisher thread. On that thread, calling `result()` or `exception()` on an unfinished receipt raises `RuntimeError`, as do `flush()` and `close()`. Waiting for queue capacity raises `QueueFull`. Never use `concurrent.futures.wait()` or iterate `as_completed()` on pending receipts in these callbacks. Those helpers bypass the guard and can deadlock the publisher thread. Callbacks registered after completion run on the registering thread.
 
 ## Publish with asyncio
 
