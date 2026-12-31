@@ -286,8 +286,8 @@ class _Publisher:
             ):
                 raise QueueFull()
             encoded.append(data)
-        futures = [self._future(sync) for _ in encoded]
-        with self.lock:
+
+        def check_capacity():
             if self.closed:
                 raise RuntimeError("closed")
             if (
@@ -295,6 +295,14 @@ class _Publisher:
                 or len(encoded) + len(self.pending) > self.options.queue_events
             ):
                 raise QueueFull()
+
+        # Avoid allocating receipts for a full queue, but keep the expensive
+        # allocations outside the lock so the worker can release capacity.
+        with self.lock:
+            check_capacity()
+        futures = [self._future(sync) for _ in encoded]
+        with self.lock:
+            check_capacity()
             for data, future in zip(encoded, futures):
                 self._append(data, future)
             return futures
@@ -380,12 +388,12 @@ class _Publisher:
                 if len(batch) == 1
                 else b"[" + b",".join(d for _, d in batch) + b"]"
             )
-            # The worker can resume a queued task after a synchronous close
-            # has already abandoned its receipts. Check after JSON assembly.
+            request = wire.PublishRequest(json=data, ack=self.ack)
+            # Close may have abandoned this batch while the request was built.
             if self.shutdown_expired():
                 return
             report = await self.rpc(
-                wire.PublishRequest(json=data, ack=self.ack),
+                request,
                 timeout=self.timeout,
                 metadata=self.metadata,
             )

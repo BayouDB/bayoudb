@@ -991,3 +991,66 @@ def test_bulk_serialization_failure_admits_no_prefix():
         assert not sent
         c.publish_many([{}])
     assert sent == [{}]
+
+
+@pytest.mark.parametrize("closing", [True, False])
+def test_deadline_during_request_construction(monkeypatch, closing):
+    from types import SimpleNamespace
+
+    import bayoudb.client as module
+
+    async def run():
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+        )
+        clock = [0]
+        calls = []
+        constructor = wire.PublishRequest
+
+        def build(**kwargs):
+            clock[0] = 31
+            return constructor(**kwargs)
+
+        async def rpc(request, **kwargs):
+            calls.append(request)
+            return wire.PublishResponse(accepted=1)
+
+        c._publisher.rpc = rpc
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(wire, "PublishRequest", build)
+        pending = c.publish({})
+        with pytest.raises(asyncio.TimeoutError):
+            await (c.close(0.05) if closing else c.flush(0.05))
+        if closing:
+            assert (await pending).status == "unknown"
+            assert not calls
+            await c._publisher.cleanup
+        else:
+            assert (await pending).status == "nothing_to_write"
+            assert len(calls) == 1
+            await c.close()
+
+    asyncio.run(run())
+
+
+def test_rejected_bulk_skips_receipt_allocation(monkeypatch):
+    c = Client(
+        "localhost:1",
+        "key",
+        tls=False,
+        batching=BatchOptions(queue_events=1, linger_ms=60000),
+    )
+
+    async def rpc(*args, **kwargs):
+        return wire.PublishResponse(accepted=1)
+
+    c._publisher.rpc = rpc
+    c.publish({})
+    monkeypatch.setattr(
+        c._publisher, "_future", lambda sync: pytest.fail("allocated receipt")
+    )
+    with pytest.raises(QueueFull):
+        c.publish_many([{}])
+    c.close(2)
+    with pytest.raises(RuntimeError, match="closed"):
+        c.publish_many([{}])
