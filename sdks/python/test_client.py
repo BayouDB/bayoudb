@@ -1087,3 +1087,22 @@ def test_zero_timeout_close_during_ownership_initialization():
             attempt.result()
         assert c._shutdown is None
     c.close(2)
+
+
+def test_async_shutdown_cancels_active_linger_timer():
+    async def run():
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+        )
+        receipt = c.publish({})
+        await asyncio.sleep(0)
+        timer = c._publisher.timer
+        assert timer and not timer.cancelled()
+        with pytest.raises(asyncio.TimeoutError):
+            await c.close(0)
+        await c._publisher.cleanup
+        assert timer.cancelled()
+        assert c._publisher.timer is None
+        assert (await receipt).status == "unknown"
+
+    asyncio.run(run())

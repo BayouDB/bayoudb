@@ -9,6 +9,7 @@ on:
       - 'Cargo.*'
       - 'rust-toolchain.toml'
       - 'crates/**'
+      - 'proto/**'
       - 'apps/web/**'
       - 'apps/grafana-datasource/**'
       - 'fixtures/extraction/**'

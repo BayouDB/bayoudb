@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'apps/site/**'
+      - 'sdks/python/README.md'
+      - 'sdks/typescript/README.md'
       - '.github/workflows/pages.yml'
       - '.bun-version'
       - '.nvmrc'
@@ -11,6 +13,8 @@ on:
     branches: [main]
     paths:
       - 'apps/site/**'
+      - 'sdks/python/README.md'
+      - 'sdks/typescript/README.md'
       - '.github/workflows/pages.yml'
       - '.bun-version'
       - '.nvmrc'

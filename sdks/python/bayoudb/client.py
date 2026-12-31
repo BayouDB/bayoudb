@@ -526,6 +526,9 @@ class _Publisher:
             self.loop.call_soon_threadsafe(dispatch)
 
     async def disconnect(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
