@@ -501,7 +501,12 @@ class _Publisher:
         await self.channel.close()
 
     def drain(self, close, deadline):
-        return self._wait_for_window(self.capture(close), close, deadline)
+        window = self.capture(close)
+        # Capture a zero deadline before a ready RPC can resume on the loop.
+        expired = _remaining(deadline) == 0 and not self.complete(window)
+        if close and expired:
+            self.aborting = True
+        return self._wait_for_window(window, close, deadline, expired)
 
     async def _cleanup(self):
         try:
@@ -511,7 +516,7 @@ class _Publisher:
             self.abort_pending()
             await self.disconnect()
 
-    async def _wait_for_window(self, window, close, deadline):
+    async def _wait_for_window(self, window, close, deadline, expired):
         if close:
             self.changed.set()
 
@@ -524,6 +529,8 @@ class _Publisher:
 
         completed = False
         try:
+            if expired:
+                raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
             if not self.complete(window):
                 await asyncio.wait_for(wait(), _remaining(deadline))
             completed = True

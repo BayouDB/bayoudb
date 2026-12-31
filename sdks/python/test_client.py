@@ -867,3 +867,35 @@ def test_expired_close_skips_scheduled_but_undispatched_rpc():
         c._thread.join(2)
     assert not c._thread.is_alive()
     assert not dispatched.is_set()
+
+
+@pytest.mark.parametrize("already_done", [False, True])
+def test_async_close_zero_checks_before_ready_rpc_resumes(already_done):
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def rpc(*args, **kwargs):
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
+        )
+        c._publisher.rpc = rpc
+        receipt = c.publish({})
+        await started.wait()
+        gate.set()
+        if already_done:
+            assert (await receipt).status == "nothing_to_write"
+            await c.close(0)
+        else:
+            with pytest.raises(asyncio.TimeoutError):
+                await c.close(0)
+            with pytest.raises(asyncio.TimeoutError):
+                await c.close()
+            assert (await receipt).status == "unknown"
+            await c._publisher.cleanup
+
+    asyncio.run(run())

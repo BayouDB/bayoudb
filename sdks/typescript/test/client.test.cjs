@@ -485,3 +485,16 @@ test("zero-timeout close checks pending work before same-turn delivery", async (
   assert.equal(finished.mock.callCount(), 1);
   assert.equal(calls[0].cancel.mock.callCount(), 0);
 });
+
+test("expired shutdown stops dispatch before promise cleanup", async (t) => {
+  const { client, calls } = stalled(t, { concurrency: 1 });
+  const pending = client.publishMany([{}, {}]);
+  const closing = client.close(0);
+  calls[0].callback(null, accepted);
+  assert.equal(calls.length, 1);
+  await assert.rejects(closing, /timeout/);
+  assert.deepEqual(
+    (await pending).map((r) => r.status),
+    ["unknown", "unknown"],
+  );
+});

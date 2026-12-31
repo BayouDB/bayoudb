@@ -299,7 +299,9 @@ export class BayouClient {
     this.bytes = 2;
     this.pump();
   }
+  private aborting = false;
   private pump() {
+    if (this.aborting) return;
     while (this.ready.length && this.calls.size < this.options.concurrency) {
       const batch = this.ready.shift()!;
 
@@ -316,7 +318,7 @@ export class BayouClient {
         this.metadata,
         { deadline: Date.now() + this.timeout },
         (err, report) => {
-          if (this.closeFinished) return;
+          if (this.aborting) return;
           let results: Receipt[] | undefined;
           if (!err) {
             try {
@@ -401,7 +403,7 @@ export class BayouClient {
     );
   }
 
-  private drain(deadline?: number): Promise<void> {
+  private drain(deadline?: number, shutdown = false): Promise<void> {
     this.seal();
     const window = this.current;
     this.current = { through: Infinity, count: 0 };
@@ -421,6 +423,7 @@ export class BayouClient {
       this.barriers.push(barrier);
       if (deadline !== undefined) {
         const expire = () => {
+          if (shutdown) this.aborting = true;
           // Late results and any failures already observed belong to the next flush.
           const i = this.barriers.indexOf(barrier);
           this.barriers.splice(i, 1);
@@ -447,7 +450,7 @@ export class BayouClient {
         timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
       this.closed = true;
       this.wake();
-      this.closing = this.drain(deadline).finally(() => {
+      this.closing = this.drain(deadline, true).finally(() => {
         this.closeFinished = true;
         this.ready.length = 0;
         if (this.pending.size)
