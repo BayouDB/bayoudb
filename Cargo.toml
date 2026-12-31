@@ -75,6 +75,11 @@ clickhouse = { version = "0.15", default-features = false, features = [
 # § Engine / Core — chosen for ecosystem fit, not throughput, since per-request
 # cost is dominated by JSON deserialization and the ClickHouse acknowledgement.
 axum = "0.8"
+tonic = { version = "0.14", features = ["gzip"] }
+tonic-prost = "0.14"
+prost = "0.14"
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
 # `tower::Service` is used by the engine's live overlapping-request test
 # harness (`router(state).into_service()` + `.ready().await` + `.call`). The
 # body-memory admission bound it once enforced moved to a `from_fn` admission

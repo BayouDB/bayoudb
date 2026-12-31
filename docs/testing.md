@@ -1021,3 +1021,27 @@ operand, combines it with arithmetic, previews, publishes, and reopens it. It
 checks mobile overflow and that an untouched reopen does not announce a new
 version. Calculation unit tests cover strict transport, limits, type/group/shape
 validation, transitive source use, source removal, and JSONB-stable signatures.
+
+## gRPC and producer SDKs
+
+Use Python 3.10+, Node.js 22+, the pinned Bun version and a running local ClickHouse service. From the repository root:
+
+```sh
+python -m venv sdks/python/.venv
+. sdks/python/.venv/bin/activate
+python -m pip install './sdks/python[dev]'
+(cd sdks/typescript && bun install --frozen-lockfile)
+cargo test --locked -p bayou-engine --test grpc -- --include-ignored
+cargo build --locked --example sdk_fixture
+python sdks/run.py
+```
+
+The fixture binds an ephemeral loopback port, creates a test database and drops it on EOF. Both SDKs use the same conformance events. The runner expects Cargo's default target directory. For throughput measurements see the [gRPC benchmark](benchmarks/grpc.md).
+
+Rust uses a vendored protoc during compilation. The TypeScript build copies the canonical schema into the package for loading by grpc-js. After changing the wire contract regenerate Python with the pinned development tool:
+
+```sh
+python -m grpc_tools.protoc -Ibayoudb=proto/bayou/ingest/v1 --python_out=sdks/python proto/bayou/ingest/v1/ingest.proto
+```
+
+Before a release, update each package's version, run conformance and check the wheel and tarball in a clean environment. Build with `python -m build --wheel sdks/python` and `(cd sdks/typescript && bun run build && npm pack)`. Verify registry name ownership and credentials before publishing the inspected artifacts to PyPI and npm. CI only builds and tests packages.

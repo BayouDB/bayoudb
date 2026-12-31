@@ -57,6 +57,14 @@ async fn main() -> anyhow::Result<()> {
 
     validate_ingress_bind(addr).context("validate ingestion TLS boundary")?;
 
+    let grpc_addr: SocketAddr = std::env::var("BAYOU_ENGINE_GRPC_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:9090".into())
+        .parse()
+        .context("invalid BAYOU_ENGINE_GRPC_ADDR")?;
+    validate_ingress_bind(grpc_addr).context("validate gRPC TLS boundary")?;
+    let grpc_listener = tokio::net::TcpListener::bind(grpc_addr)
+        .await
+        .with_context(|| format!("bind gRPC {grpc_addr}"))?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
@@ -84,7 +92,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 
     tracing::info!(
-        %addr,
+        %addr, %grpc_addr,
         snapshot = %snapshot_url,
         body_limit_bytes = MAX_BODY_BYTES,
         max_in_flight = MAX_IN_FLIGHT_REQUESTS,
@@ -93,10 +101,23 @@ async fn main() -> anyhow::Result<()> {
         "bayou-engine listening"
     );
 
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("serve")?;
+    let (shutdown, mut stop) = tokio::sync::watch::channel(());
+    let mut grpc_stop = stop.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        drop(shutdown);
+    });
+    let grpc = axum::serve(
+        bayou_engine::grpc::listener(grpc_listener),
+        bayou_engine::grpc::router(state.clone()),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = grpc_stop.changed().await;
+    });
+    let http = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
+        let _ = stop.changed().await;
+    });
+    tokio::try_join!(async { http.await }, async { grpc.await }).context("serve ingestion")?;
     Ok(())
 }
 

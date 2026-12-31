@@ -327,9 +327,9 @@ impl TestEngine {
         let addr = listener.local_addr().expect("read the bound address");
         let state = EngineState::new(writer);
         state.install_schedule(snapshot);
-        let app = router(state);
+        let app = router(state.clone()).merge(bayou_engine::grpc::router(state));
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(bayou_engine::grpc::listener(listener), app).await;
         });
 
         Self {
@@ -409,5 +409,11 @@ impl TestEngine {
 impl Drop for TestEngine {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+impl TestEngine {
+    pub fn endpoint(&self) -> String {
+        format!("http://{}", self.addr)
     }
 }

@@ -1,0 +1,26 @@
+{
+  "name": "@bayoudb/sdk",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc && cp ../../proto/bayou/ingest/v1/ingest.proto dist/",
+    "test": "bun run build && node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.0",
+    "@grpc/proto-loader": "^0.8.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "@types/node": "^22.0.0",
+    "prettier": "^3.6.0"
+  }
+}

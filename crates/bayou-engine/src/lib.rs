@@ -1,6 +1,6 @@
 //! The BayouDB ingest server.
 //!
-//! Raw JSON events in over HTTP, pre-bucketed rows out to ClickHouse, and an
+//! Raw JSON events in over HTTP or gRPC, pre-bucketed rows out to ClickHouse, and an
 //! honest answer to the producer about what landed. This crate is the axum
 //! half; `bayou-core` turns a parsed event into a row and `bayou-clickhouse`
 //! writes it.
@@ -8,7 +8,7 @@
 //! # The shape of a request
 //!
 //! ```text
-//!   POST /ingest, body as Bytes
+//!   POST /ingest or gRPC Publish, body as Bytes
 //!         |
 //!   Batch::elements        validate the body and borrow raw element boundaries.
 //!         |
@@ -47,6 +47,7 @@ pub mod auth;
 pub mod backfill;
 pub mod batch;
 pub mod config;
+pub mod grpc;
 pub mod otel;
 pub mod poller;
 pub mod report;

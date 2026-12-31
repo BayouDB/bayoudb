@@ -1,0 +1,64 @@
+syntax = "proto3";
+package bayou.ingest.v1;
+
+service IngestService {
+  rpc Publish(PublishRequest) returns (PublishResponse);
+}
+
+enum AckMode {
+  ACK_MODE_UNSPECIFIED = 0; // Equivalent to committed.
+  ACK_MODE_COMMITTED = 1;
+  ACK_MODE_BUFFERED = 2;
+}
+
+message PublishRequest {
+  bytes json = 1; // UTF-8 object or array, exactly as for POST /ingest.
+  AckMode ack = 2;
+}
+
+enum Delivery {
+  DELIVERY_UNSPECIFIED = 0;
+  DELIVERY_NOTHING_TO_WRITE = 1;
+  DELIVERY_COMMITTED = 2;
+  DELIVERY_BUFFERED = 3;
+  DELIVERY_PARTIAL = 4;
+  DELIVERY_NOTHING_SUBMITTED = 5;
+  DELIVERY_ALL_ROWS_UNWRITABLE = 6;
+}
+
+message RejectedEvent {
+  uint32 index = 1;
+  string code = 2;
+}
+
+message GroupReport {
+  string group = 1;
+  string partition = 2;
+  repeated uint32 event_indices = 3;
+  bool committed = 4;
+  bool buffered = 5;
+  optional bool retryable = 6;
+  optional string error_kind = 7;
+}
+
+message UnwritableRow {
+  uint32 event_index = 1;
+  string code = 2;
+  string message = 3;
+}
+
+message RetryAdvice {
+  repeated uint32 event_indices = 1;
+  string note = 2;
+}
+
+// An OK RPC may contain failed writes. All indices refer to the original input.
+message PublishResponse {
+  uint32 accepted = 1;
+  repeated RejectedEvent rejected = 2;
+  uint32 rows = 3;
+  Delivery delivery = 4;
+  repeated GroupReport groups = 5;
+  repeated UnwritableRow unwritable_rows = 6;
+  RetryAdvice retry = 7;
+}

@@ -276,6 +276,29 @@ jobs:
       - name: cargo test --include-ignored
         run: cargo test --workspace --locked -- --include-ignored
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build and exercise producer SDKs
+        run: |
+          python -m pip install './sdks/python[dev]'
+          python -m grpc_tools.protoc -Ibayoudb=proto/bayou/ingest/v1 --python_out=sdks/python proto/bayou/ingest/v1/ingest.proto
+          git diff --exit-code -- sdks/python/bayoudb/ingest_pb2.py
+          python -m build --wheel sdks/python
+          (cd sdks/typescript && bun install --frozen-lockfile)
+          cargo build --example sdk_fixture --locked
+          python sdks/run.py
+          (cd sdks/typescript && npm pack --pack-destination "$RUNNER_TEMP")
+          python -m venv "$RUNNER_TEMP/sdk"
+          "$RUNNER_TEMP/sdk/bin/pip" install sdks/python/dist/*.whl
+          cd "$RUNNER_TEMP/sdk"
+          bin/python -c 'import bayoudb'
+          npm install --ignore-scripts ../bayoudb-sdk-*.tgz
+          node -e 'require("@bayoudb/sdk")'
+
       - name: Install Chromium for Phase 4 + 5 + 6 + 7 acceptance
         id: chromium
         working-directory: apps/web

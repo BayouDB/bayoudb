@@ -1,0 +1,138 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { BayouClient, QueueFull, DeliveryError } = require("../dist");
+const fixture = require("../../conformance.json");
+const config = {
+  endpoint: process.env.BAYOU_TEST_ENDPOINT,
+  apiKey: process.env.BAYOU_TEST_KEY,
+  tls: false,
+};
+const live = config.endpoint ? test : test.skip;
+
+test("reject invalid options", () => {
+  assert.throws(
+    () => new BayouClient({ ...config, batching: { maxEvents: 10001 } }),
+    RangeError,
+  );
+});
+test("unavailable transport settles receipts and reports failures", async () => {
+  const client = new BayouClient({
+    endpoint: "127.0.0.1:1",
+    apiKey: "byu_test",
+    tls: false,
+  });
+  const receipt = client.publish({});
+  await assert.rejects(client.close(), DeliveryError);
+  assert.equal((await receipt).status, "unknown");
+});
+
+live("indexed outcomes across batches", async () => {
+  const client = new BayouClient({
+    ...config,
+    batching: { maxEvents: 3, lingerMs: 1000 },
+    compression: true,
+  });
+  try {
+    const pending = client.publishMany(fixture.events);
+    await assert.rejects(
+      client.flush(),
+      (e) => e instanceof DeliveryError && e.count === 1,
+    );
+    const results = await pending;
+    assert.deepEqual(
+      results.map((r) => r.status),
+      fixture.statuses,
+    );
+    assert.deepEqual(
+      results.map((r) => r.index),
+      fixture.indices,
+    );
+    assert.equal(results[2].code, "numeric_out_of_range");
+  } finally {
+    await client.close();
+  }
+  assert.throws(() => client.publish({}), /closed/);
+});
+
+live("capacity waiting, serialization and linger", async () => {
+  const client = new BayouClient({
+    ...config,
+    ack: "buffered",
+    batching: { queueEvents: 1 },
+  });
+  try {
+    const event = { value: 1 };
+    const receipt = client.publish(event);
+    delete event.value;
+    assert.throws(() => client.publish({}), QueueFull);
+    const other = await client.publishWait(event);
+    assert.equal((await receipt).status, "buffered");
+    assert.equal(other.status, "nothing_to_write");
+    assert.throws(() => client.publish({ v: NaN }), TypeError);
+  } finally {
+    await client.close();
+  }
+});
+live("byte limits and close", async () => {
+  const client = new BayouClient({
+    ...config,
+    batching: { maxBytes: 6, lingerMs: 1000 },
+  });
+  const receipts = client.publishMany([{}, {}, { value: 2 }]);
+  await client.close();
+  assert.deepEqual(
+    (await receipts).map((r) => r.index),
+    [0, 0, 0],
+  );
+});
+
+test("out of order batches preserve partial reports and enforce capacity", async (t) => {
+  const client = new BayouClient({
+    endpoint: "localhost:1",
+    apiKey: "key",
+    tls: false,
+    batching: { maxEvents: 2, queueEvents: 4, lingerMs: 10 },
+  });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const calls = [];
+  t.mock.method(
+    client.client,
+    "publish",
+    (request, metadata, options, callback) =>
+      calls.push({ body: JSON.parse(request.json), callback }),
+  );
+  assert.throws(() => client.publishMany([{}, {}, {}, {}, {}]), QueueFull);
+  const pending = client.publishMany([{ id: 0 }, { id: 1 }]);
+  const third = client.publish({ id: 2 });
+  now = 11;
+  const fourth = client.publish({ id: 3 });
+  const flush = client.flush();
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [[{ id: 0 }, { id: 1 }], { id: 2 }, { id: 3 }],
+  );
+  const success = { accepted: 1, groups: [], rejected: [], unwritableRows: [] };
+  calls[2].callback(null, success);
+  calls[1].callback(null, success);
+  assert.equal((await third).index, 0);
+  assert.equal((await fourth).index, 0);
+  calls[0].callback(null, {
+    ...success,
+    accepted: 2,
+    groups: [
+      { eventIndices: [0], committed: true },
+      { eventIndices: [0, 1], retryable: true },
+    ],
+    retry: { eventIndices: [0], note: "duplicates possible" },
+  });
+  const [a, b] = await pending;
+  assert.equal(a.status, "partial");
+  assert.equal(a.retryNote, "duplicates possible");
+  assert.equal(b.status, "failed");
+  await assert.rejects(
+    flush,
+    (e) => e instanceof DeliveryError && e.count === 2,
+  );
+  await client.close();
+});

@@ -91,13 +91,7 @@ struct AuthError {
     message: &'static str,
 }
 
-/// Authenticate before any body extractor runs, then pin this request to the
-/// same complete snapshot used for the decision.
-pub(crate) async fn require_ingestion_api_key(
-    State(state): State<EngineState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
+pub(crate) fn authenticate(state: &EngineState, request: &mut Request) -> bool {
     let snapshot = state.snapshot_state().load();
     let presented = request
         .headers()
@@ -112,23 +106,9 @@ pub(crate) async fn require_ingestion_api_key(
             .find(|tenant| validates(tenant, api_key))
             .cloned()
     });
-    let valid = selected.is_some();
-
-    if !valid {
-        tracing::warn!("ingest request rejected by API-key authentication");
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            Json(AuthRejection {
-                error: AuthError {
-                    code: UNAUTHORIZED_CODE,
-                    message: "a valid ingestion API key is required",
-                },
-            }),
-        )
-            .into_response();
-    }
-
+    let Some(selected) = selected else {
+        return false;
+    };
     state.prune_sampling(&snapshot);
     if request.headers().contains_key(crate::app::DOGFOOD_HEADER) {
         let is_dogfood = presented
@@ -145,9 +125,32 @@ pub(crate) async fn require_ingestion_api_key(
     }
     // The handler consumes this exact Arc. A concurrent refresh cannot make a
     // request authenticate against one key set and evaluate another rule set.
-    request
-        .extensions_mut()
-        .insert(selected.expect("authenticated tenant"));
+    request.extensions_mut().insert(selected);
+    true
+}
+
+/// Authenticate before any body extractor runs, then pin this request to the
+/// same complete snapshot used for the decision.
+pub(crate) async fn require_ingestion_api_key(
+    State(state): State<EngineState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if !authenticate(&state, &mut request) {
+        tracing::warn!("ingest request rejected by API-key authentication");
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(AuthRejection {
+                error: AuthError {
+                    code: UNAUTHORIZED_CODE,
+                    message: "a valid ingestion API key is required",
+                },
+            }),
+        )
+            .into_response();
+    }
+
     next.run(request).await
 }
 

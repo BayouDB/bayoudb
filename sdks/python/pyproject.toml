@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bayoudb"
+version = "0.1.0"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+description = "Batched gRPC event producer for BayouDB"
+dependencies = ["grpcio>=1.70,<2", "protobuf>=7.35.1,<8"]
+
+[project.optional-dependencies]
+dev = ["grpcio-tools==1.86.1", "pytest>=8", "build"]

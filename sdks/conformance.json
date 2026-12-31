@@ -1,0 +1,5 @@
+{
+  "events": [{"value":42.5,"nested":{"name":"水"}},{"other":[true,null]},{"value":1e-100},{"value":-0.125}],
+  "statuses": ["committed","nothing_to_write","rejected","committed"],
+  "indices": [0,1,2,0]
+}

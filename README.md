@@ -11,6 +11,8 @@ new logins without a change to the service that sends them.
 
 [Explore the engine](https://bayoudb.github.io/bayoudb/docs/how-it-works/) or [query existing data](https://bayoudb.github.io/bayoudb/docs/query/).
 
+Send events with the [Python and TypeScript producers or the gRPC API](docs/grpc.md).
+
 ## Try it locally
 
 With Docker and Compose v2 running on Linux, macOS or WSL, run this in a new directory.

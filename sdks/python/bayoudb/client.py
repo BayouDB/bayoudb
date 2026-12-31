@@ -1,0 +1,469 @@
+import asyncio
+import concurrent.futures
+import json
+import math
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any
+
+import grpc
+
+from . import ingest_pb2 as wire
+
+LIMIT = 16 << 20
+
+
+@dataclass(frozen=True)
+class BatchOptions:
+    max_events: int = 1000
+    max_bytes: int = 1 << 20
+    linger_ms: int = 5
+    concurrency: int = 4
+    queue_events: int = 20000
+    queue_bytes: int = 32 << 20
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if type(value) is not int or value < (0 if name == "linger_ms" else 1):
+                raise ValueError(name)
+        if self.max_events > 10000 or self.max_bytes > LIMIT:
+            raise ValueError("batch exceeds BayouDB limits")
+
+
+class QueueFull(Exception):
+    """The event was never admitted."""
+
+
+@dataclass(frozen=True)
+class Group:
+    group: str
+    partition: str
+    event_indices: tuple[int, ...]
+    committed: bool
+    buffered: bool
+    retryable: bool | None
+    error_kind: str | None
+
+
+@dataclass(frozen=True)
+class UnwritableRow:
+    event_index: int
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class Receipt:
+    status: str
+    index: int
+    code: str | None = None
+    groups: tuple[Group, ...] = ()
+    unwritable_rows: tuple[UnwritableRow, ...] = ()
+    retry_note: str | None = None
+
+
+class DeliveryError(Exception):
+    def __init__(self, count: int, first: Receipt):
+        self.count, self.first = count, first
+        super().__init__(
+            f"{count} unsuccessful events, first outcome {first.status} ({first.code})"
+        )
+
+
+def _receipts(report, count):
+    if report.accepted + len(report.rejected) != count:
+        raise ValueError("invalid report")
+    rejected = {r.index: r.code for r in report.rejected}
+    groups = [[] for _ in range(count)]
+    rows = [[] for _ in range(count)]
+    retry = set(report.retry.event_indices)
+    for g in report.groups:
+        group = Group(
+            g.group,
+            g.partition,
+            tuple(g.event_indices),
+            g.committed,
+            g.buffered,
+            g.retryable if g.HasField("retryable") else None,
+            g.error_kind or None,
+        )
+        for i in group.event_indices:
+            groups[i].append(group)
+    for row in report.unwritable_rows:
+        rows[row.event_index].append(
+            UnwritableRow(row.event_index, row.code, row.message)
+        )
+    for i, relevant in enumerate(groups):
+        good = sum(g.committed or g.buffered for g in relevant)
+        if i in rejected:
+            status = "rejected"
+        elif rows[i] or good < len(relevant):
+            status = "partial" if good else "failed"
+        elif not relevant:
+            status = "nothing_to_write"
+        else:
+            status = "committed" if relevant[0].committed else "buffered"
+        yield Receipt(
+            status,
+            i,
+            rejected.get(i),
+            tuple(relevant),
+            tuple(rows[i]),
+            report.retry.note if i in retry else None,
+        )
+
+
+def _serialize(event):
+    if not isinstance(event, dict):
+        raise TypeError("expected a JSON object")
+    data = json.dumps(
+        event, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+    if len(data) > LIMIT:
+        raise ValueError("body_too_large")
+    return data
+
+
+class _Publisher:
+    """A single scheduler, owned by the caller's loop or a dedicated sync-client thread."""
+
+    def __init__(
+        self,
+        endpoint,
+        api_key,
+        *,
+        batching=BatchOptions(),
+        ack="committed",
+        timeout=30,
+        tls=True,
+        compression=False,
+        ca_certificates=None,
+    ):
+        if (
+            ack not in ("committed", "buffered")
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("invalid ack or timeout")
+        if not endpoint or not api_key:
+            raise ValueError("endpoint and api_key are required")
+        self.options = batching
+        self.timeout = timeout
+        self.ack = (
+            wire.ACK_MODE_BUFFERED if ack == "buffered" else wire.ACK_MODE_COMMITTED
+        )
+        self.metadata = (("authorization", f"Bearer {api_key}"),)
+        self.lock = threading.Condition()
+        self.pending = {}
+        self.sequence = 0
+        self.size = 0
+        self.batch = []
+        self.batch_size = 2
+        self.ready = deque()
+        self.closed = False
+        self.failures = 0
+        self.first = None
+        self.tasks = set()
+        self.timer = None
+        self.scheduled = False
+        self.loop = asyncio.get_running_loop()
+        self.changed = asyncio.Event()
+        opts = {
+            "options": [
+                ("grpc.max_receive_message_length", 64 << 20),
+                ("grpc.enable_retries", 0),
+            ],
+            "compression": grpc.Compression.Gzip if compression else None,
+        }
+        if tls:
+            self.channel = grpc.aio.secure_channel(
+                endpoint, grpc.ssl_channel_credentials(ca_certificates), **opts
+            )
+        else:
+            self.channel = grpc.aio.insecure_channel(endpoint, **opts)
+        self.rpc = self.channel.unary_unary(
+            "/bayou.ingest.v1.IngestService/Publish",
+            request_serializer=wire.PublishRequest.SerializeToString,
+            response_deserializer=wire.PublishResponse.FromString,
+        )
+
+    def _schedule(self):
+        if not self.scheduled:
+            self.scheduled = True
+            self.loop.call_soon_threadsafe(self._pump)
+
+    def _seal(self):
+        if self.batch:
+            self.ready.append(self.batch)
+            self.batch = []
+            self.batch_size = 2
+            self._schedule()
+
+    def enqueue_many(self, events, sync=False):
+        # Validate the entire submission before publishing any prefix.
+        encoded = []
+        size = 0
+        for event in events:
+            data = _serialize(event)
+            size += len(data)
+            if (
+                size > self.options.queue_bytes
+                or len(encoded) >= self.options.queue_events
+            ):
+                raise QueueFull()
+            encoded.append(data)
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("closed")
+            if (
+                size + self.size > self.options.queue_bytes
+                or len(encoded) + len(self.pending) > self.options.queue_events
+            ):
+                raise QueueFull()
+            return [self.enqueue(data, sync) for data in encoded]
+
+    def enqueue(self, data, sync=False, wait=False):
+        opts = self.options
+        if len(data) > opts.queue_bytes:
+            raise QueueFull("event exceeds queue capacity")
+        with self.lock:
+            while not self.closed and (
+                len(self.pending) >= opts.queue_events
+                or self.size + len(data) > opts.queue_bytes
+            ):
+                if not wait:
+                    raise QueueFull()
+                self.lock.wait()
+            if self.closed:
+                raise RuntimeError("closed")
+            future = concurrent.futures.Future() if sync else self.loop.create_future()
+            if sync:
+                future.set_running_or_notify_cancel()
+            if self.batch and time.monotonic() >= self.deadline:
+                self._seal()
+            if self.batch_size + len(data) + bool(self.batch) > opts.max_bytes:
+                self._seal()
+            if not self.batch:
+                self.deadline = time.monotonic() + opts.linger_ms / 1000
+                self._schedule()
+            self.batch_size += len(data) + bool(self.batch)
+            self.batch.append((future, data))
+            self.sequence += 1
+            self.pending[future] = (len(data), self.sequence)
+            self.size += len(data)
+            if len(self.batch) >= opts.max_events or self.batch_size >= opts.max_bytes:
+                self._seal()
+            return future
+
+    def _pump(self):
+        with self.lock:
+            self.scheduled = False
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if self.batch:
+                delay = self.deadline - time.monotonic()
+                if delay <= 0:
+                    self._seal()
+                else:
+                    self.timer = self.loop.call_later(delay, self._pump)
+            while self.ready and len(self.tasks) < self.options.concurrency:
+                task = self.loop.create_task(self._send(self.ready.popleft()))
+                self.tasks.add(task)
+                task.add_done_callback(self._done)
+
+    def _done(self, task):
+        self.tasks.discard(task)
+        self._pump()
+
+    async def _send(self, batch):
+        try:
+            data = (
+                batch[0][1]
+                if len(batch) == 1
+                else b"[" + b",".join(d for _, d in batch) + b"]"
+            )
+            report = await self.rpc(
+                wire.PublishRequest(json=data, ack=self.ack),
+                timeout=self.timeout,
+                metadata=self.metadata,
+            )
+            results = list(_receipts(report, len(batch)))
+        except Exception as exc:  # noqa: BLE001 - settle every receipt on transport or decoding errors
+            status, code = "unknown", type(exc).__name__
+            if isinstance(exc, grpc.aio.AioRpcError):
+                code = exc.details() or exc.code().name
+                if exc.code() in (
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    grpc.StatusCode.UNAUTHENTICATED,
+                ) or (
+                    exc.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+                    and code
+                    in (
+                        "body_too_large",
+                        "batch_too_large",
+                        "archive_limit_exceeded",
+                        "extracted_rows_limit_exceeded",
+                        "extracted_rows_bytes_limit_exceeded",
+                    )
+                ):
+                    status = "rejected"
+            results = [Receipt(status, i, code) for i in range(len(batch))]
+        for (future, _), result in zip(batch, results):
+            self._finish(future, result)
+
+    def _finish(self, future, result):
+        with self.lock:
+            if future not in self.pending:
+                return
+            self.size -= self.pending.pop(future)[0]
+            if result.status not in ("committed", "buffered", "nothing_to_write"):
+                self.failures += 1
+                self.first = self.first or result
+            self.lock.notify_all()
+        if not future.cancelled():
+            future.set_result(result)
+        self.changed.set()
+
+    async def drain(self, close=False, timeout=None):
+        with self.lock:
+            if close:
+                self.closed = True
+                self.lock.notify_all()
+                self.changed.set()
+            self._seal()
+            barrier = self.sequence
+
+        async def wait():
+            while True:
+                self.changed.clear()
+                with self.lock:
+                    # Dict insertion order identifies the oldest outstanding event,
+                    # even when RPCs complete out of order.
+                    if (
+                        not self.pending
+                        or next(iter(self.pending.values()))[1] > barrier
+                    ):
+                        return
+                await self.changed.wait()
+
+        try:
+            await asyncio.wait_for(wait(), timeout)
+        finally:
+            if close:
+                with self.lock:
+                    self.ready.clear()
+                    pending = list(self.pending)
+                for future in pending:
+                    self._finish(future, Receipt("unknown", -1, "shutdown"))
+                for task in self.tasks:
+                    task.cancel()
+                await asyncio.gather(*self.tasks, return_exceptions=True)
+                await self.channel.close()
+        if self.failures:
+            error = DeliveryError(self.failures, self.first)
+            self.failures, self.first = 0, None
+            raise error
+
+
+class AsyncClient:
+    def __init__(self, endpoint: str, api_key: str, **options):
+        self._publisher = _Publisher(endpoint, api_key, **options)
+
+    def publish(self, event: dict[str, Any]) -> asyncio.Future[Receipt]:
+        return self._publisher.enqueue(_serialize(event))
+
+    async def publish_wait(self, event):
+        data = _serialize(event)
+        p = self._publisher
+        if len(data) > p.options.queue_bytes:
+            raise QueueFull("event exceeds queue capacity")
+        while True:
+            p.changed.clear()
+            try:
+                receipt = p.enqueue(data)
+                break
+            except QueueFull:
+                await p.changed.wait()
+        return await receipt
+
+    def publish_many(self, events):
+        return asyncio.gather(*self._publisher.enqueue_many(events))
+
+    async def flush(self, timeout=None):
+        await self._publisher.drain(timeout=timeout)
+
+    async def close(self, timeout=None):
+        await self._publisher.drain(True, timeout)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.close()
+
+
+class Client:
+    def __init__(self, endpoint: str, api_key: str, **options):
+        ready = concurrent.futures.Future()
+
+        def run():
+            async def main():
+                self._stop = asyncio.Event()
+                ready.set_result(_Publisher(endpoint, api_key, **options))
+                await self._stop.wait()
+
+            try:
+                asyncio.run(main())
+            except Exception as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+                else:
+                    raise
+
+        self._closing = threading.Lock()
+        self._thread = threading.Thread(target=run, daemon=True, name="bayoudb")
+        self._thread.start()
+        self._publisher = ready.result()
+
+    def publish(self, event: dict[str, Any]) -> concurrent.futures.Future[Receipt]:
+        return self._publisher.enqueue(_serialize(event), sync=True)
+
+    def publish_wait(self, event):
+        return self._publisher.enqueue(_serialize(event), sync=True, wait=True)
+
+    def publish_many(self, events):
+        return self._publisher.enqueue_many(events, sync=True)
+
+    def flush(self, timeout=None):
+        p = self._publisher
+        if threading.current_thread() is self._thread:
+            raise RuntimeError("cannot flush from a receipt callback")
+        with self._closing:
+            if not self._thread.is_alive():
+                raise RuntimeError("closed")
+            asyncio.run_coroutine_threadsafe(p.drain(timeout=timeout), p.loop).result()
+
+    def close(self, timeout=None):
+        if threading.current_thread() is self._thread:
+            raise RuntimeError("cannot close from a receipt callback")
+        with self._closing:
+            self._close(timeout)
+
+    def _close(self, timeout):
+        if not self._thread.is_alive():
+            return
+        p = self._publisher
+        try:
+            asyncio.run_coroutine_threadsafe(p.drain(True, timeout), p.loop).result()
+        finally:
+            p.loop.call_soon_threadsafe(self._stop.set)
+            self._thread.join()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

@@ -2,6 +2,7 @@ FROM rust:1.97.1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
+COPY proto/ proto/
 RUN cargo build --locked --release -p bayou-engine
 
 FROM debian:bookworm-slim
@@ -10,5 +11,5 @@ COPY LICENSE NOTICE /usr/share/doc/bayoudb/
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/bayou-engine /usr/local/bin/bayou-engine
 USER 10001:10001
-EXPOSE 8080
+EXPOSE 8080 9090
 ENTRYPOINT ["bayou-engine"]

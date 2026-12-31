@@ -210,7 +210,7 @@ impl EngineState {
 /// the acknowledged-write bound moved to `bayou-clickhouse`'s
 /// `write_concurrency`.
 #[derive(Clone)]
-struct BodyAdmission(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
+pub(crate) struct BodyAdmission(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
 
 impl BodyAdmission {
     fn new(permit: OwnedSemaphorePermit) -> Self {
@@ -224,7 +224,7 @@ impl BodyAdmission {
 }
 
 /// Acquire one body-admission permit per request and hand it to the handler.
-async fn body_admission(
+pub(crate) async fn body_admission(
     State(state): State<EngineState>,
     mut request: Request,
     next: Next,
@@ -333,10 +333,9 @@ async fn ingest(
     RawQuery(raw_query): RawQuery,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let storage = match snapshot.storage.as_ref() {
-        None => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error": {"code": "storage_not_configured", "message": "ClickHouse storage is not configured"}}))).into_response(),
-        Some(storage) if !storage.is_ready() => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error": {"code": "storage_unavailable", "message": "ClickHouse storage is not ready"}}))).into_response(),
-        Some(storage) => storage,
+    let storage = match ready_storage(&snapshot) {
+        Ok(storage) => storage,
+        Err(e) => return e.into_response(),
     };
     let ingest_options = match parse_ingest_options(raw_query.as_deref()) {
         Ok(options) => options,
@@ -348,6 +347,77 @@ async fn ingest(
         Err(rejection) => return body_rejection(&rejection),
     };
 
+    match publish(
+        &state,
+        &snapshot,
+        storage,
+        body_admission.map(|v| v.0),
+        body,
+        ingest_options,
+        emit_telemetry,
+    )
+    .await
+    {
+        Ok(report) => {
+            let status = StatusCode::from_u16(report.http_status()).unwrap_or(StatusCode::OK);
+            (status, Json(report)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+pub(crate) enum PublishError {
+    Invalid(BatchError),
+    Rows(BatchEvaluationError, bool),
+    Unavailable(&'static str, &'static str),
+    ArchiveLimit,
+}
+
+impl IntoResponse for PublishError {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::Invalid(e) => return request_rejection(&e),
+            Self::Rows(e, emit) => return extracted_rows_rejection(e, emit),
+            Self::Unavailable(code, msg) => (StatusCode::SERVICE_UNAVAILABLE, code, msg),
+            Self::ArchiveLimit => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "archive_limit_exceeded",
+                "Split the batch or reduce overlapping archived descriptors",
+            ),
+        };
+        (
+            status,
+            Json(serde_json::json!({"error":{"code":code,"message":message}})),
+        )
+            .into_response()
+    }
+}
+
+pub(crate) fn ready_storage(
+    snapshot: &RuntimeSnapshot,
+) -> Result<&crate::storage::RuntimeStorage, PublishError> {
+    match snapshot.storage.as_deref() {
+        None => Err(PublishError::Unavailable(
+            "storage_not_configured",
+            "ClickHouse storage is not configured",
+        )),
+        Some(storage) if !storage.is_ready() => Err(PublishError::Unavailable(
+            "storage_unavailable",
+            "ClickHouse storage is not ready",
+        )),
+        Some(storage) => Ok(storage),
+    }
+}
+
+pub(crate) async fn publish(
+    state: &EngineState,
+    snapshot: &RuntimeSnapshot,
+    storage: &crate::storage::RuntimeStorage,
+    body_admission: Option<BodyAdmission>,
+    body: Bytes,
+    ingest_options: IngestOptions,
+    emit_telemetry: bool,
+) -> Result<IngestReport, PublishError> {
     // `Variable` is Rc-backed and intentionally !Send. Keep it in this scope
     // and drop it before the ClickHouse await so the axum future remains Send.
     let request_millis = now_unix_millis();
@@ -361,7 +431,7 @@ async fn ingest(
             sampling.then_some(snapshot.sampling.as_ref()),
         ) {
             Ok(batch) => batch,
-            Err(error) => return request_rejection(&error),
+            Err(error) => return Err(PublishError::Invalid(error)),
         };
         if emit_telemetry {
             telemetry::record_batch(batch.accepted, &batch.rejected);
@@ -381,7 +451,7 @@ async fn ingest(
         let accepted = batch.accepted;
         let extracted = match batch.extracted {
             Ok(extracted) => extracted,
-            Err(error) => return extracted_rows_rejection(error, emit_telemetry),
+            Err(error) => return Err(PublishError::Rows(error, emit_telemetry)),
         };
         for row in crate::summary::extraction(tenant, request_millis, &extracted) {
             state.summary_queue.enqueue(&storage.summary_writer, row);
@@ -396,7 +466,7 @@ async fn ingest(
                 if let Some(hours) = snapshot.archive_retention.get(descriptor) {
                     archive_bytes = archive_bytes.saturating_add(raw.len() + 256);
                     if archive_bytes > 32 * 1024 * 1024 || archive.len() >= 100_000 {
-                        return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"error":{"code":"archive_limit_exceeded","message":"Split the batch or reduce overlapping archived descriptors"}}))).into_response();
+                        return Err(PublishError::ArchiveLimit);
                     }
                     archive.push(bayou_clickhouse::ArchiveRow {
                         tenant_id: tenant.to_owned(),
@@ -411,7 +481,7 @@ async fn ingest(
         }
         let samples = PendingSamples {
             entries: plan_samples_from(
-                &snapshot,
+                snapshot,
                 &state.sample_limiter,
                 sampling,
                 |index, source| {
@@ -432,7 +502,10 @@ async fn ingest(
         (accepted, rejected, extracted, samples, archive)
     };
     if storage.archive.write(&archive).await.is_err() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":{"code":"archive_write_failed","message":"Archive acknowledgement failed; metric writes were not attempted. Retrying may duplicate archived events."}}))).into_response();
+        return Err(PublishError::Unavailable(
+            "archive_write_failed",
+            "Archive acknowledgement failed; metric writes were not attempted. Retrying may duplicate archived events.",
+        ));
     }
     // Body buffered and parsed; the `Variable` intermediates are already gone
     // (the block above scoped them out). Release the body-memory admission
@@ -441,7 +514,7 @@ async fn ingest(
     // `None` only when `ingest` is reached outside the router's admission layer
     // (unit calls); releasing nothing then is correct.
     if let Some(admission) = &body_admission {
-        admission.0.release();
+        admission.release();
     }
     drop(body);
     if emit_telemetry {
@@ -474,7 +547,7 @@ async fn ingest(
     let mut report = IngestReport::build(accepted, rejected, &extracted.row_events, &outcome);
     if let Some(request) = ingest_options.diagnostics {
         report.diagnostics = Some(build_ingest_diagnostics(
-            &snapshot,
+            snapshot,
             &extracted,
             &samples.entries,
             &outcome,
@@ -508,8 +581,7 @@ async fn ingest(
         );
     }
 
-    let status = StatusCode::from_u16(report.http_status()).unwrap_or(StatusCode::OK);
-    (status, Json(report)).into_response()
+    Ok(report)
 }
 /// A request owns the reservations until it hands them to the sample queue.
 /// Early failure or cancellation needs to return only those unsubmitted slots.
@@ -541,8 +613,16 @@ struct DiagnosticRequest {
     descriptor_id: Option<DescriptorId>,
 }
 
+impl IngestOptions {
+    pub(crate) fn producer(async_insert_mode: AsyncInsertMode) -> Self {
+        Self {
+            diagnostics: None,
+            async_insert_mode,
+        }
+    }
+}
 #[derive(Debug)]
-struct IngestOptions {
+pub(crate) struct IngestOptions {
     diagnostics: Option<DiagnosticRequest>,
     async_insert_mode: AsyncInsertMode,
 }
@@ -2491,4 +2571,44 @@ mod tests {
             assert!(StatusCode::from_u16(status).is_ok());
         }
     }
+}
+
+#[tokio::test]
+async fn admission_is_shared_by_transports_and_does_not_block_probes() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    let state = EngineState::unconfigured();
+    let permits = state
+        .body_admission
+        .clone()
+        .acquire_many_owned(MAX_IN_FLIGHT_REQUESTS as u32)
+        .await
+        .unwrap();
+    let http = router(state.clone());
+    let grpc = crate::grpc::router(state.clone());
+    let post = |path| Request::post(path).body(Body::empty()).unwrap();
+    let mut producer = Box::pin(http.clone().oneshot(post("/ingest")));
+    let mut publish = Box::pin(grpc.oneshot(post("/bayou.ingest.v1.IngestService/Publish")));
+    tokio::select! {
+        biased;
+        _ = &mut producer => panic!("HTTP bypassed body admission"),
+        _ = &mut publish => panic!("gRPC bypassed body admission"),
+        _ = tokio::task::yield_now() => {}
+    }
+    assert_eq!(
+        http.oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    drop(permits);
+    let (http, grpc) = tokio::join!(producer, publish);
+    assert_eq!(http.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(grpc.unwrap().headers()["grpc-status"], "14");
+    assert_eq!(
+        state.body_admission.available_permits(),
+        MAX_IN_FLIGHT_REQUESTS
+    );
 }

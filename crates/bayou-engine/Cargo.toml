@@ -19,6 +19,9 @@ bayou-clickhouse = { path = "../bayou-clickhouse" }
 anyhow.workspace = true
 arc-swap.workspace = true
 axum.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rust_decimal.workspace = true
@@ -47,3 +50,7 @@ hegeltest.workspace = true
 bayou-testkit = { path = "../bayou-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 flate2.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+protoc-bin-vendored.workspace = true

@@ -1,0 +1,138 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from bayoudb import AsyncClient, BatchOptions, Client, DeliveryError, QueueFull
+from bayoudb import ingest_pb2 as wire
+from bayoudb.client import _receipts
+
+fixture = json.loads(
+    Path(__file__).resolve().parents[1].joinpath("conformance.json").read_text()
+)
+live = pytest.mark.skipif(
+    "BAYOU_TEST_ENDPOINT" not in os.environ, reason="use sdks/run.py"
+)
+config = {
+    "endpoint": os.getenv("BAYOU_TEST_ENDPOINT"),
+    "api_key": os.getenv("BAYOU_TEST_KEY"),
+    "tls": False,
+}
+
+
+def test_partial():
+    report = wire.PublishResponse(accepted=2)
+    report.groups.add(event_indices=[0], committed=True)
+    report.groups.add(event_indices=[0, 1], retryable=True)
+    report.retry.event_indices.append(0)
+    report.retry.note = "duplicates possible"
+    a, b = _receipts(report, 2)
+    assert a.status == "partial" and a.retry_note == "duplicates possible"
+    assert b.status == "failed" and not b.retry_note
+
+
+def test_reject_invalid_configuration():
+    with pytest.raises(ValueError):
+        BatchOptions(max_events=10001)
+
+
+@live
+def test_sync():
+    with Client(
+        **config, batching=BatchOptions(max_events=3, linger_ms=1000), compression=True
+    ) as client:
+        futures = client.publish_many(fixture["events"])
+        with pytest.raises(DeliveryError) as err:
+            client.flush(5)
+        assert err.value.count == 1
+        results = [f.result() for f in futures]
+        assert [r.status for r in results] == fixture["statuses"]
+        assert [r.index for r in results] == fixture["indices"]
+        assert results[2].code == "numeric_out_of_range"
+    with pytest.raises(RuntimeError):
+        client.publish({})
+
+
+@live
+def test_async():
+    async def run():
+        async with AsyncClient(
+            **config, ack="buffered", batching=BatchOptions(queue_events=1)
+        ) as client:
+            event = {"value": 1}
+            future = client.publish(event)
+            event.clear()
+            with pytest.raises(QueueFull):
+                client.publish({})
+            other = await asyncio.wait_for(client.publish_wait(event), 5)
+            assert (await future).status == "buffered"
+            assert other.status == "nothing_to_write"
+            with pytest.raises(ValueError):
+                client.publish({"v": float("nan")})
+            r = client.publish({})
+            r.cancel()
+            await client.flush(5)
+
+    asyncio.run(run())
+
+
+@live
+def test_byte_limit_and_close():
+    with Client(**config, batching=BatchOptions(max_bytes=6, linger_ms=1000)) as client:
+        futures = client.publish_many([{}, {}, {"value": 2}])
+    assert [f.result().index for f in futures] == [0, 0, 0]
+
+
+def test_shutdown_deadline():
+    client = Client(
+        "127.0.0.1:1", "byu_test", tls=False, batching=BatchOptions(linger_ms=60000)
+    )
+    receipt = client.publish({})
+    with pytest.raises(TimeoutError):
+        client.close(timeout=0)
+    assert receipt.result().status == "unknown"
+
+
+def test_order_capacity_and_deadline(monkeypatch):
+    async def run():
+        from types import SimpleNamespace
+
+        import bayoudb.client as module
+
+        clock = [0.0]
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        batches = []
+        gate = asyncio.Event()
+
+        async def rpc(request, **kwargs):
+            body = json.loads(request.json)
+            entries = body if isinstance(body, list) else [body]
+            batches.append(entries)
+            if entries[0]["id"] == 0:
+                await gate.wait()
+            return wire.PublishResponse(accepted=len(entries))
+
+        async with AsyncClient(
+            "localhost:1",
+            "key",
+            tls=False,
+            batching=BatchOptions(queue_events=4, max_events=2, linger_ms=10),
+        ) as client:
+            client._publisher.rpc = rpc
+            with pytest.raises(QueueFull):
+                client.publish_many([{}] * 5)
+            a = client.publish({"id": 0})
+            clock[0] = 0.009
+            b = client.publish({"id": 1})
+            c = client.publish({"id": 2})
+            clock[0] = 0.020
+            d = client.publish({"id": 3})
+            assert (await asyncio.wait_for(c, 1)).index == 0
+            assert not a.done()
+            gate.set()
+            await client.flush(1)
+            assert [f.result().index for f in [a, b, c, d]] == [0, 1, 0, 0]
+            assert [[e["id"] for e in batch] for batch in batches] == [[0, 1], [2], [3]]
+
+    asyncio.run(run())

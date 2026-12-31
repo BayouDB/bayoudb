@@ -40,3 +40,8 @@ docker/grafana/
 
 # Local development storage encryption key
 .local/
+
+# Producer SDK builds
+sdks/*/dist/
+sdks/python/.venv/
+.pytest_cache/

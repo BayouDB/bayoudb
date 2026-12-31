@@ -1,0 +1,154 @@
+"""Bounded bursts against the shared engine fixture. See docs/benchmarks/grpc.md."""
+
+import asyncio
+import concurrent.futures
+import http.client
+import json
+import os
+import resource
+import threading
+import time
+
+import grpc
+from bayoudb import AsyncClient, BatchOptions, Client
+from bayoudb import ingest_pb2 as wire
+
+endpoint = os.environ["BAYOU_TEST_ENDPOINT"]
+key = os.environ["BAYOU_TEST_KEY"]
+ack = os.getenv("ACK", "committed")
+linger = int(os.getenv("LINGER", "5"))
+concurrency = int(os.getenv("CONCURRENCY", "4"))
+event = {"value": 42.5, "region": "us", "eventName": "checkout"}
+auth = "Bearer " + key
+clock = time.perf_counter
+connections = threading.local()
+
+
+def measure(name, count, begin, cpu, timings, calls):
+    elapsed = clock() - begin
+    timings.sort()
+    print(
+        json.dumps(
+            {
+                "client": name,
+                "ack": ack,
+                "batch": size,
+                "linger": linger,
+                "concurrency": concurrency,
+                "events": count,
+                "events_s": round(count / elapsed),
+                "rpc_s": round(calls / elapsed, 2),
+                "mean_batch": round(count / calls, 2),
+                "cpu_ms": round(1000 * (time.process_time() - cpu)),
+                "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                "latency_ms": [
+                    round(timings[int(q * (len(timings) - 1))] * 1000, 2)
+                    for q in (0.5, 0.95, 0.99)
+                ],
+            }
+        ),
+        flush=True,
+    )
+
+
+def baseline(name, count):
+    channel = grpc.insecure_channel(endpoint)
+    rpc = channel.unary_unary(
+        "/bayou.ingest.v1.IngestService/Publish",
+        request_serializer=wire.PublishRequest.SerializeToString,
+        response_deserializer=wire.PublishResponse.FromString,
+    )
+
+    def send(n):
+        data = json.dumps([event] * n, separators=(",", ":")).encode()
+        if name == "http":
+            if not hasattr(connections, "http"):
+                connections.http = http.client.HTTPConnection(endpoint, timeout=30)
+            conn = connections.http
+            conn.request("POST", "/ingest?ack=" + ack, data, {"Authorization": auth})
+            response = conn.getresponse()
+            assert response.status == 200 and json.loads(response.read())["rows"] == n
+        else:
+            report = rpc(
+                wire.PublishRequest(json=data, ack=1 if ack == "committed" else 2),
+                metadata=(("authorization", auth),),
+                timeout=30,
+            )
+            assert report.rows == n and report.delivery in (
+                wire.DELIVERY_COMMITTED,
+                wire.DELIVERY_BUFFERED,
+            )
+        return clock() - begin
+
+    with concurrent.futures.ThreadPoolExecutor(concurrency) as workers, channel:
+        begin = clock()
+        send(1)
+        begin, cpu = clock(), time.process_time()
+        timings = list(
+            workers.map(send, [min(size, count - i) for i in range(0, count, size)])
+        )
+        measure(name, count, begin, cpu, timings, len(timings))
+
+
+def sync(count, opts):
+    with Client(**opts) as client:
+        client.publish(event).result()
+        begin, cpu = clock(), time.process_time()
+        timings = []
+
+        def complete(f):
+            timings.append(clock() - begin)
+
+        futures = []
+        for _ in range(count):
+            future = client.publish(event)
+            future.add_done_callback(complete)
+            futures.append(future)
+        client.flush()
+        measure(
+            "sync",
+            count,
+            begin,
+            cpu,
+            timings,
+            sum(f.result().index == 0 for f in futures),
+        )
+
+
+async def aio(count, opts):
+    async with AsyncClient(**opts) as client:
+        await client.publish(event)
+        begin, cpu = clock(), time.process_time()
+        timings = []
+        futures = []
+        for _ in range(count):
+            future = client.publish(event)
+            future.add_done_callback(lambda f: timings.append(clock() - begin))
+            futures.append(future)
+        await client.flush()
+        await asyncio.sleep(0)
+        measure(
+            "asyncio",
+            count,
+            begin,
+            cpu,
+            timings,
+            sum(f.result().index == 0 for f in futures),
+        )
+
+
+for size in map(int, os.getenv("BATCHES", "1,100,1000,10000").split(",")):
+    count = int(os.getenv("EVENTS", "100" if size == 1 else "10000"))
+    opts = {
+        "endpoint": endpoint,
+        "api_key": key,
+        "tls": False,
+        "ack": ack,
+        "batching": BatchOptions(
+            max_events=size, linger_ms=linger, concurrency=concurrency
+        ),
+    }
+    baseline("http", count)
+    baseline("grpc", count)
+    sync(count, opts)
+    asyncio.run(aio(count, opts))
