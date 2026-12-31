@@ -14,7 +14,7 @@ type PlannedSample = (SampleRow, Reservation);
 
 #[derive(Clone)]
 pub struct SampleQueue {
-    sender: SyncSender<(SampleWriter, Vec<PlannedSample>)>,
+    sender: SyncSender<(SampleWriter, Vec<PlannedSample>, bool)>,
     limiter: SamplingLimiter,
 }
 
@@ -36,20 +36,26 @@ impl SampleQueue {
         F: Fn(&SampleWriter, &[SampleRow]) -> Result<(), String> + Send + 'static,
     {
         let (sender, receiver) =
-            sync_channel::<(SampleWriter, Vec<PlannedSample>)>(SAMPLE_QUEUE_CAPACITY);
+            sync_channel::<(SampleWriter, Vec<PlannedSample>, bool)>(SAMPLE_QUEUE_CAPACITY);
         let worker_limiter = limiter.clone();
         std::thread::Builder::new()
             .name("bayou-sample-writer".to_owned())
             .spawn(move || {
-                while let Ok((writer, samples)) = receiver.recv() {
+                while let Ok((writer, samples, emit)) = receiver.recv() {
                     let rows: Vec<_> = samples.iter().map(|(row, _)| row.clone()).collect();
                     match write(&writer, &rows) {
-                        Ok(()) => telemetry::record_samples_written(rows.len()),
+                        Ok(()) => {
+                            if emit {
+                                telemetry::record_samples_written(rows.len());
+                            }
+                        }
                         Err(error) => {
                             for (_, reservation) in samples {
                                 worker_limiter.release(reservation);
                             }
-                            telemetry::record_sample_write_failure(rows.len());
+                            if emit {
+                                telemetry::record_sample_write_failure(rows.len());
+                            }
                             tracing::warn!(
                                 samples = rows.len(),
                                 error,
@@ -64,21 +70,22 @@ impl SampleQueue {
     }
 
     /// Transfers ownership to the worker without waiting for ClickHouse.
-    pub fn enqueue(&self, writer: SampleWriter, samples: Vec<PlannedSample>) {
+    pub fn enqueue(&self, writer: SampleWriter, samples: Vec<PlannedSample>, emit: bool) {
         if samples.is_empty() {
             return;
         }
-        if let Err(error) = self.sender.try_send((writer, samples)) {
+        if let Err(error) = self.sender.try_send((writer, samples, emit)) {
             let samples = match error {
-                TrySendError::Full((_, samples)) | TrySendError::Disconnected((_, samples)) => {
-                    samples
-                }
+                TrySendError::Full((_, samples, _))
+                | TrySendError::Disconnected((_, samples, _)) => samples,
             };
             let count = samples.len();
             for (_, reservation) in samples {
                 self.limiter.release(reservation);
             }
-            telemetry::record_sample_write_failure(count);
+            if emit {
+                telemetry::record_sample_write_failure(count);
+            }
             tracing::warn!(
                 samples = count,
                 "best-effort sample queue unavailable; reservations released"
@@ -163,6 +170,7 @@ mod tests {
             queue.enqueue(
                 writer,
                 vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())],
+                true,
             );
         }
         for expected in ["Basic b2xkOnNlY3JldA==", "Basic bmV3OnNlY3JldA=="] {
@@ -188,6 +196,7 @@ mod tests {
         queue.enqueue(
             SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
             vec![(sample(), limiter.reserve_at(first_scope, 7, 1).unwrap())],
+            true,
         );
         started_rx
             .recv_timeout(std::time::Duration::from_secs(1))
@@ -197,6 +206,7 @@ mod tests {
             queue.enqueue(
                 SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
                 vec![(sample(), limiter.reserve_at(scope, 7, 1).unwrap())],
+                true,
             );
         }
 
@@ -204,6 +214,7 @@ mod tests {
         queue.enqueue(
             SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
             vec![(sample(), limiter.reserve_at(overflow_scope, 7, 1).unwrap())],
+            true,
         );
         assert!(
             limiter.reserve_at(overflow_scope, 7, 2).is_ok(),
@@ -225,6 +236,7 @@ mod tests {
         queue.enqueue(
             SampleWriter::new(bayou_clickhouse::ClickHouseConfig::default()).unwrap(),
             vec![(sample(), reservation)],
+            true,
         );
         failed_rx
             .recv_timeout(std::time::Duration::from_secs(1))

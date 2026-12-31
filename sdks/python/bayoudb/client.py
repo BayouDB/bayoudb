@@ -393,7 +393,7 @@ class _Publisher:
         for (future, _), result in zip(batch, results):
             self._finish(future, result)
 
-    def _finish(self, future, result):
+    def _finish(self, future, result, callbacks=None):
         with self.lock:
             if future not in self.pending:
                 return
@@ -409,10 +409,11 @@ class _Publisher:
                 future.set_result(result)
             self._signal_waiters()
         if isinstance(future, _ReceiptFuture):
-            if threading.current_thread() is self.worker:
-                future.dispatch_callbacks()
-            else:
-                self.loop.call_soon_threadsafe(future.dispatch_callbacks)
+            if future._on_delivery:
+                if callbacks is None:
+                    future.dispatch_callbacks()
+                else:
+                    callbacks.append(future)
         else:
             self.changed.set()
 
@@ -476,8 +477,16 @@ class _Publisher:
             pending = [
                 (future, index) for future, (_, _, index) in self.pending.items()
             ]
+        callbacks = []
         for future, index in pending:
-            self._finish(future, Receipt("unknown", index, "shutdown"))
+            self._finish(future, Receipt("unknown", index, "shutdown"), callbacks)
+        if callbacks:
+
+            def dispatch():
+                for future in callbacks:
+                    future.dispatch_callbacks()
+
+            self.loop.call_soon_threadsafe(dispatch)
 
     async def disconnect(self):
         for task in self.tasks:
@@ -664,20 +673,30 @@ class Client:
         if not owner:
             return shutdown.result(timeout=_remaining(deadline))
         try:
+            interrupted = True
             try:
                 p.wait_sync(p.capture(True, deadline), deadline)
+                interrupted = False
+            except DeliveryError:
+                interrupted = False
+                raise
             finally:
                 p.closed = True
                 p.aborting = True
-                if p.acquire(deadline):
-                    try:
-                        p.abort_pending()
-                    finally:
-                        p.lock.release()
+                if interrupted:
+                    # The worker may itself be busy in a user callback. Settle
+                    # outstanding futures independently, then stop its loop.
+                    def cleanup():
+                        try:
+                            p.abort_pending()
+                        finally:
+                            p.loop.call_soon_threadsafe(self._stop.set)
+
+                    threading.Thread(
+                        target=cleanup, name="bayoudb-shutdown", daemon=True
+                    ).start()
                 else:
-                    # Do not wait past the caller deadline for a bulk admission.
-                    p.loop.call_soon_threadsafe(p.abort_pending)
-                p.loop.call_soon_threadsafe(self._stop.set)
+                    p.loop.call_soon_threadsafe(self._stop.set)
                 self._thread.join(_remaining(deadline))
         except BaseException as error:
             shutdown.set_exception(error)

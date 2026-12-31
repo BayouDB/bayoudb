@@ -95,7 +95,7 @@ impl IngestService for Producer {
             .remove::<BodyAdmission>()
             .ok_or_else(|| Status::internal("missing_admission"))?;
         let emit = extensions.get::<auth::DogfoodPrincipal>().is_none();
-        let storage = app::ready_storage(&snapshot).map_err(|e| status(e, emit))?;
+        let storage = app::ready_storage(&snapshot).map_err(status)?;
         if msg.json.len() > MAX_BODY_BYTES {
             if emit {
                 telemetry::record_request_rejected(app::BODY_TOO_LARGE);
@@ -117,14 +117,14 @@ impl IngestService for Producer {
             emit,
         )
         .await
-        .map_err(|e| status(e, emit))?;
+        .map_err(status)?;
         Ok(tonic::Response::new(report.into()))
     }
 }
 
-fn status(error: PublishError, emit: bool) -> Status {
+fn status(error: PublishError) -> Status {
     match error {
-        PublishError::Invalid(e) => {
+        PublishError::Invalid(e, emit) => {
             if emit {
                 telemetry::record_request_rejected(e.code());
             }
@@ -225,7 +225,7 @@ fn internal_rejections_do_not_feed_telemetry_back_into_ingestion() {
         for emit in [false, true] {
             let error = crate::Batch::parse(b"{").unwrap_err();
             assert_eq!(
-                status(PublishError::Invalid(error), emit).message(),
+                status(PublishError::Invalid(error, emit)).message(),
                 "body_not_json"
             );
             assert_eq!(count.load(Ordering::Relaxed), usize::from(emit));

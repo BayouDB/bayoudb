@@ -344,7 +344,7 @@ async fn ingest(
     let emit_telemetry = should_emit_telemetry(dogfood.is_some());
     let body = match body {
         Ok(body) => body,
-        Err(rejection) => return body_rejection(&rejection),
+        Err(rejection) => return body_rejection(&rejection, emit_telemetry),
     };
 
     match publish(
@@ -367,7 +367,7 @@ async fn ingest(
 }
 
 pub(crate) enum PublishError {
-    Invalid(BatchError),
+    Invalid(BatchError, bool),
     Rows(BatchEvaluationError, bool),
     Unavailable(&'static str, &'static str),
     ArchiveLimit,
@@ -376,7 +376,7 @@ pub(crate) enum PublishError {
 impl IntoResponse for PublishError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
-            Self::Invalid(e) => return request_rejection(&e),
+            Self::Invalid(e, emit) => return request_rejection(&e, emit),
             Self::Rows(e, emit) => return extracted_rows_rejection(e, emit),
             Self::Unavailable(code, msg) => (StatusCode::SERVICE_UNAVAILABLE, code, msg),
             Self::ArchiveLimit => (
@@ -431,7 +431,7 @@ pub(crate) async fn publish(
             sampling.then_some(snapshot.sampling.as_ref()),
         ) {
             Ok(batch) => batch,
-            Err(error) => return Err(PublishError::Invalid(error)),
+            Err(error) => return Err(PublishError::Invalid(error, emit_telemetry)),
         };
         if emit_telemetry {
             telemetry::record_batch(batch.accepted, &batch.rejected);
@@ -484,6 +484,7 @@ pub(crate) async fn publish(
                 snapshot,
                 &state.sample_limiter,
                 sampling,
+                emit_telemetry,
                 |index, source| {
                     (
                         batch.elements[source].get(),
@@ -558,9 +559,11 @@ pub(crate) async fn publish(
     // Sample storage is independent of producer acknowledgement. The bounded
     // worker owns both rows and reservations; this call never waits for its
     // ClickHouse request and releases immediately if the queue is saturated.
-    state
-        .sample_queue
-        .enqueue(storage.sample_writer.clone(), samples.into_queue_entries());
+    state.sample_queue.enqueue(
+        storage.sample_writer.clone(),
+        samples.into_queue_entries(),
+        emit_telemetry,
+    );
 
     // The failure reaches an operator as well as the producer. No disk
     // buffering, no retry loop, no silent drop — reporting it *is* the design
@@ -974,11 +977,13 @@ struct RequestError {
     message: String,
 }
 
-fn request_rejection(error: &BatchError) -> Response {
+fn request_rejection(error: &BatchError, emit: bool) -> Response {
     let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
     // Counted as a rejected *request*, not as rejected events: a body that did
     // not parse has no knowable element count. See `telemetry`.
-    telemetry::record_request_rejected(error.code());
+    if emit {
+        telemetry::record_request_rejected(error.code());
+    }
     tracing::warn!(code = error.code(), error = %error, "request rejected");
     (
         status,
@@ -1041,7 +1046,7 @@ fn extracted_rows_rejection(error: BatchEvaluationError, emit_telemetry: bool) -
 /// The status is the rejection's own rather than a status this function
 /// chooses, so a body that is unreadable for some other reason keeps axum's
 /// `400` and does not present as a size problem.
-fn body_rejection(rejection: &BytesRejection) -> Response {
+fn body_rejection(rejection: &BytesRejection, emit: bool) -> Response {
     let (code, message) = match rejection {
         BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_)) => (
             BODY_TOO_LARGE,
@@ -1056,7 +1061,9 @@ fn body_rejection(rejection: &BytesRejection) -> Response {
         _ => (BODY_UNREADABLE, rejection.body_text()),
     };
 
-    telemetry::record_request_rejected(code);
+    if emit {
+        telemetry::record_request_rejected(code);
+    }
     tracing::warn!(code, error = %message, "request rejected");
 
     (
@@ -1101,6 +1108,7 @@ fn plan_samples(
         snapshot,
         limiter,
         sampling_enabled,
+        true,
         |i, _| (events[i].raw(), Some(events[i].value())),
         extracted,
         now_millis,
@@ -1113,6 +1121,7 @@ fn plan_samples_from<'a>(
     snapshot: &RuntimeSnapshot,
     limiter: &SamplingLimiter,
     sampling_enabled: bool,
+    emit: bool,
     event_at: impl Fn(usize, usize) -> (&'a str, Option<&'a zen_types::variable::Variable>),
     extracted: &Extracted,
     now_millis: i64,
@@ -1124,7 +1133,7 @@ fn plan_samples_from<'a>(
     let mut exact_scopes = std::collections::HashSet::new();
     let mut rows = Vec::new();
     for (index, resolution) in extracted.resolutions.iter().enumerate() {
-        if resolution.descriptor_ids.is_empty() {
+        if emit && resolution.descriptor_ids.is_empty() {
             telemetry::record_unmatched_events(1);
         }
         if !sampling_enabled {
@@ -1165,7 +1174,9 @@ fn plan_samples_from<'a>(
             continue;
         }
         if raw.len() > MAX_SAMPLE_PAYLOAD_BYTES {
-            telemetry::record_sample_oversize_skip();
+            if emit {
+                telemetry::record_sample_oversize_skip();
+            }
             continue;
         }
         for (root, kind, scope_id, scope) in scopes {
@@ -1178,7 +1189,9 @@ fn plan_samples_from<'a>(
             let key = match kind {
                 SampleScopeKind::Descriptor => {
                     if scope.key_paths.is_empty() && !exact_scopes.insert(scope_id) {
-                        telemetry::record_sample_quota_skip();
+                        if emit {
+                            telemetry::record_sample_quota_skip();
+                        }
                         continue;
                     }
                     debug_assert!(value.is_some() || scope.key_paths.is_empty());
@@ -1208,12 +1221,16 @@ fn plan_samples_from<'a>(
             let reservation = match limiter.reserve_at(root, key.hash, now_millis) {
                 Ok(reservation) => reservation,
                 Err(SampleSkip::Quota) => {
-                    telemetry::record_sample_quota_skip();
+                    if emit {
+                        telemetry::record_sample_quota_skip();
+                    }
                     continue;
                 }
                 Err(SampleSkip::KeyCardinality) => {
                     exact_scopes.remove(&scope_id);
-                    telemetry::record_sample_key_cardinality_skip();
+                    if emit {
+                        telemetry::record_sample_key_cardinality_skip();
+                    }
                     continue;
                 }
             };
@@ -1937,6 +1954,7 @@ mod tests {
                 &snapshot,
                 &SamplingLimiter::default(),
                 true,
+                true,
                 |_, i| (result.elements[i].get(), None),
                 &result.extracted.unwrap(),
                 1000,
@@ -2551,6 +2569,35 @@ mod tests {
         // Authentication still runs in the route layer; this predicate grants
         // no access and controls only the handler's metric callsites.
         assert_eq!(DOGFOOD_HEADER, "x-bayou-otel-dogfood");
+    }
+
+    #[test]
+    fn internal_requests_suppress_rejection_and_unmatched_metrics() {
+        let snapshot = empty_indexed_snapshot(1, Vec::new());
+        let batch = crate::Batch::parse(b"{}").unwrap();
+        let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1).unwrap();
+        for emit in [false, true] {
+            let (recorded, status) = capture_with(EnvFilter::new("bayou::metrics=info"), || {
+                plan_samples_from(
+                    &snapshot,
+                    &SamplingLimiter::default(),
+                    false,
+                    emit,
+                    |_, _| unreachable!(),
+                    &extracted,
+                    1000,
+                );
+                request_rejection(&crate::Batch::parse(b"{").unwrap_err(), emit).status()
+            });
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                recorded
+                    .by_code(REQUESTS_REJECTED, "body_not_json")
+                    .is_some(),
+                emit
+            );
+            assert_eq!(recorded.events().len(), if emit { 2 } else { 0 });
+        }
     }
 
     #[test]

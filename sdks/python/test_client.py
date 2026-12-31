@@ -498,8 +498,7 @@ def test_busy_worker_cannot_extend_sync_deadlines():
         with pytest.raises(asyncio.TimeoutError):
             client.close(0.02)
         assert time.monotonic() - begin < 0.5
-        assert all(f.done() for f in receipts)
-        assert [f.result().index for f in receipts] == [0, 1]
+        assert [f.result(0.5).index for f in receipts] == [0, 1]
     finally:
         release.set()
         client._thread.join(2)
@@ -690,3 +689,78 @@ def test_cancelled_send_settles_receipts(before_start):
         ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_blocking_admission_wakes_on_delivery_and_close(monkeypatch, closing):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    waiting = threading.Event()
+    release = asyncio.Event()
+
+    async def rpc(*args, **kwargs):
+        await release.wait()
+        return wire.PublishResponse(accepted=1)
+
+    c = Client(
+        "localhost:1",
+        "key",
+        tls=False,
+        batching=BatchOptions(queue_events=1, max_events=1),
+    )
+    c._publisher.rpc = rpc
+    wait = c._publisher.lock.wait
+
+    def signal(*args):
+        waiting.set()
+        return wait(*args)
+
+    monkeypatch.setattr(c._publisher.lock, "wait", signal)
+    first = c.publish({})
+    with ThreadPoolExecutor(1) as pool:
+        second = pool.submit(c.publish_wait, {})
+        try:
+            assert waiting.wait(2)
+            assert not second.done()
+            if closing:
+                with pytest.raises(asyncio.TimeoutError):
+                    c.close(0)
+                with pytest.raises(RuntimeError, match="closed"):
+                    second.result(2)
+                assert first.result(2).status == "unknown"
+            else:
+                c._publisher.loop.call_soon_threadsafe(release.set)
+                assert first.result(2).status == "nothing_to_write"
+                assert second.result(2).result(2).status == "nothing_to_write"
+        finally:
+            if not closing:
+                c.close(2)
+
+
+def test_shutdown_cleanup_runs_outside_expired_deadline(monkeypatch):
+    import threading
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+
+    async def stall(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    c._publisher.rpc = stall
+    original = c._publisher.abort_pending
+    threads = []
+
+    def record():
+        threads.append(threading.current_thread())
+        original()
+
+    monkeypatch.setattr(c._publisher, "abort_pending", record)
+    receipts = c.publish_many([{}] * 20000)
+    pumped = threading.Event()
+    c._publisher.loop.call_soon_threadsafe(pumped.set)
+    assert pumped.wait(2)
+    with pytest.raises(asyncio.TimeoutError):
+        c.close(0)
+    assert receipts[-1].result(5).status == "unknown"
+    assert threading.current_thread() not in threads
+    assert all(f.result(2).index == i % 1000 for i, f in enumerate(receipts))
