@@ -38,9 +38,13 @@ impl SampleQueue {
         let (sender, receiver) =
             sync_channel::<(SampleWriter, Vec<PlannedSample>, bool)>(SAMPLE_QUEUE_CAPACITY);
         let worker_limiter = limiter.clone();
+        #[cfg(test)]
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::Builder::new()
             .name("bayou-sample-writer".to_owned())
             .spawn(move || {
+                #[cfg(test)]
+                let _guard = tracing::dispatcher::set_default(&dispatch);
                 while let Ok((writer, samples, emit)) = receiver.recv() {
                     let rows: Vec<_> = samples.iter().map(|(row, _)| row.clone()).collect();
                     match write(&writer, &rows) {
@@ -221,6 +225,57 @@ mod tests {
             "queue-full path retained a reservation it did not accept"
         );
         release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn internal_samples_are_written_and_failed_reservations_released_without_metrics() {
+        use crate::telemetry::capture::{SAMPLE_WRITE_FAILURES, SAMPLES_WRITTEN, capture_with};
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::Duration;
+        for emit in [false, true] {
+            let limiter = SamplingLimiter::default();
+            let scope = QuotaRoot::Unmatched(uuid::Uuid::from_u128(1));
+            let (recorded, ()) = capture_with(
+                tracing_subscriber::EnvFilter::new("bayou::metrics=info"),
+                || {
+                    let (tx, rx) = sync_channel(2);
+                    let queue = SampleQueue::with_writer(limiter.clone(), move |_, rows| {
+                        tx.send(rows[0].key_hash).unwrap();
+                        if rows[0].key_hash == 7 {
+                            Ok(())
+                        } else {
+                            Err("injected failure".into())
+                        }
+                    });
+                    for key_hash in [7, 8] {
+                        queue.enqueue(
+                            SampleWriter::new(Default::default()).unwrap(),
+                            vec![(
+                                SampleRow {
+                                    key_hash,
+                                    ..sample()
+                                },
+                                limiter.reserve_at(scope, key_hash, 1).unwrap(),
+                            )],
+                            emit,
+                        );
+                    }
+                    drop(queue);
+                    let timeout = Duration::from_secs(2);
+                    assert_eq!(rx.recv_timeout(timeout), Ok(7));
+                    assert_eq!(rx.recv_timeout(timeout), Ok(8));
+                    // The worker drops its writer after recording both outcomes.
+                    assert_eq!(
+                        rx.recv_timeout(timeout),
+                        Err(RecvTimeoutError::Disconnected)
+                    );
+                },
+            );
+            assert!(limiter.reserve_at(scope, 7, 2).is_err());
+            assert!(limiter.reserve_at(scope, 8, 2).is_ok());
+            assert_eq!(recorded.u64(SAMPLES_WRITTEN), emit.then_some(1));
+            assert_eq!(recorded.u64(SAMPLE_WRITE_FAILURES), emit.then_some(1));
+        }
     }
 
     #[test]

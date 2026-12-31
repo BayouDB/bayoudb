@@ -2572,8 +2572,23 @@ mod tests {
     }
 
     #[test]
-    fn internal_requests_suppress_rejection_and_unmatched_metrics() {
-        let snapshot = empty_indexed_snapshot(1, Vec::new());
+    fn internal_requests_suppress_rejection_and_sampling_metrics() {
+        let snapshot = indexed_snapshot_with_sampling(
+            1,
+            vec![],
+            vec![],
+            crate::snapshot::SamplingConfiguration {
+                unmatched: Some((
+                    uuid::Uuid::from_u128(123),
+                    crate::snapshot::SamplingScope {
+                        ttl_hours: 24,
+                        key_paths: Arc::from([]),
+                    },
+                )),
+                ..Default::default()
+            },
+        );
+        let oversized = " ".repeat(MAX_SAMPLE_PAYLOAD_BYTES + 1);
         let batch = crate::Batch::parse(b"{}").unwrap();
         let extracted = evaluate_batch(&snapshot.schedule, batch.events(), 1).unwrap();
         for emit in [false, true] {
@@ -2581,9 +2596,9 @@ mod tests {
                 plan_samples_from(
                     &snapshot,
                     &SamplingLimiter::default(),
-                    false,
+                    true,
                     emit,
-                    |_, _| unreachable!(),
+                    |_, _| (&oversized, None),
                     &extracted,
                     1000,
                 );
@@ -2596,7 +2611,11 @@ mod tests {
                     .is_some(),
                 emit
             );
-            assert_eq!(recorded.events().len(), if emit { 2 } else { 0 });
+            assert_eq!(
+                recorded.u64(crate::telemetry::capture::SAMPLE_OVERSIZE_SKIPS),
+                emit.then_some(1)
+            );
+            assert_eq!(recorded.events().len(), if emit { 3 } else { 0 });
         }
     }
 

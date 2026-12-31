@@ -95,7 +95,16 @@ async fn limit_and_ack_errors_are_stable() {
             client.clone()
         };
         for size in [max + 1, max + 128 * 1024] {
-            let err = sender.publish(request(vec![b' '; size])).await.unwrap_err();
+            let payload = prost::bytes::Bytes::from(vec![b' '; size]);
+            if size == max + 128 * 1024 {
+                // Exceeds tonic's frame limit (inflated limit with gzip).
+                let anonymous = request(payload.clone()).into_inner();
+                assert_eq!(
+                    sender.publish(anonymous).await.unwrap_err().code(),
+                    Code::Unauthenticated
+                );
+            }
+            let err = sender.publish(request(payload)).await.unwrap_err();
             assert_eq!(err.code(), Code::ResourceExhausted);
             assert_eq!(err.message(), "body_too_large");
         }
