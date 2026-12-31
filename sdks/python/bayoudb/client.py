@@ -730,7 +730,7 @@ class Client:
         if not self._closing.acquire(
             timeout=-1 if deadline is None else _remaining(deadline)
         ):
-            raise concurrent.futures.TimeoutError()
+            raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
         try:
             owner = self._shutdown is None
             if owner:
@@ -739,7 +739,11 @@ class Client:
         finally:
             self._closing.release()
         if not owner:
-            return shutdown.result(timeout=_remaining(deadline))
+            # Future.result(timeout) raises a different timeout on Python 3.10.
+            done, _ = concurrent.futures.wait([shutdown], timeout=_remaining(deadline))
+            if not done:
+                raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+            return shutdown.result()
         try:
             interrupted = True
             try:

@@ -530,7 +530,7 @@ def test_close_waits_for_owner_result_after_worker_exits(monkeypatch):
         owner = pool.submit(c.close)
         assert joined.wait(2)
         try:
-            with pytest.raises(concurrent.futures.TimeoutError):
+            with pytest.raises(asyncio.TimeoutError):
                 c.close(0.01)
         finally:
             release.set()
@@ -1083,7 +1083,7 @@ def test_zero_timeout_close_during_ownership_initialization():
         attempt = pool.submit(c.close, 0)
         done, _ = concurrent.futures.wait([attempt], timeout=1)
         assert attempt in done
-        with pytest.raises(concurrent.futures.TimeoutError):
+        with pytest.raises(asyncio.TimeoutError):
             attempt.result()
         assert c._shutdown is None
     c.close(2)
