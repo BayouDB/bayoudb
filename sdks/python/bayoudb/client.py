@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import grpc
@@ -344,12 +345,16 @@ class _Publisher:
                 else:
                     self.timer = self.loop.call_later(delay, self._pump)
             while self.ready and len(self.tasks) < self.options.concurrency:
-                task = self.loop.create_task(self._send(self.ready.popleft()))
+                batch = self.ready.popleft()
+                task = self.loop.create_task(self._send(batch))
                 self.tasks.add(task)
-                task.add_done_callback(self._done)
+                task.add_done_callback(partial(self._done, batch))
 
-    def _done(self, task):
+    def _done(self, batch, task):
         self.tasks.discard(task)
+        if task.cancelled():
+            for index, (future, _) in enumerate(batch):
+                self._finish(future, Receipt("unknown", index, "cancelled"))
         self._pump()
 
     async def _send(self, batch):
@@ -533,8 +538,23 @@ class _Publisher:
             self.lock.release()
 
 
+def _deadline(timeout):
+    if timeout is None:
+        return None
+    if (
+        not isinstance(timeout, (int, float))
+        or not 0 <= timeout <= threading.TIMEOUT_MAX
+    ):
+        raise ValueError("timeout must be finite and within the supported timer range")
+    return time.monotonic() + timeout
+
+
 def _remaining(deadline):
-    return None if deadline is None else max(0, deadline - time.monotonic())
+    return (
+        None
+        if deadline is None
+        else min(threading.TIMEOUT_MAX, max(0, deadline - time.monotonic()))
+    )
 
 
 class AsyncClient:
@@ -565,9 +585,11 @@ class AsyncClient:
         return asyncio.gather(*self._publisher.enqueue_many(events))
 
     async def flush(self, timeout=None):
+        _deadline(timeout)
         await self._publisher.drain(timeout=timeout)
 
     async def close(self, timeout=None):
+        _deadline(timeout)
         if self._shutdown is None:
             self._shutdown = asyncio.create_task(self._publisher.drain(True, timeout))
             await asyncio.shield(self._shutdown)
@@ -623,14 +645,14 @@ class Client:
     def flush(self, timeout=None):
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot flush from a receipt callback")
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = _deadline(timeout)
         p = self._publisher
         p.wait_sync(p.capture(False, deadline), deadline)
 
     def close(self, timeout=None):
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot close from a receipt callback")
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = _deadline(timeout)
         p = self._publisher
         with self._closing:
             owner = self._shutdown is None

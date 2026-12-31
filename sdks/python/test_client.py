@@ -637,3 +637,56 @@ def test_one_rpc_slot_serializes_batches():
             assert sent == [1, 2]
 
     asyncio.run(run())
+
+
+def test_invalid_timeout_does_not_claim_shutdown():
+    import threading
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+
+    async def rpc(*args, **kwargs):
+        return wire.PublishResponse(accepted=1)
+
+    c._publisher.rpc = rpc
+    receipt = c.publish({})
+    for invalid in (float("inf"), threading.TIMEOUT_MAX * 2, float("nan"), -1):
+        with pytest.raises(ValueError):
+            c.close(invalid)
+        with pytest.raises(ValueError):
+            c.flush(invalid)
+    c.close(2)
+    assert receipt.result().status == "nothing_to_write"
+
+
+@pytest.mark.parametrize("before_start", [False, True])
+def test_cancelled_send_settles_receipts(before_start):
+    async def run():
+        started = asyncio.Event()
+
+        async def rpc(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(max_events=2)
+        )
+        p = c._publisher
+        p.rpc = rpc
+        receipts = c.publish_many([{}, {}])
+        if before_start:
+            p._pump()
+        else:
+            await started.wait()
+        (task,) = p.tasks
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not p.pending
+        with pytest.raises(DeliveryError) as error:
+            await c.close(1)
+        assert error.value.count == 2
+        assert [(r.index, r.status) for r in await receipts] == [
+            (0, "unknown"),
+            (1, "unknown"),
+        ]
+
+    asyncio.run(run())

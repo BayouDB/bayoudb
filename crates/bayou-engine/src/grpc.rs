@@ -32,6 +32,10 @@ async fn authorize(State(state): State<EngineState>, mut request: Request, next:
     if !auth::authenticate(&state, &mut request) {
         return Status::unauthenticated(auth::UNAUTHORIZED_CODE).into_http();
     }
+    let emit = request
+        .extensions()
+        .get::<auth::DogfoodPrincipal>()
+        .is_none();
     let response = next.run(request).await;
     // Tonic rejects oversize frames before invoking Publish. Normalize its
     // wire-size and inflated-size failures to the producer limit code.
@@ -42,7 +46,9 @@ async fn authorize(State(state): State<EngineState>, mut request: Request, next:
                     .message()
                     .starts_with("Error decompressing: size limit")))
     {
-        telemetry::record_request_rejected(app::BODY_TOO_LARGE);
+        if emit {
+            telemetry::record_request_rejected(app::BODY_TOO_LARGE);
+        }
         return Status::resource_exhausted(app::BODY_TOO_LARGE).into_http();
     }
     response
@@ -88,9 +94,12 @@ impl IngestService for Producer {
         let permit = extensions
             .remove::<BodyAdmission>()
             .ok_or_else(|| Status::internal("missing_admission"))?;
-        let storage = app::ready_storage(&snapshot).map_err(status)?;
+        let emit = extensions.get::<auth::DogfoodPrincipal>().is_none();
+        let storage = app::ready_storage(&snapshot).map_err(|e| status(e, emit))?;
         if msg.json.len() > MAX_BODY_BYTES {
-            telemetry::record_request_rejected(app::BODY_TOO_LARGE);
+            if emit {
+                telemetry::record_request_rejected(app::BODY_TOO_LARGE);
+            }
             return Err(Status::resource_exhausted(app::BODY_TOO_LARGE));
         }
         let ack = match v1::AckMode::try_from(msg.ack) {
@@ -105,18 +114,20 @@ impl IngestService for Producer {
             Some(permit),
             msg.json,
             IngestOptions::producer(ack),
-            extensions.get::<auth::DogfoodPrincipal>().is_none(),
+            emit,
         )
         .await
-        .map_err(status)?;
+        .map_err(|e| status(e, emit))?;
         Ok(tonic::Response::new(report.into()))
     }
 }
 
-fn status(error: PublishError) -> Status {
+fn status(error: PublishError, emit: bool) -> Status {
     match error {
         PublishError::Invalid(e) => {
-            telemetry::record_request_rejected(e.code());
+            if emit {
+                telemetry::record_request_rejected(e.code());
+            }
             if e.http_status() == 413 {
                 Status::resource_exhausted(e.code())
             } else {
@@ -190,4 +201,34 @@ impl From<IngestReport> for PublishResponse {
             }),
         }
     }
+}
+
+#[test]
+fn internal_rejections_do_not_feed_telemetry_back_into_ingestion() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::{Layer, prelude::*};
+    struct Counter(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> Layer<S> for Counter {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == telemetry::METRICS_TARGET {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let count = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(Counter(count.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        for emit in [false, true] {
+            let error = crate::Batch::parse(b"{").unwrap_err();
+            assert_eq!(
+                status(PublishError::Invalid(error), emit).message(),
+                "body_not_json"
+            );
+            assert_eq!(count.load(Ordering::Relaxed), usize::from(emit));
+        }
+    });
 }
