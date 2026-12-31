@@ -510,10 +510,21 @@ class _Publisher:
 
     def wait_sync(self, window, deadline):
         # An Event needs no admission lock to wake after a deadline.
-        completed = window.ready.wait(_remaining(deadline))
-        if not self.acquire(deadline):
-            self.loop.call_soon_threadsafe(self.retire, window, False)
-            raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+        try:
+            completed = window.ready.wait(_remaining(deadline))
+            if not self.acquire(deadline):
+                raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+        except BaseException:
+            # A cancelled waiter must not block every later flush. If admission
+            # is busy, let the worker transfer failures after the lock clears.
+            if self.lock.acquire(blocking=False):
+                try:
+                    self.retire(window, False)
+                finally:
+                    self.lock.release()
+            else:
+                self.loop.call_soon_threadsafe(self.retire, window, False)
+            raise
         try:
             self.retire(window, completed)
             if not completed:

@@ -587,3 +587,53 @@ def test_rpc_deadline_frees_capacity():
         with pytest.raises(DeliveryError) as error:
             c.flush()
         assert error.value.count == 1
+
+
+def test_interrupted_flush_transfers_failures(monkeypatch):
+    async def fail(*args, **kwargs):
+        raise ValueError("lost")
+
+    def interrupt(timeout):
+        raise KeyboardInterrupt
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
+    c._publisher.rpc = fail
+    assert c.publish({}).result(2).status == "unknown"
+    monkeypatch.setattr(c._publisher.current.ready, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        c.flush()
+    with pytest.raises(DeliveryError) as err:
+        c.close(1)
+    assert err.value.count == 1
+
+
+def test_one_rpc_slot_serializes_batches():
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+        sent = []
+
+        async def rpc(request, **kwargs):
+            sent.append(json.loads(request.json)["id"])
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        async with AsyncClient(
+            "localhost:1",
+            "key",
+            tls=False,
+            batching=BatchOptions(max_events=1, concurrency=1),
+        ) as c:
+            c._publisher.rpc = rpc
+            receipts = c.publish_many([{"id": 1}, {"id": 2}])
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.sleep(0)
+                assert sent == [1]
+            finally:
+                gate.set()
+            assert [r.status for r in await receipts] == ["nothing_to_write"] * 2
+            assert sent == [1, 2]
+
+    asyncio.run(run())
