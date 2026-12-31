@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -76,6 +77,15 @@ def tls_proxy(env):
         publish = upstream.unary_unary(f"/{service}/Publish")
 
         def forward(data, context):
+            # Reserved test payload. Never forward stalled requests to storage.
+            if b'"stall_rpc":true' in data:
+                cancelled = threading.Event()
+                context.add_callback(cancelled.set)
+                (
+                    path / ("stalled-node" if b'"node":true' in data else "stalled")
+                ).touch()
+                cancelled.wait(5)
+                context.abort(grpc.StatusCode.UNAVAILABLE, "test stall expired")
             token = dict(context.invocation_metadata())["authorization"]
             return publish(data, metadata=(("authorization", token),), timeout=5)
 

@@ -504,3 +504,86 @@ def test_busy_worker_cannot_extend_sync_deadlines():
         release.set()
         client._thread.join(2)
     assert not client._thread.is_alive()
+
+
+def test_close_waits_for_owner_result_after_worker_exits(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    c = Client("localhost:1", "key", tls=False)
+
+    async def fail(*args, **kwargs):
+        raise ValueError("lost")
+
+    c._publisher.rpc = fail
+    c.publish({}).result(2)
+    joined = threading.Event()
+    release = threading.Event()
+    join = c._thread.join
+
+    def pause(timeout):
+        join(timeout)
+        joined.set()
+        release.wait(2)
+
+    monkeypatch.setattr(c._thread, "join", pause)
+    with ThreadPoolExecutor(1) as pool:
+        owner = pool.submit(c.close)
+        assert joined.wait(2)
+        try:
+            with pytest.raises(concurrent.futures.TimeoutError):
+                c.close(0.01)
+        finally:
+            release.set()
+        with pytest.raises(DeliveryError):
+            owner.result(2)
+
+
+def test_deadline_includes_admission_lock():
+    import threading
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    receipt = c.publish({})
+    busy = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with c._publisher.lock:
+            busy.set()
+            release.wait(1)
+
+    worker = threading.Thread(target=hold)
+    worker.start()
+    assert busy.wait(2)
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            c.flush(0.01)
+        with pytest.raises(asyncio.TimeoutError):
+            c.close(0.01)
+        assert worker.is_alive()
+    finally:
+        release.set()
+        worker.join()
+    assert receipt.result(2).status == "unknown"
+    c._thread.join(2)
+    assert not c._thread.is_alive()
+
+
+@live
+def test_rpc_deadline_frees_capacity():
+    ca = Path(os.environ["BAYOU_TEST_CA"])
+    with Client(
+        os.environ["BAYOU_TEST_TLS"],
+        config["api_key"],
+        ca_certificates=ca.read_bytes(),
+        timeout=0.5,
+        batching=BatchOptions(queue_events=1, max_events=1),
+    ) as c:
+        assert c.publish({}).result(3).status == "nothing_to_write"
+        receipt = c.publish({"stall_rpc": True}).result(3)
+        assert ca.with_name("stalled").exists()
+        assert receipt.status == "unknown"
+        assert c.publish({}).result(3).status == "nothing_to_write"
+        with pytest.raises(DeliveryError) as error:
+            c.flush()
+        assert error.value.count == 1

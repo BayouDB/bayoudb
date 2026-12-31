@@ -391,3 +391,32 @@ test("observed failure survives a timed out flush exactly once", async (t) => {
   );
   await client.close();
 });
+
+live("RPC deadline releases capacity without closing the client", async () => {
+  const fs = require("node:fs");
+  const marker = require("node:path").join(
+    require("node:path").dirname(process.env.BAYOU_TEST_CA),
+    "stalled-node",
+  );
+  const client = new BayouClient({
+    endpoint: process.env.BAYOU_TEST_TLS,
+    apiKey: config.apiKey,
+    caCertificates: fs.readFileSync(process.env.BAYOU_TEST_CA),
+    timeoutMs: 500,
+    batching: { maxEvents: 1, queueEvents: 1 },
+  });
+  try {
+    assert.equal((await client.publish({})).status, "nothing_to_write");
+    const receipt = await client.publish({ stall_rpc: true, node: true });
+    assert.ok(fs.existsSync(marker));
+    assert.equal(receipt.status, "unknown");
+    assert.match(receipt.code, /deadline/i);
+    assert.equal((await client.publish({})).status, "nothing_to_write");
+    await assert.rejects(
+      client.flush(),
+      (e) => e instanceof DeliveryError && e.count === 1,
+    );
+  } finally {
+    await client.close();
+  }
+});

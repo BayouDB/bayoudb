@@ -5,7 +5,7 @@ import math
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import grpc
@@ -66,6 +66,7 @@ class Receipt:
 
 @dataclass(eq=False)
 class _FailureWindow:
+    ready: threading.Event = field(default_factory=threading.Event)
     through: int = 0
     count: int = 0
     first: Receipt | None = None
@@ -220,6 +221,7 @@ class _Publisher:
         self.batch_size = 2
         self.ready = deque()
         self.closed = False
+        self.aborting = False
         self.barriers = []
         self.current = _FailureWindow()
         self.tasks = set()
@@ -272,6 +274,7 @@ class _Publisher:
             ):
                 raise QueueFull()
             encoded.append(data)
+        futures = [self._future(sync) for _ in encoded]
         with self.lock:
             if self.closed:
                 raise RuntimeError("closed")
@@ -280,7 +283,16 @@ class _Publisher:
                 or len(encoded) + len(self.pending) > self.options.queue_events
             ):
                 raise QueueFull()
-            return [self.enqueue(data, sync) for data in encoded]
+            for data, future in zip(encoded, futures):
+                self._append(data, future)
+            return futures
+
+    def _future(self, sync):
+        if not sync:
+            return self.loop.create_future()
+        future = _ReceiptFuture(self.worker, self.lock)
+        future.set_running_or_notify_cancel()
+        return future
 
     def enqueue(self, data, sync=False, wait=False):
         opts = self.options
@@ -296,32 +308,32 @@ class _Publisher:
                 self.lock.wait()
             if self.closed:
                 raise RuntimeError("closed")
-            future = (
-                _ReceiptFuture(self.worker, self.lock)
-                if sync
-                else self.loop.create_future()
-            )
-            if sync:
-                future.set_running_or_notify_cancel()
-            if self.batch and time.monotonic() >= self.deadline:
-                self._seal()
-            if self.batch_size + len(data) + bool(self.batch) > opts.max_bytes:
-                self._seal()
-            if not self.batch:
-                self.deadline = time.monotonic() + opts.linger_ms / 1000
-                self._schedule()
-            self.batch_size += len(data) + bool(self.batch)
-            self.batch.append((future, data))
-            self.sequence += 1
-            self.pending[future] = (len(data), self.sequence, len(self.batch) - 1)
-            self.size += len(data)
-            if len(self.batch) >= opts.max_events or self.batch_size >= opts.max_bytes:
-                self._seal()
+            future = self._future(sync)
+            self._append(data, future)
             return future
+
+    def _append(self, data, future):
+        opts = self.options
+        if self.batch and time.monotonic() >= self.deadline:
+            self._seal()
+        if self.batch_size + len(data) + bool(self.batch) > opts.max_bytes:
+            self._seal()
+        if not self.batch:
+            self.deadline = time.monotonic() + opts.linger_ms / 1000
+            self._schedule()
+        self.batch_size += len(data) + bool(self.batch)
+        self.batch.append((future, data))
+        self.sequence += 1
+        self.pending[future] = (len(data), self.sequence, len(self.batch) - 1)
+        self.size += len(data)
+        if len(self.batch) >= opts.max_events or self.batch_size >= opts.max_bytes:
+            self._seal()
 
     def _pump(self):
         with self.lock:
             self.scheduled = False
+            if self.aborting:
+                return
             if self.timer:
                 self.timer.cancel()
                 self.timer = None
@@ -390,7 +402,7 @@ class _Publisher:
                 window.first = window.first or result
             if not future.cancelled():
                 future.set_result(result)
-            self.lock.notify_all()
+            self._signal_waiters()
         if isinstance(future, _ReceiptFuture):
             if threading.current_thread() is self.worker:
                 future.dispatch_callbacks()
@@ -399,9 +411,21 @@ class _Publisher:
         else:
             self.changed.set()
 
-    def capture(self, close):
+    def _signal_waiters(self):
+        self.lock.notify_all()
+        if self.barriers and self.complete(self.barriers[0]):
+            self.barriers[0].ready.set()
+
+    def acquire(self, deadline):
+        return self.lock.acquire(
+            timeout=-1 if deadline is None else _remaining(deadline)
+        )
+
+    def capture(self, close, deadline=None):
         # Seal under the same lock as admission, before yielding to the worker.
-        with self.lock:
+        if not self.acquire(deadline):
+            raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+        try:
             if self.closed:
                 raise RuntimeError("closed")
             if close:
@@ -412,7 +436,11 @@ class _Publisher:
             window.through = self.sequence
             self.barriers.append(window)
             self.current = _FailureWindow()
+            if self.complete(window):
+                window.ready.set()
             return window
+        finally:
+            self.lock.release()
 
     def complete(self, window):
         # Dict insertion order identifies the oldest outstanding event.
@@ -431,13 +459,15 @@ class _Publisher:
                 following = self.barriers[i] if i < len(self.barriers) else self.current
                 following.count += window.count
                 following.first = window.first or following.first
-            self.lock.notify_all()
+            self._signal_waiters()
         if completed and window.first:
             raise DeliveryError(window.count, window.first)
 
     def abort_pending(self):
         with self.lock:
+            self.batch.clear()
             self.ready.clear()
+            self.lock.notify_all()
             pending = [
                 (future, index) for future, (_, _, index) in self.pending.items()
             ]
@@ -479,17 +509,17 @@ class _Publisher:
                     await self.disconnect()
 
     def wait_sync(self, window, deadline):
-        # A busy event loop cannot delay the caller's deadline.
-        completed = False
+        # An Event needs no admission lock to wake after a deadline.
+        completed = window.ready.wait(_remaining(deadline))
+        if not self.acquire(deadline):
+            self.loop.call_soon_threadsafe(self.retire, window, False)
+            raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
         try:
-            with self.lock:
-                completed = self.lock.wait_for(
-                    lambda: self.complete(window), _remaining(deadline)
-                )
-                if not completed:
-                    raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
-        finally:
             self.retire(window, completed)
+            if not completed:
+                raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+        finally:
+            self.lock.release()
 
 
 def _remaining(deadline):
@@ -584,7 +614,7 @@ class Client:
             raise RuntimeError("cannot flush from a receipt callback")
         deadline = None if timeout is None else time.monotonic() + timeout
         p = self._publisher
-        p.wait_sync(p.capture(False), deadline)
+        p.wait_sync(p.capture(False, deadline), deadline)
 
     def close(self, timeout=None):
         if threading.current_thread() is self._thread:
@@ -594,18 +624,26 @@ class Client:
         with self._closing:
             owner = self._shutdown is None
             if owner:
-                window = p.capture(True)
                 self._shutdown = concurrent.futures.Future()
-            elif not self._thread.is_alive():
+            elif self._shutdown.done():
                 return
             shutdown = self._shutdown
         if not owner:
             return shutdown.result(timeout=_remaining(deadline))
         try:
             try:
-                p.wait_sync(window, deadline)
+                p.wait_sync(p.capture(True, deadline), deadline)
             finally:
-                p.abort_pending()
+                p.closed = True
+                p.aborting = True
+                if p.acquire(deadline):
+                    try:
+                        p.abort_pending()
+                    finally:
+                        p.lock.release()
+                else:
+                    # Do not wait past the caller deadline for a bulk admission.
+                    p.loop.call_soon_threadsafe(p.abort_pending)
                 p.loop.call_soon_threadsafe(self._stop.set)
                 self._thread.join(_remaining(deadline))
         except BaseException as error:
