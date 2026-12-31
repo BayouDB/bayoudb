@@ -543,3 +543,42 @@ test("bulk serialization failure admits no prefix", async (t) => {
   await pending;
   await client.close();
 });
+
+test("shutdown expiration during conversion abandons pending receipts", async (t) => {
+  const { client, calls } = stalled(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const pending = client.publish({});
+  const closing = client.close(20);
+  calls[0].callback(null, {
+    ...accepted,
+    get groups() {
+      now = 21;
+      return [];
+    },
+  });
+  await assert.rejects(closing, /close timeout/);
+  assert.equal((await pending).status, "unknown");
+});
+
+test("a completed RPC releases the only slot for the next batch", async (t) => {
+  const { client, calls } = stalled(t, { concurrency: 1, maxEvents: 1 });
+  const pending = client.publishMany([{ id: 1 }, { id: 2 }]);
+  const drain = client.flush(1000);
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [{ id: 1 }],
+  );
+  calls[0].callback(null, accepted);
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [{ id: 1 }, { id: 2 }],
+  );
+  calls[1].callback(null, accepted);
+  await drain;
+  assert.deepEqual(
+    (await pending).map((r) => r.status),
+    ["nothing_to_write", "nothing_to_write"],
+  );
+  await client.close();
+});

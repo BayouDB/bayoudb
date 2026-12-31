@@ -425,6 +425,9 @@ class _Publisher:
 
     def _finish(self, future, result, callbacks=None):
         with self.lock:
+            # Only shutdown cleanup may settle receipts after expiration.
+            if callbacks is None and self.shutdown_expired():
+                return
             if future not in self.pending:
                 return
             size, sequence, _ = self.pending.pop(future)

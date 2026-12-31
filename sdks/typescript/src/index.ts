@@ -348,9 +348,10 @@ export class BayouClient {
                 "extracted_rows_limit_exceeded",
                 "extracted_rows_bytes_limit_exceeded",
               ].includes(err.details));
-          batch.forEach((entry, index) =>
+          for (let index = 0; index < batch.length; index++) {
+            if (this.shutdownExpired()) return;
             this.finish(
-              entry,
+              batch[index],
               results?.[index] ?? {
                 index,
                 status: rejected ? "rejected" : "unknown",
@@ -358,8 +359,8 @@ export class BayouClient {
                 groups: [],
                 unwritableRows: [],
               },
-            ),
-          );
+            );
+          }
           this.finishBatch();
           this.calls.delete(call);
           this.pump();

@@ -1054,3 +1054,24 @@ def test_rejected_bulk_skips_receipt_allocation(monkeypatch):
     c.close(2)
     with pytest.raises(RuntimeError, match="closed"):
         c.publish_many([{}])
+
+
+def test_shutdown_deadline_between_receipt_callbacks(monkeypatch):
+    from types import SimpleNamespace
+
+    import bayoudb.client as module
+
+    clock = [0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+
+    async def rpc(*args, **kwargs):
+        return wire.PublishResponse(accepted=2)
+
+    c._publisher.rpc = rpc
+    first, second = c.publish_many([{}, {}])
+    first.add_done_callback(lambda _: clock.__setitem__(0, 1))
+    with pytest.raises(asyncio.TimeoutError):
+        c.close(0.1)
+    assert first.result(2).status == "nothing_to_write"
+    assert second.result(2).status == "unknown"
