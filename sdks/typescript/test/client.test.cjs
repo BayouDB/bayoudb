@@ -502,7 +502,7 @@ test("expired shutdown stops dispatch before promise cleanup", async (t) => {
 test("expired shutdown never dispatches a lingering batch", async (t) => {
   const { client, calls } = stalled(t, { maxEvents: 2, lingerMs: 60000 });
   const pending = client.publish({});
-  await assert.rejects(client.close(0), /timeout/);
+  await assert.rejects(client.close(0), /close timeout/);
   assert.equal(calls.length, 0);
   assert.equal((await pending).status, "unknown");
 });
@@ -515,7 +515,7 @@ test("late failure transfers past a delayed flush timer", async (t) => {
   const drain = client.flush(100);
   now = 101;
   calls[0].callback(new Error("lost"));
-  await assert.rejects(drain, /timeout/);
+  await assert.rejects(drain, /flush timeout/);
   await assert.rejects(client.flush(0), DeliveryError);
   await client.close();
 });

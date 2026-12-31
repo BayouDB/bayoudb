@@ -425,7 +425,7 @@ export class BayouClient {
         const next = this.barriers[i] ?? this.current;
         next.count += barrier.count;
         next.first = barrier.first ?? next.first;
-        reject(new Error("flush timeout"));
+        reject(new Error(shutdown ? "close timeout" : "flush timeout"));
       };
       const barrier = {
         ...window,
