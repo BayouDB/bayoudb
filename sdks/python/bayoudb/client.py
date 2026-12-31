@@ -4,7 +4,7 @@ import json
 import math
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -215,7 +215,7 @@ class _Publisher:
         )
         self.metadata = (("authorization", f"Bearer {api_key}"),)
         self.lock = threading.Condition()
-        self.pending = {}
+        self.pending = OrderedDict()
         self.sequence = 0
         self.size = 0
         self.batch = []
@@ -364,6 +364,10 @@ class _Publisher:
                 if len(batch) == 1
                 else b"[" + b",".join(d for _, d in batch) + b"]"
             )
+            # The worker can resume a queued task after a synchronous close
+            # has already abandoned its receipts. Check after JSON assembly.
+            if self.aborting:
+                return
             report = await self.rpc(
                 wire.PublishRequest(json=data, ack=self.ack),
                 timeout=self.timeout,
@@ -451,7 +455,7 @@ class _Publisher:
             self.lock.release()
 
     def complete(self, window):
-        # Dict insertion order identifies the oldest outstanding event.
+        # OrderedDict keeps the oldest pending lookup O(1) after prefix deletions.
         # Earlier waiters can still transfer failures if cancelled.
         with self.lock:
             return self.barriers[0] is window and (

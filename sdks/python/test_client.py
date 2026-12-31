@@ -834,3 +834,36 @@ def test_async_close_uses_original_deadline(monkeypatch):
         await c._publisher.cleanup
 
     asyncio.run(run())
+
+
+def test_expired_close_skips_scheduled_but_undispatched_rpc():
+    import threading
+
+    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
+    ready = threading.Event()
+    resume = threading.Event()
+    dispatched = threading.Event()
+    send = c._publisher._send
+
+    async def pause(batch):
+        ready.set()
+        resume.wait(5)
+        await send(batch)
+
+    async def rpc(*args, **kwargs):
+        dispatched.set()
+        return wire.PublishResponse(accepted=1)
+
+    c._publisher._send = pause
+    c._publisher.rpc = rpc
+    receipt = c.publish({})
+    try:
+        assert ready.wait(2)
+        with pytest.raises(asyncio.TimeoutError):
+            c.close(0)
+        assert receipt.result(2).status == "unknown"
+    finally:
+        resume.set()
+        c._thread.join(2)
+    assert not c._thread.is_alive()
+    assert not dispatched.is_set()
