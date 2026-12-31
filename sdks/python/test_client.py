@@ -194,7 +194,11 @@ def test_callback_cannot_wait_for_capacity(monkeypatch):
         first.add_done_callback(callback)
 
         # Detect an attempted blocking wait without hanging the worker.
-        def forbidden():
+        wait = c._publisher.lock.wait
+
+        def forbidden(timeout=None):
+            if timeout is not None:
+                return wait(timeout)
             blocked.append("blocked")
             raise QueueFull()
 
@@ -343,12 +347,11 @@ def test_sync_flush_captures_before_scheduling(monkeypatch):
 
     scheduled = threading.Event()
     resume = threading.Event()
-    original = asyncio.run_coroutine_threadsafe
 
-    def schedule(coro, loop):
+    def schedule(window, deadline):
         scheduled.set()
         resume.wait(3)
-        return original(coro, loop)
+        return original(window, deadline)
 
     async def rpc(request, **kwargs):
         if b"later" in request.json:
@@ -363,7 +366,8 @@ def test_sync_flush_captures_before_scheduling(monkeypatch):
     ) as c:
         c._publisher.rpc = rpc
         c.publish({})
-        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", schedule)
+        original = c._publisher.wait_sync
+        monkeypatch.setattr(c._publisher, "wait_sync", schedule)
         with ThreadPoolExecutor(1) as pool:
             flush = pool.submit(c.flush)
             assert scheduled.wait(2)
@@ -468,3 +472,35 @@ def test_cancelled_flush_transfers_failure_to_concurrent_close():
         assert err.value.count == 1
 
     asyncio.run(run())
+
+
+def test_busy_worker_cannot_extend_sync_deadlines():
+    import threading
+    import time
+
+    client = Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+    )
+    busy = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        busy.set()
+        release.wait(1)
+
+    client._publisher.loop.call_soon_threadsafe(hold)
+    assert busy.wait(2)
+    receipts = client.publish_many([{}, {}])
+    begin = time.monotonic()
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            client.flush(0.02)
+        with pytest.raises(asyncio.TimeoutError):
+            client.close(0.02)
+        assert time.monotonic() - begin < 0.5
+        assert all(f.done() for f in receipts)
+        assert [f.result().index for f in receipts] == [0, 1]
+    finally:
+        release.set()
+        client._thread.join(2)
+    assert not client._thread.is_alive()

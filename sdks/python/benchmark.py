@@ -117,8 +117,12 @@ def sync(count, opts):
         begin, cpu = clock(), time.process_time()
         timings = []
 
+        recorded = threading.Event()
+
         def complete(f):
             timings.append(clock() - begin)
+            if len(timings) == count:
+                recorded.set()
 
         futures = []
         for _ in range(count):
@@ -126,6 +130,7 @@ def sync(count, opts):
             future.add_done_callback(complete)
             futures.append(future)
         client.flush()
+        recorded.wait()
         measure(
             "sync",
             count,

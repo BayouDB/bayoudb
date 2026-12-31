@@ -136,9 +136,25 @@ def _serialize(event):
 class _ReceiptFuture(concurrent.futures.Future):
     """Never block the event loop that must deliver the next receipt."""
 
-    def __init__(self, worker):
+    def __init__(self, worker, lock):
         super().__init__()
         self._worker = worker
+        self._delivery_lock = lock
+        self._on_delivery = []
+
+    def add_done_callback(self, fn):
+        # Resolve under the admission lock so flush cannot outrun the receipt,
+        # but always run user callbacks after releasing that lock.
+        with self._delivery_lock:
+            if not self.done():
+                self._on_delivery.append(fn)
+                return
+        super().add_done_callback(fn)
+
+    def dispatch_callbacks(self):
+        callbacks, self._on_delivery = self._on_delivery, []
+        for callback in callbacks:
+            super().add_done_callback(callback)
 
     def _check_wait(self, timeout):
         if (
@@ -280,7 +296,11 @@ class _Publisher:
                 self.lock.wait()
             if self.closed:
                 raise RuntimeError("closed")
-            future = _ReceiptFuture(self.worker) if sync else self.loop.create_future()
+            future = (
+                _ReceiptFuture(self.worker, self.lock)
+                if sync
+                else self.loop.create_future()
+            )
             if sync:
                 future.set_running_or_notify_cancel()
             if self.batch and time.monotonic() >= self.deadline:
@@ -293,7 +313,7 @@ class _Publisher:
             self.batch_size += len(data) + bool(self.batch)
             self.batch.append((future, data))
             self.sequence += 1
-            self.pending[future] = (len(data), self.sequence)
+            self.pending[future] = (len(data), self.sequence, len(self.batch) - 1)
             self.size += len(data)
             if len(self.batch) >= opts.max_events or self.batch_size >= opts.max_bytes:
                 self._seal()
@@ -360,7 +380,7 @@ class _Publisher:
         with self.lock:
             if future not in self.pending:
                 return
-            size, sequence = self.pending.pop(future)
+            size, sequence, _ = self.pending.pop(future)
             self.size -= size
             if result.status not in ("committed", "buffered", "nothing_to_write"):
                 window = next(
@@ -368,72 +388,112 @@ class _Publisher:
                 )
                 window.count += 1
                 window.first = window.first or result
+            if not future.cancelled():
+                future.set_result(result)
             self.lock.notify_all()
-        if not future.cancelled():
-            future.set_result(result)
-        self.changed.set()
+        if isinstance(future, _ReceiptFuture):
+            if threading.current_thread() is self.worker:
+                future.dispatch_callbacks()
+            else:
+                self.loop.call_soon_threadsafe(future.dispatch_callbacks)
+        else:
+            self.changed.set()
 
-    def drain(self, close=False, timeout=None):
-        # Capture synchronously, before a producer thread yields to the loop.
+    def capture(self, close):
+        # Seal under the same lock as admission, before yielding to the worker.
         with self.lock:
+            if self.closed:
+                raise RuntimeError("closed")
             if close:
                 self.closed = True
                 self.lock.notify_all()
             self._seal()
-            barrier = self.sequence
             window = self.current
-            window.through = barrier
+            window.through = self.sequence
             self.barriers.append(window)
             self.current = _FailureWindow()
-        return self._wait_for_window(window, close, timeout)
+            return window
+
+    def complete(self, window):
+        # Dict insertion order identifies the oldest outstanding event.
+        # Earlier waiters can still transfer failures if cancelled.
+        with self.lock:
+            return self.barriers[0] is window and (
+                not self.pending
+                or next(iter(self.pending.values()))[1] > window.through
+            )
+
+    def retire(self, window, completed):
+        with self.lock:
+            i = self.barriers.index(window)
+            self.barriers.pop(i)
+            if not completed:
+                following = self.barriers[i] if i < len(self.barriers) else self.current
+                following.count += window.count
+                following.first = window.first or following.first
+            self.lock.notify_all()
+        if completed and window.first:
+            raise DeliveryError(window.count, window.first)
+
+    def abort_pending(self):
+        with self.lock:
+            self.ready.clear()
+            pending = [
+                (future, index) for future, (_, _, index) in self.pending.items()
+            ]
+        for future, index in pending:
+            self._finish(future, Receipt("unknown", index, "shutdown"))
+
+    async def disconnect(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.channel.close()
+
+    def drain(self, close=False, timeout=None):
+        return self._wait_for_window(self.capture(close), close, timeout)
 
     async def _wait_for_window(self, window, close, timeout):
         if close:
             self.changed.set()
 
-        def complete():
-            with self.lock:
-                # Dict insertion order identifies the oldest outstanding event.
-                # Earlier waiters can still transfer failures if cancelled.
-                return self.barriers[0] is window and (
-                    not self.pending
-                    or next(iter(self.pending.values()))[1] > window.through
-                )
-
         async def wait():
             while True:
                 self.changed.clear()
-                if complete():
+                if self.complete(window):
                     return
                 await self.changed.wait()
 
+        completed = False
         try:
-            if not complete():
+            if not self.complete(window):
                 await asyncio.wait_for(wait(), timeout)
-        except BaseException:
-            # Preserve unreported failures when a caller cancels or times out.
-            with self.lock:
-                i = self.barriers.index(window) + 1
-                following = self.barriers[i] if i < len(self.barriers) else self.current
-                following.count += window.count
-                following.first = window.first or following.first
-            raise
+            completed = True
         finally:
-            with self.lock:
-                self.barriers.remove(window)
             self.changed.set()
-            if close:
-                with self.lock:
-                    self.ready.clear()
-                    pending = list(self.pending)
-                for future in pending:
-                    self._finish(future, Receipt("unknown", -1, "shutdown"))
-                for task in self.tasks:
-                    task.cancel()
-                await asyncio.gather(*self.tasks, return_exceptions=True)
-                await self.channel.close()
-        if window.first:
-            raise DeliveryError(window.count, window.first)
+            try:
+                self.retire(window, completed)
+            finally:
+                if close:
+                    self.abort_pending()
+                    await self.disconnect()
+
+    def wait_sync(self, window, deadline):
+        # A busy event loop cannot delay the caller's deadline.
+        completed = False
+        try:
+            with self.lock:
+                completed = self.lock.wait_for(
+                    lambda: self.complete(window), _remaining(deadline)
+                )
+                if not completed:
+                    raise asyncio.TimeoutError()  # noqa: UP041 - distinct on Python 3.10
+        finally:
+            self.retire(window, completed)
+
+
+def _remaining(deadline):
+    return None if deadline is None else max(0, deadline - time.monotonic())
 
 
 class AsyncClient:
@@ -487,8 +547,10 @@ class Client:
         def run():
             async def main():
                 self._stop = asyncio.Event()
-                ready.set_result(_Publisher(endpoint, api_key, **options))
+                publisher = _Publisher(endpoint, api_key, **options)
+                ready.set_result(publisher)
                 await self._stop.wait()
+                await publisher.disconnect()
 
             try:
                 asyncio.run(main())
@@ -518,40 +580,38 @@ class Client:
         return self._publisher.enqueue_many(events, sync=True)
 
     def flush(self, timeout=None):
-        p = self._publisher
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot flush from a receipt callback")
-        with self._closing:
-            if self._shutdown is not None:
-                raise RuntimeError("closed")
-            draining = asyncio.run_coroutine_threadsafe(
-                p.drain(timeout=timeout), p.loop
-            )
-        draining.result()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        p = self._publisher
+        p.wait_sync(p.capture(False), deadline)
 
     def close(self, timeout=None):
         if threading.current_thread() is self._thread:
             raise RuntimeError("cannot close from a receipt callback")
+        deadline = None if timeout is None else time.monotonic() + timeout
         p = self._publisher
         with self._closing:
             owner = self._shutdown is None
             if owner:
-                self._shutdown = asyncio.run_coroutine_threadsafe(
-                    p.drain(True, timeout), p.loop
-                )
-                self._shutdown.add_done_callback(
-                    lambda _: p.loop.call_soon_threadsafe(self._stop.set)
-                )
+                window = p.capture(True)
+                self._shutdown = concurrent.futures.Future()
             elif not self._thread.is_alive():
                 return
             shutdown = self._shutdown
+        if not owner:
+            return shutdown.result(timeout=_remaining(deadline))
         try:
-            # The initiating drain owns its deadline and settles outstanding
-            # receipts before returning. Concurrent callers only bound their wait.
-            shutdown.result(timeout=None if owner else timeout)
-        finally:
-            if shutdown.done():
-                self._thread.join()
+            try:
+                p.wait_sync(window, deadline)
+            finally:
+                p.abort_pending()
+                p.loop.call_soon_threadsafe(self._stop.set)
+                self._thread.join(_remaining(deadline))
+        except BaseException as error:
+            shutdown.set_exception(error)
+            raise
+        shutdown.set_result(None)
 
     def __enter__(self):
         return self

@@ -143,6 +143,7 @@ interface FailureWindow {
   first?: Receipt;
 }
 interface Entry {
+  index: number;
   sequence: number;
   data: Buffer;
   resolve: (result: Receipt) => void;
@@ -275,7 +276,12 @@ export class BayouClient {
     const promise = new Promise<Receipt>((r) => {
       resolve = r;
     });
-    const entry = { data, resolve, sequence: ++this.sequence };
+    const entry = {
+      data,
+      resolve,
+      index: this.batch.length,
+      sequence: ++this.sequence,
+    };
     this.pending.add(entry);
     this.size += data.length;
     this.bytes += data.length + Number(!!this.batch.length);
@@ -427,7 +433,7 @@ export class BayouClient {
         this.ready.length = 0;
         for (const entry of this.pending)
           this.finish(entry, {
-            index: -1,
+            index: entry.index,
             status: "unknown",
             code: "shutdown",
             groups: [],

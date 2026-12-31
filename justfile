@@ -299,6 +299,7 @@ demo *args: check-tools
         caddy validate --config scripts/demo.Caddyfile --adapter caddyfile
     fi
     export BAYOU_ENGINE_ADDR="0.0.0.0:${engine_port}"
+    export BAYOU_ENGINE_GRPC_ADDR="127.0.0.1:0"
     local_engine_origin="http://127.0.0.1:${engine_port}"
     export BAYOU_VALIDATION_INGEST_URL="${local_engine_origin}/ingest/validation"
     export BAYOU_PUBLIC_INGEST_URL="http://${demo_host}:${engine_port}/ingest"

@@ -361,3 +361,33 @@ test("flush reports the original failure even if the caller edits its receipt", 
   );
   await client.close();
 });
+
+test("shutdown preserves batch indices for active and queued entries", async (t) => {
+  const { client } = stalled(t, {
+    concurrency: 1,
+    maxEvents: 2,
+    lingerMs: 60000,
+  });
+  const receipts = client.publishMany([{}, {}, {}, {}]);
+  await assert.rejects(client.close(1), /timeout/);
+  assert.deepEqual(
+    (await receipts).map((r) => r.index),
+    [0, 1, 0, 1],
+  );
+});
+test("observed failure survives a timed out flush exactly once", async (t) => {
+  const { client, calls } = stalled(t);
+  client.publishMany([{}, {}]);
+  const flush = client.flush(1);
+  calls[0].callback(new Error("lost"));
+  await assert.rejects(flush, /timeout/);
+  calls[1].callback(null, accepted);
+  await assert.rejects(
+    client.flush(),
+    (e) =>
+      e instanceof DeliveryError &&
+      e.count === 1 &&
+      e.first.status === "unknown",
+  );
+  await client.close();
+});
