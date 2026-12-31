@@ -372,6 +372,7 @@ class _Publisher:
                 self.lock.notify_all()
                 self.changed.set()
             self._seal()
+            pending_at_start = bool(self.pending)
             barrier = self.sequence
             window = self.current
             window.through = barrier
@@ -392,7 +393,8 @@ class _Publisher:
                 await self.changed.wait()
 
         try:
-            await asyncio.wait_for(wait(), timeout)
+            if pending_at_start:
+                await asyncio.wait_for(wait(), timeout)
         except BaseException:
             # Preserve unreported failures when a caller cancels or times out.
             i = self.barriers.index(window) + 1
@@ -419,6 +421,7 @@ class _Publisher:
 class AsyncClient:
     def __init__(self, endpoint: str, api_key: str, **options):
         self._publisher = _Publisher(endpoint, api_key, **options)
+        self._shutdown = None
 
     def publish(self, event: dict[str, Any]) -> asyncio.Future[Receipt]:
         return self._publisher.enqueue(_serialize(event))
@@ -444,7 +447,12 @@ class AsyncClient:
         await self._publisher.drain(timeout=timeout)
 
     async def close(self, timeout=None):
-        await self._publisher.drain(True, timeout)
+        if self._shutdown is None:
+            self._publisher.closed = True
+            self._shutdown = asyncio.create_task(self._publisher.drain(True, timeout))
+            await asyncio.shield(self._shutdown)
+        else:
+            await asyncio.wait_for(asyncio.shield(self._shutdown), timeout)
 
     async def __aenter__(self):
         return self

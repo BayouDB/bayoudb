@@ -24,8 +24,7 @@ clock = time.perf_counter
 connections = threading.local()
 
 
-def measure(name, count, begin, cpu, timings, calls):
-    elapsed = clock() - begin
+def measure(name, count, elapsed, cpu_seconds, timings, calls):
     timings.sort()
     print(
         json.dumps(
@@ -39,7 +38,7 @@ def measure(name, count, begin, cpu, timings, calls):
                 "events_s": round(count / elapsed),
                 "rpc_s": round(calls / elapsed, 2),
                 "mean_batch": round(count / calls, 2),
-                "cpu_ms": round(1000 * (time.process_time() - cpu)),
+                "cpu_ms": round(1000 * cpu_seconds),
                 "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                 "latency_ms": [
                     round(timings[int(q * (len(timings) - 1))] * 1000, 2)
@@ -93,7 +92,14 @@ def baseline(name, count):
         timings = list(
             workers.map(send, [min(size, count - i) for i in range(0, count, size)])
         )
-        measure(name, count, begin, cpu, timings, len(timings))
+        measure(
+            name,
+            count,
+            clock() - begin,
+            time.process_time() - cpu,
+            timings,
+            len(timings),
+        )
 
 
 def sync(count, opts):
@@ -114,8 +120,8 @@ def sync(count, opts):
         measure(
             "sync",
             count,
-            begin,
-            cpu,
+            clock() - begin,
+            time.process_time() - cpu,
             timings,
             sum(f.result().index == 0 for f in futures),
         )
@@ -136,8 +142,8 @@ async def aio(count, opts):
         measure(
             "asyncio",
             count,
-            begin,
-            cpu,
+            clock() - begin,
+            time.process_time() - cpu,
             timings,
             sum(f.result().index == 0 for f in futures),
         )

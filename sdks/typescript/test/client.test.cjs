@@ -250,3 +250,23 @@ test("resource limits distinguish known rejection from ambiguous errors", async 
   );
   await client.close();
 });
+
+live("TLS requires the private test CA", async () => {
+  const base = {
+    endpoint: process.env.BAYOU_TEST_TLS,
+    apiKey: config.apiKey,
+    timeoutMs: 2000,
+  };
+  const caCertificates = require("node:fs").readFileSync(
+    process.env.BAYOU_TEST_CA,
+  );
+  const trusted = new BayouClient({ ...base, caCertificates });
+  try {
+    assert.equal((await trusted.publish({ value: 5 })).status, "committed");
+  } finally {
+    await trusted.close();
+  }
+  const untrusted = new BayouClient(base);
+  assert.equal((await untrusted.publish({})).status, "unknown");
+  await assert.rejects(untrusted.close(), DeliveryError);
+});

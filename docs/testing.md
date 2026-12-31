@@ -1024,7 +1024,7 @@ validation, transitive source use, source removal, and JSONB-stable signatures.
 
 ## gRPC and producer SDKs
 
-Use Python 3.10+, Node.js 22+, the pinned Bun version and a running local ClickHouse service. From the repository root:
+Use Python 3.10+, Node.js 22+, OpenSSL 3, the pinned Bun version and a running local ClickHouse service. From the repository root:
 
 ```sh
 python -m venv sdks/python/.venv
@@ -1036,7 +1036,7 @@ cargo build --locked --example sdk_fixture
 python sdks/run.py
 ```
 
-The fixture binds an ephemeral loopback port, creates a test database and drops it on EOF. Both SDKs use the same conformance events. The runner expects Cargo's default target directory. For throughput measurements see the [gRPC benchmark](benchmarks/grpc.md).
+The fixture binds an ephemeral loopback port, creates a test database and drops it on EOF. Both SDKs use the same conformance events. A loopback proxy with a temporary private CA verifies TLS trust and rejection. The runner expects Cargo's default target directory. For throughput measurements see the [gRPC benchmark](benchmarks/grpc.md).
 
 Rust uses a vendored protoc during compilation. The TypeScript build copies the canonical schema into the package for loading by grpc-js. After changing the wire contract regenerate Python with the pinned development tool:
 

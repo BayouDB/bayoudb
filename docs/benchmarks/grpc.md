@@ -15,7 +15,7 @@ JSON lines report events and RPCs per second, observed mean batch size, client C
 
 ## Local sample
 
-This initial sample includes HTTP connection setup in the measured burst. The current runner warms each worker connection before measurement. Single Linux run with Python 3.13, Node 26, ClickHouse 26.9, no TLS or compression, and 5 ms SDK linger. Values are events per second. Burst sizes differ, so use these results to choose starting settings and repeat under representative steady load before sizing deployments.
+This initial sample includes HTTP connection setup and Python reporting overhead. The current runner warms each worker connection and stops timing before reporting. Single Linux run with Python 3.13, Node 26, ClickHouse 26.9, no TLS or compression, and 5 ms SDK linger. Values are events per second. Burst sizes differ, so use these results to choose starting settings and repeat under representative steady load before sizing deployments.
 
 | Client | Committed, 1 | Committed, 100 | Committed, 1,000 | Committed, 10,000 | Buffered, 1,000 |
 | --- | ---: | ---: | ---: | ---: | ---: |

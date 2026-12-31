@@ -282,3 +282,55 @@ def test_resource_limits():
             c.flush()
         assert error.value.count == 2
         assert [r.result().status for r in results] == ["rejected", "unknown"]
+
+
+def test_async_close_waiter_timeout_leaves_owner_running():
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def rpc(request, **kwargs):
+            started.set()
+            await gate.wait()
+            return wire.PublishResponse(accepted=1)
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+        )
+        c._publisher.rpc = rpc
+        receipt = c.publish({})
+        owner = asyncio.create_task(c.close())
+        await started.wait()
+        with pytest.raises(TimeoutError):
+            await c.close(0.01)
+        gate.set()
+        await owner
+        assert (await receipt).status == "nothing_to_write"
+
+    asyncio.run(run())
+
+
+def test_zero_timeout_checks_completed_work():
+    async def rpc(request, **kwargs):
+        raise ValueError("lost")
+
+    client = Client("localhost:1", "key", tls=False)
+    client._publisher.rpc = rpc
+    try:
+        client.flush(0)
+        assert client.publish({}).result(timeout=2).status == "unknown"
+    finally:
+        with pytest.raises(DeliveryError):
+            client.close(0)
+
+
+@live
+def test_tls():
+    endpoint = os.environ["BAYOU_TEST_TLS"]
+    ca = Path(os.environ["BAYOU_TEST_CA"]).read_bytes()
+    with Client(endpoint, config["api_key"], ca_certificates=ca) as client:
+        assert client.publish({"value": 5}).result(timeout=5).status == "committed"
+    with Client(endpoint, config["api_key"], timeout=2) as client:
+        assert client.publish({}).result(timeout=5).status == "unknown"
+        with pytest.raises(DeliveryError):
+            client.flush()

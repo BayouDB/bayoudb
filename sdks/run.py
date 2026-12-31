@@ -3,7 +3,103 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import grpc
+
+
+@contextmanager
+def tls_proxy(env):
+    """Terminate TLS locally and forward protobuf bytes to the Rust fixture."""
+    with (
+        TemporaryDirectory() as directory,
+        ThreadPoolExecutor(2) as pool,
+        grpc.insecure_channel(env["BAYOU_TEST_ENDPOINT"]) as upstream,
+    ):
+        path = Path(directory)
+
+        def openssl(*args):
+            subprocess.run(
+                ["openssl", *args], cwd=path, check=True, stderr=subprocess.PIPE
+            )
+
+        opts = ["-new", "-newkey", "rsa:2048", "-nodes"]
+        openssl(
+            "req",
+            *opts,
+            "-x509",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=SDK test CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.pem",
+        )
+        openssl(
+            "req",
+            *opts,
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+            "server.key",
+            "-out",
+            "server.csr",
+        )
+        (path / "extensions").write_text(
+            "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+        )
+        openssl(
+            "x509",
+            "-req",
+            "-in",
+            "server.csr",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            "extensions",
+            "-out",
+            "server.pem",
+        )
+        service = "bayou.ingest.v1.IngestService"
+        publish = upstream.unary_unary(f"/{service}/Publish")
+
+        def forward(data, context):
+            token = dict(context.invocation_metadata())["authorization"]
+            return publish(data, metadata=(("authorization", token),), timeout=5)
+
+        server = grpc.server(pool)
+        server.add_generic_rpc_handlers(
+            (
+                grpc.method_handlers_generic_handler(
+                    service, {"Publish": grpc.unary_unary_rpc_method_handler(forward)}
+                ),
+            )
+        )
+        keys = ((path / "server.key").read_bytes(), (path / "server.pem").read_bytes())
+        port = server.add_secure_port(
+            "127.0.0.1:0", grpc.ssl_server_credentials([keys])
+        )
+        env.update(
+            BAYOU_TEST_TLS=f"localhost:{port}", BAYOU_TEST_CA=str(path / "ca.pem")
+        )
+        server.start()
+        try:
+            yield
+        finally:
+            server.stop(0).wait()
+
 
 root = Path(__file__).resolve().parent
 bench = "--bench" in sys.argv
@@ -19,19 +115,22 @@ with subprocess.Popen(
             BAYOU_TEST_ENDPOINT=url.removeprefix("http://"),
             BAYOU_TEST_KEY=key,
         )
-        for folder, command in [
-            (
-                "python",
-                [sys.executable, "benchmark.py"]
-                if bench
-                else [sys.executable, "-m", "pytest", "-q"],
-            ),
-            (
-                "typescript",
-                ["node", "benchmark.cjs"] if bench else ["bun", "run", "test"],
-            ),
-        ]:
-            subprocess.run(command, env=env, cwd=root / folder, check=True, timeout=600)
+        with nullcontext() if bench else tls_proxy(env):
+            for folder, command in [
+                (
+                    "python",
+                    [sys.executable, "benchmark.py"]
+                    if bench
+                    else [sys.executable, "-m", "pytest", "-q"],
+                ),
+                (
+                    "typescript",
+                    ["node", "benchmark.cjs"] if bench else ["bun", "run", "test"],
+                ),
+            ]:
+                subprocess.run(
+                    command, env=env, cwd=root / folder, check=True, timeout=600
+                )
     finally:
         server.stdin.close()
         if server.wait(timeout=30):
