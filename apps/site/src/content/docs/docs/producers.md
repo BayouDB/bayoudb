@@ -9,6 +9,8 @@ Send from a trusted service. Anyone who can read a key bundled with a browser or
 
 See how [batch size and concurrent producers affect throughput and query latency](../benchmarks/).
 
+For built-in batching over gRPC, see the [Python SDK](../python/) or [TypeScript SDK](../typescript/). Other languages can use the [gRPC protocol](../grpc/). The following examples use HTTP.
+
 ## Send one batch
 
 To collect the example below, [define a metric](../authoring/) for checkout duration first. You can also send it before authoring to get a catalog example. Collection starts once a matching definition is enabled.

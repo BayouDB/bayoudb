@@ -24,6 +24,9 @@ export default defineConfig({
         { label: "Collect and measure events", items: [
           { slug: "docs/first-metric", label: "Create your first metric" },
           { slug: "docs/producers", label: "Send your own JSON" },
+          { slug: "docs/grpc", label: "Publish over gRPC" },
+          { slug: "docs/python", label: "Python SDK" },
+          { slug: "docs/typescript", label: "TypeScript SDK" },
           { slug: "docs/descriptors", label: "Route events with descriptors" },
           { slug: "docs/authoring", label: "Define values and labels" },
           { slug: "docs/zen", label: "Write Zen expressions" },

@@ -1,0 +1,21 @@
+---
+title: Publish JSON over gRPC
+description: Connect a producer to the BayouDB gRPC listener and interpret delivery reports.
+---
+
+Use the [Python SDK](../python/) for synchronous or asyncio producers and the [TypeScript SDK](../typescript/) for Node.js. Both reuse a channel and batch events by count, serialized size and time. Other languages can generate a client from the [versioned schema](https://github.com/BayouDB/bayoudb/blob/main/proto/bayou/ingest/v1/ingest.proto).
+
+## Connect to the engine
+
+The standalone engine binds a separate cleartext HTTP/2 listener at `127.0.0.1:9090`. Set `BAYOU_ENGINE_GRPC_ADDR` to change it. The development command `just demo` overrides this setting with an ephemeral port. Read `grpc_addr` in `.demo/logs/engine.log`. The downloadable demo and Kubernetes operator expose no public gRPC route. Use [HTTP ingestion](../producers/) on the demo's published engine port.
+
+For shared deployments, terminate TLS at a trusted HTTP/2 proxy. Preserve authorization metadata, the full RPC path and response trailers. Forward to the private listener over cleartext HTTP/2. Allow 16 MiB of JSON plus protobuf and transport framing. For a non-loopback bind, set `BAYOU_TRUSTED_TLS_PROXY=true` and restrict direct engine access to the proxy. Keep HTTP health and readiness probes on the HTTP listener.
+
+## Send and verify a batch
+
+1. [Create an ingestion key](../access/) and send it as `authorization: Bearer byu_…` metadata.
+2. Call the unary method `/bayou.ingest.v1.IngestService/Publish`. Set `PublishRequest.json` to the UTF-8 bytes of one JSON object or an array of up to 10,000 events. The same [validation and extraction limits](../producers/) apply. Use gRPC message compression for gzip.
+3. Leave `ack` unspecified for committed writes. `ACK_MODE_BUFFERED` acknowledges in-memory acceptance and risks loss before persistence.
+4. Allow up to 64 MiB for the response. Check the RPC status, then inspect `delivery`, `rejected`, `groups`, `unwritable_rows` and `retry`. An OK RPC can include failed writes. Indices are zero-based within each RPC. A valid event can produce zero rows.
+
+Invalid credentials return `UNAUTHENTICATED`, malformed JSON or options return `INVALID_ARGUMENT`, and size violations return `RESOURCE_EXHAUSTED`. An unavailable snapshot or storage dependency can return `UNAVAILABLE`. After a lost response or partial write, replay can duplicate rows or archived events. Keep the original events and receipts for reconciliation.

@@ -18,6 +18,8 @@ Use `./demo.sh status` and `./demo.sh logs` from the trial directory. If an appl
 
 Preview one known event before sending traffic. Replaying a batch after losing the acknowledgement can duplicate measurements.
 
+For [gRPC producers](../grpc/), check the gRPC host and port, TLS trust and ingestion key. Inspect individual receipts even after a successful RPC. A `nothing_to_write` result directs you to matching and extraction below. For `unknown` or `partial`, reconcile writes before replaying events to avoid duplicates.
+
 1. **Did the event arrive?** Check the producer’s HTTP response, `accepted`, and per-element rejections. A 401 on ingest often means wrong credential type, revoked key, or wrong engine. A 503 can indicate unavailable storage or an engine not yet ready; inspect configuration and engine logs.
 2. **Did it match?** Inspect **Overview** organization traffic and the **Event catalog**. Unmatched examples suggest a descriptor selector mismatch. Compare exact paths and scalar types. A catalog example proves a sample was retained, not that the metric collected a point.
 3. **Was the metric scheduled?** Check enabled status, source descriptor, and bound key values. Wait for the snapshot poll after saving. A single fresh event with [summary diagnostics](../producers/) separates no descriptor match from no candidate definition.

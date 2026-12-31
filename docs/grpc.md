@@ -2,57 +2,17 @@
 
 The engine listens on `127.0.0.1:9090` by default. Set `BAYOU_ENGINE_GRPC_ADDR` to change it. HTTP remains on its own listener. Create an ingestion key in BayouDB and pass it as `BAYOU_API_KEY` in these examples. The SDKs default to TLS. Only disable it for a trusted local development endpoint.
 
-With `just demo`, the launcher overrides `BAYOU_ENGINE_GRPC_ADDR` and chooses an ephemeral loopback port. Replace `127.0.0.1:9090` throughout these examples with the `grpc_addr` logged in `.demo/logs/engine.log` for the current run.
+With `just demo`, the launcher overrides `BAYOU_ENGINE_GRPC_ADDR` and chooses an ephemeral loopback port. Set `BAYOU_ENDPOINT` to the `grpc_addr` logged in `.demo/logs/engine.log` for the current run.
 
-## Python 3.10+
+## Choose a producer
 
-From the repository root, run `python -m pip install ./sdks/python`. One synchronous client can serve several producer threads. Use one asynchronous client per running event loop.
+| Client | Getting started |
+| --- | --- |
+| [Python 3.10+](../sdks/python/README.md) | Synchronous clients for producer threads and asyncio clients for event loops |
+| [TypeScript on Node.js 22+](../sdks/typescript/README.md) | Promise-based publishing with typed delivery receipts |
+| [Other languages](#raw-clients-and-deployment) | Generate a client from the protobuf contract |
 
-```python
-import os
-from bayoudb import Client, BatchOptions
-
-with Client("127.0.0.1:9090", os.environ["BAYOU_API_KEY"], tls=False,
-            batching=BatchOptions(max_events=1000, linger_ms=5)) as client:
-    receipts = client.publish_many([{"value": 42.5}, {"value": 12}])
-    client.flush()
-    print([r.result().status for r in receipts])
-```
-
-```python
-import asyncio
-import os
-from bayoudb import AsyncClient
-
-async def main():
-    async with AsyncClient("127.0.0.1:9090", os.environ["BAYOU_API_KEY"], tls=False) as client:
-        results = await client.publish_many([{"value": 42.5}, {"value": 12}])
-        print([r.status for r in results])
-
-asyncio.run(main())
-```
-
-## TypeScript on Node.js 22+
-
-Build from the repository root with `(cd sdks/typescript && bun install --frozen-lockfile && bun run build && npm pack)`. Install the resulting tarball in your application.
-
-```ts
-import { BayouClient } from "@bayoudb/sdk";
-
-const client = new BayouClient({
-  endpoint: "127.0.0.1:9090",
-  apiKey: process.env.BAYOU_API_KEY!,
-  tls: false,
-  batching: { maxEvents: 1000, lingerMs: 5 },
-});
-
-try {
-  const results = await client.publishMany([{ value: 42.5 }, { value: 12 }]);
-  console.log(results.map(r => r.status));
-} finally {
-  await client.close();
-}
-```
+Each SDK guide covers local installation, TLS, runnable examples, queue limits and failure handling. Set `BAYOU_ENDPOINT` to a host and port in those examples. The [benchmark guide](benchmarks/grpc.md) compares HTTP, raw gRPC and the SDKs.
 
 ## Batching and backpressure
 
@@ -72,7 +32,7 @@ The oldest event starts the timer. Count, JSON size including delimiters, expiry
 - `publish` returns a future or promise. Python sync bulk submission returns a list of futures. Awaiting async bulk submission returns receipts in input order.
 - Queue limits cover admitted serialized events through completion. Full queues raise `QueueFull` synchronously. Bulk calls validate and reserve capacity for the whole submission before enqueueing. Keep chunks bounded.
 - `publish_wait` or `publishWait` waits for capacity. Sync Python returns a future after admission. Async callers await the final receipt. Bound concurrent waiting calls in the application, as their data is outside the admitted queue.
-- `flush` waits for previously admitted events. `close` stops admission and drains. Both accept timeouts in seconds for Python or milliseconds for Node. A flush timeout leaves delivery running. Closing on timeout marks outstanding delivery unknown. Cleanup may settle receipts in the background after timeout. Keep the event loop running until those receipts settle. Repeated close calls share the original shutdown outcome, including any error. Queues are in memory and process termination can lose pending data.
+- `flush` waits for previously admitted events. `close` stops admission and drains. Both default to an unlimited wait. Specify seconds for Python or integer milliseconds for Node. A zero timeout checks whether work has already completed. A flush timeout leaves delivery running and transfers unreported failures to the next drain. Closing on timeout marks outstanding delivery unknown. Cleanup may settle receipts in the background after timeout. Keep the event loop running until those receipts settle. Repeated close calls share the original shutdown outcome, including any error. A shorter timeout on a later caller limits only that caller’s wait. Queues are in memory and process termination can lose pending data.
 - Configure per-RPC deadlines with `timeout` (30 seconds) or `timeoutMs` (30,000). Set `compression` to true for gzip. Use `ca_certificates` or `caCertificates` for a private PEM trust bundle.
 
 ## Delivery

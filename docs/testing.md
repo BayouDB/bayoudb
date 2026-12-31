@@ -1024,6 +1024,8 @@ validation, transitive source use, source removal, and JSONB-stable signatures.
 
 ## gRPC and producer SDKs
 
+The [Python guide](../sdks/python/README.md) and [TypeScript guide](../sdks/typescript/README.md) also supply the package documentation and public SDK pages. When changing producer behavior, update the relevant guide and [shared contract](grpc.md). Build the site with `(cd apps/site && bun install --frozen-lockfile && bun run build)` and check `/docs/grpc/`, `/docs/python/` and `/docs/typescript/`.
+
 Use Python 3.10+, Node.js 22+, OpenSSL 3, the pinned Bun version and a running local ClickHouse service. From the repository root:
 
 ```sh

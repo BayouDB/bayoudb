@@ -21,7 +21,7 @@ just dev-web
 just dev-engine
 ```
 
-Bootstrap brings up the Compose databases, installs web dependencies, applies metadata migrations, initializes storage, and creates the deployment administrator. It does not start the two application servers. Open the console (default port 3100); direct producers to the engine (default 8080). Use `just status` to inspect the stack. `just down` stops the databases without removing their data.
+Bootstrap brings up the Compose databases, installs web dependencies, applies metadata migrations, initializes storage, and creates the deployment administrator. It does not start the two application servers. Open the console (default port 3100); direct HTTP producers to the engine (default 8080). The separate [gRPC listener](../grpc/) defaults to loopback port 9090. Use `just status` to inspect the stack. `just down` stops the databases without removing their data.
 
 ## Connect storage
 

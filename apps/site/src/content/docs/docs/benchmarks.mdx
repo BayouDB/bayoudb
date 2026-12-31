@@ -6,6 +6,8 @@ description: Single-host BayouDB measurements from 1 to 192 concurrent HTTP clie
 import MetricResults from '../../../components/MetricResults.astro';
 import IngestResults from '../../../components/IngestResults.astro';
 
+For [gRPC](../grpc/), [Python](../python/) and [TypeScript](../typescript/) producer measurements, see the [SDK burst benchmark](https://github.com/BayouDB/bayoudb/blob/main/docs/benchmarks/grpc.md). The sustained measurements below use HTTP.
+
 BayouDB committed **6.86 million events/s** in a 30-second run with 192 concurrent HTTP clients on one host. Each request carried 10,000 events, and each event produced one metric observation. At that rate, 95% of concurrent queries finished within **153 ms**.
 
 With **96 clients**, the same host delivered **6.36 million events/s** with query p95 of **77 ms**. That’s 93% of the throughput at about half the query latency.

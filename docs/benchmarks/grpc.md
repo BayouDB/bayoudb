@@ -13,6 +13,8 @@ Each run launches a release-mode engine on loopback against a temporary ClickHou
 
 JSON lines report events and RPCs per second, observed mean batch size, client CPU time, process peak RSS on Linux and p50/p95/p99 completion times from burst start. HTTP and raw gRPC measure per request. SDKs measure per event and include serialization, queueing and receipt handling. Python clients share a process, so its RSS high-water mark carries across tests.
 
+The runner checks warm-up and measured acknowledgements for HTTP, raw gRPC, [Python](../../sdks/python/README.md) and [Node.js](../../sdks/typescript/README.md). A mismatched acknowledgement or a missing write fails the run. Keep the fixture metric active when adapting this benchmark.
+
 ## Local sample
 
 This initial sample includes HTTP connection setup and Python reporting overhead. The current runner warms each worker connection and stops timing before reporting. Single Linux run with Python 3.13, Node 26, ClickHouse 26.9, no TLS or compression, and 5 ms SDK linger. Values are events per second. Burst sizes differ, so use these results to choose starting settings and repeat under representative steady load before sizing deployments.

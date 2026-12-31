@@ -3,6 +3,8 @@
 Bayou's operator deploys the web console/API and Rust engine, with an independent
 choice of bundled or external Postgres and ClickHouse.
 
+The operator exposes HTTP ingestion. [gRPC producers](grpc.md) require a separate HTTP/2 route, a reachable private engine listener and TLS termination. Keep the engine HTTP endpoint for probes.
+
 | Deployment | Example |
 | --- | --- |
 | Everything bundled for evaluation | [`full.yaml`](../deploy/examples/full.yaml) |

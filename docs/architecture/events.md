@@ -6,6 +6,10 @@ Descriptors may opt into complete matching-event retention independently of samp
 See [creation-time backfill](backfill.md) for expiration, acknowledgement, overlap,
 and replay semantics.
 
+## Ingestion transports
+
+HTTP `POST /ingest` and [gRPC Publish](../grpc.md) share the JSON event model, limits, sampling and write pipeline. HTTP uses request content encoding and status codes. gRPC uses message compression and typed delivery reports. Both authenticate before decoding. Each SDK can split a bulk submission across requests, so all indices below are local to one request.
+
 ## Event Model
 
 **Current event contract.**
@@ -25,7 +29,7 @@ A bare object is accepted as a single-event batch, so trivial producers stay tri
 
 ### Partial Failure
 
-The request body is decoded when it has `Content-Encoding: gzip`, then parsed once as JSON. Identity/plain JSON remains supported. Malformed gzip or another body-read failure rejects the whole request with `400 body_unreadable`; a top level that is neither an object nor an array still rejects the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
+For HTTP, the request body is decoded when it has `Content-Encoding: gzip`, then parsed once as JSON. Identity/plain JSON remains supported. Malformed gzip or another body-read failure rejects the whole request with `400 body_unreadable`; a top level that is neither an object nor an array still rejects the whole request with `400` because element boundaries cannot be recovered reliably. A bare object becomes a one-event batch.
 
 **That single parse establishes element boundaries and nothing more. Each element is then converted individually**, and a per-element conversion failure rejects that element alone. This is a constraint on the implementation, not an incidental detail of one: deserializing the batch as a single `Vec<Variable>` — or any whole-array typed deserialization — is **incompatible with the partial-failure contract**, because one unrepresentable number anywhere in the array fails the whole body and takes every valid event in it along. Batching the conversion looks like an obvious optimization, which is exactly why it is written down here as a thing not to do.
 

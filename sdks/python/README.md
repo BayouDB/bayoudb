@@ -1,0 +1,90 @@
+**BayouDB for Python** publishes JSON events over gRPC. Use Python 3.10 or later. Install from a BayouDB checkout with an active virtual environment.
+
+```sh
+python -m pip install ./sdks/python
+```
+
+In the console, create an ingestion key for the target organization and store the raw key in `BAYOU_API_KEY`. Set `BAYOU_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The client adds the Bearer prefix. Keep the key in a trusted service.
+
+TLS is enabled by default. For a private CA, pass PEM bytes as `ca_certificates`. For a standalone engine on trusted loopback, set `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls=False` to the constructors below. With `just demo`, use the current `grpc_addr` in `.demo/logs/engine.log`. The downloadable demo's HTTP port cannot serve gRPC.
+
+The examples send checkout events. Without a matching metric definition, expect `nothing_to_write`. To see committed rows, enable a metric that extracts `duration_ms` from checkout events before running the example.
+
+## Publish from synchronous code
+
+Reuse a thread-safe `Client` across producer threads. It runs gRPC on a background event loop. Each submission returns a future, so submit several events before waiting.
+
+```python
+import os
+from bayoudb import BatchOptions, Client, DeliveryError
+
+events = [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]
+with Client(
+    os.environ["BAYOU_ENDPOINT"],
+    os.environ["BAYOU_API_KEY"],
+    batching=BatchOptions(max_events=1000, linger_ms=5),
+) as client:
+    pending = client.publish_many(events)
+    try:
+        client.flush(timeout=10)
+    except DeliveryError as error:
+        print(error.count, error.first.status)
+        raise
+    for event, future in zip(events, pending):
+        print(event, future.result().status)
+```
+
+- `publish(event)` returns a `concurrent.futures.Future[Receipt]`. Waiting with `future.result(timeout=...)` only limits that wait.
+- `publish_many(events)` returns a list of futures in input order.
+- `publish_wait(event)` blocks for capacity and returns a future once admitted.
+- Keep callbacks short. Callbacks registered before completion run on the publisher thread. There, waiting on an unfinished receipt, flushing or closing raises `RuntimeError`, and blocked admission raises `QueueFull`. Callbacks registered after completion run on the registering thread.
+
+## Publish with asyncio
+
+Create an `AsyncClient` inside its running event loop. Use one client per loop. Await the bulk result for receipts in input order. Context exit drains the client and reports any delivery failures.
+
+```python
+import asyncio
+import os
+from bayoudb import AsyncClient, DeliveryError
+
+async def main():
+    try:
+        async with AsyncClient(
+            os.environ["BAYOU_ENDPOINT"], os.environ["BAYOU_API_KEY"]
+        ) as client:
+            receipts = await client.publish_many(
+                [{"eventName": "checkout", "duration_ms": n} for n in (42.5, 17)]
+            )
+            print([r.status for r in receipts])
+    except DeliveryError as error:
+        print(error.count, error.first.code)
+        raise
+
+asyncio.run(main())
+```
+
+`publish(event)` returns an asyncio future immediately. `await client.publish_wait(event)` waits for capacity and then delivery. Bound the number of waiting tasks because their snapshots sit outside the queue. Await both `flush()` and `close()` on an async client.
+
+## Tune batching and handle overload
+
+Pass `batching=BatchOptions(...)` to either client.
+
+| Option | Default | Effect |
+| --- | ---: | --- |
+| `max_events` | 1,000 | Seal at this count, up to 10,000. Use 1 for individual sends. |
+| `max_bytes` | 1 MiB | Target JSON batch size including array delimiters, up to 16 MiB. |
+| `linger_ms` | 5 | Start a timer on the oldest event in a batch. |
+| `concurrency` | 4 | Limit simultaneous RPCs. Batches may finish out of order. |
+| `queue_events` | 20,000 | Limit outstanding events, including in-flight requests. |
+| `queue_bytes` | 32 MiB | Limit outstanding serialized event bytes. |
+
+Use dictionaries with JSON values and finite numbers. Events are serialized at submission. An event larger than the batch target can travel alone up to 16 MiB. A bulk call checks serialization and capacity for the entire submission before admission. If `publish` or `publish_many` raises `QueueFull`, none of that submission entered the queue. Reduce the chunk size or wait for capacity. An event larger than the queue byte limit cannot enter even with `publish_wait`.
+
+## Check delivery and shut down
+
+The constructor defaults to `ack="committed"` (wait for ClickHouse flush), `timeout=30` seconds per RPC and `compression=False`. Enable gzip with `compression=True`. Explicit `ack="buffered"` returns after in-memory acceptance and risks loss before persistence.
+
+Inspect each receipt. `committed` and `buffered` describe successful writes. `nothing_to_write` means there were no rows to write. For `rejected`, `partial`, `failed` or `unknown`, inspect `code`, `groups`, `unwritable_rows` and `retry_note`. The zero-based `index` belongs to one RPC and can restart within a bulk call. Retain input order for attribution. The next covering flush or close raises `DeliveryError` with `count` and `first` even when individual receipts were read. There is no automatic replay. Retrying partial or uncertain writes can duplicate data.
+
+`flush(timeout=...)` seals the current batch and waits for previously admitted events. `close(timeout=...)` also stops admission. Budgets are in seconds and default to unlimited. A flush timeout leaves delivery running and carries failures into the next drain. If the initiating close times out, outstanding receipts settle as `unknown` in the background. Keep the process and event loop alive for cleanup. Later close calls share the original outcome and can limit their own wait. Context managers call close without a deadline, so use explicit lifecycle management when shutdown must be time-bounded.

@@ -11,7 +11,7 @@ new logins without a change to the service that sends them.
 
 [Explore the engine](https://bayoudb.github.io/bayoudb/docs/how-it-works/) or [query existing data](https://bayoudb.github.io/bayoudb/docs/query/).
 
-Send events with the [Python and TypeScript producers or the gRPC API](docs/grpc.md).
+Send events with the [Python SDK](sdks/python/README.md), [TypeScript SDK for Node.js](sdks/typescript/README.md) or [gRPC API](docs/grpc.md).
 
 ## Try it locally
 
@@ -307,8 +307,8 @@ POST→ack operational measurement are in [`docs/testing.md`](./docs/testing.md)
 
 ### Production ingress TLS
 
-The engine serves HTTP and defaults to a loopback listener. To bind
-`BAYOU_ENGINE_ADDR` to a non-loopback address, production deployments must put a
+The engine uses separate loopback listeners for HTTP (8080) and [gRPC](docs/grpc.md) (9090). To bind
+`BAYOU_ENGINE_ADDR` or `BAYOU_ENGINE_GRPC_ADDR` to a non-loopback address, production deployments must put a
 TLS-terminating ingress in front of the engine on a private network and set
 `BAYOU_TRUSTED_TLS_PROXY=true`. Directly exposing the plaintext engine listener
 is unsupported because ingestion bearer keys would traverse plaintext HTTP.

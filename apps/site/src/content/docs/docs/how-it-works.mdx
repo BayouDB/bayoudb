@@ -20,6 +20,8 @@ That work happens when configuration changes. There is no per-event trip to Post
 
 ## One match arrives
 
+[HTTP ingestion](../producers/) and [gRPC publishing](../grpc/) share the same event parser, extraction rules and storage pipeline. A gRPC request carries the original JSON bytes in a protobuf message.
+
 The producer sends this event directly to the Rust engine’s `POST /ingest` endpoint. The ingestion key selects the organization. The engine parses the object once into typed values that all selected rules can read.
 
 ```json
