@@ -364,7 +364,13 @@ export class BayouClient {
       const window =
         this.barriers.find((b) => entry.sequence <= b.through) ?? this.current;
       window.count++;
-      window.first ??= result;
+      // Only groups are shared and frozen. Preserve the original failure even
+      // when a caller changes its receipt before flushing.
+      window.first ??= {
+        ...result,
+        groups: [...result.groups],
+        unwritableRows: result.unwritableRows.map((row) => ({ ...row })),
+      };
     }
     entry.resolve(result);
     this.wake();

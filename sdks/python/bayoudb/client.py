@@ -394,7 +394,8 @@ class _Publisher:
         def complete():
             with self.lock:
                 # Dict insertion order identifies the oldest outstanding event.
-                return (
+                # Earlier waiters can still transfer failures if cancelled.
+                return self.barriers[0] is window and (
                     not self.pending
                     or next(iter(self.pending.values()))[1] > window.through
                 )
@@ -420,6 +421,7 @@ class _Publisher:
         finally:
             with self.lock:
                 self.barriers.remove(window)
+            self.changed.set()
             if close:
                 with self.lock:
                     self.ready.clear()

@@ -338,3 +338,26 @@ test("group details shared across receipts are immutable", async (t) => {
   assert.equal(b.groups[0].committed, true);
   assert.deepEqual(b.groups[0].eventIndices, [0, 1]);
 });
+
+test("flush reports the original failure even if the caller edits its receipt", async (t) => {
+  const { client, calls } = stalled(t);
+  const pending = client.publish({});
+  const row = { eventIndex: 0, code: "too_large", message: "oversize" };
+  calls[0].callback(null, {
+    ...accepted,
+    unwritableRows: [row],
+    groups: [{ committed: true, eventIndices: [0] }],
+  });
+  const original = await pending;
+  original.status = "committed";
+  original.groups.length = 0;
+  original.unwritableRows[0].code = "edited";
+  await assert.rejects(
+    client.flush(),
+    (e) =>
+      e.first.status === "partial" &&
+      e.first.groups.length === 1 &&
+      e.first.unwritableRows[0].code === "too_large",
+  );
+  await client.close();
+});

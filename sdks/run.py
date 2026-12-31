@@ -129,7 +129,11 @@ with subprocess.Popen(
                 ),
             ]:
                 subprocess.run(
-                    command, env=env, cwd=root / folder, check=True, timeout=600
+                    command,
+                    env=env,
+                    cwd=root / folder,
+                    check=True,
+                    timeout=None if bench else 600,
                 )
     finally:
         server.stdin.close()

@@ -66,17 +66,26 @@ def baseline(name, count):
             conn = connections.http
             conn.request("POST", "/ingest?ack=" + ack, data, {"Authorization": auth})
             response = conn.getresponse()
-            assert response.status == 200 and json.loads(response.read())["rows"] == n
+            report = json.loads(response.read())
+            if (
+                response.status != 200
+                or report.get("rows") != n
+                or report.get("rejected")
+            ):
+                raise RuntimeError("unexpected HTTP ingest result")
         else:
             report = rpc(
                 wire.PublishRequest(json=data, ack=1 if ack == "committed" else 2),
                 metadata=(("authorization", auth),),
                 timeout=30,
             )
-            assert report.rows == n and report.delivery in (
-                wire.DELIVERY_COMMITTED,
-                wire.DELIVERY_BUFFERED,
+            expected = (
+                wire.DELIVERY_COMMITTED
+                if ack == "committed"
+                else wire.DELIVERY_BUFFERED
             )
+            if report.rows != n or report.delivery != expected or report.rejected:
+                raise RuntimeError("unexpected gRPC ingest result")
         return clock() - begin
 
     with concurrent.futures.ThreadPoolExecutor(concurrency) as workers, channel:

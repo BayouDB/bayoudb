@@ -438,3 +438,33 @@ def test_async_wait_snapshots_at_submission():
             assert sorted(e.get("id", -1) for e in sent) == [0, 1, 2]
 
     asyncio.run(run())
+
+
+def test_cancelled_flush_transfers_failure_to_concurrent_close():
+    async def run():
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def rpc(request, **kwargs):
+            started.set()
+            await gate.wait()
+            raise ValueError("lost")
+
+        c = AsyncClient(
+            "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+        )
+        c._publisher.rpc = rpc
+        receipt = c.publish({})
+        flush = asyncio.create_task(c.flush())
+        await started.wait()
+        close = asyncio.create_task(c.close())
+        gate.set()
+        asyncio.get_running_loop().call_soon(flush.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await flush
+        assert (await receipt).status == "unknown"
+        with pytest.raises(DeliveryError) as err:
+            await close
+        assert err.value.count == 1
+
+    asyncio.run(run())

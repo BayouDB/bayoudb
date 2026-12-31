@@ -62,12 +62,18 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("invalid BAYOU_ENGINE_GRPC_ADDR")?;
     validate_ingress_bind(grpc_addr).context("validate gRPC TLS boundary")?;
-    let grpc_listener = tokio::net::TcpListener::bind(grpc_addr)
-        .await
-        .with_context(|| format!("bind gRPC {grpc_addr}"))?;
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind {addr}"))?;
+    // Reserve a fixed port before the OS can allocate it to the other listener.
+    let bind = async |address: SocketAddr, protocol: &str| {
+        tokio::net::TcpListener::bind(address)
+            .await
+            .with_context(|| format!("bind {protocol} {address}"))
+    };
+    let (listener, grpc_listener) = if addr.port() == 0 && grpc_addr.port() != 0 {
+        let grpc = bind(grpc_addr, "gRPC").await?;
+        (bind(addr, "HTTP").await?, grpc)
+    } else {
+        (bind(addr, "HTTP").await?, bind(grpc_addr, "gRPC").await?)
+    };
 
     let addr = listener.local_addr().context("read HTTP address")?;
     let grpc_addr = grpc_listener.local_addr().context("read gRPC address")?;
