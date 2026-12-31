@@ -270,3 +270,55 @@ live("TLS requires the private test CA", async () => {
   assert.equal((await untrusted.publish({})).status, "unknown");
   await assert.rejects(untrusted.close(), DeliveryError);
 });
+
+test("invalid credentials are redacted", () => {
+  assert.throws(
+    () => new BayouClient({ endpoint: "localhost:1", apiKey: "byu_marker\n" }),
+    (e) => !e.message.includes("byu_marker"),
+  );
+});
+test("timer limits are checked before admission or close", async (t) => {
+  const opts = { endpoint: "localhost:1", apiKey: "key" };
+  const invalid = 2 ** 31;
+  assert.throws(
+    () => new BayouClient({ ...opts, timeoutMs: invalid }),
+    RangeError,
+  );
+  assert.throws(
+    () => new BayouClient({ ...opts, batching: { lingerMs: invalid } }),
+    RangeError,
+  );
+  const { client } = stalled(t);
+  await assert.rejects(client.flush(invalid), RangeError);
+  await assert.rejects(client.close(invalid), RangeError);
+  await client.close();
+});
+test("unwritable rows count toward delivery failures", async (t) => {
+  const { client, calls } = stalled(t, { maxEvents: 2, lingerMs: 60000 });
+  const receipts = client.publishMany([{}, {}]);
+  const rows = [0, 1].map((eventIndex) => ({
+    eventIndex,
+    code: "too_large",
+    message: "row too large",
+  }));
+  calls[0].callback(null, {
+    ...accepted,
+    accepted: 2,
+    groups: [{ committed: true, eventIndices: [1] }],
+    unwritableRows: rows,
+  });
+  await assert.rejects(
+    client.flush(),
+    (e) => e instanceof DeliveryError && e.count === 2,
+  );
+  const results = await receipts;
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ["failed", "partial"],
+  );
+  assert.deepEqual(
+    results.map((r) => r.unwritableRows),
+    [[rows[0]], [rows[1]]],
+  );
+  await client.close();
+});

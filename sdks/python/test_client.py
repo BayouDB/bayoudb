@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -89,7 +90,7 @@ def test_shutdown_deadline():
         "127.0.0.1:1", "byu_test", tls=False, batching=BatchOptions(linger_ms=60000)
     )
     receipt = client.publish({})
-    with pytest.raises(TimeoutError):
+    with pytest.raises(asyncio.TimeoutError):
         client.close(timeout=0)
     assert receipt.result().status == "unknown"
 
@@ -220,7 +221,7 @@ def test_close_interrupts_concurrent_flush():
     with ThreadPoolExecutor(1) as pool:
         flush = pool.submit(c.flush)
         assert started.wait(2)
-        with pytest.raises(TimeoutError):
+        with pytest.raises(asyncio.TimeoutError):
             c.close(timeout=0.01)
         assert receipt.result().status == "unknown"
         with pytest.raises(DeliveryError):
@@ -242,7 +243,7 @@ def test_receipt_wait_in_callback():
             for method in (second.result, second.exception):
                 try:
                     method(timeout=0.05)
-                except (RuntimeError, TimeoutError) as exc:
+                except (RuntimeError, concurrent.futures.TimeoutError) as exc:
                     errors.append(type(exc))
 
         first.add_done_callback(callback)
@@ -301,7 +302,7 @@ def test_async_close_waiter_timeout_leaves_owner_running():
         receipt = c.publish({})
         owner = asyncio.create_task(c.close())
         await started.wait()
-        with pytest.raises(TimeoutError):
+        with pytest.raises(asyncio.TimeoutError):
             await c.close(0.01)
         gate.set()
         await owner
@@ -334,3 +335,70 @@ def test_tls():
         assert client.publish({}).result(timeout=5).status == "unknown"
         with pytest.raises(DeliveryError):
             client.flush()
+
+
+def test_sync_flush_captures_before_scheduling(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    scheduled = threading.Event()
+    resume = threading.Event()
+    original = asyncio.run_coroutine_threadsafe
+
+    def schedule(coro, loop):
+        scheduled.set()
+        resume.wait(3)
+        return original(coro, loop)
+
+    async def rpc(request, **kwargs):
+        if b"later" in request.json:
+            raise ValueError("later")
+        return wire.PublishResponse(accepted=1)
+
+    with Client(
+        "localhost:1",
+        "key",
+        tls=False,
+        batching=BatchOptions(linger_ms=60000, max_events=1),
+    ) as c:
+        c._publisher.rpc = rpc
+        c.publish({})
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", schedule)
+        with ThreadPoolExecutor(1) as pool:
+            flush = pool.submit(c.flush)
+            assert scheduled.wait(2)
+            try:
+                assert c.publish({"later": True}).result(2).status == "unknown"
+            finally:
+                resume.set()
+            flush.result(2)
+            with pytest.raises(DeliveryError):
+                c.flush()
+
+
+def test_unwritable_rows():
+    async def rpc(request, **kwargs):
+        report = wire.PublishResponse(accepted=2)
+        report.groups.add(committed=True, event_indices=[1])
+        for i in range(2):
+            report.unwritable_rows.add(
+                event_index=i, code="too_large", message="row too large"
+            )
+        return report
+
+    with Client(
+        "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
+    ) as c:
+        c._publisher.rpc = rpc
+        receipts = c.publish_many([{}, {}])
+        with pytest.raises(DeliveryError) as err:
+            c.flush()
+        assert err.value.count == 2
+        assert [f.result().status for f in receipts] == ["failed", "partial"]
+        for i, f in enumerate(receipts):
+            (row,) = f.result().unwritable_rows
+            assert (row.event_index, row.code, row.message) == (
+                i,
+                "too_large",
+                "row too large",
+            )

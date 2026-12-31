@@ -182,6 +182,12 @@ class _Publisher:
             raise ValueError("invalid ack or timeout")
         if not endpoint or not api_key:
             raise ValueError("endpoint and api_key are required")
+        if (
+            not isinstance(api_key, str)
+            or not api_key.isascii()
+            or not api_key.isprintable()
+        ):
+            raise ValueError("invalid api_key")
         self.options = batching
         self.timeout = timeout
         self.ack = (
@@ -365,45 +371,53 @@ class _Publisher:
             future.set_result(result)
         self.changed.set()
 
-    async def drain(self, close=False, timeout=None):
+    def drain(self, close=False, timeout=None):
+        # Capture synchronously, before a producer thread yields to the loop.
         with self.lock:
             if close:
                 self.closed = True
                 self.lock.notify_all()
-                self.changed.set()
             self._seal()
-            pending_at_start = bool(self.pending)
             barrier = self.sequence
             window = self.current
             window.through = barrier
             self.barriers.append(window)
             self.current = _FailureWindow()
+        return self._wait_for_window(window, close, timeout)
+
+    async def _wait_for_window(self, window, close, timeout):
+        if close:
+            self.changed.set()
+
+        def complete():
+            with self.lock:
+                # Dict insertion order identifies the oldest outstanding event.
+                return (
+                    not self.pending
+                    or next(iter(self.pending.values()))[1] > window.through
+                )
 
         async def wait():
             while True:
                 self.changed.clear()
-                with self.lock:
-                    # Dict insertion order identifies the oldest outstanding event,
-                    # even when RPCs complete out of order.
-                    if (
-                        not self.pending
-                        or next(iter(self.pending.values()))[1] > barrier
-                    ):
-                        return
+                if complete():
+                    return
                 await self.changed.wait()
 
         try:
-            if pending_at_start:
+            if not complete():
                 await asyncio.wait_for(wait(), timeout)
         except BaseException:
             # Preserve unreported failures when a caller cancels or times out.
-            i = self.barriers.index(window) + 1
-            following = self.barriers[i] if i < len(self.barriers) else self.current
-            following.count += window.count
-            following.first = window.first or following.first
+            with self.lock:
+                i = self.barriers.index(window) + 1
+                following = self.barriers[i] if i < len(self.barriers) else self.current
+                following.count += window.count
+                following.first = window.first or following.first
             raise
         finally:
-            self.barriers.remove(window)
+            with self.lock:
+                self.barriers.remove(window)
             if close:
                 with self.lock:
                     self.ready.clear()
@@ -448,7 +462,6 @@ class AsyncClient:
 
     async def close(self, timeout=None):
         if self._shutdown is None:
-            self._publisher.closed = True
             self._shutdown = asyncio.create_task(self._publisher.drain(True, timeout))
             await asyncio.shield(self._shutdown)
         else:
@@ -517,9 +530,6 @@ class Client:
         with self._closing:
             owner = self._shutdown is None
             if owner:
-                with p.lock:
-                    p.closed = True
-                    p.lock.notify_all()
                 self._shutdown = asyncio.run_coroutine_threadsafe(
                     p.drain(True, timeout), p.loop
                 )

@@ -3,6 +3,12 @@ import { loadSync } from "@grpc/proto-loader";
 import { join } from "node:path";
 
 const comma = Buffer.from(",");
+const maxTimerMs = 2 ** 31 - 1;
+function invalidTimer(ms: number | undefined) {
+  return (
+    ms !== undefined && (!Number.isSafeInteger(ms) || ms < 0 || ms > maxTimerMs)
+  );
+}
 const limit = 16 << 20;
 const defaults = {
   maxEvents: 1000,
@@ -179,10 +185,11 @@ export class BayouClient {
     for (const [name, value] of Object.entries(opts))
       if (!Number.isSafeInteger(value) || value < (name === "lingerMs" ? 0 : 1))
         throw new RangeError(name);
+    if (invalidTimer(opts.lingerMs)) throw new RangeError("lingerMs");
     if (opts.maxEvents > 10000 || opts.maxBytes > limit)
       throw new RangeError("batch exceeds BayouDB limits");
     this.timeout = config.timeoutMs ?? 30000;
-    if (!Number.isFinite(this.timeout) || this.timeout <= 0)
+    if (invalidTimer(this.timeout) || this.timeout === 0)
       throw new RangeError("timeoutMs");
     if (!config.apiKey || !config.endpoint)
       throw new Error("endpoint and apiKey are required");
@@ -192,6 +199,9 @@ export class BayouClient {
     )
       throw new Error("invalid ack");
     this.ack = config.ack === "buffered" ? 2 : 1;
+    // grpc-js includes illegal metadata values verbatim in its error.
+    if (typeof config.apiKey !== "string" || /[^ -~]/.test(config.apiKey))
+      throw new Error("invalid apiKey");
     this.metadata.set("authorization", "Bearer " + config.apiKey);
     this.client = new Producer(
       config.endpoint,
@@ -363,6 +373,8 @@ export class BayouClient {
     }
   }
   flush(timeoutMs?: number): Promise<void> {
+    if (invalidTimer(timeoutMs))
+      return Promise.reject(new RangeError("timeoutMs"));
     this.seal();
     const window = this.current;
     this.current = { through: Infinity, count: 0 };
@@ -397,6 +409,8 @@ export class BayouClient {
   private closeFinished = false;
 
   close(timeoutMs?: number): Promise<void> {
+    if (invalidTimer(timeoutMs))
+      return Promise.reject(new RangeError("timeoutMs"));
     if (!this.closing) {
       this.closed = true;
       this.wake();
