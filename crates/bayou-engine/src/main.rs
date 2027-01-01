@@ -100,6 +100,9 @@ async fn main() -> anyhow::Result<()> {
     ));
     tokio::spawn(bayou_engine::poller::run(snapshot_client, snapshot_state));
 
+    if std::env::var("BAYOU_DEMO_MODE").as_deref() == Ok("1") {
+        println!("Demo gRPC ingest listening on {grpc_addr}");
+    }
     tracing::info!(
         %addr, %grpc_addr,
         snapshot = %snapshot_url,

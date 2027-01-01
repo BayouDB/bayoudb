@@ -151,3 +151,19 @@ value-bearing field states plainly that it will mint a new version.
 
 
 **Phase 4 collection activity is deliberately narrower than the query surface.** To make the authoring journey visibly end to end before Phase 6, an authenticated server-only endpoint reports only whether the current metric-version UUID has rows, the row count, and the latest bucket. The definition card renders `Awaiting data` or `Data received` and polls only while the page is visible. It does not return values, labels, percentiles, rollups, or chart data, and therefore does not pre-empt the Phase 6 query API. ClickHouse credentials remain on the Next.js server and the metric UUID is validated and parameterized before query execution.
+
+## Native query transport
+
+A separate Node process in the web image serves bayou.query.v1. It shares
+machine-key authentication, tenant transactions, public catalog projections,
+parsers and executors with REST. The engine remains ingestion-only. The two
+listeners have independent addresses and credentials. Evaluate and check the
+whole bounded result before releasing the transaction and writing stream
+messages. Ranking, sampling, and overall limits depend on the complete result.
+A summary plus successful gRPC status establishes completeness. See [gRPC](../grpc.md).
+
+The query listener reserves a dedicated pool for tenant transactions
+(`BAYOU_QUERY_POOL_SIZE`, default 10). Authentication and deployment storage
+lookups use the system pool so a saturated set of transactions can still
+resolve storage. ListDefinitions projects the current metric version only.
+ListVersions streams the full history one version at a time.

@@ -11,16 +11,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc && cp ../../proto/bayou/ingest/v1/ingest.proto dist/",
+    "build": "mkdir -p src/generated && cp -R ../../apps/web/lib/grpc/generated/. src/generated/ && cp ../../apps/web/lib/grpc/time.ts src/time.ts && tsc && cp ../../proto/bayou/ingest/v1/ingest.proto dist/",
     "test": "bun run build && node --test test/*.test.cjs"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
     "@grpc/grpc-js": "^1.14.0",
     "@grpc/proto-loader": "^0.8.0"
   },
   "devDependencies": {
-    "typescript": "^5.9.3",
+    "@hegeldev/hegel": "0.6.5",
     "@types/node": "^22.0.0",
-    "prettier": "^3.6.0"
+    "prettier": "^3.6.0",
+    "ts-proto": "^2.25.25",
+    "typescript": "^5.9.3"
   }
 }

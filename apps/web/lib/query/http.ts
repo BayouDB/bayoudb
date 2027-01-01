@@ -1,12 +1,12 @@
 import { authorizeQueryRequest, type QueryPrincipal } from "@/lib/auth/query";
 import { requireNamespacePermission } from "@/lib/auth/authorization";
-import { MAX_CLICKHOUSE_RESPONSE_BYTES } from "@/lib/clickhouse/client";
+import { boundedResult, MAX_REQUEST_BYTES } from "./budget";
 import { ApplicationError, validationError } from "@/lib/errors/application-error";
 import { errorResponse } from "@/lib/errors/http";
 
 import { QueryValidationError } from "./contract";
 
-const MAX_REQUEST_BYTES = 64 * 1024;
+
 
 async function boundedRequestText(request: Request): Promise<string> {
   const declared = Number(request.headers.get("content-length"));
@@ -52,10 +52,7 @@ export async function queryPostUsing<T extends { namespaceId: string }, R>(reque
     if (principal.kind === "user") {
       requireNamespacePermission(principal, "queries:read", parsed.namespaceId, "Query source");
     }
-    const result = JSON.stringify(await dependencies.execute(parsed, principal));
-    if (Buffer.byteLength(result) > MAX_CLICKHOUSE_RESPONSE_BYTES) {
-      throw validationError({ pointLimit: ["serialized result exceeds 8 MiB"] });
-    }
+    const result = boundedResult(await dependencies.execute(parsed, principal));
     return new Response(result, {
       headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
     });

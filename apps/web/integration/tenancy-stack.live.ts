@@ -35,7 +35,7 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         timestampSource: { kind: "wallClock" },
       });
       const definition = await fixture.mutate<{
-        value: { definitionId: string; metricId: string };
+        value: { definitionId: string; metricId: string; revision: number };
       }>(cookie, "/api/control/definitions", {
         namespaceId,
         name: "checkout_value",
@@ -62,6 +62,7 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         namespaceId,
         descriptor: descriptor.value.descriptorId,
         definition: definition.value.definitionId,
+        revision: definition.value.revision,
         metricId: definition.value.metricId,
         producer,
         query,
@@ -109,6 +110,29 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         }),
       });
     }
+    const address = await fixture.startQueryGrpc();
+    async function checkGrpc(retired = false) {
+      const grpcTest = Bun.spawn(
+        ["node", "--import", "tsx", "integration/query-tenant.ts"],
+        {
+          env: {
+            ...process.env,
+            BAYOU_TEST_ADDRESS: address,
+            BAYOU_TEST_RETIRED: String(retired),
+            BAYOU_TEST_TARGETS: JSON.stringify(
+              [a, b].map(({ namespaceId, definition, query }) => ({
+                namespaceId,
+                definition,
+                key: query.key,
+              })),
+            ),
+          },
+          stderr: "inherit",
+        },
+      );
+      expect(await grpcTest.exited).toBe(0);
+    }
+    await checkGrpc();
     const qa = await query(a.query.key, a);
     expect(qa.status).toBe(200);
     const qb = await query(b.query.key, b);
@@ -133,13 +157,28 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
         )
       ).status,
     ).toBe(404);
-    for (const [auth, own, other] of [[cookieA, a, b], [cookie, b, a]] as const) {
-      const response = await fetch(`${fixture.controlOrigin}/api/control/overview`, { headers: { cookie: auth } });
+    for (const [auth, own, other] of [
+      [cookieA, a, b],
+      [cookie, b, a],
+    ] as const) {
+      const response = await fetch(
+        `${fixture.controlOrigin}/api/control/overview`,
+        { headers: { cookie: auth } },
+      );
       const overview = await response.json();
       expect(response.status, JSON.stringify(overview)).toBe(200);
-      expect(overview.metrics.map((m: { metricId: string }) => m.metricId)).toEqual([own.metricId]);
+      expect(
+        overview.metrics.map((m: { metricId: string }) => m.metricId),
+      ).toEqual([own.metricId]);
       expect(overview.metrics[0].observations).toBe(1);
-      expect((await fetch(`${fixture.controlOrigin}/api/control/overview?metricId=${other.metricId}`, { headers: { cookie: auth } })).status).toBe(404);
+      expect(
+        (
+          await fetch(
+            `${fixture.controlOrigin}/api/control/overview?metricId=${other.metricId}`,
+            { headers: { cookie: auth } },
+          )
+        ).status,
+      ).toBe(404);
     }
     const physical = await fixture.clickhouse(
       "SELECT tenant_id, sumMerge(num_sum) AS value FROM metrics GROUP BY tenant_id ORDER BY value FORMAT JSONEachRow",
@@ -176,16 +215,33 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
       (role: { name: string }) => role.name === "Administrator",
     );
     async function inviteOperator() {
-      const invite = await fixture.mutate<{ url: string }>(cookie, "/api/control/organizations/invitations", {
-        email: "tenant-operator@example.test", roleIds: [adminRole.id],
-      });
-      const accepted = await call("/api/auth/invitations/accept", {
-        token: new URL(invite.url).hash.slice(1), name: "Tenant operator", password: "operator-password-123",
-      }, "");
+      const invite = await fixture.mutate<{ url: string }>(
+        cookie,
+        "/api/control/organizations/invitations",
+        {
+          email: "tenant-operator@example.test",
+          roleIds: [adminRole.id],
+        },
+      );
+      const accepted = await call(
+        "/api/auth/invitations/accept",
+        {
+          token: new URL(invite.url).hash.slice(1),
+          name: "Tenant operator",
+          password: "operator-password-123",
+        },
+        "",
+      );
       expect(accepted.status).toBe(200);
     }
     await inviteOperator();
-    const local = (await fetch(`${fixture.controlOrigin}/api/control/users`, { headers: { cookie } }).then(r => r.json())).users.find((u: { email: string }) => u.email === "tenant-operator@example.test");
+    const local = (
+      await fetch(`${fixture.controlOrigin}/api/control/users`, {
+        headers: { cookie },
+      }).then((r) => r.json())
+    ).users.find(
+      (u: { email: string }) => u.email === "tenant-operator@example.test",
+    );
     const login = await call(
       "/api/auth/login",
       {
@@ -271,6 +327,13 @@ test("two organizations isolate browser, machine queries, ingestion and samples"
     expect(
       members.users.find((u: { id: string }) => u.id === local.id).roles,
     ).toEqual([{ id: adminRole.id, name: "Administrator" }]);
+    await fixture.request(
+      cookie,
+      "DELETE",
+      "/api/control/definitions/" + b.definition + "?revision=" + b.revision,
+      {},
+    );
+    await checkGrpc(true);
     const revoked = await call(
       "/api/control/query-keys",
       { id: b.query.id },

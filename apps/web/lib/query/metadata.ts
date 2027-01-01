@@ -1,12 +1,13 @@
+import { discoveryDescription } from "../db/catalog-description";
 import { calculationMetadata } from "../derived/calculations";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
 import { getDb, type Database } from "../db/client";
 import {
   classifyDependency,
   derivedStatusFrom,
   listDerivedVersionsUsing,
-  listDerivedMetricsUsing,
+  derivedCatalogUsing,
   type DerivedDependencyIssue,
   type DerivedMetricStatus,
 } from "../db/derived";
@@ -31,6 +32,7 @@ export type QueryMetricCatalogItem = {
   definitionId: string;
   name: string;
   description: string | null;
+  descriptionOmitted?: boolean;
   currentVersion: number;
   versions: ResolvedMetricVersion[];
 };
@@ -60,6 +62,7 @@ export type QueryDerivedCatalogItem = {
   definitionId: string;
   name: string;
   description: string | null;
+  descriptionOmitted?: boolean;
   currentVersion: number;
   status: DerivedMetricStatus;
   minimumGranularitySeconds: number;
@@ -130,13 +133,15 @@ export async function getNamespaceSummaryUsing(
 async function listMetricCatalogUsing(
   database: Database,
   namespaceId: string,
+  currentOnly = false,
+  ids?: string[],
 ): Promise<QueryMetricCatalogItem[]> {
   const rows = await database
     .select({
       namespaceId: metricDefinitions.namespaceId,
       definitionId: metricDefinitions.id,
       name: metricDefinitions.name,
-      description: metricDefinitions.description,
+      ...discoveryDescription(metricDefinitions.description, !!ids),
       sourceVersionId: metricDefinitionVersions.id,
       version: metricDefinitionVersions.version,
       valueType: metricDefinitionVersions.valueType,
@@ -146,7 +151,9 @@ async function listMetricCatalogUsing(
     })
     .from(metricDefinitions)
     .innerJoin(metricDefinitionVersions, eq(metricDefinitionVersions.definitionId, metricDefinitions.id))
-    .where(and(isNull(metricDefinitions.deletedAt), eq(metricDefinitions.namespaceId, namespaceId)))
+    .where(and(isNull(metricDefinitions.deletedAt), eq(metricDefinitions.namespaceId, namespaceId),
+      ids ? inArray(metricDefinitions.id, ids) : undefined,
+      currentOnly ? eq(metricDefinitionVersions.isCurrent, true) : undefined))
     .orderBy(asc(metricDefinitions.name), asc(metricDefinitionVersions.version));
 
   const definitions = new Map<string, MutableMetricCatalogItem>();
@@ -157,6 +164,7 @@ async function listMetricCatalogUsing(
       definitionId: row.definitionId,
       name: row.name,
       description: row.description,
+      ...(row.descriptionOmitted ? { descriptionOmitted: true } : {}),
       currentVersion: null,
       versions: [],
     };
@@ -181,14 +189,16 @@ async function listMetricCatalogUsing(
 async function listDerivedCatalogUsing(
   database: Database,
   namespaceId: string,
+  definitionIds?: string[],
 ): Promise<QueryDerivedCatalogItem[]> {
-  const views = await listDerivedMetricsUsing(database, { namespaceId });
+  const views = await derivedCatalogUsing(database, namespaceId, definitionIds);
   return views.map((view) => ({
     kind: "derived_metric",
     namespaceId: view.namespaceId,
     definitionId: view.definitionId,
     name: view.name,
     description: view.description,
+    ...(view.descriptionOmitted ? { descriptionOmitted: true } : {}),
     currentVersion: view.currentVersion.version,
     status: view.status,
     minimumGranularitySeconds: view.currentVersion.minimumGranularitySeconds,
@@ -203,9 +213,10 @@ async function listDerivedCatalogUsing(
 export async function listQueryDefinitionsUsing(
   database: Database,
   namespaceId: string,
+  currentOnly = false,
 ): Promise<QueryCatalogItem[]> {
   const [metrics, derived] = await Promise.all([
-    listMetricCatalogUsing(database, namespaceId),
+    listMetricCatalogUsing(database, namespaceId, currentOnly),
     listDerivedCatalogUsing(database, namespaceId),
   ]);
   // Name first, then kind, then UUID: the two catalogs may legitimately hold the
@@ -218,10 +229,56 @@ export async function listQueryDefinitionsUsing(
   );
 }
 
+export function namespacePage(after: NamespaceSummary | undefined, size: number) {
+  const cursor = after && sql`(NOT ${namespaces.isDefault}, ${namespaces.id}) > (${!after.isDefault}, ${after.id}::uuid)`;
+  return getDb().select({ id: namespaces.id, name: namespaces.name, isDefault: namespaces.isDefault })
+    .from(namespaces).where(and(isNull(namespaces.deletedAt), cursor))
+    .orderBy(sql`${namespaces.isDefault} DESC`, asc(namespaces.id)).limit(size);
+}
+
+type CatalogKey = { kind: QueryCatalogItem["kind"]; id: string };
+
+/** Use immutable kind and ID so renames cannot skip or repeat a page entry. */
+export async function* definitionPages(namespaceId: string, evaluate: <T>(run: () => Promise<T>) => Promise<T>, size = 128) {
+  let cursor: CatalogKey | undefined;
+  for (;;) {
+    const page = await evaluate(async () => {
+      const database = getDb();
+      const after = cursor ? sql`WHERE (kind, id) > (${cursor.kind}, ${cursor.id}::uuid)` : sql``;
+      const keys = await database.execute<CatalogKey>(sql`
+        SELECT * FROM (
+          SELECT 'metric' AS kind, id FROM metric_definitions
+          WHERE namespace_id = ${namespaceId} AND deleted_at IS NULL
+          UNION ALL
+          SELECT 'derived_metric', id FROM derived_metric_definitions
+          WHERE namespace_id = ${namespaceId} AND deleted_at IS NULL
+        ) AS catalog ${after}
+        ORDER BY kind, id LIMIT ${size}`);
+      const ids = (kind: CatalogKey["kind"]) => keys.filter(k => k.kind === kind).map(k => k.id);
+      const base = ids("metric"), derived = ids("derived_metric");
+      const rows = [
+        ...(base.length ? await listMetricCatalogUsing(database, namespaceId, true, base) : []),
+        ...(derived.length ? await listDerivedCatalogUsing(database, namespaceId, derived) : []),
+      ];
+      const byKey = new Map(rows.map(row => [row.kind + row.definitionId, row]));
+      return { keys, byKey };
+    });
+    for (const key of page.keys) {
+      cursor = key;
+      const row = page.byKey.get(key.kind + key.id);
+      if (row) yield row;
+    }
+    if (page.keys.length < size) return;
+  }
+}
+
+export type VersionPage = { after: number; size: number };
+
 export async function resolveMetricVersionsUsing(
   database: Database,
   namespaceId: string,
   source: Pick<MetricQuerySource, "definitionId" | "version">,
+  page?: VersionPage,
 ): Promise<ResolvedMetricVersion[]> {
   // Membership is required in every mode. Pairing a real definition UUID with
   // the wrong namespace resolves to nothing, so the caller sees a not-found
@@ -242,7 +299,8 @@ export async function resolveMetricVersionsUsing(
   }
   if (source.version.mode === "number") conditions.push(eq(metricDefinitionVersions.version, source.version.number));
 
-  const rows = await database
+  if (page) conditions.push(gt(metricDefinitionVersions.version, page.after));
+  const query = database
     .select({
       definitionId: metricDefinitions.id,
       sourceVersionId: metricDefinitionVersions.id,
@@ -256,6 +314,7 @@ export async function resolveMetricVersionsUsing(
     .innerJoin(namespaces, eq(namespaces.id, metricDefinitions.namespaceId))
     .where(and(...conditions))
     .orderBy(asc(metricDefinitionVersions.version));
+  const rows = await (page ? query.limit(page.size) : query);
   return rows.map((row) => ({
     ...row,
     labels: projectScopedLabels(row.labels),
@@ -272,16 +331,25 @@ export async function listVersionMetadataUsing(
   database: Database,
   namespaceId: string,
   source: Pick<QuerySource, "kind" | "definitionId">,
+  page?: VersionPage,
 ): Promise<ResolvedMetricVersion[] | QueryDerivedVersionMetadata[]> {
   if (source.kind === "metric") {
     const versions = await resolveMetricVersionsUsing(database, namespaceId, {
       definitionId: source.definitionId,
       version: { mode: "all" },
-    });
-    if (!versions.length) throw notFound("Metric definition");
+    }, page);
+    if (!versions.length) {
+      if (!page?.after) throw notFound("Metric definition");
+      // The cursor may have been issued before a namespace move. A retired
+      // definition still belongs to its original scope and retains history.
+      const [member] = await database.select({ id: metricDefinitions.id })
+        .from(metricDefinitions)
+        .where(and(eq(metricDefinitions.id, source.definitionId), eq(metricDefinitions.namespaceId, namespaceId)));
+      if (!member) throw notFound("Metric definition");
+    }
     return versions;
   }
-  const versions = await listDerivedVersionsUsing(database, namespaceId, source.definitionId);
+  const versions = await listDerivedVersionsUsing(database, namespaceId, source.definitionId, page);
   return versions.map(({ view, enabled, probes }) => {
     const issues = probes.map(classifyDependency).filter((issue): issue is DerivedDependencyIssue => issue !== null);
     return {
@@ -306,17 +374,18 @@ export function getNamespaceSummary(namespaceId: string, options: { requireLive:
   return getNamespaceSummaryUsing(getDb(), namespaceId, options);
 }
 
-export function listQueryDefinitions(namespaceId: string) {
-  return listQueryDefinitionsUsing(getDb(), namespaceId);
+export function listQueryDefinitions(namespaceId: string, currentOnly = false) {
+  return listQueryDefinitionsUsing(getDb(), namespaceId, currentOnly);
 }
 
 export function resolveMetricVersions(
   namespaceId: string,
   source: Pick<MetricQuerySource, "definitionId" | "version">,
+  page?: VersionPage,
 ) {
-  return resolveMetricVersionsUsing(getDb(), namespaceId, source);
+  return resolveMetricVersionsUsing(getDb(), namespaceId, source, page);
 }
 
-export function listVersionMetadata(namespaceId: string, source: Pick<QuerySource, "kind" | "definitionId">) {
-  return listVersionMetadataUsing(getDb(), namespaceId, source);
+export function listVersionMetadata(namespaceId: string, source: Pick<QuerySource, "kind" | "definitionId">, page?: VersionPage) {
+  return listVersionMetadataUsing(getDb(), namespaceId, source, page);
 }

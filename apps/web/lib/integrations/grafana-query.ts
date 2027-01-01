@@ -1,11 +1,12 @@
+import { ResultBudget } from "../query/budget";
 import { buildAnalysisApiRequest, analysisResponseToFrames } from "../../../grafana-datasource/src/analysis";
 import { analysisOperationSchema, type AnalysisRequest, type AnalysisResponse } from "../query/analysis-contract";
 import { z } from "zod";
 import { buildApiRequest, buildDerivedApiRequest, isDerivedTarget, SCALAR_KINDS } from "../../../grafana-datasource/src/contract";
 import { buildEquationApiRequest, equationResponseToFrames } from "../../../grafana-datasource/src/equation";
-import { responseToFrames, type GrafanaFrame } from "../../../grafana-datasource/src/mapping";
+import { rankedFrames, responseToFrames, type GrafanaFrame } from "../../../grafana-datasource/src/mapping";
 import type { BayouQuery } from "../../../grafana-datasource/src/types";
-import { validationError } from "../errors/application-error";
+import { validationError, ResourceLimitError } from "../errors/application-error";
 import { canonicalUtcMilliseconds, parseQueryRequest, QueryValidationError, MAX_QUERY_POINTS, MAX_QUERY_SERIES, type QueryRequest } from "../query/contract";
 import { parseChartEquationRequest, type ChartEquationRequest, type ChartEquationResponse } from "../query/equation-contract";
 import type { QueryResponse } from "../query/types";
@@ -98,31 +99,42 @@ export type GrafanaQueryDependencies = {
   executeAnalysis: (request: AnalysisRequest) => Promise<AnalysisResponse>;
 };
 const reserved = ["bayou_function", "bayou_measurement", "bayou_version"];
-export async function executeGrafanaQuery(evaluation: Evaluation, dependencies: GrafanaQueryDependencies): Promise<{ frames: GrafanaFrame[] }> {
+export async function executeGrafanaQuery(evaluation: Evaluation, dependencies: GrafanaQueryDependencies, maximumBytes?: number): Promise<{ frames: GrafanaFrame[] }> {
   const { target } = evaluation;
   const frames: GrafanaFrame[] = [];
+  const budget = new ResultBudget(maximumBytes);
+  budget.json({ frames: [] });
   let points = 0;
-  const append = (batch: GrafanaFrame[], index: number, versions?: number[]) => {
-    for (const [position, frame] of batch.entries()) {
+  const append = (batch: GrafanaFrame[], index: number, version?: number, identity?: string) => {
+    for (const frame of batch) {
       for (const field of frame.fields.filter(field => field.type === "number")) {
         if (reserved.some(key => Object.hasOwn(field.labels ?? {}, key))) throw validationError({ labels: ["Metric labels must not use reserved Grafana alert names: " + reserved.join(", ")] });
-        field.labels = { ...field.labels, bayou_function: String(index), bayou_measurement: field.name,
-          ...(versions ? { bayou_version: String(versions[position]) } : {}) };
+        field.labels = { ...field.labels, bayou_function: String(index), bayou_measurement: identity ?? field.name,
+          ...(version !== undefined ? { bayou_version: String(version) } : {}) };
       }
       points += frame.length;
-      if (frames.length >= MAX_QUERY_SERIES || points > MAX_QUERY_POINTS) throw validationError({ query: ["Combined alert result exceeds 1,000 series or 50,000 points"] });
+      if (frames.length >= MAX_QUERY_SERIES || points > MAX_QUERY_POINTS) throw new ResourceLimitError({ query: ["Combined alert result exceeds 1,000 series or 50,000 points"] });
+      if (frames.length) budget.charge(1);
+      budget.json(frame);
       frames.push(frame);
     }
   };
   if (evaluation.kind === "analysis") {
     append(analysisResponseToFrames(await dependencies.executeAnalysis(evaluation.request), target), 0);
   } else if (evaluation.kind === "equation") {
-    append(equationResponseToFrames(await dependencies.executeEquation(evaluation.request), target), 0);
+    append(rankedFrames(equationResponseToFrames(await dependencies.executeEquation(evaluation.request), target), evaluation.request.ranking), 0);
   } else {
     // Sequential bounded fan-out avoids multiplying the query memory budget.
     for (const [index, request] of evaluation.requests.entries()) {
+      if (request.source.kind === "metric" && request.source.aggregation.kind === "top_values" && request.groupBy.includes("bayou_category")) {
+        throw validationError({ labels: ["top_values reserves bayou_category for the category label"] });
+      }
       const response = await dependencies.execute(request);
-      append(responseToFrames(response, target.refId, target.timeMode, request.offsetSeconds), index, response.series.map(series => series.version));
+      for (const series of response.series) {
+        const batch = responseToFrames({ ...response, series: [series] }, target.refId, target.timeMode, request.offsetSeconds);
+        const identity = series.measurement.kind === "percentile" ? "percentile:" + String(series.measurement.level) : undefined;
+        append(rankedFrames(batch, request.ranking), index, series.version, identity);
+      }
     }
   }
   return { frames };

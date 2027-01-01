@@ -304,3 +304,19 @@ test("whole-range preview forbids an interval and validates the selected mode", 
   expect(() => parseDerivedPreviewQuery({ ...range, bucketSeconds: 30 })).toThrow();
   expect(() => parseDerivedPreviewQuery({ ...range, timeMode: "total" })).toThrow();
 });
+
+test("published catalog metadata has byte limits independent of stored filters", () => {
+  const draft = parseDerivedMetricDraft(body({ outputUnit: "é".repeat(128) }));
+  draft.inputs[0]!.filters[0]!.values = ["x".repeat(40000)];
+  draft.inputs[1]!.aggregationConfirmed = true;
+  draft.inputs[1]!.confirmedBroadcastDimensionIds = [REGION];
+  expect(validateDerivedDraftShape(draft, "publish")).toEqual({});
+  draft.outputUnit += "a";
+  expect(validateDerivedDraftShape(draft, "publish").outputUnit).toBeDefined();
+  draft.outputUnit = null;
+  draft.inputs[0]!.alias = "a".repeat(129);
+  expect(validateDerivedDraftShape(draft, "publish").inputs).toBeDefined();
+  draft.inputs[0]!.alias = "a";
+  draft.outputDimensions[0]!.name = "🚀".repeat(8192);
+  expect(validateDerivedDraftShape(draft, "publish").outputDimensions).toBeDefined();
+});

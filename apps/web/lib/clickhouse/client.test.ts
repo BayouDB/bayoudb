@@ -1,3 +1,4 @@
+import { UpstreamLimitError } from "../errors/application-error";
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -82,7 +83,16 @@ describe("ClickHouse server transport", () => {
     await expect(executeClickHouseQueryUsing(async () => new Response("host=secret.internal password=no", { status: 500 }), connection, "SELECT 1"))
       .rejects.toThrow("Aggregate query service unavailable");
     await expect(executeClickHouseQueryUsing(async () => new Response("abcdef"), connection, "SELECT 1", {}, 3))
-      .rejects.toThrow("Aggregate query service unavailable");
+      .rejects.toThrow(UpstreamLimitError);
+    await expect(executeClickHouseQueryUsing(async () => new Response("", { headers: { "content-length": "6" } }), connection, "SELECT 1", {}, 3))
+      .rejects.toThrow(UpstreamLimitError);
   });
 
+});
+
+test("invalid UTF-8 cannot become a replacement character inside a series label", async () => {
+  const read = (bytes: number[]) => executeClickHouseQueryUsing(async () =>
+    new Response(Buffer.concat([Buffer.from('{"region":"'), Buffer.from(bytes), Buffer.from('"}')])), connection, "SELECT");
+  await expect(read([0xff])).rejects.toThrow("Aggregate query service unavailable");
+  expect(await read([0xef, 0xbf, 0xbd])).toBe('{"region":"�"}');
 });

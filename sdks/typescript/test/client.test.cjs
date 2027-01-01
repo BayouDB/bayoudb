@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { BayouClient, QueueFull, DeliveryError } = require("../dist");
+const { IngestClient, QueueFull, DeliveryError } = require("../dist");
 const fixture = require("../../conformance.json");
 const config = {
   endpoint: process.env.BAYOU_TEST_ENDPOINT,
@@ -11,12 +11,12 @@ const live = config.endpoint ? test : test.skip;
 
 test("reject invalid options", () => {
   assert.throws(
-    () => new BayouClient({ ...config, batching: { maxEvents: 10001 } }),
+    () => new IngestClient({ ...config, batching: { maxEvents: 10001 } }),
     RangeError,
   );
 });
 test("unavailable transport settles receipts and reports failures", async () => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: "127.0.0.1:1",
     apiKey: "byu_test",
     tls: false,
@@ -27,7 +27,7 @@ test("unavailable transport settles receipts and reports failures", async () => 
 });
 
 live("indexed outcomes across batches", async () => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     ...config,
     batching: { maxEvents: 3, lingerMs: 1000 },
     compression: true,
@@ -55,7 +55,7 @@ live("indexed outcomes across batches", async () => {
 });
 
 live("capacity waiting, serialization and linger", async () => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     ...config,
     ack: "buffered",
     batching: { queueEvents: 1 },
@@ -74,7 +74,7 @@ live("capacity waiting, serialization and linger", async () => {
   }
 });
 live("byte limits and close", async () => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     ...config,
     batching: { maxBytes: 6, lingerMs: 1000 },
   });
@@ -87,7 +87,7 @@ live("byte limits and close", async () => {
 });
 
 test("out of order batches preserve partial reports and enforce capacity", async (t) => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: "localhost:1",
     apiKey: "key",
     tls: false,
@@ -138,7 +138,7 @@ test("out of order batches preserve partial reports and enforce capacity", async
 });
 
 function stalled(t, batching = {}) {
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: "localhost:1",
     apiKey: "key",
     tls: false,
@@ -221,7 +221,7 @@ test("flush timeout removes waiters without attaching receipt handlers", async (
   await client.close();
 });
 live("invalid key is a definitive rejection", async () => {
-  const client = new BayouClient({ ...config, apiKey: "byu_invalid" });
+  const client = new IngestClient({ ...config, apiKey: "byu_invalid" });
   const receipt = await client.publish({});
   assert.equal(receipt.status, "rejected");
   assert.equal(receipt.code, "invalid_api_key");
@@ -260,20 +260,20 @@ live("TLS requires the private test CA", async () => {
   const caCertificates = require("node:fs").readFileSync(
     process.env.BAYOU_TEST_CA,
   );
-  const trusted = new BayouClient({ ...base, caCertificates });
+  const trusted = new IngestClient({ ...base, caCertificates });
   try {
     assert.equal((await trusted.publish({ value: 5 })).status, "committed");
   } finally {
     await trusted.close();
   }
-  const untrusted = new BayouClient(base);
+  const untrusted = new IngestClient(base);
   assert.equal((await untrusted.publish({})).status, "unknown");
   await assert.rejects(untrusted.close(), DeliveryError);
 });
 
 test("invalid credentials are redacted", () => {
   assert.throws(
-    () => new BayouClient({ endpoint: "localhost:1", apiKey: "byu_marker\n" }),
+    () => new IngestClient({ endpoint: "localhost:1", apiKey: "byu_marker\n" }),
     (e) => !e.message.includes("byu_marker"),
   );
 });
@@ -281,11 +281,11 @@ test("timer limits are checked before admission or close", async (t) => {
   const opts = { endpoint: "localhost:1", apiKey: "key" };
   const invalid = 2 ** 31;
   assert.throws(
-    () => new BayouClient({ ...opts, timeoutMs: invalid }),
+    () => new IngestClient({ ...opts, timeoutMs: invalid }),
     RangeError,
   );
   assert.throws(
-    () => new BayouClient({ ...opts, batching: { lingerMs: invalid } }),
+    () => new IngestClient({ ...opts, batching: { lingerMs: invalid } }),
     RangeError,
   );
   const { client } = stalled(t);
@@ -398,7 +398,7 @@ live("RPC deadline releases capacity without closing the client", async () => {
     require("node:path").dirname(process.env.BAYOU_TEST_CA),
     "stalled-node",
   );
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: process.env.BAYOU_TEST_TLS,
     apiKey: config.apiKey,
     caCertificates: fs.readFileSync(process.env.BAYOU_TEST_CA),
@@ -422,7 +422,7 @@ live("RPC deadline releases capacity without closing the client", async () => {
 });
 
 test("bulk capacity includes in-flight bytes", async (t) => {
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: "localhost:1",
     apiKey: "key",
     tls: false,

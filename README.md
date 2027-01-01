@@ -11,7 +11,7 @@ new logins without a change to the service that sends them.
 
 [Explore the engine](https://bayoudb.github.io/bayoudb/docs/how-it-works/) or [query existing data](https://bayoudb.github.io/bayoudb/docs/query/).
 
-Send events with the [Python SDK](sdks/python/README.md), [TypeScript SDK for Node.js](sdks/typescript/README.md) or [gRPC API](docs/grpc.md).
+[Query metrics over gRPC](docs/grpc.md#query-metrics) or send events with the [Python SDK](sdks/python/README.md), [TypeScript SDK for Node.js](sdks/typescript/README.md) or [gRPC API](docs/grpc.md).
 
 ## Try it locally
 
@@ -125,7 +125,7 @@ on the same trusted LAN; do not replace the host with `localhost`.
 | --- | ---: | --- |
 | Control plane | 3100 | Printed control-plane URL — `admin` / `bayoudb-demo-admin` on a fresh `.env` |
 | Grafana | 3001 | Printed Grafana URL — same login, home dashboard *Starfall Arena · Player & Match Analytics* |
-| Ingest engine | 8080 | Printed `/ingest` URL and `BAYOU_API_KEY`; for local SDKs, use the printed gRPC address as `BAYOU_ENDPOINT` and disable TLS |
+| Ingest engine | 8080 | Printed `/ingest` URL and `BAYOU_INGEST_KEY`; for local SDKs, use the printed gRPC address as `BAYOU_INGEST_ENDPOINT` and disable TLS |
 | MCP resource | 3100 | Printed `/api/mcp` URL |
 
 The demo-only MCP surface enables Dynamic Client Registration so a generic MCP

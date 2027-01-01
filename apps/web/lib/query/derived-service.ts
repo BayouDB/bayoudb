@@ -1,3 +1,5 @@
+import { bucketMilliseconds, validNextBucket } from "./bucket";
+import { finiteNumber } from "./numeric";
 import { calculationMetadata } from "../derived/calculations";
 import { currentTenantId } from "@/lib/db/client";
 import "server-only";
@@ -7,8 +9,8 @@ import {
   executeClickHouseQuery,
 } from "../clickhouse/client";
 import { resolveDerivedMetricVersion, type ResolvedDerivedMetricVersion } from "../db/derived";
-import { ApplicationError, notFound, validationError } from "../errors/application-error";
-import { buildDerivedQuery, type DerivedQueryExecutionRequest } from "./derived-sql";
+import { ApplicationError, notFound, validationError, ResourceLimitError, UpstreamLimitError } from "../errors/application-error";
+import { buildDerivedQuery, projectsCount, type DerivedQueryExecutionRequest } from "./derived-sql";
 import { parseSampledSeries, type SamplingMetadata, type SampledPoint } from "./sampling";
 
 export type DerivedQuerySeries = {
@@ -18,6 +20,7 @@ export type DerivedQuerySeries = {
 };
 
 export type DerivedQueryExecutionResult = {
+  bucketSeconds?: number;
   unit?: string;
   notices?: string[];
   sourceVersionId: string;
@@ -110,22 +113,31 @@ export async function executeDerivedQueryUsing(
     // per-input series or evaluates the formula in application memory.
     text = await dependencies.execute(built.sql, built.parameters, undefined, DERIVED_CLICKHOUSE_BUDGET);
   } catch (error) {
+    if (error instanceof UpstreamLimitError) {
+      observe("failed", 0, "limit_exceeded");
+      throw error;
+    }
     if (error instanceof ApplicationError && (error.code === "storage_not_configured" || error.code === "storage_unavailable")) throw error;
     observe("failed", 0, "upstream_unavailable");
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }
 
   const metadata = {
+    ...(built.bucketSeconds ? { bucketSeconds: built.bucketSeconds } : {}),
     sourceVersionId: version.sourceVersionId,
     version: version.version,
     ...(version.outputUnit ? { unit: version.outputUnit } : {}),
     ...(version.calculations?.length ? { notices: calculationMetadata(version.calculations).analysis!.notices } : {}),
   };
+  const count = projectsCount(version);
   let rows: DerivedRow[];
   if (request.downsample && request.timeMode !== "range") {
     let series: DerivedQuerySeries[];
     try {
-      series = parseSampledSeries(text, request).map(({ labels, points, sampling }) => ({ labels, points, sampling }));
+      series = parseSampledSeries(text, request).map(({ labels, points, sampling }) => {
+        if (count) for (const point of points) finiteNumber(point.value, true);
+        return { labels, points, sampling };
+      });
     } catch (error) {
       observe("failed", 0, error instanceof ApplicationError && error.code === "validation" ? "limit_exceeded" : "upstream_invalid");
       throw error;
@@ -142,19 +154,24 @@ export async function executeDerivedQueryUsing(
   }
   if (rows.length > request.pointLimit) {
     observe("failed", rows.length, "limit_exceeded");
-    throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+    throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
   }
 
   const seriesByKey = new Map<string, DerivedQuerySeries>();
   let points = 0;
   for (const row of rows) {
-    if (typeof row.bucket !== "string" || !row.labels || typeof row.labels !== "object" || Array.isArray(row.labels)) {
+    if (!row || typeof row.bucket !== "string" || !row.labels || typeof row.labels !== "object" || Array.isArray(row.labels) || Object.values(row.labels).some(label => typeof label !== "string")) {
       observe("failed", rows.length, "upstream_invalid");
       throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
     }
-    const parsedBucket = Date.parse(row.bucket);
-    const value = Number(row.value);
-    if (!Number.isFinite(parsedBucket) || row.value === null || !Number.isFinite(value)) {
+    const parsedBucket = bucketMilliseconds(row.bucket);
+    let value: number;
+    try { value = finiteNumber(row.value, count); }
+    catch (error) {
+      observe("failed", rows.length, "upstream_invalid");
+      throw error;
+    }
+    if (!Number.isFinite(parsedBucket)) {
       observe("failed", rows.length, "upstream_invalid");
       throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
     }
@@ -164,16 +181,20 @@ export async function executeDerivedQueryUsing(
     if (!series) {
       if (seriesByKey.size >= request.seriesLimit) {
         observe("failed", rows.length, "limit_exceeded");
-        throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+        throw new ResourceLimitError({ seriesLimit: ["query result exceeds the requested series limit"] });
       }
       series = { labels, points: [] };
       seriesByKey.set(key, series);
+    }
+    if (!validNextBucket(series.points.at(-1), parsedBucket, request.timeMode === "range" ? request.from : undefined)) {
+      observe("failed", rows.length, "upstream_invalid");
+      throw new ApplicationError("upstream", "Invalid derived bucket order");
     }
     series.points.push({ bucket: new Date(parsedBucket).toISOString(), value });
     points += 1;
     if (points > request.pointLimit) {
       observe("failed", rows.length, "limit_exceeded");
-      throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+      throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
     }
   }
 

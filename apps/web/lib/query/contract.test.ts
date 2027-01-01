@@ -164,7 +164,7 @@ test("ranking contract rejects ambiguous percentile scores, invalid counts, and 
 });
 
 describe("parseQueryRequest properties", () => {
-  test("preserves valid source and time variants with explicit defaults", () => hegel.test(tc => {
+  test("validates source versions and preserves time variants with explicit defaults", () => hegel.test(tc => {
     const versionNumber = tc.draw(gs.integers({ minValue: 1 }));
     const sourceKind = tc.draw(gs.sampledFrom(["metric", "derived_metric"] as const));
     const version = sourceKind === "metric"
@@ -180,7 +180,12 @@ describe("parseQueryRequest properties", () => {
     const mode = tc.draw(gs.sampledFrom([undefined, "series", "range"] as const));
     const from = new Date(fromMs).toISOString();
     const to = new Date(fromMs + duration).toISOString();
-    expect(parseQueryRequest({ namespaceId: shared.namespaceId, source: wireSource, from, to, timeMode: mode })).toEqual({
+    const parse = () => parseQueryRequest({ namespaceId: shared.namespaceId, source: wireSource, from, to, timeMode: mode });
+    if (version === "number" && versionNumber > 2_147_483_647) {
+      expect(parse).toThrow(QueryValidationError);
+      return;
+    }
+    expect(parse()).toEqual({
       namespaceId: shared.namespaceId, source, from, to,
       timeMode: mode ?? "series", bucketSeconds: undefined, groupBy: [], filters: [],
       seriesLimit: 100, pointLimit: 50_000, excludeInProgress: false,

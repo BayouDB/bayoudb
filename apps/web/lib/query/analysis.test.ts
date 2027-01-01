@@ -72,6 +72,10 @@ test("analysis rejects incompatible metadata before execution and checks result 
   }
   expect(executions).toBe(0);
   const row = { labels: { region: "us" }, bucket: body.from, value: 1, complete: 1, invalid: 0 };
+  await expect(executeAnalysisUsing(request, {
+    resolve: async () => [metric],
+    execute: async () => JSON.stringify({ ...row, bucket: "2026-02-30T00:00:00Z" }),
+  }, "default")).rejects.toMatchObject({ code: "upstream" });
   for (const invalid of [{ ...row, complete: 0 }, { ...row, invalid: 1 }, { ...row, value: null }, { ...row, value: "NaN" }, { ...row, labels: { region: 1 } }, { ...row, bucket: "invalid" }]) {
     await expect(executeAnalysisUsing(request, { resolve: async () => [metric], execute: async () => JSON.stringify(invalid) }, "default")).rejects.toThrow();
   }
@@ -87,4 +91,36 @@ test("TopK validates its candidate budget and refuses ranking or sampling", asyn
   for (const limit of [undefined,0,-1,21,1.5,"5"]) expect(() => parseQueryRequest({ ...request, source: { ...source, aggregation: { kind: "top_values", limit } } })).toThrow();
   expect(() => parseQueryRequest({ ...request, ranking: { direction: "top", limit: 1, by: "range" } })).toThrow();
   expect(() => parseQueryRequest({ ...request, downsample: { method: "lttb", maxPointsPerSeries: 10 } })).toThrow();
+});
+
+test("set cardinalities require safe integers while ratios preserve fractions", async () => {
+  const inputs = [0, 1].map(slot => ({ ...input(slot), aggregation: { kind: "approx_distinct" } }));
+  const read = (output: string, value: string | number) => executeAnalysisUsing(parseAnalysisRequest({ ...body, inputs, operation: { kind: "set", output } }), {
+    resolve: async () => [{ ...metric, valueType: "string" }],
+    execute: async () => JSON.stringify({ bucket: body.from, labels: { region: "us" }, value, complete: 1, invalid: 0 }),
+  }, "default");
+  for (const output of ["union", "intersection", "difference"]) {
+    expect((await read(output, "9007199254740991")).series[0]!.points[0]!.value).toBe(Number.MAX_SAFE_INTEGER);
+    for (const invalid of ["9007199254740993", "-1", "1.0000000000000001", -1, 0.5]) {
+      await expect(read(output, invalid)).rejects.toMatchObject({ code: "upstream" });
+    }
+  }
+  for (const output of ["jaccard", "intersection_ratio"]) {
+    expect((await read(output, "0.125")).series[0]!.points[0]!.value).toBe(0.125);
+  }
+});
+
+test("range union ignores the order of source granularities above the series ceiling", async () => {
+  const other = "44444444-4444-4444-8444-444444444444";
+  for (const ids of [[definitionId, other], [other, definitionId]]) {
+    const request = parseAnalysisRequest({ ...body, timeMode: "range", operation: {kind: "set", output: "union"},
+      inputs: ids.map((id, slot) => ({ ...input(slot), definitionId: id, aggregation: { kind: "approx_distinct" } })) });
+    const result = await executeAnalysisUsing(request, {
+      resolve: async (_, source) => [{ ...metric, valueType: "string", definitionId: source.definitionId,
+        granularitySeconds: source.definitionId === other ? 32 * 86400 : 86400 }],
+      execute: async () => "",
+    }, "default");
+    expect(result.bucketSeconds).toBeUndefined();
+    expect(result.series).toEqual([]);
+  }
 });

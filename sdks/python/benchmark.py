@@ -10,7 +10,7 @@ import threading
 import time
 
 import grpc
-from bayoudb import AsyncClient, BatchOptions, Client
+from bayoudb import AsyncIngestClient, BatchOptions, IngestClient
 from bayoudb import ingest_pb2 as wire
 
 endpoint = os.environ["BAYOU_TEST_ENDPOINT"]
@@ -124,7 +124,7 @@ def check_ack(receipt):
 
 
 def sync(count, opts):
-    with Client(**opts) as client:
+    with IngestClient(**opts) as client:
         check_ack(client.publish(event).result())
         begin, cpu = clock(), time.process_time()
         timings = []
@@ -154,7 +154,7 @@ def sync(count, opts):
 
 
 async def aio(count, opts):
-    async with AsyncClient(**opts) as client:
+    async with AsyncIngestClient(**opts) as client:
         check_ack(await client.publish(event))
         begin, cpu = clock(), time.process_time()
         timings = []

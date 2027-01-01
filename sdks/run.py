@@ -15,6 +15,7 @@ import grpc
 @contextmanager
 def tls_proxy(env):
     """Terminate TLS locally and forward protobuf bytes to the Rust fixture."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
     with (
         TemporaryDirectory() as directory,
         ThreadPoolExecutor(2) as pool,
@@ -89,11 +90,21 @@ def tls_proxy(env):
             token = dict(context.invocation_metadata())["authorization"]
             return publish(data, metadata=(("authorization", token),), timeout=5)
 
+        def namespaces(data, context):
+            if dict(context.invocation_metadata()).get("authorization") != "Bearer query-test":
+                context.abort(grpc.StatusCode.UNAUTHENTICATED, "expected query credential")
+            from bayoudb.query_pb2 import Namespace
+            yield Namespace(id="test", name="TLS", is_default=True).SerializeToString()
+
         server = grpc.server(pool)
         server.add_generic_rpc_handlers(
             (
                 grpc.method_handlers_generic_handler(
                     service, {"Publish": grpc.unary_unary_rpc_method_handler(forward)}
+                ),
+                grpc.method_handlers_generic_handler(
+                    "bayou.query.v1.CatalogService",
+                    {"ListNamespaces": grpc.unary_stream_rpc_method_handler(namespaces)}
                 ),
             )
         )
@@ -124,6 +135,7 @@ with subprocess.Popen(
             os.environ,
             BAYOU_TEST_ENDPOINT=url.removeprefix("http://"),
             BAYOU_TEST_KEY=key,
+            BAYOU_SDK_PYTHON=sys.executable,
         )
         with nullcontext() if bench else tls_proxy(env):
             for folder, command in [

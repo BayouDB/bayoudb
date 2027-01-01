@@ -1,0 +1,391 @@
+syntax = "proto3";
+package bayou.query.v1;
+option go_package = "github.com/bayoudb/bayoudb/sdks/go/query/v1;queryv1";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+
+service CatalogService {
+  rpc ListNamespaces(Empty) returns (stream Namespace);
+  rpc ListDefinitions(Scope) returns (stream Definition);
+  rpc ListVersions(Reference) returns (stream VersionInfo);
+}
+service QueryService {
+  rpc Query(QueryRequest) returns (stream Result);
+  rpc QueryEquation(EquationRequest) returns (stream Result);
+  rpc Analyze(AnalysisRequest) returns (stream Result);
+}
+message Empty {}
+message Namespace {
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+}
+message Scope {
+  string namespace_id = 1;
+}
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  METRIC = 1;
+  DERIVED_METRIC = 2;
+  INLINE_EQUATION = 3;
+  ANALYSIS = 4;
+}
+message Reference {
+  string namespace_id = 1;
+  Kind kind = 2;
+  string definition_id = 3;
+}
+message Label {
+  string name = 1;
+  string path = 2;
+}
+message Dimension {
+  string id = 1;
+  string name = 2;
+}
+message Issue {
+  uint32 slot = 1;
+  string alias = 2;
+  string issue = 3;
+  optional string unavailable_reason = 4;
+}
+message AnalysisInfo {
+  optional TimeMode time_mode = 1;
+  repeated string notices = 2;
+}
+message DerivedInfo {
+  string status = 1;
+  optional uint32 minimum_granularity_seconds = 2;
+  // Source edits can make the combined minimum exceed the maximum query window.
+  // In this case minimum_granularity_seconds is absent.
+  bool granularity_exceeds_range = 8;
+  repeated Dimension dimensions = 3;
+  optional string output_unit = 4;
+  string formula_summary = 5;
+  repeated Issue dependency_issues = 6;
+  AnalysisInfo analysis = 7;
+}
+message MetricInfo {
+  string value_type = 1;
+  uint32 granularity_seconds = 2;
+  repeated Label labels = 3;
+}
+message VersionInfo {
+  Namespace namespace = 1;
+  string definition_id = 2;
+  string source_version_id = 3;
+  uint32 version = 4;
+  oneof details {
+    MetricInfo metric = 5;
+    DerivedInfo derived = 6;
+  }
+}
+message Definition {
+  Namespace namespace = 1;
+  string definition_id = 2;
+  string name = 3;
+  optional string description = 4;
+  // True when the description exceeds 64 KiB. See HTTP metadata for the full text.
+  bool description_omitted = 8;
+  uint32 current_version = 5;
+  oneof details {
+    // Current version only. Use ListVersions for history.
+    VersionInfo metric = 6;
+    DerivedInfo derived = 7;
+  }
+}
+enum TimeMode {
+  SERIES = 0;
+  RANGE = 1;
+}
+message Window {
+  string namespace_id = 1;
+  google.protobuf.Timestamp start = 2;
+  google.protobuf.Timestamp end = 3;
+  TimeMode time_mode = 4;
+  google.protobuf.Duration bucket = 5;
+  optional uint32 series_limit = 6;
+  optional uint32 point_limit = 7;
+  bool exclude_in_progress = 8;
+}
+message Version {
+  oneof selection {
+    Empty current = 1;
+    uint32 number = 2;
+    Empty all = 3;
+  }
+}
+enum Scalar {
+  SCALAR_UNSPECIFIED = 0;
+  COUNT = 1;
+  MIN = 2;
+  MAX = 3;
+  SUM = 4;
+  AVG = 5;
+  FIRST = 6;
+  LAST = 7;
+  VARIANCE = 8;
+  STDDEV = 9;
+  APPROX_DISTINCT = 10;
+}
+message Levels {
+  repeated double values = 1;
+}
+message Aggregation {
+  oneof function {
+    Scalar scalar = 1;
+    Levels percentiles = 2;
+    uint32 top_values = 3;
+  }
+}
+enum Predicate {
+  PREDICATE_UNSPECIFIED = 0;
+  IN = 1;
+  NOT_IN = 2;
+  NOT_LIKE = 3;
+}
+message Filter {
+  string label = 1;
+  Predicate op = 2;
+  repeated string values = 3;
+}
+message Ranking {
+  enum Direction {
+    TOP = 0;
+    BOTTOM = 1;
+  }
+  enum Score {
+    RANGE = 0;
+    PEAK = 1;
+    LATEST = 2;
+  }
+  Direction direction = 1;
+  uint32 limit = 2;
+  Score by = 3;
+  optional double percentile = 4;
+}
+message Metric {
+  string definition_id = 1;
+  Version version = 2;
+  Aggregation aggregation = 3;
+}
+message Derived {
+  string definition_id = 1;
+  optional uint32 version = 2;
+}
+message QueryRequest {
+  Window window = 1;
+  oneof source {
+    Metric metric = 2;
+    Derived derived = 3;
+  }
+  repeated string group_by = 4;
+  repeated Filter filters = 5;
+  google.protobuf.Duration offset = 6;
+  Ranking ranking = 7;
+  optional uint32 lttb_max_points = 8;
+}
+message Input {
+  uint32 slot = 1;
+  string definition_id = 2;
+  uint32 version = 3;
+  Aggregation aggregation = 4;
+  repeated string group_by = 5;
+  repeated Filter filters = 6;
+  google.protobuf.Duration offset = 7;
+}
+message Binary {
+  enum Operator {
+    OPERATOR_UNSPECIFIED = 0;
+    ADD = 1;
+    SUBTRACT = 2;
+    MULTIPLY = 3;
+    DIVIDE = 4;
+  }
+  Operator op = 1;
+  Expression left = 2;
+  Expression right = 3;
+}
+message Expression {
+  oneof node {
+    uint32 input = 1;
+    double constant = 2;
+    Expression negate = 3;
+    Binary binary = 4;
+  }
+}
+message EquationRequest {
+  Window window = 1;
+  repeated Input inputs = 2;
+  Expression formula = 3;
+  google.protobuf.Duration offset = 4;
+  Ranking ranking = 5;
+  optional uint32 lttb_max_points = 6;
+}
+message Trend {
+  enum Output {
+    SLOPE = 0;
+    LINE = 1;
+    TIME_TO_THRESHOLD = 2;
+  }
+  Output output = 1;
+  optional double threshold = 2;
+}
+message Slo {
+  enum Output {
+    COMPLIANCE = 0;
+    BURN_RATE = 1;
+    BUDGET_REMAINING = 2;
+  }
+  Output output = 1;
+  double objective = 2;
+}
+message SetOperation {
+  enum Output {
+    UNION = 0;
+    INTERSECTION = 1;
+    DIFFERENCE = 2;
+    JACCARD = 3;
+    INTERSECTION_RATIO = 4;
+  }
+  Output output = 1;
+  optional string identity_domain = 2;
+}
+message Operation {
+  oneof operation {
+    Trend trend = 1;
+    Empty correlation = 2;
+    Slo slo = 3;
+    SetOperation set = 4;
+  }
+}
+message AnalysisRequest {
+  Window window = 1;
+  repeated Input inputs = 2;
+  Operation operation = 3;
+}
+
+message Header {
+  Reference source = 1;
+  google.protobuf.Timestamp start = 2;
+  google.protobuf.Timestamp end = 3;
+  TimeMode time_mode = 4;
+  google.protobuf.Duration bucket = 5;
+  optional string unit = 6;
+  repeated string notices = 7;
+  Operation operation = 8;
+}
+message Sampling {
+  bool applied = 1;
+  uint32 original_points = 2;
+  uint32 returned_points = 3;
+  uint32 requested_max_points = 4;
+  uint32 effective_max_points = 5;
+}
+message Measurement {
+  oneof measurement {
+    Empty derived = 1;
+    Scalar aggregate = 2;
+    double percentile = 3;
+    string top_values = 4;
+  }
+}
+message SeriesStart {
+  optional string source_version_id = 1;
+  optional uint32 version = 2;
+  Measurement measurement = 3;
+  map<string, string> labels = 4;
+  Sampling sampling = 5;
+  uint32 point_count = 6;
+}
+message Estimate {
+  uint64 error = 1;
+  uint64 total = 2;
+}
+message Point {
+  google.protobuf.Timestamp timestamp = 1;
+  double value = 2;
+  Estimate estimate = 3;
+  bool break_before = 4;
+}
+message Points {
+  repeated Point points = 1;
+}
+message Summary {
+  uint32 series = 1;
+  uint32 points = 2;
+}
+// Header, then zero or more series with exactly point_count points, then
+// summary and OK.
+message Result {
+  oneof event {
+    Header header = 1;
+    SeriesStart series = 2;
+    Points chunk = 3;
+    Summary summary = 4;
+  }
+}
+message Violation {
+  string field = 1;
+  repeated string messages = 2;
+}
+message QueryError {
+  string code = 1;
+  repeated Violation violations = 2;
+}
+
+// Grafana's saved editor expression is compiled by the control plane.
+service GrafanaService {
+  rpc Evaluate(GrafanaRequest) returns (stream Frame);
+}
+message Function {
+  Aggregation aggregation = 1;
+  repeated string group_by = 2;
+  Ranking ranking = 3;
+}
+message GrafanaRequest {
+  Window window = 1;
+  string ref_id = 2;
+  Kind source_kind = 3;
+  optional string definition_id = 4;
+  Version version = 5;
+  repeated Function aggregations = 6;
+  repeated string group_by = 7;
+  repeated Filter filters = 8;
+  Ranking ranking = 9;
+  google.protobuf.Duration offset = 10;
+  repeated Input inputs = 11;
+  optional string name = 12;
+  optional string expression = 13;
+  Operation operation = 14;
+}
+message Cell {
+  optional double value = 1;
+}
+message Field {
+  enum Type {
+    NUMBER = 0;
+    TIME = 1;
+  }
+  string name = 1;
+  Type type = 2;
+  repeated Cell values = 3;
+  map<string, string> labels = 4;
+  optional string display_name = 5;
+  optional string unit = 6;
+}
+message FrameEstimate {
+  google.protobuf.Timestamp bucket = 1;
+  uint64 error = 2;
+  uint64 total = 3;
+}
+message Frame {
+  string name = 1;
+  string ref_id = 2;
+  repeated Field fields = 3;
+  uint32 length = 4;
+  repeated string notices = 5;
+  Ranking ranking = 6;
+  repeated FrameEstimate estimates = 7;
+  Sampling sampling = 8;
+}

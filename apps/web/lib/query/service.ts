@@ -1,8 +1,11 @@
+import { bucketMilliseconds, validNextBucket } from "./bucket";
+import { ResultBudget } from "./budget";
+import { finiteNumber } from "./numeric";
 import { currentTenantId } from "@/lib/db/client";
 import "server-only";
 
 import { executeClickHouseQuery } from "../clickhouse/client";
-import { ApplicationError, notFound, validationError } from "../errors/application-error";
+import { ApplicationError, notFound, validationError, ResourceLimitError, UpstreamLimitError } from "../errors/application-error";
 import type { Aggregation, MetricQueryRequest, QueryRequest } from "./contract";
 import { executeDerivedQuery } from "./derived-service";
 import { resolveMetricVersions } from "./metadata";
@@ -20,7 +23,7 @@ export type QueryDependencies = {
 
 export function validateAgainstMetadata(request: MetricQueryRequest, metrics: ResolvedMetricVersion[]): void {
   if (!metrics.length) throw notFound("Metric definition or version");
-  if (metrics.length > MAX_QUERY_VERSIONS) throw validationError({ version: [`selects more than ${MAX_QUERY_VERSIONS} versions`] });
+  if (metrics.length > MAX_QUERY_VERSIONS) throw new ResourceLimitError({ version: [`selects more than ${MAX_QUERY_VERSIONS} versions`] });
   const valueTypes = new Set(metrics.map((metric) => metric.valueType));
   if (valueTypes.size !== 1) throw validationError({ version: ["selected versions have incompatible value types"] });
   const valueType = metrics[0]!.valueType;
@@ -46,13 +49,6 @@ export function validateAgainstMetadata(request: MetricQueryRequest, metrics: Re
   }
 }
 
-function finiteNumber(value: number | string, requireSafeInteger = false): number {
-  const number = Number(value);
-  if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim()) || !Number.isFinite(number) || (requireSafeInteger && !Number.isSafeInteger(number))) {
-    throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
-  }
-  return number;
-}
 function utf8Compare(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
@@ -82,12 +78,13 @@ function compareMeasurements(left: Measurement, right: Measurement): number {
 
 async function executeBaseMetricQuery(
   request: MetricQueryRequest,
-  dependencies: Pick<QueryDependencies, "resolve" | "execute">,
+  metrics: ResolvedMetricVersion[],
+  dependencies: Pick<QueryDependencies, "execute">,
   tenantId: string,
 ): Promise<QuerySeries[]> {
-  const metrics = await dependencies.resolve(request.namespaceId, request.source);
   validateAgainstMetadata(request, metrics);
   const measurements = measurementsOf(request.source.aggregation);
+  const descriptors = new ResultBudget();
   const seriesByKey = new Map<string, QuerySeries>();
   const metricsById = new Map(metrics.map((metric) => [metric.sourceVersionId.toLowerCase(), metric]));
   let points = 0;
@@ -96,6 +93,7 @@ async function executeBaseMetricQuery(
   try {
     text = await dependencies.execute(built.sql, built.parameters);
   } catch (error) {
+    if (error instanceof UpstreamLimitError) throw error;
     if (error instanceof ApplicationError && (error.code === "storage_not_configured" || error.code === "storage_unavailable")) throw error;
     throw new ApplicationError("upstream", "Aggregate query service unavailable");
   }
@@ -105,6 +103,9 @@ async function executeBaseMetricQuery(
       const metric = metricsById.get(series.identity.toLowerCase());
       const measurement = measurements[series.measurementIndex];
       if (!metric || !measurement) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+      if (request.source.aggregation.kind === "count" || request.source.aggregation.kind === "approx_distinct") {
+        for (const point of series.points) finiteNumber(point.value, true);
+      }
       return { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement, labels: series.labels, points: series.points, sampling: series.sampling };
     }).sort((a, b) => a.version - b.version || compareMeasurements(a.measurement, b.measurement) || utf8Compare(JSON.stringify(a.labels), JSON.stringify(b.labels)));
   }
@@ -113,22 +114,31 @@ async function executeBaseMetricQuery(
   } catch {
     throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
   }
-  if (rows.length > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+  if (rows.length > request.pointLimit) throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
+  const topBuckets = new Map<string, { bucket: string }>();
+  const rangeStart = request.timeMode === "range" ? request.from : undefined;
   for (const row of rows) {
-    const metric = typeof row.selected_metric_id === "string" ? metricsById.get(row.selected_metric_id.toLowerCase()) : undefined;
-    if (!metric || !row.projected_labels || typeof row.projected_labels !== "object" || Number.isNaN(Date.parse(row.bucket))) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
+    const metric = typeof row?.selected_metric_id === "string" ? metricsById.get(row.selected_metric_id.toLowerCase()) : undefined;
+    const parsedBucket = bucketMilliseconds(row?.bucket);
+    if (!metric || !row.projected_labels || typeof row.projected_labels !== "object" || Array.isArray(row.projected_labels) || Object.values(row.projected_labels).some(label => typeof label !== "string") || !Number.isFinite(parsedBucket)) throw new ApplicationError("upstream", "Aggregate query service returned invalid data");
     // A bucket is "in progress" while its end boundary `[B, B+W)` lies in
     // the future; excludeInProgress drops those so a live dashboard does not
     // read a half-filled bucket as a misleading trough.
     if (request.excludeInProgress && request.timeMode !== "range") {
       const widthSeconds = request.bucketSeconds ?? metric.granularitySeconds;
-      if (Date.now() < Date.parse(row.bucket) + (widthSeconds - (request.offsetSeconds ?? 0)) * 1000) continue;
+      if (Date.now() < parsedBucket + (widthSeconds - (request.offsetSeconds ?? 0)) * 1000) continue;
     }
     if (row.complete === 0) throw validationError({ from: ["Selected string history predates analytics collection; choose fully collected buckets or a new metric version"] });
     if (metric.valueType === "string" && request.source.aggregation.kind === "count" && row.complete !== 1) throw new ApplicationError("upstream", "Invalid string analytics result");
     const labels = sortedLabels(row.projected_labels);
     if (request.source.aggregation.kind === "top_values") {
       if (row.complete !== 1 || !Array.isArray(row.top_values) || row.top_values.length > request.source.aggregation.limit || row.total === undefined) throw new ApplicationError("upstream", "Invalid string analytics result");
+      // TopK limits apply to the group as a whole, including categories
+      // that did not appear in any of its previous buckets.
+      const group = JSON.stringify([metric.sourceVersionId, labels]);
+      if (!validNextBucket(topBuckets.get(group), parsedBucket, rangeStart)) throw new ApplicationError("upstream", "Invalid TopK bucket order");
+      const bucket = new Date(parsedBucket).toISOString();
+      topBuckets.set(group, { bucket });
       const total = finiteNumber(row.total, true);
       const categories = new Set<string>();
       for (const entry of row.top_values) {
@@ -140,14 +150,15 @@ async function executeBaseMetricQuery(
         const key = JSON.stringify([metric.sourceVersionId, labels, category]);
         let series = seriesByKey.get(key);
         if (!series) {
-          if (seriesByKey.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+          if (seriesByKey.size >= request.seriesLimit) throw new ResourceLimitError({ seriesLimit: ["query result exceeds the requested series limit"] });
           series = { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement: { kind: "top_values", value: category }, labels, points: [] };
+          descriptors.json(series);
           seriesByKey.set(key, series);
         }
         const previous = series.points.at(-1);
-        const breakBefore = request.timeMode !== "range" && previous && Date.parse(row.bucket) - Date.parse(previous.bucket) > (request.bucketSeconds ?? metric.granularitySeconds) * 1000;
-        series.points.push({ bucket: new Date(row.bucket).toISOString(), value, estimate: { error: uncertainty, total }, ...(breakBefore ? { breakBefore: true } : {}) });
-        if (++points > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+        const breakBefore = request.timeMode !== "range" && previous && parsedBucket - Date.parse(previous.bucket) > (request.bucketSeconds ?? metric.granularitySeconds) * 1000;
+        series.points.push({ bucket, value, estimate: { error: uncertainty, total }, ...(breakBefore ? { breakBefore: true } : {}) });
+        if (++points > request.pointLimit) throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
       }
       continue;
     }
@@ -168,13 +179,15 @@ async function executeBaseMetricQuery(
       const key = `${metric.sourceVersionId}\0${measurementKey(measurement)}\0${JSON.stringify(labels)}`;
       let series = seriesByKey.get(key);
       if (!series) {
-        if (seriesByKey.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+        if (seriesByKey.size >= request.seriesLimit) throw new ResourceLimitError({ seriesLimit: ["query result exceeds the requested series limit"] });
         series = { sourceVersionId: metric.sourceVersionId, version: metric.version, measurement, labels, points: [] };
+        descriptors.json(series);
         seriesByKey.set(key, series);
       }
-      series.points.push({ bucket: new Date(row.bucket).toISOString(), value: values[index]! });
+      if (!validNextBucket(series.points.at(-1), parsedBucket, rangeStart)) throw new ApplicationError("upstream", "Invalid bucket order");
+      series.points.push({ bucket: new Date(parsedBucket).toISOString(), value: values[index]! });
       points += 1;
-      if (points > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+      if (points > request.pointLimit) throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
     });
   }
   return [...seriesByKey.values()].sort(
@@ -220,6 +233,7 @@ export async function executeQueryUsing(
     });
     return {
       ...envelope,
+      ...(derived.bucketSeconds ? { bucketSeconds: derived.bucketSeconds } : {}),
       ...(derived.unit ? { unit: derived.unit } : {}),
       ...(derived.notices ? { notices: derived.notices } : {}),
       series: derived.series.map((series) => ({
@@ -233,7 +247,14 @@ export async function executeQueryUsing(
     };
   }
   const metricRequest: MetricQueryRequest = { ...request, source: request.source };
-  return { ...envelope, series: await executeBaseMetricQuery(metricRequest, dependencies, tenantId) };
+  const metrics = await dependencies.resolve(request.namespaceId, request.source,
+    request.source.version.mode === "all" ? { after: 0, size: MAX_QUERY_VERSIONS + 1 } : undefined);
+  const series = await executeBaseMetricQuery(metricRequest, metrics, dependencies, tenantId);
+  return {
+    ...envelope,
+    ...(request.timeMode === "range" ? {} : { bucketSeconds: request.bucketSeconds ?? metrics[0]!.granularitySeconds }),
+    series,
+  };
 }
 
 export function executeQuery(request: QueryRequest): Promise<QueryResponse> {

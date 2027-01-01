@@ -300,6 +300,7 @@ demo *args: check-tools
     fi
     export BAYOU_ENGINE_ADDR="0.0.0.0:${engine_port}"
     export BAYOU_ENGINE_GRPC_ADDR="127.0.0.1:0"
+    export BAYOU_QUERY_GRPC_ADDR="127.0.0.1:0"
     local_engine_origin="http://127.0.0.1:${engine_port}"
     export BAYOU_VALIDATION_INGEST_URL="${local_engine_origin}/ingest/validation"
     export BAYOU_PUBLIC_INGEST_URL="http://${demo_host}:${engine_port}/ingest"
@@ -406,6 +407,8 @@ demo *args: check-tools
     fi
 
     echo "==> Starting the control plane ($web_command) and the engine ($engine_build build; first engine build can take a few minutes)"
+    (cd {{web_dir}} && bun run query:grpc) >.demo/logs/query-grpc.log 2>&1 &
+    pids+=($!)
     (cd {{web_dir}} && bun run "$web_command" --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &
     pids+=($!)
     cargo run "${engine_cargo_args[@]:0}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
@@ -443,13 +446,13 @@ demo *args: check-tools
     echo "                  Starfall Arena: Player & Match Analytics, Economy, Live Ops"
     ingestion_key="$(node scripts/demo.mjs ingestion-key)"
     echo "  Ingest          ${BAYOU_PUBLIC_INGEST_URL}"
-    echo "  BAYOU_API_KEY   ${ingestion_key}  (demo ingestion only)"
-    grpc_addr="$(sed -n 's/.* grpc_addr=\([^[:space:]]*\).*/\1/p' .demo/logs/engine.log | tail -n 1)"
-    if [ -n "$grpc_addr" ]; then
-        echo "  gRPC ingest     ${grpc_addr}  (BAYOU_ENDPOINT; local only, disable TLS in the SDK)"
-    else
-        echo "  gRPC ingest     See grpc_addr in .demo/logs/engine.log"
-    fi
+    echo "  BAYOU_INGEST_KEY   ${ingestion_key}  (demo ingestion only)"
+    query_port="$(sed -n 's/^Query gRPC listening on port //p' .demo/logs/query-grpc.log | tail -n 1)"
+    [ -n "$query_port" ] || { echo "query gRPC did not start; see .demo/logs/query-grpc.log"; exit 1; }
+    echo "  gRPC query      127.0.0.1:${query_port}  (BAYOU_QUERY_ENDPOINT, use BAYOU_DEMO_QUERY_KEY from .env, disable TLS)"
+    grpc_addr="$(sed -n 's/^Demo gRPC ingest listening on //p' .demo/logs/engine.log | tail -n 1)"
+    [ -n "$grpc_addr" ] || { echo "missing gRPC ingest address; see .demo/logs/engine.log"; exit 1; }
+    echo "  gRPC ingest     ${grpc_addr}  (BAYOU_INGEST_ENDPOINT; local only, disable TLS in the SDK)"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
     if $demo_https; then
         echo "  Pi setup        pi mcp add bayoudb --url ${BAYOU_PUBLIC_URL}/api/mcp"
@@ -722,3 +725,10 @@ benchmark-http *args:
     bun install --frozen-lockfile
     BAYOU_NEXT_DIST_DIR=.next bun run build
     bun scripts/benchmark-http.ts "$@"
+
+# Run the query listener using the web process environment.
+query-grpc:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{dev_env}}
+    (cd {{web_dir}} && bun run query:grpc)

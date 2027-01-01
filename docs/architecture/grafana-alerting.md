@@ -32,9 +32,10 @@ for series, both at dataplane version 0.1; Grafana expressions require this dist
 returns no frames, never zero. Query errors remain errors, never No Data.
 
 Each numeric field retains metric labels and receives reserved identity labels
-`bayou_function` (function index), `bayou_measurement` (sum, p99, value, etc.), and
+`bayou_function` (function index), `bayou_measurement` (sum, percentile:0.99, value, etc.), and
 `bayou_version` (version number for catalog sources). These distinguish multiple
 functions, percentile levels, versions, and projections within one target.
+For percentiles, match `percentile:<level>` using the exact numeric level in its shortest JavaScript string form. For example, the display name `p99` corresponds to the label `percentile:0.99`.
 TopK additionally carries the extracted category in `bayou_category`; source labels
 using that name are rejected for TopK. Category membership can change, so fixed
 category count metrics are preferable for stable alert identities.

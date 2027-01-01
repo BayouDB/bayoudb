@@ -1047,3 +1047,20 @@ python -m grpc_tools.protoc -Ibayoudb=proto/bayou/ingest/v1 --python_out=sdks/py
 ```
 
 Before a release, update each package's version, run conformance and check the wheel and tarball in a clean environment. Build with `python -m build --wheel sdks/python` and `(cd sdks/typescript && bun run build && npm pack)`. Verify registry name ownership and credentials before publishing the inspected artifacts to PyPI and npm. CI only builds and tests packages.
+
+### Native queries
+
+With the SDK development dependencies installed, run `sh sdks/generate-query.sh`
+to regenerate the Python package bindings and shared TypeScript sources.
+CI checks for drift. Build the Node SDK with `(cd sdks/typescript && bun run build)`.
+With the databases running and the Python environment active, run
+`(cd apps/web && BAYOU_SDK_PYTHON=python bun test ./integration/query-grpc.live.ts)`
+to compare REST and gRPC and exercise both SDKs against the same temporary catalog.
+Without that environment variable the transport checks run alone.
+
+Run `(cd apps/web && bun test lib/grpc)` for the Hegel adapter properties
+and scale checks. Run `python sdks/run.py` from the repository root for
+both SDK suites. The runner passes its Python interpreter to the Node tests
+so the same generated streams exercise TypeScript and both Python readers.
+The properties use 2,000 cases each, including malformed streams and
+terminal failures. The live tenancy suite checks isolation across RPCs.

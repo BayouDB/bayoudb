@@ -25,6 +25,9 @@ test("backend queries share dashboard builders, disable sampling and retain per-
   expect(evaluation.requests[0]!.ranking).toBeUndefined();
   expect(evaluation.requests[1]!.ranking?.percentile).toBe(0.99);
   const { frames } = await executeGrafanaQuery(evaluation, { executeAnalysis: async () => { throw new Error("unexpected analysis"); }, execute: async req => response(req), executeEquation: async () => { throw new Error("unexpected"); } });
+  expect(frames[0]!.meta?.custom.ranking).toBeUndefined();
+  expect(frames[2]!.meta?.custom.ranking).toEqual(evaluation.requests[1]!.ranking);
+  expect(frames[2]!.meta?.notices[0]!.text).toContain("Top 2");
   const labels = frames.map(frame => frame.fields.at(-1)!.labels!);
   expect(labels).toHaveLength(6);
   expect(new Set(labels.map(label => JSON.stringify(label))).size).toBe(6);
@@ -122,3 +125,33 @@ test("Grafana and direct queries agree on UTC calendar bounds without normalizat
     expect(() => grafana(badFrom, badTo)).toThrow(QueryValidationError);
   }
 }));
+
+test("top values reserves the synthetic category before executing", async () => {
+  const evaluation = parseGrafanaQuery({ ...bounds, query: { ...query, aggregations: [{ kind: "top_values", limit: 3, groupBy: ["bayou_category"] }] } });
+  const unexpected = async () => { throw new Error("unexpected execution"); };
+  await expect(executeGrafanaQuery(evaluation, { execute: unexpected, executeAnalysis: unexpected, executeEquation: unexpected })).rejects.toMatchObject({ code: "validation", fieldErrors: { labels: expect.any(Array) } });
+});
+
+test("alert identities distinguish percentile levels with identical percentage displays", async () => {
+  const values = [0.7500000000000002, 0.7500000000000003];
+  const evaluation = parseGrafanaQuery({ ...bounds, query: { ...query, aggregations: [{ kind: "percentiles", values }] } });
+  const unexpected = async () => { throw new Error("unexpected"); };
+  const { frames } = await executeGrafanaQuery(evaluation, { execute: async req => response(req), executeAnalysis: unexpected, executeEquation: unexpected });
+  expect(frames[0]!.fields.at(-1)!.name).toBe(frames[1]!.fields.at(-1)!.name);
+  expect(frames.slice(0, 2).map(f => f.fields.at(-1)!.labels!.bayou_measurement)).toEqual(values.map(v => "percentile:" + v));
+});
+
+test("Grafana charges the enriched frame envelope across aggregations and stops at exhaustion", async () => {
+  const plan = (kinds: string[]) => parseGrafanaQuery({ ...bounds, query: { ...query, aggregations: kinds.map(kind => ({ kind })) } });
+  let calls = 0;
+  const unexpected = async (): Promise<never> => { throw new Error("wrong executor"); };
+  const deps = { execute: async (req: QueryRequest) => { calls++; return response(req); }, executeEquation: unexpected, executeAnalysis: unexpected };
+  const pair = plan(["sum", "avg"]);
+  const expected = await executeGrafanaQuery(pair, deps);
+  const size = Buffer.byteLength(JSON.stringify(expected));
+  expect(await executeGrafanaQuery(pair, deps, size)).toEqual(expected);
+  for (const kind of ["sum", "avg"]) expect((await executeGrafanaQuery(plan([kind]), deps, size - 1)).frames.length).toBe(2);
+  calls = 0;
+  await expect(executeGrafanaQuery(plan(["sum", "avg", "min"]), deps, size - 1)).rejects.toMatchObject({ code: "validation" });
+  expect(calls).toBe(2);
+});

@@ -173,7 +173,7 @@ function normalizeAssociation(
   return { descriptorId, keyBinding };
 }
 
-function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
+export function normalizeDraft(input: DefinitionDraft, labelBudget = 32 * 1024): DefinitionDraft {
   const fields: Record<string, string[]> = {};
   const name = typeof input.name === "string" ? normalizeMetricName(input.name) : "";
   if (!name) fields.name = ["must be a non-empty string"];
@@ -219,6 +219,9 @@ function normalizeDraft(input: DefinitionDraft): DefinitionDraft {
     };
   }) : [];
   if (!Array.isArray(input.labels)) fields.labels = ["must be an array"];
+  else if (Buffer.byteLength(JSON.stringify(labels)) > labelBudget) {
+    fields.labels = [`normalized label declarations must fit in ${labelBudget} UTF-8 bytes`];
+  }
   // `null` is a first-class value here, not a missing field: it is the sole
   // encoding of "inherit". Only a present, non-null value is shape-checked.
   let timestampSource = input.timestampSource ?? null;

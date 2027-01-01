@@ -83,6 +83,39 @@ export class FullStackFixture {
   private admin?: Sql;
   private sql?: Sql;
   private web?: ProcessRecord;
+  private grpc?: ProcessRecord;
+
+  async startQueryGrpc(stallFirst = false): Promise<string> {
+    if (!this.processEnvironment) throw new Error("Fixture environment is unavailable");
+    const address = "127.0.0.1:" + await ephemeralPort();
+    const process = this.grpc = startProcess("node",
+      ["--conditions", "react-server", "--import", "tsx", ...(stallFirst ? ["--import", "./integration/stall-first-query.mjs"] : []), "scripts/query-grpc.ts"],
+      webRoot, { ...this.processEnvironment, GRPC_NODE_VERBOSITY: "DEBUG", GRPC_NODE_TRACE: "all", BAYOU_QUERY_GRPC_ADDR: address, BAYOU_QUERY_POOL_SIZE: "1" });
+    for (let i = 0; i < 200 && process.process.exitCode === null; i++) {
+      if (process.logs.join("").includes("Query gRPC listening")) return address;
+      await Bun.sleep(50);
+    }
+    throw new Error(process.logs.join(""));
+  }
+  queryLogContains(text: string) { return this.grpc?.logs.join("").includes(text) ?? false; }
+
+  queryLogOffset() { return this.grpc?.logs.join("").length ?? 0; }
+
+  async waitForQueryLog(marker: string, offset = 0): Promise<void> {
+    for (let i = 0; i < 400; i++) {
+      if (this.grpc?.logs.join("").slice(offset).includes(marker)) return;
+      await Bun.sleep(10);
+    }
+    throw new Error("Missing gRPC fixture marker " + marker);
+  }
+
+  async drainQueryGrpc(): Promise<number | null> {
+    const child = this.grpc!.process;
+    const code = new Promise<number | null>(resolve => child.once("exit", resolve));
+    child.kill("SIGTERM");
+    return code;
+  }
+
   private engine?: ProcessRecord;
   private processEnvironment?: NodeJS.ProcessEnv;
 
@@ -255,7 +288,7 @@ export class FullStackFixture {
   }
 
 
-  async request<T>(cookie: string, method: "POST" | "PATCH", pathname: string, body: unknown): Promise<T> {
+  async request<T>(cookie: string, method: "POST" | "PATCH" | "DELETE", pathname: string, body: unknown): Promise<T> {
     const response = await fetch(`${this.controlOrigin}${pathname}`, {
       method,
       headers: { "content-type": "application/json", cookie, origin: this.controlOrigin },
@@ -496,7 +529,7 @@ export class FullStackFixture {
   }
 
   async stop(): Promise<void> {
-    await Promise.all([stopProcess(this.web), stopProcess(this.engine)]);
+    await Promise.all([stopProcess(this.web), stopProcess(this.engine), stopProcess(this.grpc)]);
     await rm(path.join(webRoot, this.nextDistDir), { force: true, recursive: true });
     if (this.sql) await this.sql.end();
     try { await this.clickhouse(`DROP DATABASE IF EXISTS ${this.clickhouseDatabase}`); } catch { /* preserve the original failure */ }

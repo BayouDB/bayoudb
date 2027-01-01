@@ -179,3 +179,32 @@ test("chart grouping uses the first array input, not its slot, and keeps project
   expect(() => parseChartEquationRequest({ ...shape, inputs: invalid })).toThrow("validation");
   expect(() => parseChartEquationRequest({ ...shape, formulaAst: { kind: "input", slot: slots[0] } })).toThrow("validation");
 }));
+
+test("pass-through counts and cardinalities retain safe-integer checks before and after sampling", async () => {
+  for (const kind of ["count", "approx_distinct"]) {
+    const resolved = { ...metric, valueType: kind === "count" ? "numeric" as const : "string" as const };
+    const leaf = { kind: "input", slot: 0 };
+    const run = (value: number | string, sampled: boolean, divide = false) => {
+      const request = parseChartEquationRequest({ ...body(),
+        inputs: [{ ...input(0), aggregation: { kind } }],
+        formulaAst: divide ? { kind: "binary", op: "/", left: leaf, right: { kind: "constant", value: 2 } } : leaf,
+        ...(sampled ? { downsample: { method: "lttb", maxPointsPerSeries: 1 } } : {}),
+      });
+      return executeChartEquationUsing(request, {
+        resolve: async () => [resolved],
+        execute: async sql => {
+          if (sampled) expect(sql.includes("9007199254740991")).toBe(!divide);
+          return JSON.stringify(sampled ? { identity: "", labels: {}, measurement_index: 0,
+            run_index: 1, run_count: 1, original_points: 1, per_run_budget: 1, effective_budget: 1, sampling_error: "",
+            points: [[Date.parse(request.from) / 1000, Number(value)]] } : { bucket: request.from, labels: {}, value });
+        },
+      }, "default");
+    };
+    for (const sampled of [false, true]) {
+      await expect(run("9007199254740993", sampled)).rejects.toMatchObject({ code: "upstream" });
+      await expect(run(0.5, sampled)).rejects.toMatchObject({ code: "upstream" });
+      expect((await run(0.5, sampled, true)).series[0]!.points[0]!.value).toBe(0.5);
+      expect((await run(Number.MAX_SAFE_INTEGER, sampled)).series[0]!.points[0]!.value).toBe(Number.MAX_SAFE_INTEGER);
+    }
+  }
+});

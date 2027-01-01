@@ -627,7 +627,7 @@ def _remaining(deadline):
     )
 
 
-class AsyncClient:
+class AsyncIngestClient:
     def __init__(self, endpoint: str, api_key: str, **options):
         self._publisher = _Publisher(endpoint, api_key, **options)
         self._shutdown = None
@@ -676,7 +676,7 @@ class AsyncClient:
         await self.close()
 
 
-class Client:
+class IngestClient:
     def __init__(self, endpoint: str, api_key: str, **options):
         ready = concurrent.futures.Future()
 

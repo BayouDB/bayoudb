@@ -1,4 +1,4 @@
-**BayouDB for TypeScript** publishes JSON events from Node.js 22 or later over gRPC. Build from a BayouDB checkout with Bun 1.3.14 and install the local tarball in your application.
+**BayouDB for TypeScript** queries metrics and publishes JSON events from Node.js 22 or later over gRPC. Build from a BayouDB checkout with Bun 1.3.14 and install the local tarball in your application.
 
 ```sh
 # From the BayouDB repository root
@@ -7,9 +7,9 @@
 npm install /path/to/bayoudb/sdks/typescript/bayoudb-sdk-0.1.0.tgz
 ```
 
-Create an ingestion key for the target organization in the console. Set `BAYOU_API_KEY` to the raw key and `BAYOU_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The SDK adds the Bearer prefix. Keep keys in trusted server processes and out of browser bundles.
+Create an ingestion key for the target organization in the console. Set `BAYOU_INGEST_KEY` to the raw key and `BAYOU_INGEST_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The SDK adds the Bearer prefix. Keep keys in trusted server processes and out of browser bundles.
 
-TLS is enabled by default. For a private CA, pass a PEM `Buffer` in `caCertificates`. For a standalone engine on trusted loopback, use `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls: false` to the options below. With `just demo`, use the printed gRPC address and `BAYOU_API_KEY` instead of creating a key, and set `tls: false`. The downloadable demo's HTTP port cannot serve gRPC.
+TLS is enabled by default. For a private CA, pass a PEM `Buffer` in `caCertificates`. For a standalone engine on trusted loopback, use `BAYOU_INGEST_ENDPOINT=127.0.0.1:9090` and add `tls: false` to the options below. With `just demo`, use the printed gRPC address and `BAYOU_INGEST_KEY` instead of creating a key, and set `tls: false`. The downloadable demo's HTTP port cannot serve gRPC.
 
 The examples send checkout events. Without a matching metric definition, expect `nothing_to_write`. To see committed rows, enable a metric that extracts `duration_ms` from checkout events before running the example.
 
@@ -18,12 +18,12 @@ The examples send checkout events. Without a matching metric definition, expect 
 Reuse a client and submit a bounded burst before awaiting receipts. The package includes TypeScript declarations and the wire schema.
 
 ```ts
-import { BayouClient, DeliveryError, QueueFull } from "@bayoudb/sdk";
+import { IngestClient, DeliveryError, QueueFull } from "@bayoudb/sdk";
 
 async function main() {
-  const client = new BayouClient({
-    endpoint: process.env.BAYOU_ENDPOINT!,
-    apiKey: process.env.BAYOU_API_KEY!,
+  const client = new IngestClient({
+    endpoint: process.env.BAYOU_INGEST_ENDPOINT!,
+    apiKey: process.env.BAYOU_INGEST_KEY!,
     batching: { maxEvents: 1000, lingerMs: 5 },
   });
   try {
@@ -76,3 +76,48 @@ The constructor defaults to `ack: "committed"` (wait for ClickHouse flush), `tim
 Inspect each receipt. `committed` and `buffered` describe successful writes. `nothing_to_write` means there were no rows to write. For `rejected`, `partial`, `failed` or `unknown`, inspect `code`, `groups`, `unwritableRows` and `retryNote`. A receipt's zero-based `index` belongs to one RPC and can restart within a bulk call. Use the returned array position to match the original input. The next covering flush or close rejects with `DeliveryError` containing `count` and `first` even when individual receipts were read. There is no automatic replay. Retrying partial or uncertain writes can duplicate data.
 
 `await client.flush(timeoutMs)` waits for previously admitted events. `await client.close(timeoutMs)` also stops admission. Both accept optional integer milliseconds and default to unlimited. A `flush timeout` leaves delivery running and carries failures into the next drain. If the initiating close reaches its deadline, it rejects with `close timeout` and outstanding receipts settle as `unknown` in the background. Let the event loop run through cleanup. Subsequent close calls share the original outcome and can limit their own wait without cancelling the owner.
+
+## Query metrics
+
+Use a separate control-plane endpoint and query key. Replace the example metric
+and label names with yours. For absolute windows pass `{ start, end }` with two Dates.
+
+```ts
+import { QueryClient, label, last, minutes } from "@bayoudb/sdk";
+
+const client = new QueryClient({
+  endpoint: process.env.BAYOU_QUERY_ENDPOINT!,
+  apiKey: process.env.BAYOU_QUERY_KEY!,
+});
+try {
+  const scope = (await client.listNamespaces()).find(n => n.isDefault)!;
+  const ns = client.namespaceById(scope.id);
+  const query = ns.metric("request_duration").percentiles(.50, .95, .99)
+    .where(label("region").in("us", "eu")).groupBy("service")
+    .during(last({ hours: 6 })).bucket(minutes(5))
+    .top(10, { by: "peak", percentile: .99 }).sample(500);
+  for await (const series of client.stream(query)) {
+    console.log(series.labels, series.measurement, series.points);
+  }
+
+  const errors = ns.metric("errors").version(2).sum();
+  const requests = ns.metric("requests").version(3).sum();
+  const rate = ns.equation(errors.div(requests).mul(100))
+    .during(last({ hours: 1 })).range();
+  console.log(await client.execute(rate));
+} finally {
+  client.close();
+}
+```
+
+Use `chunks` for raw events. Pass an AbortSignal as the second argument to
+`execute`, `stream` or `chunks`. Consume the iterator to completion to verify
+success. `QueryError` exposes status, code and fields.
+
+Discover catalogs with `listDefinitions(namespaceId)` and
+`listVersions(namespaceId, definitionId, kind)`. Name lookups through
+`namespace`, `metric` and `derived` are cached until `refresh()`. Use
+`metricById` and `derivedById` for direct references. Inputs to `equation`,
+`trend`, `correlation`, `slo` and `set` require numbered versions. The first
+equation input drives grouping. Pass an array of inputs as the second
+argument to `equation` to override traversal order.

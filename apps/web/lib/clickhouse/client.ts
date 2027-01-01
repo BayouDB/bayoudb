@@ -1,4 +1,7 @@
 import "server-only";
+import { UpstreamLimitError } from "../errors/application-error";
+import { AsyncLocalStorage } from "node:async_hooks";
+export const queryCancellation = new AsyncLocalStorage<AbortSignal>();
 import { resolveStorageConnection } from "../storage/store";
 
 export type ClickHouseConnection = {
@@ -46,7 +49,10 @@ export class ClickHouseQueryError extends Error {
 
 async function boundedText(response: Response, maximumBytes: number): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maximumBytes) throw new ClickHouseQueryError();
+  if (Number.isFinite(declared) && declared > maximumBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new UpstreamLimitError();
+  }
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -56,8 +62,8 @@ async function boundedText(response: Response, maximumBytes: number): Promise<st
     if (done) break;
     bytes += value.byteLength;
     if (bytes > maximumBytes) {
-      await reader.cancel();
-      throw new ClickHouseQueryError();
+      await reader.cancel().catch(() => {});
+      throw new UpstreamLimitError();
     }
     chunks.push(value);
   }
@@ -67,7 +73,7 @@ async function boundedText(response: Response, maximumBytes: number): Promise<st
     joined.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(joined);
+  return new TextDecoder("utf-8", { fatal: true }).decode(joined);
 }
 
 export async function executeClickHouseQueryUsing(
@@ -104,10 +110,13 @@ export async function executeClickHouseQueryUsing(
     // backslash/quote escaping baked in for that literal syntax — escaping
     // it again here would double-escape every backslash inside it.
     const value = parameter.type.startsWith("Array(") ? parameter.value : parameter.value.replaceAll("\\", "\\\\");
-    form.set(`param_${name}`, value);
+    // Multipart normalizes line endings. Escape them only after literal
+    // backslashes have been quoted by the scalar or array formatter.
+    form.set('param_' + name, value.replaceAll("\r", "\\r").replaceAll("\n", "\\n"));
   }
 
   const controller = new AbortController();
+  const cancellation = queryCancellation.getStore();
   const timeout = setTimeout(() => controller.abort(), CLICKHOUSE_TIMEOUT_MS);
   try {
     const response = await fetcher(endpoint, {
@@ -118,7 +127,7 @@ export async function executeClickHouseQueryUsing(
       body: form,
       cache: "no-store",
       redirect: "error",
-      signal: controller.signal,
+      signal: cancellation ? AbortSignal.any([controller.signal, cancellation]) : controller.signal,
     });
     if (!response.ok) {
       await boundedText(response, 512).catch(() => "");
@@ -126,7 +135,7 @@ export async function executeClickHouseQueryUsing(
     }
     return await boundedText(response, maximumBytes);
   } catch (error) {
-    if (error instanceof ClickHouseQueryError) throw error;
+    if (error instanceof ClickHouseQueryError || error instanceof UpstreamLimitError) throw error;
     throw new ClickHouseQueryError();
   } finally {
     clearTimeout(timeout);

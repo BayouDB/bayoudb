@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
-from bayoudb import AsyncClient, BatchOptions, Client, DeliveryError, QueueFull
+from bayoudb import AsyncIngestClient, BatchOptions, IngestClient, DeliveryError, QueueFull
 from bayoudb import ingest_pb2 as wire
 from bayoudb.client import _receipts
 
@@ -40,7 +40,7 @@ def test_reject_invalid_configuration():
 
 @live
 def test_sync():
-    with Client(
+    with IngestClient(
         **config, batching=BatchOptions(max_events=3, linger_ms=1000), compression=True
     ) as client:
         futures = client.publish_many(fixture["events"])
@@ -58,7 +58,7 @@ def test_sync():
 @live
 def test_async():
     async def run():
-        async with AsyncClient(
+        async with AsyncIngestClient(
             **config, ack="buffered", batching=BatchOptions(queue_events=1)
         ) as client:
             event = {"value": 1}
@@ -80,13 +80,13 @@ def test_async():
 
 @live
 def test_byte_limit_and_close():
-    with Client(**config, batching=BatchOptions(max_bytes=6, linger_ms=1000)) as client:
+    with IngestClient(**config, batching=BatchOptions(max_bytes=6, linger_ms=1000)) as client:
         futures = client.publish_many([{}, {}, {"value": 2}])
     assert [f.result().index for f in futures] == [0, 0, 0]
 
 
 def test_shutdown_deadline():
-    client = Client(
+    client = IngestClient(
         "127.0.0.1:1", "byu_test", tls=False, batching=BatchOptions(linger_ms=60000)
     )
     receipt = client.publish({})
@@ -114,7 +114,7 @@ def test_order_capacity_and_deadline(monkeypatch):
                 await gate.wait()
             return wire.PublishResponse(accepted=len(entries))
 
-        async with AsyncClient(
+        async with AsyncIngestClient(
             "localhost:1",
             "key",
             tls=False,
@@ -151,7 +151,7 @@ def test_flush_excludes_later_failures():
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        async with AsyncClient(
+        async with AsyncIngestClient(
             "localhost:1",
             "key",
             tls=False,
@@ -175,7 +175,7 @@ def test_callback_cannot_wait_for_capacity(monkeypatch):
     async def rpc(request, **kwargs):
         return wire.PublishResponse(accepted=2)
 
-    with Client(
+    with IngestClient(
         "localhost:1",
         "key",
         tls=False,
@@ -219,7 +219,7 @@ def test_close_interrupts_concurrent_flush():
         await asyncio.sleep(0.5)
         return wire.PublishResponse(accepted=1)
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
     c._publisher.rpc = rpc
     receipt = c.publish({})
     with ThreadPoolExecutor(1) as pool:
@@ -236,7 +236,7 @@ def test_receipt_wait_in_callback():
     async def rpc(request, **kwargs):
         return wire.PublishResponse(accepted=2)
 
-    with Client(
+    with IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
     ) as c:
         c._publisher.rpc = rpc
@@ -258,7 +258,7 @@ def test_receipt_wait_in_callback():
 
 @live
 def test_invalid_key():
-    with Client(**{**config, "api_key": "byu_invalid"}) as c:
+    with IngestClient(**{**config, "api_key": "byu_invalid"}) as c:
         receipt = c.publish({}).result(timeout=5)
         assert receipt.status == "rejected"
         assert receipt.code == "invalid_api_key"
@@ -278,7 +278,7 @@ def test_resource_limits():
             code,
         )
 
-    with Client(
+    with IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
     ) as c:
         c._publisher.rpc = rpc
@@ -299,7 +299,7 @@ def test_async_close_waiter_timeout_leaves_owner_running():
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
         )
         c._publisher.rpc = rpc
@@ -319,7 +319,7 @@ def test_zero_timeout_checks_completed_work():
     async def rpc(request, **kwargs):
         raise ValueError("lost")
 
-    client = Client("localhost:1", "key", tls=False)
+    client = IngestClient("localhost:1", "key", tls=False)
     client._publisher.rpc = rpc
     try:
         client.flush(0)
@@ -333,9 +333,9 @@ def test_zero_timeout_checks_completed_work():
 def test_tls():
     endpoint = os.environ["BAYOU_TEST_TLS"]
     ca = Path(os.environ["BAYOU_TEST_CA"]).read_bytes()
-    with Client(endpoint, config["api_key"], ca_certificates=ca) as client:
+    with IngestClient(endpoint, config["api_key"], ca_certificates=ca) as client:
         assert client.publish({"value": 5}).result(timeout=5).status == "committed"
-    with Client(endpoint, config["api_key"], timeout=2) as client:
+    with IngestClient(endpoint, config["api_key"], timeout=2) as client:
         assert client.publish({}).result(timeout=5).status == "unknown"
         with pytest.raises(DeliveryError):
             client.flush()
@@ -358,7 +358,7 @@ def test_sync_flush_captures_before_scheduling(monkeypatch):
             raise ValueError("later")
         return wire.PublishResponse(accepted=1)
 
-    with Client(
+    with IngestClient(
         "localhost:1",
         "key",
         tls=False,
@@ -390,7 +390,7 @@ def test_unwritable_rows():
             )
         return report
 
-    with Client(
+    with IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
     ) as c:
         c._publisher.rpc = rpc
@@ -412,7 +412,7 @@ def test_tls_requires_explicit_boolean():
     for tls in (None, "", 0, "false"):
         with (
             pytest.raises(TypeError, match="tls"),
-            Client("localhost:1", "key", tls=tls),
+            IngestClient("localhost:1", "key", tls=tls),
         ):
             pass
 
@@ -425,7 +425,7 @@ def test_async_wait_snapshots_at_submission():
             sent.append(json.loads(request.json))
             return wire.PublishResponse(accepted=1)
 
-        async with AsyncClient(
+        async with AsyncIngestClient(
             "localhost:1",
             "key",
             tls=False,
@@ -454,7 +454,7 @@ def test_cancelled_flush_transfers_failure_to_concurrent_close():
             await gate.wait()
             raise ValueError("lost")
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
         )
         c._publisher.rpc = rpc
@@ -478,7 +478,7 @@ def test_busy_worker_cannot_extend_sync_deadlines():
     import threading
     import time
 
-    client = Client(
+    client = IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
     )
     busy = threading.Event()
@@ -509,7 +509,7 @@ def test_close_waits_for_owner_result_after_worker_exits(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    c = Client("localhost:1", "key", tls=False)
+    c = IngestClient("localhost:1", "key", tls=False)
 
     async def fail(*args, **kwargs):
         raise ValueError("lost")
@@ -543,7 +543,7 @@ def test_close_waits_for_owner_result_after_worker_exits(monkeypatch):
 def test_deadline_includes_admission_lock():
     import threading
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
     receipt = c.publish({})
     busy = threading.Event()
     release = threading.Event()
@@ -576,7 +576,7 @@ def test_deadline_includes_admission_lock():
 @live
 def test_rpc_deadline_frees_capacity():
     ca = Path(os.environ["BAYOU_TEST_CA"])
-    with Client(
+    with IngestClient(
         os.environ["BAYOU_TEST_TLS"],
         config["api_key"],
         ca_certificates=ca.read_bytes(),
@@ -600,7 +600,7 @@ def test_interrupted_flush_transfers_failures(monkeypatch):
     def interrupt(timeout):
         raise KeyboardInterrupt
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
     c._publisher.rpc = fail
     assert c.publish({}).result(2).status == "unknown"
     monkeypatch.setattr(c._publisher.current.ready, "wait", interrupt)
@@ -623,7 +623,7 @@ def test_one_rpc_slot_serializes_batches():
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        async with AsyncClient(
+        async with AsyncIngestClient(
             "localhost:1",
             "key",
             tls=False,
@@ -646,7 +646,7 @@ def test_one_rpc_slot_serializes_batches():
 def test_invalid_timeout_does_not_claim_shutdown():
     import threading
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
 
     async def rpc(*args, **kwargs):
         return wire.PublishResponse(accepted=1)
@@ -671,7 +671,7 @@ def test_cancelled_send_settles_receipts(before_start):
             started.set()
             await asyncio.Event().wait()
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(max_events=2)
         )
         p = c._publisher
@@ -708,7 +708,7 @@ def test_blocking_admission_wakes_on_delivery_and_close(monkeypatch, closing):
         await release.wait()
         return wire.PublishResponse(accepted=1)
 
-    c = Client(
+    c = IngestClient(
         "localhost:1",
         "key",
         tls=False,
@@ -746,7 +746,7 @@ def test_blocking_admission_wakes_on_delivery_and_close(monkeypatch, closing):
 def test_shutdown_cleanup_runs_outside_expired_deadline(monkeypatch):
     import threading
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
 
     async def stall(*args, **kwargs):
         await asyncio.Event().wait()
@@ -783,7 +783,7 @@ def test_bulk_capacity_includes_inflight_bytes():
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        async with AsyncClient(
+        async with AsyncIngestClient(
             "localhost:1",
             "key",
             tls=False,
@@ -818,7 +818,7 @@ def test_async_close_uses_original_deadline(monkeypatch):
             started.set()
             await asyncio.Event().wait()
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
         )
         c._publisher.rpc = stall
@@ -839,7 +839,7 @@ def test_async_close_uses_original_deadline(monkeypatch):
 def test_expired_close_skips_scheduled_but_undispatched_rpc():
     import threading
 
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(max_events=1))
     ready = threading.Event()
     resume = threading.Event()
     dispatched = threading.Event()
@@ -880,7 +880,7 @@ def test_async_close_zero_checks_before_ready_rpc_resumes(already_done):
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
         )
         c._publisher.rpc = rpc
@@ -920,7 +920,7 @@ def test_rpc_resuming_before_shutdown_task_observes_close_deadline(
             await gate.wait()
             return wire.PublishResponse(accepted=1)
 
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
         )
         c._publisher.rpc = rpc
@@ -947,7 +947,7 @@ def test_sync_late_failure_transfers_before_wait(monkeypatch):
 
     clock = [0]
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    with Client(
+    with IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
     ) as c:
         gate = asyncio.Event()
@@ -981,7 +981,7 @@ def test_bulk_serialization_failure_admits_no_prefix():
         sent.append(json.loads(request.json))
         return wire.PublishResponse(accepted=1)
 
-    with Client(
+    with IngestClient(
         "localhost:1", "key", tls=False, batching=BatchOptions(max_events=1)
     ) as c:
         c._publisher.rpc = rpc
@@ -1000,7 +1000,7 @@ def test_deadline_during_request_construction(monkeypatch, closing):
     import bayoudb.client as module
 
     async def run():
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
         )
         clock = [0]
@@ -1034,7 +1034,7 @@ def test_deadline_during_request_construction(monkeypatch, closing):
 
 
 def test_rejected_bulk_skips_receipt_allocation(monkeypatch):
-    c = Client(
+    c = IngestClient(
         "localhost:1",
         "key",
         tls=False,
@@ -1063,7 +1063,7 @@ def test_shutdown_deadline_between_receipt_callbacks(monkeypatch):
 
     clock = [0]
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    c = Client("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
+    c = IngestClient("localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000))
 
     async def rpc(*args, **kwargs):
         return wire.PublishResponse(accepted=2)
@@ -1078,7 +1078,7 @@ def test_shutdown_deadline_between_receipt_callbacks(monkeypatch):
 
 
 def test_zero_timeout_close_during_ownership_initialization():
-    c = Client("localhost:1", "key", tls=False)
+    c = IngestClient("localhost:1", "key", tls=False)
     with concurrent.futures.ThreadPoolExecutor(1) as pool, c._closing:
         attempt = pool.submit(c.close, 0)
         done, _ = concurrent.futures.wait([attempt], timeout=1)
@@ -1091,7 +1091,7 @@ def test_zero_timeout_close_during_ownership_initialization():
 
 def test_async_shutdown_cancels_active_linger_timer():
     async def run():
-        c = AsyncClient(
+        c = AsyncIngestClient(
             "localhost:1", "key", tls=False, batching=BatchOptions(linger_ms=60000)
         )
         receipt = c.publish({})

@@ -213,6 +213,20 @@ export function validateDerivedDraftShape(
 
   const { inputs } = draft;
   const calculations = draft.calculations ?? [];
+  // Catalog pages read these fields together. Stored filters, mappings and
+  // descriptions have independent projections and are excluded here.
+  if (publishing) {
+    const utf8 = new TextEncoder();
+    if (draft.outputUnit && utf8.encode(draft.outputUnit).length > 256) {
+      push(fields, "outputUnit", "must be at most 256 UTF-8 bytes");
+    }
+    if (inputs.some(input => input.alias.length > 128)) push(fields, "inputs", "aliases must be at most 128 characters");
+    if (calculations.some(c => c.alias.length > 128)) push(fields, "calculations", "aliases must be at most 128 characters");
+    const metadata = JSON.stringify([draft.name, draft.outputDimensions, calculations, inputs.map(input => input.alias)]);
+    if (utf8.encode(metadata).length > 32768) {
+      push(fields, "outputDimensions", "combined name, dimensions, calculations and aliases must fit in 32 KiB");
+    }
+  }
   for (const error of calculationErrors(inputs, calculations)) push(fields, "calculations", error);
   if (inputs.length < MIN_DERIVED_INPUTS || inputs.length > MAX_DERIVED_INPUTS) {
     push(fields, "inputs", `must contain between ${MIN_DERIVED_INPUTS} and ${MAX_DERIVED_INPUTS} inputs`);

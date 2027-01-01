@@ -39,3 +39,17 @@ export function conflict(message: string): ApplicationError {
 export function lifecycleConflict(message: string, details?: Record<string, unknown>): ApplicationError {
   return new ApplicationError("lifecycle_conflict", message, undefined, details);
 }
+
+/** Preserve the HTTP validation envelope while distinguishing execution budgets. */
+export class ResourceLimitError extends ApplicationError {
+  constructor(fields: FieldErrors) {
+    super("validation", "Request validation failed", fields);
+  }
+}
+
+/** Keep the upstream HTTP envelope when ClickHouse exceeds its byte budget. */
+export class UpstreamLimitError extends ApplicationError {
+  constructor() {
+    super("upstream", "Aggregate query service unavailable");
+  }
+}

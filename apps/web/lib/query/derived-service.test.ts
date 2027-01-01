@@ -9,7 +9,7 @@ import { executeQueryUsing } from "./service";
 
 import { DERIVED_CLICKHOUSE_BUDGET } from "../clickhouse/client";
 import type { ResolvedDerivedInput, ResolvedDerivedMetricVersion } from "../db/derived";
-import { ApplicationError } from "../errors/application-error";
+import { ApplicationError, UpstreamLimitError } from "../errors/application-error";
 import {
   executeDerivedQueryUsing,
   type DerivedQueryDependencies,
@@ -111,6 +111,7 @@ describe("executeDerivedQueryUsing", () => {
     expect(executed.length).toBe(1);
     expect(executed[0]?.budget).toBe(DERIVED_CLICKHOUSE_BUDGET);
     expect(result).toEqual({
+      bucketSeconds: 60,
       sourceVersionId: DERIVED_VERSION,
       version: 3,
       series: [{ labels: { region: "us-east" }, points: [{ bucket: "2026-01-01T00:00:00.000Z", value: 3 }] }],
@@ -236,7 +237,9 @@ describe("executeDerivedQueryUsing", () => {
 
   test.each([
     ["a non-numeric value", rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: "abc" })],
+    ...[false, "", "  ", [], {}].map(value => ["a coerced zero", rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value })]),
     ["a null value", rows({ bucket: "2026-01-01T00:00:00Z", labels: {}, value: null })],
+    ["an impossible bucket", rows({ bucket: "2026-02-30T00:00:00.123000Z", labels: {}, value: 1 })],
     ["an unparseable bucket", rows({ bucket: "not-a-time", labels: {}, value: 1 })],
     ["a non-object label map", rows({ bucket: "2026-01-01T00:00:00Z", labels: [], value: 1 })],
     ["malformed JSON", "{not json"],
@@ -244,6 +247,13 @@ describe("executeDerivedQueryUsing", () => {
     await expect(executeDerivedQueryUsing(request(), dependencies(version(), body), "default")).rejects.toMatchObject({
       code: "upstream",
     });
+  });
+
+  test("records upstream byte exhaustion as a limit failure", async () => {
+    const observations: DerivedQueryObservation[] = [];
+    const failing = dependencies(version(), () => { throw new UpstreamLimitError(); }, observations);
+    await expect(executeDerivedQueryUsing(request(), failing, "default")).rejects.toThrow(UpstreamLimitError);
+    expect(observations).toMatchObject([{ outcome: "failed", failure: "limit_exceeded" }]);
   });
 
   test("an upstream failure is reported generically and never leaks the cause", async () => {
@@ -338,3 +348,14 @@ test("pass-through chart sampling preserves the saved equation unit in Grafana f
   expect(sampled.fields).toEqual(unsampled.fields);
   expect(sampled.meta?.custom.sampling?.applied).toBe(false);
 }));
+
+test("derived series reject duplicate, reversed and misanchored range buckets", async () => {
+  const { from } = request();
+  const later = "2026-01-01T00:01:00Z";
+  const run = (timeMode: "series" | "range", buckets: string[]) =>
+    executeDerivedQueryUsing(request({ timeMode }), dependencies(version(),
+      rows(...buckets.map(bucket => ({ bucket, labels: {}, value: 1 })))), "default");
+  for (const buckets of [[from, from], [later, from]]) await expect(run("series", buckets)).rejects.toMatchObject({ code: "upstream" });
+  for (const buckets of [[later], [from, later], [from, from]]) await expect(run("range", buckets)).rejects.toMatchObject({ code: "upstream" });
+  expect((await run("range", [from])).series[0]!.points).toHaveLength(1);
+});

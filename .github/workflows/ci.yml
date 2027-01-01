@@ -289,6 +289,8 @@ jobs:
           git diff --exit-code -- sdks/python/bayoudb/ingest_pb2.py
           python -m build --wheel sdks/python
           (cd sdks/typescript && bun install --frozen-lockfile)
+          sh sdks/generate-query.sh
+          git diff --exit-code -- apps/web/lib/grpc/generated sdks/python/bayoudb
           cargo build --example sdk_fixture --locked
           python sdks/run.py
           (cd sdks/typescript && npm pack --pack-destination "$RUNNER_TEMP")
@@ -306,7 +308,7 @@ jobs:
 
       - name: Live API integration
         working-directory: apps/web
-        run: bun run test:integration
+        run: BAYOU_SDK_PYTHON=python bun run test:integration
 
       # Report every browser mode independently, even if an earlier suite fails.
       # Separate output directories retain diagnostics from all failed modes.

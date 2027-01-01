@@ -1,9 +1,21 @@
-"""Thread-safe and asyncio producers for BayouDB."""
+"""Ingestion and query clients for BayouDB."""
+
+from .query import (
+    QueryClient,
+    AsyncQueryClient,
+    QueryError,
+    QueryResult,
+    Query,
+    Point,
+    Series,
+    label,
+    last,
+)
 
 from .client import (
-    AsyncClient,
+    AsyncIngestClient,
     BatchOptions,
-    Client,
+    IngestClient,
     DeliveryError,
     Group,
     QueueFull,
@@ -12,9 +24,18 @@ from .client import (
 )
 
 __all__ = [
-    "AsyncClient",
+    "QueryClient",
+    "AsyncQueryClient",
+    "QueryError",
+    "QueryResult",
+    "Query",
+    "Point",
+    "Series",
+    "label",
+    "last",
+    "AsyncIngestClient",
     "BatchOptions",
-    "Client",
+    "IngestClient",
     "DeliveryError",
     "Group",
     "QueueFull",

@@ -412,6 +412,17 @@ function derivedCore(
   return { sql: core, parameters: { ...bag.snapshot(), ...calculationParameters }, bucketSeconds, physicalScans: version.inputs.length + calculationScans * 2 };
 }
 
+// A direct projection retains its input's numeric domain. Even simple
+// arithmetic (e.g. count / 2) can legitimately return a fraction.
+export function projectsCount(version: ResolvedDerivedMetricVersion): boolean {
+  const root = version.formulaAst;
+  if (root.kind !== "input") return false;
+  const aggregate = version.inputs.find(input => input.slot === root.slot)?.aggregation;
+  if (aggregate === "count" || aggregate === "approx_distinct") return true;
+  const operation = version.calculations?.find(c => c.slot === root.slot)?.operation;
+  return operation?.kind === "set" && ["union", "intersection", "difference"].includes(operation.output);
+}
+
 export function buildDerivedQuery(
   version: ResolvedDerivedMetricVersion,
   request: DerivedQueryExecutionRequest,
@@ -437,7 +448,7 @@ export function buildDerivedQuery(
   }
   if (request.downsample && !range && projection === "result") {
     return { sql: samplingSql(`SELECT '' AS identity, labels, toUInt8(0) AS measurement_index,
-      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts, value FROM (${core})`, request, built.bucketSeconds!),
+      toUnixTimestamp(parseDateTimeBestEffort(bucket, 'UTC')) AS ts, value FROM (${core})`, request, built.bucketSeconds!, projectsCount(version)),
       parameters, bucketSeconds: built.bucketSeconds, physicalScans: physicalScans * 2 };
   }
   return { sql: core + `\nORDER BY bucket ASC, labels ASC\nLIMIT ${request.pointLimit + 1}\nFORMAT JSONEachRow`,

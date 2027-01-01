@@ -207,3 +207,86 @@ test("nearby percentile levels keep exact measurement identity with and without 
     return series;
   })).toEqual(expected);
 }));
+
+test("reject malformed upstream rows before label projection", async () => {
+  const row = { selected_metric_id: metric.sourceVersionId, bucket: base.from, projected_labels: {}, value: 1 };
+  for (const bad of [null, { ...row, bucket: 1 }, { ...row, bucket: "2026-02-30T00:00:00Z" }, { ...row, projected_labels: [] }, { ...row, projected_labels: { region: 1 } }]) {
+    await expect(executeQueryUsing(parseQueryRequest(base), dependencies({ execute: async () => JSON.stringify(bad) }), "default")).rejects.toMatchObject({ code: "upstream" });
+  }
+});
+
+test("all-version execution asks the resolver for one row beyond the limit", async () => {
+  const request = parseQueryRequest({ ...withSource({ version: { mode: "all" } }), timeMode: "range", bucketSeconds: undefined });
+  await expect(executeQueryUsing(request, dependencies({
+    resolve: async (_, __, page) => {
+      expect(page).toEqual({ after: 0, size: 65 });
+      return Array.from({ length: 65 }, (_, i) => ({ ...metric, version: i + 1 }));
+    },
+  }), "default")).rejects.toMatchObject({ code: "validation" });
+});
+
+test("sampled counts reject fractions, negative values and unsafe integers", async () => {
+  const run = (kind: string, value: number) => executeQueryUsing(parseQueryRequest({
+    ...withSource({ aggregation: { kind } }), downsample: { method: "lttb", maxPointsPerSeries: 1 },
+  }), dependencies({
+    resolve: async () => [{ ...metric, valueType: kind === "approx_distinct" ? "string" : "numeric" }],
+    execute: async () => JSON.stringify({ identity: metric.sourceVersionId, labels: {}, measurement_index: 0,
+      run_index: 1, run_count: 1, original_points: 1, per_run_budget: 1, effective_budget: 1, sampling_error: "",
+      points: [[Date.parse(base.from) / 1000, value]] }),
+  }), "default");
+  for (const kind of ["count", "approx_distinct"]) {
+    for (const invalid of [-1, 0.2, 2 ** 53]) await expect(run(kind, invalid)).rejects.toMatchObject({ code: "upstream" });
+    expect((await run(kind, 0)).series[0]!.points[0]!.value).toBe(0);
+  }
+  expect((await run("avg", -0.125)).series[0]!.points[0]!.value).toBe(-0.125);
+});
+
+import { bucketMilliseconds } from "./bucket";
+test("ClickHouse UTC buckets round-trip DateTime64(3) exactly", () => {
+  for (const fraction of ["", ".1", ".12", ".123", ".123000"]) {
+    const time = "2024-02-29T23:59:59" + fraction + "Z";
+    expect(bucketMilliseconds(time)).toBe(Date.parse(time));
+  }
+  for (const time of ["2026-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:00.123001Z", "2026-01-01T00:00:00+00:00"]) {
+    expect(bucketMilliseconds(time)).toBeNaN();
+  }
+});
+
+test("unsampled scalar and TopK series reject duplicate, reversed and misanchored buckets", async () => {
+  const later = "2027-01-01T00:05:00Z";
+  for (const top of [false, true]) {
+    const run = (timeMode: string, buckets: string[]) => executeQueryUsing(parseQueryRequest({
+      ...withSource({ aggregation: top ? { kind: "top_values", limit: 2 } : { kind: "sum" } }),
+      timeMode, bucketSeconds: undefined,
+    }), dependencies({
+      resolve: async () => [{ ...metric, valueType: top ? "string" : "numeric" }],
+      execute: async () => buckets.map(bucket => JSON.stringify({ selected_metric_id: metric.sourceVersionId,
+        projected_labels: {}, bucket, value: 1, complete: 1, total: 1, top_values: [{ item: "us", count: 1, error: 0 }] })).join("\n"),
+    }), "default");
+    for (const buckets of [[base.from, base.from], [later, base.from]]) {
+      await expect(run("series", buckets)).rejects.toMatchObject({ code: "upstream" });
+    }
+    for (const buckets of [[later], [base.from, later], [base.from, base.from]]) {
+      await expect(run("range", buckets)).rejects.toMatchObject({ code: "upstream" });
+    }
+    expect((await run("range", [base.from])).series[0]!.points).toHaveLength(1);
+  }
+});
+
+test("TopK validates buckets before expanding disjoint category sets", async () => {
+  const run = (timeMode: string, buckets: string[]) => executeQueryUsing(parseQueryRequest({
+    ...withSource({ aggregation: { kind: "top_values", limit: 1 } }), timeMode, bucketSeconds: undefined,
+  }), dependencies({
+    resolve: async () => [{ ...metric, valueType: "string" }],
+    execute: async () => buckets.map((bucket, i) => JSON.stringify({
+      selected_metric_id: metric.sourceVersionId, projected_labels: { region: "us" },
+      bucket, complete: 1, total: i + 1, top_values: [{ item: String(i), count: 1, error: 0 }],
+    })).join("\n"),
+  }), "default");
+  for (const mode of ["range", "series"]) {
+    await expect(run(mode, [base.from, base.from])).rejects.toMatchObject({ code: "upstream" });
+  }
+  const later = "2027-01-01T00:05:00Z";
+  await expect(run("series", [later, base.from])).rejects.toMatchObject({ code: "upstream" });
+  expect((await run("series", [base.from, later])).series).toHaveLength(2);
+});

@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { getSystemDb, type Database, type DatabaseTransaction } from "../db/client";
+import { getSystemDb, systemLookup, type Database, type DatabaseTransaction } from "../db/client";
 import { deploymentStorage, storageConnections } from "../db/schema";
 import { withSnapshotMutationUsing } from "../db/snapshot-transaction";
 import {
@@ -62,7 +62,7 @@ export async function resolveStorageConnection(
   scope: StorageScope = DEPLOYMENT_STORAGE,
 ): Promise<StorageConnection> {
   if (scope.kind !== "deployment") throw new Error("Unsupported storage scope");
-  const connection = await readStorageConnection(getSystemDb());
+  const connection = await systemLookup(readStorageConnection);
   if (!connection)
     throw new ApplicationError(
       "storage_not_configured",

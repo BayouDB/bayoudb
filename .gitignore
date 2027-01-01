@@ -45,3 +45,5 @@ docker/grafana/
 sdks/*/dist/
 sdks/python/.venv/
 .pytest_cache/
+sdks/typescript/src/generated/
+sdks/typescript/src/time.ts

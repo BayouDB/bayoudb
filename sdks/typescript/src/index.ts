@@ -1,14 +1,9 @@
+import { invalidTimer, validateApiKey } from "./options";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 import { join } from "node:path";
 
 const comma = Buffer.from(",");
-const maxTimerMs = 2 ** 31 - 1;
-function invalidTimer(ms: number | undefined) {
-  return (
-    ms !== undefined && (!Number.isSafeInteger(ms) || ms < 0 || ms > maxTimerMs)
-  );
-}
 const limit = 16 << 20;
 const defaults = {
   maxEvents: 1000,
@@ -163,7 +158,7 @@ function encode(event: object) {
   return data;
 }
 
-export class BayouClient {
+export class IngestClient {
   private readonly client: Producer;
   private readonly options: typeof defaults;
   private readonly metadata = new grpc.Metadata();
@@ -204,8 +199,7 @@ export class BayouClient {
       throw new Error("invalid ack");
     this.ack = config.ack === "buffered" ? 2 : 1;
     // grpc-js includes illegal metadata values verbatim in its error.
-    if (typeof config.apiKey !== "string" || /[^ -~]/.test(config.apiKey))
-      throw new Error("invalid apiKey");
+    validateApiKey(config.apiKey);
     this.metadata.set("authorization", "Bearer " + config.apiKey);
     this.client = new Producer(
       config.endpoint,
@@ -506,3 +500,4 @@ export class BayouClient {
     });
   }
 }
+export * from "./query";

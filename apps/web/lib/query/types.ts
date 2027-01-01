@@ -38,6 +38,7 @@ export type QuerySeries = {
   points: QueryPoint[];
 };
 export type QueryResponse = {
+  bucketSeconds?: number;
   unit?: string;
   notices?: string[];
   apiVersion: "v1";

@@ -27,7 +27,7 @@ counts, sums, and distinct-player counts; see the
 [backfill benchmark](benchmarks/demo-backfill-2026-10-17.md). This applies
 automatically on the next startup, including `--saas`.
 
-For SDK ingestion, copy `BAYOU_API_KEY` and set `BAYOU_ENDPOINT` to the gRPC
+For SDK ingestion, copy `BAYOU_INGEST_KEY` and set `BAYOU_INGEST_ENDPOINT` to the gRPC
 address printed at startup. Disable TLS in the SDK and run it on the demo host.
 The same key works as a Bearer token at the printed HTTP `/ingest` URL. No
 console setup is needed. Treat the printed key as a credential and don't share

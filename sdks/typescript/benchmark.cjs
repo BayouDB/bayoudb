@@ -1,11 +1,11 @@
-const { BayouClient } = require("./dist");
+const { IngestClient } = require("./dist");
 const event = { value: 42.5, region: "us", eventName: "checkout" };
 async function bench(batch) {
   const ack = process.env.ACK ?? "committed",
     linger = Number(process.env.LINGER ?? 5),
     concurrency = Number(process.env.CONCURRENCY ?? 4);
   const events = Number(process.env.EVENTS ?? (batch === 1 ? 100 : 10000));
-  const client = new BayouClient({
+  const client = new IngestClient({
     endpoint: process.env.BAYOU_TEST_ENDPOINT,
     apiKey: process.env.BAYOU_TEST_KEY,
     tls: false,

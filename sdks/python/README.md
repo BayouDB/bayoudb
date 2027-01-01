@@ -1,32 +1,32 @@
-**BayouDB for Python** publishes JSON events over gRPC. Use Python 3.10 or later. Install from a BayouDB checkout with an active virtual environment.
+**BayouDB for Python** queries metrics and publishes JSON events over gRPC. Use Python 3.10 or later. Install from a BayouDB checkout with an active virtual environment.
 
 ```sh
 python -m pip install ./sdks/python
 ```
 
-In the console, create an ingestion key for the target organization and store the raw key in `BAYOU_API_KEY`. Set `BAYOU_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The client adds the Bearer prefix. Keep the key in a trusted service.
+In the console, create an ingestion key for the target organization and store the raw key in `BAYOU_INGEST_KEY`. Set `BAYOU_INGEST_ENDPOINT` to the gRPC host and port, for example `ingest.example.com:443`. The client adds the Bearer prefix. Keep the key in a trusted service.
 
-TLS is enabled by default. For a private CA, pass PEM bytes as `ca_certificates`. For a standalone engine on trusted loopback, set `BAYOU_ENDPOINT=127.0.0.1:9090` and add `tls=False` to the constructors below. With `just demo`, use the printed gRPC address and `BAYOU_API_KEY` instead of creating a key, and set `tls=False`. The downloadable demo's HTTP port cannot serve gRPC.
+TLS is enabled by default. For a private CA, pass PEM bytes as `ca_certificates`. For a standalone engine on trusted loopback, set `BAYOU_INGEST_ENDPOINT=127.0.0.1:9090` and add `tls=False` to the constructors below. With `just demo`, use the printed gRPC address and `BAYOU_INGEST_KEY` instead of creating a key, and set `tls=False`. The downloadable demo's HTTP port cannot serve gRPC.
 
 The examples send checkout events. Without a matching metric definition, expect `nothing_to_write`. To see committed rows, enable a metric that extracts `duration_ms` from checkout events before running the example.
 
 ## Publish from synchronous code
 
-Create one thread-safe `Client` at service startup and pass it to your handlers. It runs gRPC on a background event loop. Each submission returns a future, so several requests can submit events before you wait for delivery. Close the client at service shutdown, not after each request.
+Create one thread-safe `IngestClient` at service startup and pass it to your handlers. It runs gRPC on a background event loop. Each submission returns a future, so several requests can submit events before you wait for delivery. Close the client at service shutdown, not after each request.
 
 ```python
 import os
-from bayoudb import Client
+from bayoudb import IngestClient
 
 
-def record_checkout(client: Client, *, duration_ms: float):
+def record_checkout(client: IngestClient, *, duration_ms: float):
     return client.publish({"eventName": "checkout", "duration_ms": duration_ms})
 
 
 def main():
-    client = Client(
-        endpoint=os.environ["BAYOU_ENDPOINT"],
-        api_key=os.environ["BAYOU_API_KEY"],
+    client = IngestClient(
+        endpoint=os.environ["BAYOU_INGEST_ENDPOINT"],
+        api_key=os.environ["BAYOU_INGEST_KEY"],
     )
     try:
         # Simulate two request handlers using the same client.
@@ -49,18 +49,18 @@ if __name__ == "__main__":
 
 ## Publish with asyncio
 
-Create one `AsyncClient` in the running event loop and reuse it for each batch the worker receives. Await the bulk result for receipts in input order. At shutdown, `await client.close()` drains pending events and reports delivery failures.
+Create one `AsyncIngestClient` in the running event loop and reuse it for each batch the worker receives. Await the bulk result for receipts in input order. At shutdown, `await client.close()` drains pending events and reports delivery failures.
 
 ```python
 import asyncio
 import os
-from bayoudb import AsyncClient
+from bayoudb import AsyncIngestClient
 
 
 async def main():
-    client = AsyncClient(
-        endpoint=os.environ["BAYOU_ENDPOINT"],
-        api_key=os.environ["BAYOU_API_KEY"],
+    client = AsyncIngestClient(
+        endpoint=os.environ["BAYOU_INGEST_ENDPOINT"],
+        api_key=os.environ["BAYOU_INGEST_KEY"],
     )
     try:
         # Simulate two batches arriving at the same worker.
@@ -103,3 +103,47 @@ The constructor defaults to `ack="committed"` (wait for ClickHouse flush), `time
 Inspect each receipt. `committed` and `buffered` describe successful writes. `nothing_to_write` means there were no rows to write. For `rejected`, `partial`, `failed` or `unknown`, inspect `code`, `groups`, `unwritable_rows` and `retry_note`. The zero-based `index` belongs to one RPC and can restart within a bulk call. Retain input order for attribution. The next covering flush or close raises `DeliveryError` with `count` and `first` even when individual receipts were read. There is no automatic replay. Retrying partial or uncertain writes can duplicate data.
 
 `flush(timeout=...)` seals the current batch and waits for previously admitted events. `close(timeout=...)` also stops admission. Budgets are in seconds and default to unlimited. Catch `asyncio.TimeoutError` for either client’s flush and close timeouts, including concurrent close waits on Python 3.10. A flush timeout leaves delivery running and carries failures into the next drain. If the initiating close times out, outstanding receipts settle as `unknown` in the background. Keep the process and event loop alive for cleanup. Later close calls share the original outcome and can limit their own wait. Context managers call close without a deadline, so use explicit lifecycle management when shutdown must be time-bounded.
+
+## Query metrics
+
+Use a separate control-plane endpoint and query key. Replace the example metric
+and label names with yours. Use timezone-aware datetimes for absolute windows.
+
+```python
+import os
+from datetime import timedelta
+from bayoudb import QueryClient, label, last
+
+with QueryClient(os.environ["BAYOU_QUERY_ENDPOINT"], os.environ["BAYOU_QUERY_KEY"]) as client:
+    default = next(n for n in client.list_namespaces() if n.is_default)
+    ns = client.namespace_by_id(default.id)
+    query = (ns.metric("request_duration").percentiles(.50, .95, .99)
+             .where(label("region").is_in("us", "eu")).group_by("service")
+             .during(last(hours=6)).bucket(timedelta(minutes=5))
+             .top(10, by="peak", percentile=.99).sample(max_points=500))
+    for series in client.stream(query):
+        print(series.labels, series.measurement, series.points)
+
+    errors = ns.metric("errors").version(2).sum()
+    requests = ns.metric("requests").version(3).sum()
+    rate = ns.equation(100 * errors / requests).during(last(hours=1)).range()
+    result = client.execute(rate)
+    print(result.header, result.series)
+```
+
+Pass multiple predicates as separate arguments, for example
+`.where(label("region") == "eu", label("service") != "test")`.
+Python's `and` and `or` operators cannot combine query predicates.
+
+Use `AsyncQueryClient` with `async with`, `await client.execute(query)` or
+`async for series in client.stream(query)`. Use `chunks` for raw events.
+Consume the iterator to completion to verify success. Close abandoned iterators
+with `close()` or `aclose()`. `QueryError` exposes status, code and fields.
+
+Discover catalogs with `list_definitions(namespace_id)` and
+`list_versions(namespace_id, definition_id, kind)`. Name lookups through
+`namespace`, `metric` and `derived` are cached until `refresh()`. Use
+`metric_by_id` and `derived_by_id` for direct references. Inputs to
+`equation`, `trend`, `correlation`, `slo` and `set` require numbered versions.
+The first equation input drives grouping. Pass `order=(requests, errors)`
+to override expression traversal order.

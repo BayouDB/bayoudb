@@ -1,5 +1,7 @@
 # Query API v1
 
+The [typed gRPC API](grpc.md#query-metrics) exposes the same operations for machine clients. Catalog entries report stored or minimum granularity. Time-series query results report the resolved bucket in HTTP `bucketSeconds` and gRPC `Header.bucket`.
+
 `POST /api/query/v1` reads aggregate states from ClickHouse after resolving a **source** within a **namespace** in Postgres. A source is either a base `metric` — a logical definition and the versions it permits — or a `derived_metric`, whose aggregation, alignment, missing-value handling, and arithmetic are part of its published version and are performed in one bounded ClickHouse statement. Responses and errors always carry `Cache-Control: private, no-store`.
 
 ## Top / Bottom groups
@@ -83,7 +85,7 @@ A derived source names no aggregation at all:
 
 No namespace predicate reaches the ClickHouse SQL. Metric-version UUIDs are globally unique, so once Postgres has proved membership the analytical read already selects exactly the right rows; adding a filter ClickHouse cannot verify would only duplicate the proof.
 
-Metric version modes are `current`, `number` (add a positive `number`), and `all`. One history matrix governs every surface: browser discovery and `current` resolution see only live namespaces and live logical definitions authorized by the principal, while a **numbered** resolution may reach a soft-deleted namespace or a soft-deleted definition only when both explicit IDs match and the principal has the corresponding namespace grant. An `all` grant retains explicit history access to retired namespaces; a selected grant does not authorize another namespace. Base `all` follows that explicit-history rule under its 64-version cap; derived `all` stays rejected. Selected versions must have compatible value and label types.
+Metric version modes are `current`, `number` (set `number` to an integer from 1 through 2,147,483,647), and `all`. One history matrix governs every surface: browser discovery and `current` resolution see only live namespaces and live logical definitions authorized by the principal, while a **numbered** resolution may reach a soft-deleted namespace or a soft-deleted definition only when both explicit IDs match and the principal has the corresponding namespace grant. An `all` grant retains explicit history access to retired namespaces; a selected grant does not authorize another namespace. Base `all` follows that explicit-history rule under its 64-version cap; derived `all` stays rejected. Selected versions must have compatible value and label types.
 
 A derived source accepts `current` and `number` only. `all` is rejected: arithmetic across versions of a derived metric has no defined meaning. A caller-supplied `aggregation` on a derived source is also rejected — the aggregates belong to the published version, and accepting one would let a caller change what the number means.
 

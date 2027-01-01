@@ -7,9 +7,9 @@ name = "bayoudb"
 version = "0.1.0"
 requires-python = ">=3.10"
 license = "Apache-2.0"
-description = "Batched gRPC event producer for BayouDB"
+description = "gRPC ingestion and query SDK for BayouDB"
 readme = "README.md"
-dependencies = ["grpcio>=1.70,<2", "protobuf>=7.35.1,<8"]
+dependencies = ["grpcio>=1.86.1,<2", "protobuf>=7.35.1,<8", "typing-extensions>=4.4"]
 
 [project.optional-dependencies]
 dev = ["grpcio-tools==1.86.1", "pytest>=8", "build"]

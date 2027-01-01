@@ -1,0 +1,21 @@
+# Optional private listener for docker/compose.yaml. Supply the same storage
+# encryption key as the web process. Access via an HTTP/2 TLS proxy.
+services:
+  query:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+    command: ["node", "--conditions", "react-server", "--import", "tsx", "scripts/query-grpc.ts"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${BAYOU_QUERY_PORT:-9091}:9091"
+    environment:
+      BAYOU_QUERY_GRPC_ADDR: "0.0.0.0:9091"
+      BAYOU_TRUSTED_TLS_PROXY: "true"
+      DATABASE_URL: "postgres://postgres:5432"
+      PGUSER: ${POSTGRES_USER:-bayoudb}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-bayoudb_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-bayoudb}
+      BAYOU_STORAGE_ENCRYPTION_KEY: ${BAYOU_STORAGE_ENCRYPTION_KEY:?}

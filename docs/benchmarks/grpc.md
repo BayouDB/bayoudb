@@ -30,3 +30,17 @@ This initial sample includes HTTP connection setup and Python reporting overhead
 The 1,000-event target balances per-request overhead and burst latency. The timer can seal a batch before the count target, especially at 10,000. Committed throughput depends heavily on ClickHouse flush timing. Buffered numbers measure acceptance into memory and provide no durability guarantee.
 
 A separate 200-event buffered burst with two concurrent slots, 50 ms linger and immediate flush took about 43 ms across SDKs before enabling TCP_NODELAY on the server. With it enabled the same SDKs finished in roughly 2–3 ms. The production gRPC listener and benchmark fixture use this setting.
+
+## Query transport
+
+Build the TypeScript SDK and run `node sdks/typescript/query_benchmark.cjs`
+with `BAYOU_HTTP_ORIGIN`, `BAYOU_QUERY_ENDPOINT`, `BAYOU_QUERY_KEY`,
+`BAYOU_NAMESPACE_ID`, `BAYOU_DEFINITION_ID`, `FROM` and `TO` set for a numeric
+metric and fixed UTC window. Set `BAYOU_LOCAL=1` only for trusted plaintext
+loopback. Run with a short window and again with 50,000 populated buckets.
+Compare the first decoded message (whole result for HTTP), total milliseconds,
+point counts and client RSS for single and four concurrent calls. Each combination
+runs in a fresh process with one warm-up request. RSS in bytes is measured after
+warm-up and sampled every 5 ms and after each batch. The sampled peak can miss
+short-lived allocations. Server
+completion logs include method, status, bytes, execution and first-write times.

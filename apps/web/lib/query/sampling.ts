@@ -1,4 +1,4 @@
-import { ApplicationError, validationError } from "../errors/application-error";
+import { ApplicationError, ResourceLimitError } from "../errors/application-error";
 
 export type Downsample = { method: "lttb"; maxPointsPerSeries: number };
 export type SamplingMetadata = {
@@ -74,8 +74,8 @@ export function parseSampledSeries(text: string, request: SamplingRequest): Samp
   for (const candidate of rows) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw invalid();
     const row = candidate as Record<string, unknown>;
-    if (row.sampling_error === "series") throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
-    if (row.sampling_error === "budget") throw validationError({ downsample: ["point budget is too small to preserve every series, gap, and endpoint; increase Max data points or narrow the query"] });
+    if (row.sampling_error === "series") throw new ResourceLimitError({ seriesLimit: ["query result exceeds the requested series limit"] });
+    if (row.sampling_error === "budget") throw new ResourceLimitError({ downsample: ["point budget is too small to preserve every series, gap, and endpoint; increase Max data points or narrow the query"] });
     if (row.sampling_error !== "" || typeof row.identity !== "string" || !row.labels || typeof row.labels !== "object" || Array.isArray(row.labels) || !Array.isArray(row.points) || !row.points.length) throw invalid();
     const entries = Object.entries(row.labels);
     if (entries.some(([, value]) => typeof value !== "string")) throw invalid();
@@ -85,7 +85,7 @@ export function parseSampledSeries(text: string, request: SamplingRequest): Samp
     const key = JSON.stringify([row.identity, measurementIndex, labels]);
     let current = series.get(key);
     if (!current) {
-      if (series.size >= request.seriesLimit) throw validationError({ seriesLimit: ["query result exceeds the requested series limit"] });
+      if (series.size >= request.seriesLimit) throw new ResourceLimitError({ seriesLimit: ["query result exceeds the requested series limit"] });
       current = { identity: row.identity, measurementIndex: measurementIndex!, labels, points: [], sampling: {
         method: "lttb", applied: false, originalPoints: originalPoints!, returnedPoints: 0,
         requestedMaxPoints: request.downsample!.maxPointsPerSeries,
@@ -106,7 +106,7 @@ export function parseSampledSeries(text: string, request: SamplingRequest): Samp
       const gap = runIndex! > 1 && index === 0;
       current.points.push({ bucket, value: point[1], ...(gap ? { breakBefore: true } : {}) });
       displayPoints += gap ? 2 : 1;
-      if (displayPoints > request.pointLimit) throw validationError({ pointLimit: ["query result exceeds the requested point limit"] });
+      if (displayPoints > request.pointLimit) throw new ResourceLimitError({ pointLimit: ["query result exceeds the requested point limit"] });
     }
   }
   if ([...runs.values()].some(run => run.seen !== run.expected)) throw invalid();

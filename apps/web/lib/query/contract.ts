@@ -9,6 +9,7 @@ export const MAX_GROUP_BY_LABELS = 32;
 export const MAX_LABEL_FILTERS = 20;
 export const MAX_FILTER_VALUES = 50;
 
+export const MAX_VERSION = 0x7fffffff; // PostgreSQL integer
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
 /** A derived metric has no `all`: arithmetic across versions has no meaning. */
 export type DerivedVersionSelection = { mode: "current" } | { mode: "number"; number: number };
@@ -145,9 +146,9 @@ function parseSource(body: Record<string, unknown>, fields: Record<string, strin
     else if (candidate?.mode === "all") {
       if (kind === "derived_metric") fields.version = ["an equation cannot be queried across all versions"];
       else version = { mode: "all" };
-    } else if (candidate?.mode === "number" && Number.isSafeInteger(candidate.number) && Number(candidate.number) > 0) {
+    } else if (candidate?.mode === "number" && Number.isSafeInteger(candidate.number) && Number(candidate.number) > 0 && Number(candidate.number) <= MAX_VERSION) {
       version = { mode: "number", number: Number(candidate.number) };
-    } else fields.version = ["must select current, all, or a positive version number"];
+    } else fields.version = ["must select current, all, or a version number between 1 and 2147483647"];
   }
 
   if (kind === "derived_metric") {

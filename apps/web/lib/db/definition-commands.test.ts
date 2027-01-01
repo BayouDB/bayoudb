@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ApplicationError } from "../errors/application-error";
 import type { Database, DatabaseTransaction } from "./client";
-import { createDefinitionAggregateUsing, type DefinitionDraft } from "./definition-commands";
+import { createDefinitionAggregateUsing, editDefinitionAggregateUsing, normalizeDraft, type DefinitionDraft } from "./definition-commands";
 import type { DefinitionDescriptor, DescriptorSelector } from "./metadata-types";
 import { namespaces } from "./schema";
 
@@ -363,4 +363,18 @@ describe("creation-only backfill", () => {
     await expect(createDefinitionAggregateUsing(unusedDatabase, draft({ backfillHours: 1 }), () => undefined))
       .rejects.toBeInstanceOf(ApplicationError);
   });
+});
+
+test("base label budget uses normalized UTF-8 on both create and edit", async () => {
+  const labels = [{ name: "région", path: "payload.region", source: "event" as const }];
+  const input = draft({ labels: [{ ...labels[0]!, name: "  région " }] });
+  const size = Buffer.byteLength(JSON.stringify(labels));
+  expect(normalizeDraft(input, size).labels).toEqual(labels);
+  expect(() => normalizeDraft(input, size - 1)).toThrow(ApplicationError);
+  for (const field of ["name", "path"]) {
+    const large = draft({ labels: [{ ...labels[0]!, [field]: "a".repeat(32768) }] });
+    const error = { code: "validation", fieldErrors: { labels: expect.any(Array) } };
+    await expect(createDefinitionAggregateUsing(unusedDatabase, large, () => undefined)).rejects.toMatchObject(error);
+    await expect(editDefinitionAggregateUsing(unusedDatabase, DESCRIPTOR_ID, 1, large, () => undefined)).rejects.toMatchObject(error);
+  }
 });

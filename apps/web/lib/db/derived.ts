@@ -1,7 +1,8 @@
 import "server-only";
+import { discoveryDescription } from "./catalog-description";
 
 import { calculationSymbols, calculationSignature } from "../derived/calculations";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
 import {
   normalizeDerivedDraft,
@@ -240,10 +241,12 @@ export function derivedStatusFrom(
   return issues.length ? "needs_review" : "current";
 }
 
+type CatalogProbe = DependencyProbe & { granularitySeconds: number | null };
+
 async function probeDependencies(
   database: Database | DatabaseTransaction,
   derivedVersionIds: readonly string[],
-): Promise<Map<string, DependencyProbe[]>> {
+): Promise<Map<string, CatalogProbe[]>> {
   if (!derivedVersionIds.length) return new Map();
   // The pinned version is LEFT-joined, not INNER-joined: a broken pin has to
   // read as one classified issue, never as a silently absent input.
@@ -271,6 +274,7 @@ async function probeDependencies(
       pinnedDefinitionId: metricDefinitionVersions.definitionId,
       pinnedVersion: metricDefinitionVersions.version,
       pinnedValueType: metricDefinitionVersions.valueType,
+      granularitySeconds: metricDefinitionVersions.granularitySeconds,
       definitionNamespaceId: metricDefinitions.namespaceId,
       definitionEnabled: metricDefinitions.enabled,
       definitionDeletedAt: metricDefinitions.deletedAt,
@@ -285,10 +289,11 @@ async function probeDependencies(
     .where(inArray(derivedMetricInputs.derivedVersionId, [...derivedVersionIds]))
     .orderBy(asc(derivedMetricInputs.derivedVersionId), asc(derivedMetricInputs.slot));
 
-  const byVersion = new Map<string, DependencyProbe[]>();
+  const byVersion = new Map<string, CatalogProbe[]>();
   for (const row of rows) {
     const probes = byVersion.get(row.derivedVersionId) ?? [];
     probes.push({
+      granularitySeconds: row.granularitySeconds,
       slot: row.slot,
       alias: row.alias,
       aggregation: row.aggregation,
@@ -412,12 +417,23 @@ function versionView(
   if (!driver) throw new Error(`equation version ${version.id} has no driver input row`);
   const inputs = inputRows.map(inputView);
   return {
+    ...publicVersion(version, inputs, granularitiesSeconds),
+    driverSlot: driver.slot,
+    formulaAst: version.formulaAst,
+    inputs,
+  };
+}
+
+function publicVersion(
+  version: VersionRow,
+  inputs: readonly { slot: number; alias: string }[],
+  granularitiesSeconds: readonly number[],
+) {
+  return {
     sourceVersionId: version.id,
     version: version.version,
     isCurrent: version.isCurrent,
-    driverSlot: driver.slot,
     outputDimensions: version.outputDimensions,
-    formulaAst: version.formulaAst,
     calculations: version.calculations ?? [],
     formulaSummary: renderFormulaSummary(
       version.formulaAst,
@@ -428,7 +444,6 @@ function versionView(
     // to the intact pins keeps the display honest instead of throwing; the
     // dependency issue is what tells the operator the number is incomplete.
     minimumGranularitySeconds: granularitiesSeconds.length ? minimumBucketSeconds(granularitiesSeconds) : 0,
-    inputs,
   };
 }
 
@@ -553,6 +568,44 @@ export async function listDerivedMetricsUsing(
   return authoringViews(database, { namespaceId: options.namespaceId }, options.includeHistory ?? false);
 }
 
+// Discovery can build the public formula and granularity from dependency
+// probes alone. Never load stored predicates or mappings for a catalog page.
+function catalogVersion(version: VersionRow, probes: CatalogProbe[]) {
+  return publicVersion(version, probes, probes.flatMap(p => p.granularitySeconds ?? []));
+}
+
+export async function derivedCatalogUsing(database: Database, namespaceId: string, ids?: string[]) {
+  const current = await database.select({
+    ...VERSION_COLUMNS,
+    namespaceId: derivedMetricDefinitions.namespaceId,
+    name: derivedMetricDefinitions.name,
+    ...discoveryDescription(derivedMetricDefinitions.description, !!ids),
+    enabled: derivedMetricDefinitions.enabled,
+  }).from(derivedMetricDefinitions)
+    .innerJoin(derivedMetricVersions, eq(derivedMetricVersions.definitionId, derivedMetricDefinitions.id))
+    .where(and(
+      eq(derivedMetricDefinitions.namespaceId, namespaceId),
+      isNull(derivedMetricDefinitions.deletedAt),
+      eq(derivedMetricVersions.isCurrent, true),
+      ids ? inArray(derivedMetricDefinitions.id, ids) : undefined,
+    ));
+  const byVersion = await probeDependencies(database, current.map(v => v.id));
+  return current.map(version => {
+    const probes = byVersion.get(version.id) ?? [];
+    const dependencyIssues = probes.map(classifyDependency).filter((issue): issue is DerivedDependencyIssue => issue !== null);
+    return {
+      namespaceId: version.namespaceId,
+      name: version.name,
+      definitionId: version.definitionId,
+      description: version.description,
+      descriptionOmitted: version.descriptionOmitted,
+      currentVersion: catalogVersion(version, probes),
+      status: derivedStatusFrom(version.enabled, dependencyIssues),
+      dependencyIssues,
+    };
+  });
+}
+
 /**
  * Every retained version of one derived definition, soft-deleted or not, within
  * one namespace. Discovery of explicit history has to reach a deleted definition
@@ -565,7 +618,8 @@ export async function listDerivedVersionsUsing(
   database: Database,
   namespaceId: string,
   definitionId: string,
-): Promise<{ view: DerivedMetricVersionView; enabled: boolean; probes: DependencyProbe[] }[]> {
+  page?: { after: number; size: number },
+) {
   const [definition] = await database
     .select({ enabled: derivedMetricDefinitions.enabled })
     .from(derivedMetricDefinitions)
@@ -574,21 +628,17 @@ export async function listDerivedVersionsUsing(
       eq(derivedMetricDefinitions.namespaceId, namespaceId),
     ));
   if (!definition) throw notFound("Derived metric");
-  const versions = await database
+  const query = database
     .select(VERSION_COLUMNS)
     .from(derivedMetricVersions)
-    .where(eq(derivedMetricVersions.definitionId, definitionId))
+    .where(and(eq(derivedMetricVersions.definitionId, definitionId), page ? gt(derivedMetricVersions.version, page.after) : undefined))
     .orderBy(asc(derivedMetricVersions.version));
-  const bundle = await loadVersionBundle(database, versions);
-  return versions.map((version) => ({
-    view: versionView(
-      version,
-      bundle.inputsByVersion.get(version.id) ?? [],
-      bundle.granularityByVersion.get(version.id) ?? [],
-    ),
-    enabled: definition.enabled,
-    probes: bundle.probesByVersion.get(version.id) ?? [],
-  }));
+  const versions = await (page ? query.limit(page.size) : query);
+  const byVersion = await probeDependencies(database, versions.map(v => v.id));
+  return versions.map(version => {
+    const probes = byVersion.get(version.id) ?? [];
+    return { view: catalogVersion(version, probes), enabled: definition.enabled, probes };
+  });
 }
 
 export async function getDerivedMetricUsing(

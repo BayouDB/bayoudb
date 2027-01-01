@@ -184,6 +184,10 @@ test("new string analytics reject old aggregate-only history even after states m
   await expect(read({ kind: "count" })).rejects.toThrow();
   await expect(read({ kind: "count" }, { downsample: { method: "lttb", maxPointsPerSeries: 10 } })).rejects.toThrow();
   await expect(read({ kind: "count" }, { groupBy: ["region"], ranking: { direction: "top", by: "range", limit: 1 } })).rejects.toThrow();
+  await expect(analyze({ kind: "slo", output: "compliance", objective: .99 },
+    [input(old,0,"count"), input(strings,1,"count")])).rejects.toMatchObject({
+      code: "validation", fieldErrors: { from: [expect.stringContaining("predates analytics collection")] },
+    });
   await expect(analyze({ kind: "set", output: "union", identityDomain: "users" }, [input(old,0),input(strings,1)])).rejects.toThrow();
 });
 test("TopK retains bounded candidates and estimate metadata under high cardinality", async () => {
@@ -235,6 +239,24 @@ test("composed analyses evaluate set/SLO arithmetic in series and range and tren
   expect((await calculate(line)).map(row => Number(row.value))).toEqual([2,4,6,8]);
   await expect(calculate(line, { timeMode: "range" })).rejects.toThrow("Request validation failed");
 });
+test("saved calculations filter environment independently of the projected region", async () => {
+  const sources = [metric("numeric"), metric("numeric")];
+  for (const [index, source] of sources.entries()) {
+    source.labels.push({ name: "environment", path: "environment" });
+    await ddl(`INSERT INTO metrics_ingest (tenant_id,metric_id,bucket_ts,event_ts,granularity_s,label_hash,labels,value) VALUES
+      ('default','${source.sourceVersionId}','2026-01-01 00:00:00','2026-01-01 00:00:00',30,1,map('region','us','environment','prod'),${index + 1}),
+      ('default','${source.sourceVersionId}','2026-01-01 00:00:00','2026-01-01 00:00:00',30,2,map('region','us','environment','dev'),10)`);
+  }
+  const saved = composed(sources, { kind: "slo", output: "compliance", objective: .99 });
+  for (const source of saved.inputs) source.filters = [{ label: "environment", op: "in", values: ["prod"] }];
+  for (const timeMode of ["series", "range"]) {
+    const rows = await calculate(saved, { timeMode });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].labels).toEqual({ region: "us" });
+    expect(Number(rows[0].value)).toBe(1); // 2 * (1 / 2), excluding dev
+  }
+});
+
 test("composed results retain query filters, offsets, grouping, missing values, and source isolation", async () => {
   const v = composed([strings, other], { kind: "set", output: "intersection" });
   v.formulaAst = { kind: "binary", op: "/", left: { kind: "input", slot: 8 }, right: { kind: "input", slot: 0 } };
@@ -297,4 +319,34 @@ test("eight independent calculation nodes compose without alias or parameter col
     expect(rows).toHaveLength(timeMode === "range" ? 1 : 4);
     for (const row of rows) expect(Number(row.value)).toBeCloseTo(7 + 1/3);
   }
+});
+
+test("unmatched invalid buckets fail direct and composed analyses while valid gaps are omitted", async () => {
+  const good = metric("numeric"), total = metric("numeric"), left = metric("string"), right = metric("string");
+  metadata.push(good, total, left, right);
+  const slo = { kind: "slo", output: "compliance", objective: .99 } as const;
+  const union = { kind: "set", output: "union" } as const;
+  const readSlo = () => analyze(slo, [input(good,0,"sum"), input(total,1,"sum")]);
+  const readSet = () => analyze(union, [input(left,0), input(right,1)]);
+  for (const m of [good, total, left, right]) {
+    const table = m.valueType === "numeric" ? "metrics_ingest" : "metrics_ingest_strings";
+    const time = "'2026-01-01 00:00:00'";
+    const numeric = m.valueType === "numeric";
+    await ddl(`INSERT INTO ${table} (tenant_id,metric_id,bucket_ts,${numeric ? "event_ts," : ""}granularity_s,label_hash,labels,value)
+      VALUES ('default','${m.sourceVersionId}',${time},${numeric ? time+"," : ""}30,1,map('region','us'),${numeric ? "1" : "'x'"})`);
+  }
+  const addCount = (second: string, n: number) => ddl(`INSERT INTO metrics_ingest (tenant_id,metric_id,bucket_ts,event_ts,granularity_s,label_hash,labels,value)
+    VALUES ('default','${good.sourceVersionId}','2026-01-01 00:${second}','2026-01-01 00:${second}',30,1,map('region','us'),${n})`);
+  await addCount("00:30", 2);
+  expect((await readSlo()).series[0]!.points).toHaveLength(1);
+  await ddl(`INSERT INTO metrics_ingest_strings (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,value)
+    VALUES ('default','${left.sourceVersionId}','2026-01-01 00:01:00',30,1,map('region','us'),'unpaired')`);
+  expect((await readSet()).series[0]!.points).toEqual([{bucket: "2026-01-01T00:00:00.000Z", value: 1}]);
+  await addCount("01:00", -1);
+  await ddl(`INSERT INTO metrics (tenant_id,metric_id,bucket_ts,granularity_s,label_hash,labels,str_uniq)
+    SELECT 'default','${right.sourceVersionId}',toDateTime('2026-01-01 00:00:30','UTC'),30,1,map('region','us'),uniqCombinedState(14)('old')`);
+  await expect(readSlo()).rejects.toMatchObject({ code: "validation" });
+  await expect(readSet()).rejects.toMatchObject({ code: "validation" });
+  await expect(calculate(composed([good, total], slo))).rejects.toThrow();
+  await expect(calculate(composed([left, right], union))).rejects.toThrow();
 });
