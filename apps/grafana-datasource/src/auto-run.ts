@@ -2,11 +2,11 @@
 export class FormulaAutoRun {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private lastRunKey: string, private readonly delayMs = 400) {}
+  constructor(private baselineKey: string, private readonly delayMs = 400) {}
 
   update(key: string, ready: boolean, run: () => void, stillCurrent: () => boolean = () => true): void {
     this.cancel();
-    if (!ready || key === this.lastRunKey) return;
+    if (!ready || key === this.baselineKey) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       if (stillCurrent()) this.runNow(key, run);
@@ -14,14 +14,14 @@ export class FormulaAutoRun {
   }
 
   runNow(key: string, run: () => void): void {
-    this.markRun(key);
+    this.rebase(key);
     run();
   }
 
-  /** A manual or externally committed run makes the pending automatic run redundant. */
-  markRun(key: string): void {
+  /** A run or an accepted host replacement establishes the baseline without queuing another run. */
+  rebase(key: string): void {
     this.cancel();
-    this.lastRunKey = key;
+    this.baselineKey = key;
   }
 
   cancel(): void {

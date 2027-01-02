@@ -721,11 +721,13 @@ export function QueryEditorForm({
   const scoped = namespace !== undefined;
   const catalog = catalogOrder(definitions.filter(item => item.namespaceId === namespace?.id));
   const definition = catalog.find((item) => item.definitionId === resolveTemplate(query.definitionId ?? ""));
-  const catalogKindMatches = definition?.kind === (query.sourceKind ?? "metric");
-  const catalogMode = query.sourceKind !== "inline_equation" && query.sourceKind !== "analysis";
+  const { sourceKind } = query;
+  const catalogMode = sourceKind !== "inline_equation" && sourceKind !== "analysis";
+  const catalogKind = (catalogMode ? sourceKind : query.catalogSourceKind) ?? "metric";
+  const catalogKindMatches = definition?.kind === catalogKind;
   const derived = catalogKindMatches && definition?.kind === "derived_metric" ? definition : undefined;
   const derivedShape = historicalDerived ? historicalDerived.version : derived;
-  const base = (!catalogMode || catalogKindMatches) && definition?.kind === "metric" ? definition : undefined;
+  const base = catalogKindMatches && definition?.kind === "metric" ? definition : undefined;
   // A saved derived target whose definition has not arrived yet still hides the
   // base-metric controls, so the form never offers an aggregation the API would
   // reject the moment discovery catches up.
@@ -796,13 +798,14 @@ export function QueryEditorForm({
         onClick: () => {
           if (waiting || (["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value) return;
           if (mode.value === "catalog") {
-            onPatch({ sourceKind: definition?.kind ?? "metric" });
+            onPatch({ sourceKind: catalogKind, catalogSourceKind: undefined });
             return;
           }
+          const retainCatalog = catalogMode ? { catalogSourceKind: catalogKind } : {};
           const inputVersion = version.mode === "number" ? metadata : base?.versions.find(item => item.version === base.currentVersion);
           if (mode.value === "analysis") {
             const numeric = inputVersion?.valueType === "numeric" ? inputVersion : undefined;
-            onPatch({ sourceKind: "analysis", timeMode: query.analysis && ["slo", "set"].includes(query.analysis.operation.kind) ? query.timeMode : "series", analysis: query.analysis ?? {
+            onPatch({ ...retainCatalog, sourceKind: "analysis", timeMode: query.analysis && ["slo", "set"].includes(query.analysis.operation.kind) ? query.timeMode : "series", analysis: query.analysis ?? {
               operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0,
                 definitionId: numeric ? query.definitionId : undefined,
                 version: numeric?.version, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } }, false);
@@ -817,7 +820,7 @@ export function QueryEditorForm({
               aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? (valueType === "string" ? "approx_distinct" : "sum") }, filters: inputVersion ? query.filters ?? [] : [], groupBy: groupingSource?.groupBy ?? [] },
             { slot: 1, aggregation: { kind: "sum" }, filters: [], groupBy: [] },
           ] };
-          onPatch({ sourceKind: "inline_equation", equation: query.equation ?? initial }, false);
+          onPatch({ ...retainCatalog, sourceKind: "inline_equation", equation: query.equation ?? initial }, false);
         },
       }, mode.label);
     }),
@@ -1317,11 +1320,14 @@ function AnalysisOptions({ analysis, timeMode, onPatch }: { analysis: BayouAnaly
       : "Linear fit over at least three buckets. Slope is change per second; time to an upper threshold is estimated from the latest fitted point."));
 }
 
+function activeChartTarget({ refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation, analysis }: BayouQuery): BayouQuery {
+  return sourceKind === "analysis" ? { refId, sourceKind, namespaceId, timeMode, analysis }
+    : { refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation };
+}
+
 function formulaRunKey(query: BayouQuery, resolved: BayouQuery): string {
-  const active = ({ refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation, analysis }: BayouQuery): BayouQuery =>
-    sourceKind === "analysis" ? { refId, sourceKind, namespaceId, timeMode, analysis }
-      : { refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation };
-  return JSON.stringify([codeDraftTargetKey(active(query)), codeDraftTargetKey(active(resolved))]);
+  // An explicit variable/UUID spelling change in the same scope is not a new chart edit.
+  return JSON.stringify([codeDraftTargetKey(activeChartTarget({ ...query, namespaceId: resolved.namespaceId })), codeDraftTargetKey(activeChartTarget(resolved))]);
 }
 
 function currentFormulaRunKey(query: BayouQuery, datasource: QueryEditorProps["datasource"]): string {
@@ -1581,10 +1587,11 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   }
   // Builder can unmount when Code opens; its validated debounce belongs to the target editor.
   const requestedFormulaRun = React.useRef<string | undefined>(undefined);
+  const rebaseFormulaRun = React.useRef(false);
   const [autoRun] = React.useState(() => new FormulaAutoRun(currentFormulaRunKey(query, datasource)));
   React.useLayoutEffect(() => {
     requestedFormulaRun.current = undefined;
-    autoRun.markRun(currentFormulaRunKey(live.current.query, datasource));
+    autoRun.rebase(currentFormulaRunKey(live.current.query, datasource));
     return () => autoRun.cancel();
   }, [autoRun, datasource]);
   const [session] = React.useState(() => new EditorSession({
@@ -1594,7 +1601,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     commit: (next, run) => {
       if (run) {
         requestedFormulaRun.current = undefined;
-        autoRun.markRun(currentFormulaRunKey(next, live.current.datasource));
+        autoRun.rebase(currentFormulaRunKey(next, live.current.datasource));
       }
       live.current.onChange(next);
       if (run) live.current.onRunQuery();
@@ -1602,8 +1609,14 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     changed: state => setSnapshot({ datasource: live.current.datasource, state }),
   }));
 
+  const previous = session.query();
   session.synchronizeQuery(query);
   const target = session.query();
+  const chart = target.sourceKind === "inline_equation" || target.sourceKind === "analysis";
+  // A prop echo leaves the session's authored chart unchanged; only a replacement resets the baseline.
+  if (chart && previous !== target && codeDraftTargetKey(activeChartTarget(previous)) !== codeDraftTargetKey(activeChartTarget(target))) {
+    rebaseFormulaRun.current = true;
+  }
 
   const templateOptions = datasource.templateOptions();
   const resolveTemplate = (value: string) => {
@@ -1613,10 +1626,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   let templateError = "";
   try { resolvedQuery = datasource.applyTemplateVariables(target); }
   catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
-  const chartRunKey = target.sourceKind === "inline_equation" || target.sourceKind === "analysis" ? formulaRunKey(target, resolvedQuery) : undefined;
+  const chartRunKey = chart ? formulaRunKey(target, resolvedQuery) : undefined;
   React.useLayoutEffect(() => {
-    if (requestedFormulaRun.current !== chartRunKey) requestedFormulaRun.current = undefined;
-  }, [chartRunKey]);
+    if (rebaseFormulaRun.current) {
+      rebaseFormulaRun.current = false;
+      requestedFormulaRun.current = undefined;
+      if (chartRunKey !== undefined) autoRun.rebase(chartRunKey);
+    } else if (requestedFormulaRun.current !== chartRunKey) {
+      requestedFormulaRun.current = undefined;
+    }
+  }, [autoRun, target, chartRunKey]);
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   const codeActive = React.useRef(false);
   const [authoringMode, setAuthoringMode] = React.useState<"builder" | "code">("builder");
@@ -1727,8 +1746,6 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   function selectNamespace(namespaceId: string) {
     if (!session.selectNamespace(namespaceId)) return;
     setSelectorError(undefined);
-    // Accepting a namespace variable does not turn catalog arrival into an automatic Formula/Analysis run.
-    if (hasTemplate(namespaceId)) autoRun.markRun(currentFormulaRunKey(session.query(), datasource));
   }
 
   async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {

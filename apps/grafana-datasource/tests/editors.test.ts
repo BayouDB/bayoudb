@@ -1525,8 +1525,10 @@ test("mode switches preserve all saved drafts and only constrain time mode for b
       (button.props.onClick as () => void)();
       const next = destination === "Metrics" ? (start === "derived_metric" ? "derived_metric" : "metric") : destination === "Formula" ? "inline_equation" : "analysis";
       const nextTime = next === "analysis" && query.sourceKind !== next && (operation.kind === "trend" || operation.kind === "correlation") ? "series" : query.timeMode;
+      const catalogSourceKind = destination === "Metrics" ? undefined
+        : query.sourceKind === "metric" || query.sourceKind === "derived_metric" ? query.sourceKind : query.catalogSourceKind;
       query = { ...query, ...view.patches.at(-1) };
-      expect(query).toEqual({ ...original, sourceKind: next, timeMode: nextTime });
+      expect(query).toEqual({ ...original, sourceKind: next, timeMode: nextTime, catalogSourceKind });
     }
     expect(draft).toEqual(original);
   }), 30_000); // The extended Hegel profile renders several editor trees per case.
@@ -2319,14 +2321,14 @@ test("Builder shows undeclared derived grouping after variable discovery and run
   } finally { editor.close(); }
 });
 
-test("Builder defers returning to a retained literal equation until the catalog can classify it", async () => {
+test("Builder waits for discovery before returning to a retained saved equation", async () => {
   for (const sourceKind of ["inline_equation", "analysis"] as const) {
     const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
     const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };
     const getDerivedVersions = mock(async () => [historical]);
     const retained: BayouQuery = { ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["region"],
       filters: [{ label: "platform", op: "in", values: ["web"] }] };
-    const editor = await targetEditor({ ...retained, sourceKind }, { getQueryDefinitions: () => pending.promise, getDerivedVersions });
+    const editor = await targetEditor({ ...retained, sourceKind, catalogSourceKind: "derived_metric" }, { getQueryDefinitions: () => pending.promise, getDerivedVersions });
     const metrics = () => elements(editor.redraw().tree, "button").find(node => text(node) === "Metrics")!;
     try {
       expect(metrics().props.disabled).toBe(true);
@@ -2585,6 +2587,104 @@ test.each(["formula aggregate", "formula filter", "analysis filter"] as const)("
     if (!invalidAggregate) expect((editor.props.query.analysis ?? editor.props.query.equation)?.inputs[0]?.filters[0]?.values).toEqual([]);
     await Bun.sleep(450);
     expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});
+
+test.each(["Analysis", "Code"] as const)("Builder restores the authored Metrics kind after %s even when its variable changes kind", async mode => {
+  const query: BayouQuery = mode === "Code" ? { ...derivedQuery, definitionId: "$source", groupBy: ["region"] }
+    : { ...baseQuery, sourceKind: "metric", definitionId: "$source", aggregations: [{ kind: "avg", groupBy: ["region"] }] };
+  const values = { source: mode === "Code" ? derivedDefinition.definitionId : baseQuery.definitionId! };
+  const templates = new BayouTemplating(templateService(values));
+  const editor = await targetEditor(query, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  const click = (tree: unknown, label: string) => (elements(tree, "button").find(node => text(node) === label)!.props.onClick as () => void)();
+  try {
+    click(editor.redraw().tree, mode);
+    if (mode === "Code") {
+      const code = editor.redraw().code as ElementNode;
+      const input = code.children.find(item => typeof (item as ElementNode | undefined)?.type === "function") as ElementNode;
+      (input.props.onEdit as (source: string) => void)(`namespace Production let A = metric "${definitions[0]!.name}" @3 select avg() formula A`);
+      click(editor.redraw().code, "Apply & Run");
+      await Bun.sleep(0);
+      expect(editor.props.query.sourceKind).toBe("inline_equation");
+      expect(editor.runs).toHaveLength(1);
+      click(editor.redraw().tree, "Builder");
+    }
+    expect(editor.props.query.catalogSourceKind).toBe(mode === "Code" ? "derived_metric" : "metric");
+    const initialRuns = editor.runs.length;
+    values.source = mode === "Code" ? baseQuery.definitionId! : derivedDefinition.definitionId;
+    click(editor.redraw().tree, "Metrics");
+    const { tree } = editor.redraw();
+    expect(editor.props.query).toMatchObject(query);
+    expect(text(tree)).toContain("Reselect it in Metrics to change the query's source kind.");
+    expect(editor.runs).toHaveLength(initialRuns);
+    choose(dropdown(tree, "bayou-metric"), values.source);
+    expect(editor.runs).toHaveLength(initialRuns + 1);
+    expect(editor.runs.at(-1)?.sourceKind).toBe(mode === "Code" ? "metric" : "derived_metric");
+  } finally { editor.close(); }
+});
+
+test.each([
+  ["Formula", true], ["Formula", false], ["Analysis", true], ["Analysis", false],
+] as const)("Builder %s keeps one pending run across an equivalent namespace edit (starts templated: %s)", async (mode, startsTemplated) => {
+  const scope = baseQuery.namespaceId!;
+  const [before, after] = startsTemplated ? ["$namespace", scope] : [scope, "$namespace"];
+  const templates = new BayouTemplating(templateService({ namespace: scope }));
+  const inputs = [{ slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] }];
+  const query: BayouQuery = { ...baseQuery, namespaceId: before, ...(mode === "Formula"
+    ? { sourceKind: "inline_equation", equation: { expression: "A", inputs } }
+    : { sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "slope" }, inputs } }) };
+  const editor = await targetEditor(query, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  const select = (namespaceId: string) => choose(dropdown(editor.redraw().tree, "bayou-namespace"), namespaceId);
+  try {
+    const { equation } = editor.redraw();
+    if (mode === "Formula") {
+      (elements(equation, "textarea")[0]!.props.onChange as (event: unknown) => void)({ target: { value: "A * 2" } });
+    } else {
+      choose(dropdown(equation, "analysis-output"), "line");
+    }
+    select(after);
+    editor.redraw();
+    expect(editor.runs).toEqual([]);
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([editor.props.query]);
+    expect(editor.runs[0]).toMatchObject({ namespaceId: after, ...(mode === "Formula"
+      ? { equation: { expression: "A * 2" } } : { analysis: { operation: { output: "line" } } }) });
+    select(before);
+    editor.redraw();
+    await Bun.sleep(450);
+    expect(editor.runs).toHaveLength(1);
+  } finally { editor.close(); }
+});
+
+test("Builder rebases Formula debouncing on a host replacement but not a prop echo", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", inputs: [
+    { slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" }, filters: [], groupBy: [] },
+  ] } };
+  const editor = await targetEditor(query);
+  const edit = (expression: string) => (elements(editor.redraw().equation, "textarea")[0]!.props.onChange as (event: unknown) => void)({ target: { value: expression } });
+  try {
+    edit("A * 3");
+    editor.redraw();
+    editor.props.query = { ...query, equation: { ...query.equation!, expression: "A * 2" } };
+    editor.redraw();
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([]);
+
+    edit("A * 3");
+    edit("A * 2");
+    editor.redraw();
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([]);
+
+    edit("A");
+    editor.props.query = structuredClone(editor.props.query);
+    editor.redraw();
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([query]);
   } finally { editor.close(); }
 });
 
