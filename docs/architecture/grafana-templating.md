@@ -27,6 +27,11 @@ Editors offer dashboard variables alongside discovered choices, allow typed
 template references in value pickers, and use resolved values only to discover
 metadata and validate the current query. Changes in variable selection refresh
 discovery without replacing the saved template or discarding its filters.
+Builder can retain an explicitly chosen, unresolved definition or input
+variable as an incomplete edit. Once the selection resolves in its active
+draft, Builder preserves pins and projection for the same source; a different
+source is reconciled against its metadata. Code validates selectors before
+Apply replaces the panel target.
 Bucket widths accept a single variable in metric rollups and formula intervals.
 The resolved value is a positive whole number of seconds, or a duration with an
 `s`, `m`, `h`, `d`, or `w` suffix, capped at the API's 31-day limit. The Query API

@@ -12,7 +12,7 @@ import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
 import { equationInputMetadata, inputLetter } from "./equation";
-import { canonicalSelectorId, hasTemplate } from "./templating";
+import { canonicalSelectorId, hasTemplate, isSelectorUuid } from "./templating";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, durationFits, selectedVersions, versionsAreCompatible } from "./metadata";
@@ -48,10 +48,19 @@ type QueryEditorProps = {
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
-type PendingCatalogSelection = { previous?: Pick<BayouDefinitionMetadata, "namespaceId" | "definitionId" | "kind"> };
+type CatalogIdentity = Pick<BayouDefinitionMetadata, "namespaceId" | "definitionId" | "kind">;
+type PendingCatalogSelection = { kind: CatalogIdentity["kind"]; previous?: CatalogIdentity };
 type InputPin = Pick<BayouEquationInput, "definitionId" | "version">;
 type PendingInputSelection = { selector: string; previous: InputPin };
 type BuilderPatchOptions = { pendingDefinition?: PendingCatalogSelection; pendingInput?: PendingInputSelection & { slot: number } };
+type PendingBuilderSelections = {
+  datasource: QueryEditorProps["datasource"];
+  key: string;
+  scope: string;
+  definition?: PendingCatalogSelection;
+  equation: ReadonlyMap<number, PendingInputSelection>;
+  analysis: ReadonlyMap<number, PendingInputSelection>;
+};
 type QueryEditorFormProps = {
   templateError?: string;
   catalogError?: string;
@@ -75,6 +84,7 @@ type QueryEditorFormProps = {
   explorer: ExplorerState;
   editingFunctionIndex: number | null;
   onPatch(changes: Partial<BayouQuery>, run?: boolean, options?: BuilderPatchOptions): void;
+  pendingDefinition?: PendingCatalogSelection;
   pendingInputs?: ReadonlyMap<number, PendingInputSelection>;
   onDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion): void;
   autoRun: FormulaAutoRun;
@@ -632,6 +642,10 @@ function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata,
   }
 }
 
+function sameCatalogIdentity(previous: CatalogIdentity | undefined, next: CatalogIdentity): boolean {
+  return previous?.namespaceId === next.namespaceId && previous.definitionId === next.definitionId && previous.kind === next.kind;
+}
+
 function changeCatalogSource(query: BayouQuery, definitionId: string, definition: BayouDefinitionMetadata,
   resolve: (value: string) => string, interpolate: QueryEditorProps["datasource"]["applyTemplateVariables"]): Partial<BayouQuery> | undefined {
   const selection = { definitionId, sourceKind: definition.kind, version: { mode: "current" as const } };
@@ -686,6 +700,7 @@ export function QueryEditorForm({
   explorer,
   editingFunctionIndex,
   onPatch,
+  pendingDefinition,
   pendingInputs,
   onDerivedVersion,
   autoRun,
@@ -785,7 +800,7 @@ export function QueryEditorForm({
         onClick: () => {
           if (waiting || (["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value) return;
           if (mode.value === "catalog") {
-            onPatch({ sourceKind: definition?.kind ?? "metric" });
+            onPatch({ sourceKind: pendingDefinition?.kind ?? definition?.kind ?? "metric" });
             return;
           }
           const inputVersion = version.mode === "number" ? metadata : base?.versions.find(item => item.version === base.currentVersion);
@@ -859,15 +874,21 @@ export function QueryEditorForm({
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
   function changeDefinition(definitionId: string) {
     const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
-    const sourceKind = query.sourceKind ?? "metric";
+    const sourceKind = derivedTarget ? "derived_metric" : "metric";
+    const previousNamespaceId = resolveTemplate(query.namespaceId ?? "");
+    const previousDefinitionId = resolveTemplate(query.definitionId ?? "");
+    const previous: CatalogIdentity | undefined = pendingDefinition ? pendingDefinition.previous
+      : isSelectorUuid(previousNamespaceId) && isSelectorUuid(previousDefinitionId)
+        ? { namespaceId: previousNamespaceId, definitionId: previousDefinitionId, kind: sourceKind }
+        : undefined;
     if (!nextDefinition) {
       if (definitionId !== query.definitionId && hasTemplate(definitionId)) {
-        onPatch({ definitionId, sourceKind }, false, { pendingDefinition: { previous: catalogKindMatches ? definition : undefined } });
+        onPatch({ definitionId, sourceKind }, false, { pendingDefinition: { kind: sourceKind, previous } });
       }
       return;
     }
-    if (nextDefinition === definition && nextDefinition.kind === sourceKind) {
-      if (definitionId !== query.definitionId) onPatch({ definitionId });
+    if (sameCatalogIdentity(previous, nextDefinition)) {
+      if (definitionId !== query.definitionId || pendingDefinition) onPatch({ definitionId });
       return;
     }
     const changes = changeCatalogSource(query, definitionId, nextDefinition, interpolateScalar, applyTemplateVariables);
@@ -1642,28 +1663,30 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     session.refreshLabelValues(derivedLabelDiscovery);
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
 
-  // Only explicit Builder selections can reconcile. Keep them across Builder
-  // unmounts, but not across an authored target or datasource replacement.
-  const pendingSelections = React.useRef<{ datasource: QueryEditorProps["datasource"]; key: string;
-    definition?: PendingCatalogSelection; inputs: ReadonlyMap<number, PendingInputSelection> } | undefined>(undefined);
+  // Only explicit Builder selections can reconcile. Each retained draft owns
+  // its selections within the same target, datasource and resolved namespace.
+  const pendingSelections = React.useRef<PendingBuilderSelections | undefined>(undefined);
   function ownedSelections(query: BayouQuery) {
     const pending = pendingSelections.current;
-    return pending?.datasource === datasource && pending.key === codeDraftTargetKey(query) ? pending : undefined;
+    return pending?.datasource === datasource && pending.key === codeDraftTargetKey(query)
+      && pending.scope === resolveTemplate(query.namespaceId ?? "") ? pending : undefined;
   }
   React.useLayoutEffect(() => {
     if (!ownedSelections(session.query())) pendingSelections.current = undefined;
-  }, [datasource, session, targetKey]);
-  const pendingInputs = ownedSelections(target)?.inputs;
+  }, [datasource, session, targetKey, scopeContext]);
+  const pending = ownedSelections(target);
+  const pendingInputs = target.sourceKind === "analysis" ? pending?.analysis
+    : target.sourceKind === "inline_equation" ? pending?.equation : undefined;
   const inputSelectorContext = JSON.stringify(Array.from(pendingInputs?.values() ?? [], ({ selector }) => resolveTemplate(selector)));
   React.useEffect(() => {
     if (codeActive.current || live.current.datasource !== datasource || session.query() !== target) return;
     const pending = ownedSelections(target);
     if (!pending) return;
-    if (pending.definition && target.definitionId) {
+    if (target.sourceKind !== "inline_equation" && target.sourceKind !== "analysis" && pending.definition && target.definitionId) {
       if (!definition || resolveDefinition(target) !== definition) return;
-      pendingSelections.current = undefined;
-      const previous = pending.definition.previous;
-      if (previous?.definitionId === definition.definitionId && previous.namespaceId === definition.namespaceId && previous.kind === definition.kind) return;
+      const { previous } = pending.definition;
+      pending.definition = undefined;
+      if (sameCatalogIdentity(previous, definition)) return;
       const changes = reconcileDefinition(target, target.definitionId, definition);
       if (changes && codeDraftTargetKey({ ...target, ...changes }) !== pending.key) patch(changes, false);
       return;
@@ -1671,13 +1694,14 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     const analysis = target.sourceKind === "analysis" ? target.analysis : undefined;
     const equation = target.sourceKind === "inline_equation" ? target.equation : undefined;
     const chart = analysis ?? equation;
-    if (!chart || !pending.inputs.size) return;
+    const selections = analysis ? pending.analysis : pending.equation;
+    if (!chart || !selections.size) return;
     const { namespaces, definitions, definitionsLoading, definitionsError } = session.snapshot();
     if (definitionsLoading || definitionsError || !namespaces.some(item => item.id === scopeContext)
       || resolveTemplate(target.namespaceId ?? "") !== scopeContext) return;
     let changed = false;
     const inputs = chart.inputs.map(input => {
-      const selection = pending.inputs.get(input.slot);
+      const selection = selections.get(input.slot);
       if (!selection) return input;
       const definitionId = resolveTemplate(selection.selector);
       const metric = definitions.find((item): item is BayouMetricDefinitionMetadata =>
@@ -1726,25 +1750,28 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       setVersionSelection(null);
       ++versionRequest.current;
     }
-    const sameScope = current.namespaceId === next.namespaceId && current.sourceKind === next.sourceKind;
     const pendingDefinition = options?.pendingDefinition
-      ? { previous: pending?.definition ? pending.definition.previous : options.pendingDefinition.previous }
-      : catalog && sameScope && !("definitionId" in changes) && !("version" in changes) ? pending?.definition : undefined;
-    const inputs = new Map<number, PendingInputSelection>();
-    if (!catalog && sameScope) {
-      const chart = next.sourceKind === "analysis" ? next.analysis : next.equation;
-      for (const input of chart?.inputs ?? []) {
-        const selection = options?.pendingInput?.slot === input.slot ? options.pendingInput : pending?.inputs.get(input.slot);
+      ?? (!("definitionId" in changes) && !("version" in changes) ? pending?.definition : undefined);
+    const retainInputs = (draft: "equation" | "analysis", active: boolean) => {
+      const added = active ? options?.pendingInput : undefined;
+      const inputs = new Map<number, PendingInputSelection>();
+      for (const input of next[draft]?.inputs ?? []) {
+        const selection = added?.slot === input.slot ? added : pending?.[draft].get(input.slot);
         if (selection && input.version === undefined && input.definitionId === selection.selector) inputs.set(input.slot, selection);
       }
-    }
-    pendingSelections.current = pendingDefinition || inputs.size ? { datasource, key: codeDraftTargetKey(next), definition: pendingDefinition, inputs } : undefined;
+      return inputs;
+    };
+    const equation = retainInputs("equation", next.sourceKind === "inline_equation");
+    const analysis = retainInputs("analysis", next.sourceKind === "analysis");
+    pendingSelections.current = pendingDefinition || equation.size || analysis.size
+      ? { datasource, key: codeDraftTargetKey(next), scope: resolveTemplate(next.namespaceId ?? ""), definition: pendingDefinition, equation, analysis }
+      : undefined;
     if (run) {
       try {
         const resolved = datasource.applyTemplateVariables(next);
         const { definitions, definitionsLoading, definitionsError, namespaces } = session.snapshot();
         const scoped = definitions.filter(item => item.namespaceId === resolved.namespaceId);
-        run = !pendingDefinition && !definitionsLoading && !definitionsError && namespaces.some(item => item.id === resolved.namespaceId);
+        run = (!catalog || !pendingDefinition) && !definitionsLoading && !definitionsError && namespaces.some(item => item.id === resolved.namespaceId);
         if (run && catalog) {
           const source = scoped.find(item => item.definitionId === resolved.definitionId);
           let shape = options?.shape;
@@ -1766,6 +1793,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       autoRun.markRun(currentFormulaRunKey(next, datasource));
     }
     session.patchTarget(changes, run);
+  }
+
+  function selectNamespace(namespaceId: string) {
+    const current = session.query();
+    const pending = ownedSelections(current);
+    const scope = resolveTemplate(namespaceId);
+    pendingSelections.current = pending && isSelectorUuid(scope) && scope === pending.scope
+      ? { ...pending, key: codeDraftTargetKey({ ...current, namespaceId }) }
+      : undefined;
+    session.selectNamespace(namespaceId);
   }
 
   async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {
@@ -1851,11 +1888,12 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       explorer: state.explorer,
       editingFunctionIndex: state.editingFunctionIndex,
       onPatch: patch,
+      pendingDefinition: pending?.definition,
       pendingInputs,
       onDerivedVersion: selectDerivedVersion,
       autoRun,
       isAutoRunCurrent: (key: string) => datasource === live.current.datasource && key === currentFormulaRunKey(session.query(), datasource),
-      onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
+      onNamespace: selectNamespace,
       onRetryNamespaces: () => session.retryNamespaces(),
       onRetryDefinitions: () => session.retryDefinitions(),
       onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot, derivedLabelDiscovery),

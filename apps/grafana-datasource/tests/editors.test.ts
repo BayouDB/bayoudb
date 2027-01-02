@@ -1664,20 +1664,56 @@ test("Builder preserves pinned query options when only the definition selector s
   }
 });
 
-test("Builder keeps a saved equation's historical shape when a deferred selector resolves to it", async () => {
+test("Builder restores a literal metric from an unresolved selection without reinitializing it", async () => {
+  const values: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(values));
+  const pinned: BayouQuery = { ...baseQuery, sourceKind: "metric", version: { mode: "number", number: 1 },
+    aggregations: [{ kind: "avg", groupBy: ["region"] }], filters: [{ label: "platform", op: "in", values: ["web"] }] };
+  const editor = await targetEditor(pinned, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
+    expect(editor.runs).toEqual([]);
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), pinned.definitionId!);
+    expect(editor.commits).toEqual([{ ...pinned, definitionId: "$source" }, pinned]);
+    expect(editor.runs).toEqual([pinned]);
+    values.source = derivedDefinition.definitionId;
+    editor.redraw();
+    expect(editor.commits).toHaveLength(2);
+  } finally { editor.close(); }
+});
+
+test.each([false, true])("Builder keeps a saved equation's historical shape when a deferred selector resolves to it (catalog outage: %s)", async outage => {
   const values: Record<string, string> = {};
   const templates = new BayouTemplating(templateService(values));
   const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId,
     dimensions: [{ id: "continent", name: "continent" }], minimumGranularitySeconds: 300 };
   const pinned: BayouQuery = { ...derivedQuery, version: { mode: "number", number: 1 }, bucketSeconds: 300,
     groupBy: ["continent"], filters: [{ label: "continent", op: "in", values: ["Europe"] }] };
+  let catalogAvailable = !outage;
   const editor = await targetEditor(pinned, { getDerivedVersions: async () => [historical],
+    getQueryDefinitions: async () => {
+      if (!catalogAvailable) throw new Error("Catalog discovery failed");
+      return mixedDefinitions;
+    },
     resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
   try {
+    if (outage) {
+      expect(text(editor.redraw().tree)).toContain("Catalog discovery failed");
+      values.source = derivedDefinition.definitionId;
+    }
     choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
-    editor.redraw();
-    expect(text(editor.redraw().shell)).toContain("Unresolved dashboard variable $source");
-    values.source = derivedDefinition.definitionId;
+    if (!outage) {
+      expect(text(editor.redraw().shell)).toContain("Unresolved dashboard variable $source");
+      values.source = derivedDefinition.definitionId;
+    }
+    if (outage) {
+      catalogAvailable = true;
+      const retry = control(editor.redraw().tree, "Retry definition discovery")!;
+      (retry.props.onClick as () => void)();
+      await Bun.sleep(0);
+    }
     editor.redraw();
     await Bun.sleep(0);
     const { tree } = editor.redraw();
@@ -1945,6 +1981,25 @@ test("Builder reconciles a resolved analysis variable as a definition selection 
       } else expect(editor.runs).toEqual(editor.commits);
     } finally { editor.close(); }
   }
+});
+
+test("Builder repairs a late-resolving definition selection after switching to an equivalent namespace variable", async () => {
+  const variables: Record<string, string> = { namespace: baseQuery.namespaceId! };
+  const templates = new BayouTemplating(templateService(variables));
+  const editor = await targetEditor({ ...baseQuery, sourceKind: "metric" }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
+    choose(dropdown(editor.redraw().tree, "bayou-namespace"), "$namespace");
+    expect(editor.commits).toHaveLength(2);
+    expect(editor.runs).toEqual([]);
+    variables.source = derivedDefinition.definitionId;
+    editor.redraw();
+    expect(editor.commits).toHaveLength(3);
+    expect(editor.commits.at(-1)).toMatchObject({ namespaceId: "$namespace", definitionId: "$source", sourceKind: "derived_metric", version: { mode: "current" } });
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
 });
 
 test("Builder repairs a late-resolving definition variable without running under the old source kind", async () => {
@@ -2830,6 +2885,58 @@ test.each(["inline_equation", "analysis"] as const)("Builder reconciles an expli
     expect(run().props.disabled).toBe(false);
     (run().props.onClick as () => void)();
     expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});
+
+test("Builder reconciles Formula and Analysis selections only when their retained draft is active", async () => {
+  const values: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(values));
+  const input = { slot: 0, definitionId: baseQuery.definitionId, version: 1, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] };
+  const editor = await targetEditor({ ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", inputs: [input] },
+    analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  const select = (selector: string) => choose(dropdown(editor.redraw().equation, "equation-A-A-metric"), selector);
+  const mode = (label: string) => (elements(editor.redraw().tree, "button").find(node => text(node) === label)!.props.onClick as () => void)();
+  try {
+    select("$formulaMetric");
+    mode("Analysis");
+    select("$analysisMetric");
+    mode("Metrics");
+    values.formulaMetric = input.definitionId!;
+    values.analysisMetric = definitions[1]!.definitionId;
+    editor.redraw();
+    expect(editor.props.query.equation?.inputs[0]?.version).toBeUndefined();
+    expect(editor.props.query.analysis?.inputs[0]?.version).toBeUndefined();
+    mode("Formula");
+    editor.redraw();
+    expect(editor.props.query.equation?.inputs[0]).toEqual({ ...input, definitionId: "$formulaMetric" });
+    expect(editor.props.query.analysis?.inputs[0]?.version).toBeUndefined();
+    mode("Analysis");
+    editor.redraw();
+    expect(editor.props.query.analysis?.inputs[0]).toEqual({ ...input, definitionId: "$analysisMetric", aggregation: { kind: "sum" } });
+  } finally { editor.close(); }
+});
+
+test.each(["local", "host"] as const)("Builder transfers a deferred Formula pin across equivalent namespace selectors only for a %s edit", async owner => {
+  const values: Record<string, string> = { namespace: baseQuery.namespaceId! };
+  const templates = new BayouTemplating(templateService(values));
+  const input = { slot: 0, definitionId: baseQuery.definitionId, version: 1, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] };
+  const editor = await targetEditor({ ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", inputs: [input] } }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    choose(dropdown(editor.redraw().equation, "equation-A-A-metric"), "$metric");
+    const { tree } = editor.redraw();
+    if (owner === "local") choose(dropdown(tree, "bayou-namespace"), "$namespace");
+    else editor.props.query = { ...editor.props.query, namespaceId: "$namespace" };
+    editor.redraw();
+    values.metric = input.definitionId!;
+    editor.redraw();
+    expect(editor.props.query.namespaceId).toBe("$namespace");
+    expect(editor.props.query.equation?.inputs[0]).toEqual({ ...input, definitionId: "$metric", version: owner === "local" ? 1 : undefined });
+    expect(editor.commits).toHaveLength(owner === "local" ? 3 : 1);
+    expect(editor.runs).toEqual([]);
   } finally { editor.close(); }
 });
 
