@@ -1,5 +1,17 @@
 /** Optional browser leg of alerting-live.mjs. Returns the persisted Code-authored target for scheduled evaluation. */
 import { chromium, expect } from "../../web/node_modules/@playwright/test/index.mjs";
+import { queryProxyPath } from "../src/contract.ts";
+
+async function checkResult(request, http, kind, values) {
+  const body = request.postDataJSON();
+  if (http) expect(body.source.aggregation.kind).toBe(kind);
+  else expect(body.metric.aggregation.scalar).toBe(kind.toUpperCase());
+  const response = await request.response();
+  expect(response?.ok()).toBe(true);
+  const result = await response.json();
+  const points = http ? result.series.flatMap(series => series.points) : result.flatMap(event => event.chunk?.points ?? []);
+  expect(points.map(point => point.value).sort((a, b) => a - b)).toEqual(values);
+}
 
 export async function checkBayouQL({ api, origin, target, httpUid }) {
   const browser = await chromium.launch();
@@ -19,12 +31,21 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
           targets: [{ ...target, datasource, aggregations: [{ kind: "sum", groupBy: ["region"] }] }] },
       ] };
       const { url } = await api("/api/dashboards/db", { dashboard });
-      const path = uid === httpUid ? "/bayou/api/query/v1" : "/resources/query";
-      const result = () => page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith(path));
-      const [initial] = await Promise.all([result(), page.goto(`${origin}${url}?editPanel=1`)]);
-      expect(initial.ok()).toBe(true);
+      const http = uid === httpUid;
+      const path = http ? queryProxyPath(uid) : `/api/datasources/uid/${uid}/resources/query`;
+      const posts = [];
+      const recordQuery = request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === path) posts.push(request);
+      };
+      page.on("request", recordQuery);
+      await page.goto(`${origin}${url}?editPanel=1`);
+      await expect.poll(() => posts.length).toBeGreaterThan(0);
+      await checkResult(posts[0], http, "sum", [15, 60]);
       await button("Code").click();
       await expect(editor).toContainText("sum()");
+      // Let Grafana render the initial panel query before counting draft executions.
+      await expect(page.getByText("60", { exact: true })).toBeVisible();
+      const initialCount = posts.length;
       const before = await editor.innerText();
       const replaceText = async text => {
         await editor.press("Control+a");
@@ -33,10 +54,17 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
       await replaceText(before.replace("sum()", "invalid()"));
       await expect(page.getByText(/^Line \d+: Expected .*count/)).toBeVisible();
       await button("Apply & Run").click();
+      await expect(button("Apply & Run")).toBeEnabled();
       await expect(page.getByText(/Unapplied changes/)).toBeVisible();
+      // Give Grafana time to dispatch an unintended run before trying the valid draft.
+      await page.waitForTimeout(500);
       await replaceText(before.replace("sum()", "last()"));
-      const [applied] = await Promise.all([result(), button("Apply & Run").click()]);
-      expect(applied.ok()).toBe(true);
+      expect(posts).toHaveLength(initialCount);
+      await button("Apply & Run").click();
+      await expect.poll(() => posts.length).toBeGreaterThan(initialCount);
+      // Check the first POST, not just a later matching response: a stale sum run is a failure.
+      await checkResult(posts[initialCount], http, "last", [5, 20]);
+      page.off("request", recordQuery);
       await button("Builder").click();
       await button("Code").click();
       await expect(editor).toContainText("last()");

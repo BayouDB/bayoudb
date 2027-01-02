@@ -4,7 +4,7 @@ A Grafana datasource for BayouDB Query API v1. Grafana's datasource proxy and Go
 
 ## BayouQL
 
-Switch from **Builder** to **Code** to edit or paste a [BayouQL query](../../docs/bayouql.md). **Apply & Run** (Ctrl/Cmd+Enter) updates the structured target used by dashboards and alerts. Unapplied drafts are not saved. Copy with IDs when sharing a query that must select the same namespace and definition.
+Switch from **Builder** to **Code** to edit or paste a [BayouQL query](https://github.com/BayouDB/bayoudb/blob/main/docs/bayouql.md). **Apply & Run** (Ctrl/Cmd+Enter) updates the structured target used by dashboards and alerts. Unapplied drafts are not saved. Copy with IDs when sharing a query that must select the same namespace and definition.
 
 ## Build and test
 
