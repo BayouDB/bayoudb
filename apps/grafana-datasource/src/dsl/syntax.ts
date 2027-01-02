@@ -315,10 +315,20 @@ class Parser {
   }
 }
 
-export function parseBayouQL(text: string): BayouQLResult<BayouQLAst> {
-  try { return { ok: true, value: new Parser(text, tokenize(text)).parse() }; }
-  catch (error) {
+// Expose lexer spans only after the parser has accepted their interpretation.
+export function parseBayouQLWithTokens(text: string): BayouQLResult<{ ast: BayouQLAst; tokens: readonly Token[] }> {
+  try {
+    const tokens = tokenize(text);
+    const ast = new Parser(text, tokens).parse();
+    tokens.pop(); // The synthetic EOF token has no source text.
+    return { ok: true, value: { ast, tokens } };
+  } catch (error) {
     if (error instanceof BayouQLFailure) return { ok: false, diagnostics: [error.diagnostic()] };
     throw error;
   }
+}
+
+export function parseBayouQL(text: string): BayouQLResult<BayouQLAst> {
+  const parsed = parseBayouQLWithTokens(text);
+  return parsed.ok ? { ok: true, value: parsed.value.ast } : parsed;
 }
