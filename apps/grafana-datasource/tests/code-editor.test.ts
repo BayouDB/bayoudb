@@ -113,6 +113,17 @@ test("bayouQLCompletion preserves selectors' following version and predicates wh
   }
 });
 
+test("bayouQLCompletion declines a formatted selector that borrows a predicate's closing delimiter", async () => {
+  const { at } = completions();
+  const head = "namespace Production metric ";
+  for (const [prefix, tail] of [
+    ['${reg', 'ion:join:, @3 {region in ("EU")} select count()'],
+    ['[[reg', 'ion:join:, @3 {region in ([[ns]])} select count()'],
+  ]) {
+    expect(await at(head + prefix + tail, head.length + prefix.length)).toBeNull();
+  }
+});
+
 test("bayouQLCompletion finds the quoted selector boundary even with an unfinished select", async () => {
   const { at } = completions();
   const before = 'namespace Production metric "Us';
@@ -236,6 +247,44 @@ test("bayouQLCompletion repairs an unfinished quoted filter value without consum
     expect(parseBayouQL(completed).ok).toBe(true);
     expect(values[0]?.target).toMatchObject({ filters, offsetSeconds: 7 * 86400 });
   }
+});
+
+test("bayouQLCompletion keeps the parsed quote boundary for punctuation-led values", async () => {
+  const { at } = completions();
+  const head = 'namespace Production metric "User latency" {region in (';
+  const prefix = '"a';
+  for (const [tail, suffix] of [[',"', ', ",second")} select count()'], [')"', ', ")second")} select']]) {
+    const source = head + prefix + tail + suffix;
+    const result = await at(source, head.length + prefix.length);
+    expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
+    expect(source.slice(0, result!.from) + '"android"' + source.slice(result!.to)).toBe(head + '"android"' + suffix);
+  }
+});
+
+test("bayouQLCompletion repairs an interior quoted value up to a verified delimiter", async () => {
+  const head = 'namespace Production metric "User latency" {region in (';
+  const prefix = '"a';
+  const cases: [string, string, NonNullable<BayouQuery["filters"]>][] = [
+    ['nd', ', "second")} select count()', []],
+    ['', '), $ns in (",east")} select count()', [{ label: "$ns", op: "in", values: [",east"] }]],
+    ['', '), "display name" not in (")east")} select count()', [{ label: "display name", op: "not_in", values: [")east"] }]],
+  ];
+  for (const [tail, suffix, filters] of cases) {
+    const { at, values } = completions();
+    const source = head + prefix + tail + suffix;
+    const result = await at(source, head.length + prefix.length);
+    expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
+    const completed = source.slice(0, result!.from) + '"android"' + source.slice(result!.to);
+    expect(completed).toBe(head + '"android"' + suffix);
+    expect(parseBayouQL(completed).ok).toBe(true);
+    expect(values[0]?.target.filters).toEqual(filters);
+  }
+
+  const { at } = completions();
+  const cursor = head.length + prefix.length;
+  const ambiguous = await at(head + prefix + 'nd, "second', cursor);
+  expect(ambiguous?.options.map(option => option.label)).toContain("android");
+  expect(ambiguous?.to).toBe(cursor);
 });
 
 test("bayouQLCompletion preserves next quoted values even when select is unfinished or metadata fails", async () => {

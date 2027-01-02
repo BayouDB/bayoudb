@@ -54,7 +54,7 @@ function completeVariable(value: string): boolean {
   return /^\w+(?::\w+(?::.*)?)?$/.test(body);
 }
 const RECOVERY_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|\\?(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
-type Token = { text: string; from: number; to: number };
+type Token = { text: string; from: number; to: number; replacementEnd?: number };
 function text(token?: Token): string | undefined {
   if (!token) return undefined;
   if (!token.text.startsWith('"')) return token.text;
@@ -82,42 +82,62 @@ function valueCanEndAt(source: string, end: number): boolean {
   return next === undefined || next === "," || next === ")";
 }
 
+// Parse just the local list so an unfinished clause elsewhere cannot turn
+// punctuation in a valid quoted value into a recovery delimiter.
+function valueTailParses(source: string, start: number, repairing = false): boolean {
+  const lexer = new RegExp(RECOVERY_TOKEN);
+  lexer.lastIndex = start;
+  for (let match; (match = lexer.exec(source));) {
+    if (match[0] === "}") return false;
+    if (match[0] !== ")") continue;
+    const end = lexer.lastIndex;
+    const next = source.slice(end).trimStart().charAt(0);
+    if (next && next !== "}" && next !== ",") return false;
+    const head = `namespace N derived D {label in (${repairing ? '""' : ""}`;
+    if (!repairing || next !== ",") return parseBayouQL(`${head}${source.slice(start, end)}}`).ok;
+    // A following predicate is evidence for this boundary only if its
+    // untouched suffix parses, regardless of how its label is written.
+    for (let tail; (tail = lexer.exec(source));) {
+      if (tail[0] === "}") return parseBayouQL(head + source.slice(start, lexer.lastIndex)).ok;
+    }
+    return false;
+  }
+  return false;
+}
+
 function recoveryTokens(source: string, cursor?: number): Token[] {
   const lexer = new RegExp(RECOVERY_TOKEN);
   const tokens: Token[] = [];
-  let inValues = false;
+  let listStart: number | undefined;
+  let listParses: boolean | undefined;
   for (let match; (match = lexer.exec(source));) {
-    const token = { text: match[0], from: match.index, to: lexer.lastIndex };
-    if (token.text === "(" && tokens.at(-1)?.text === "in") inValues = true;
-    if (token.text === ")") inValues = false;
-    if (inValues && cursor !== undefined && token.from < cursor && cursor < token.to
+    const token: Token = { text: match[0], from: match.index, to: lexer.lastIndex };
+    if (token.text === "(" && tokens.at(-1)?.text === "in") {
+      listStart = token.to;
+      listParses = undefined;
+    }
+    if (token.text === ")") listStart = undefined;
+    if (listStart !== undefined && cursor !== undefined && token.from < cursor && cursor < token.to
       && DELIMITED_VARIABLE_START.test(token.text) && /\)\s*}$/.test(token.text) && !valueCanEndAt(source, token.to)) {
       // A predicate's final brace can look like the end of a format argument.
       token.to = lexer.lastIndex = cursor;
       token.text = source.slice(token.from, cursor);
     }
-    if (inValues && token.text.startsWith('"')) {
-      const valid = text(token) !== undefined;
-      // Even punctuation can start the next quoted value. If this quote
-      // directly follows a separator and could open a complete next value,
-      // treat that competing interpretation as unsafe to replace.
-      let borrowed = false;
-      if (valid && /(?:,|\)\s*,\s*\w+\s+(?:not\s+)?in\s*\()\s*"$/.test(token.text)) {
-        const nextString = /"(?:[^"\\\n]|\\[^\n])*"/y;
-        nextString.lastIndex = token.to - 1;
-        const next = nextString.exec(source);
-        borrowed = !!next && valueCanEndAt(source, nextString.lastIndex);
-      }
-      // Check locally, before discovery. Unrelated clauses needn't parse to
-      // recognize a closing quote or restart at a swallowed delimiter.
-      if (!valid || !valueCanEndAt(source, token.to) || borrowed) {
-        const tail = /^(?:\\[^\n]|[^\\",)\n])*(?=[,)])/.exec(token.text.slice(1));
-        const delimiter = tail && token.from + 1 + tail[0].length;
-        const editing = cursor !== undefined && token.from < cursor && cursor <= token.to;
-        const stop = editing && (!delimiter || delimiter < cursor) ? cursor : delimiter;
-        if (stop) {
-          token.to = lexer.lastIndex = stop;
-          token.text = source.slice(token.from, stop);
+    if (listStart !== undefined && token.text.startsWith('"')) {
+      const editing = cursor !== undefined && token.from < cursor && cursor <= token.to;
+      const hasClosingQuote = text(token) !== undefined && valueCanEndAt(source, token.to);
+      if (editing || !hasClosingQuote) {
+        const content = /^(?:\\[^\n]|[^\\",)\n])*(?=[,)])/.exec(token.text.slice(1));
+        if (content && !(listParses ??= valueTailParses(source, listStart))) {
+          const delimiter = token.from + 1 + content[0].length;
+          if ((!editing || delimiter >= cursor) && valueTailParses(source, delimiter, true)) {
+            token.replacementEnd = token.to = lexer.lastIndex = delimiter;
+            token.text = source.slice(token.from, delimiter);
+          } else if (editing) {
+            token.replacementEnd = cursor;
+          }
+        } else if (editing && !hasClosingQuote) {
+          token.replacementEnd = cursor;
         }
       }
     }
@@ -255,11 +275,17 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     const from = partial?.from ?? context.pos;
     const to = partial?.to ?? context.pos;
     const prefix = source.slice(from, context.pos);
-    let replacementEnd = to;
+    const inSelector = last === "namespace" || last === "metric" || last === "derived";
+    let replacementEnd = partial?.replacementEnd ?? to;
     if (partial?.text.startsWith('"')) {
-      if (last === "namespace" || last === "metric" || last === "derived") replacementEnd = quotedSelectorEnd(source, partial, context.pos, last);
-      else if (text(partial) === undefined) replacementEnd = context.pos;
-    } else if (partial && DELIMITED_VARIABLE_START.test(partial.text) && !completeVariable(partial.text)) replacementEnd = context.pos;
+      if (inSelector) replacementEnd = quotedSelectorEnd(source, partial, context.pos, last);
+      else if (partial.replacementEnd === undefined && text(partial) === undefined) replacementEnd = context.pos;
+    } else if (partial && DELIMITED_VARIABLE_START.test(partial.text)) {
+      if (!completeVariable(partial.text)) replacementEnd = context.pos;
+      // An inner opening delimiter can belong to a predicate or a later
+      // selector. Do not replace through its borrowed closing delimiter.
+      else if (inSelector && /\{|\[\[/.test(partial.text.slice(2))) return null;
+    }
     const matching = (options: Completion[], end = replacementEnd) => {
       const query = (prefix.startsWith('"') ? (text({ text: prefix.endsWith('"') && prefix.length > 1 ? prefix : `${prefix}"`, from, to }) ?? prefix.slice(1)) : prefix).toLowerCase();
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
