@@ -148,14 +148,13 @@ function carriesSource(query: BayouQuery): boolean {
  * no functions: its published version owns them, and the API rejects a caller
  * that sends one.
  */
-function seedTarget(query: BayouQuery, namespaceId: string, definitions: BayouDefinitionMetadata[]): BayouQuery | undefined {
-  const first = definitions[0];
-  if (!first) return undefined;
+function seedTarget(query: BayouQuery, namespaceId: string, first: BayouDefinitionMetadata): BayouQuery | undefined {
   const shared = clearedTarget(query, namespaceId);
   // Seeding clears the projection; ranking cannot apply without it.
   delete shared.ranking;
   if (first.kind === "derived_metric") {
-    return { ...shared, definitionId: first.definitionId, sourceKind: "derived_metric", version: { mode: "current" }, filters: [] };
+    return { ...shared, definitionId: first.definitionId, sourceKind: "derived_metric", version: { mode: "current" }, filters: [],
+      ...(first.analysis ? { sampling: "off", timeMode: first.analysis.timeMode ?? shared.timeMode } : {}) };
   }
   const current = first.versions.find((item) => item.version === first.currentVersion);
   if (!current) return undefined;
@@ -206,6 +205,11 @@ export function codeDraftTargetKey(query: BayouQuery): string {
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 }
 
+function isEmptyCatalogTarget(query: BayouQuery): boolean {
+  const { refId, hide, namespaceId } = query;
+  return codeDraftTargetKey(query) === codeDraftTargetKey({ refId, hide, namespaceId });
+}
+
 export type AppliedCodeCatalog = {
   namespaceId: string;
   namespaces: BayouNamespaceSummary[];
@@ -233,15 +237,18 @@ export class EditorSession {
   private labelGeneration = 0;
   private labelContext = "";
   private currentTarget: BayouQuery;
+  private deliveredTarget: BayouQuery;
   private pendingEcho: { superseded: Set<string>; latest: string } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
-  private catalogCanSeed = true;
+  // Discovery may outlive its initiating target. Keep metadata, but do not
+  // carry permission to seed across a target replacement or resolved scope change.
+  private catalogSeed: { key: string; scope: string | undefined } | undefined;
 
   constructor(host: EditorSessionHost) {
     this.host = host;
     this.datasource = host.datasource;
-    this.currentTarget = host.query();
+    this.currentTarget = this.deliveredTarget = host.query();
   }
 
   /** The target this session has most recently observed or committed. */
@@ -255,24 +262,31 @@ export class EditorSession {
       this.datasource = this.host.datasource;
       this.pendingEcho = undefined;
       this.invalidateCatalog();
+    } else if (query === this.deliveredTarget) {
+      // A rerender is not a host acknowledgement, even if a local edit has
+      // returned to the same authored fields as the last delivered prop.
+      return;
     }
+    const key = codeDraftTargetKey(query);
     const echo = this.pendingEcho;
-    let acknowledged = false;
-    if (echo) {
-      const key = codeDraftTargetKey(query);
-      acknowledged = key === echo.latest;
-      if (!acknowledged && echo.superseded.has(key)) return;
-      this.pendingEcho = undefined;
-    }
-    if (!acknowledged && this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
-      || query.namespaceId !== this.currentTarget.namespaceId || (echo && this.state.definitionsLoading))) this.invalidateCatalog();
-    this.currentTarget = query;
+    if (echo && key !== echo.latest && echo.superseded.has(key)) return;
+    this.pendingEcho = undefined;
+    if (this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
+      || query.namespaceId !== this.currentTarget.namespaceId)) this.invalidateCatalog();
+    this.deliveredTarget = query;
+    this.updateTarget(query, key);
   }
 
   private invalidateCatalog(): void {
     ++this.generation;
     ++this.labelGeneration;
     this.catalogScope = undefined;
+    this.catalogSeed = undefined;
+  }
+
+  private updateTarget(query: BayouQuery, key: string): void {
+    if (this.catalogSeed?.key !== key) this.catalogSeed = undefined;
+    this.currentTarget = query;
   }
 
   /** Merge an editor change into the synchronous shadow before committing it. */
@@ -285,7 +299,7 @@ export class EditorSession {
     const superseded = this.pendingEcho?.superseded ?? new Set<string>();
     superseded.add(this.pendingEcho?.latest ?? codeDraftTargetKey(this.currentTarget));
     this.pendingEcho = { latest, superseded };
-    this.currentTarget = next;
+    this.updateTarget(next, latest);
   }
 
   /** A validated Code target replaces its active fields only on the target it was authored against. */
@@ -303,7 +317,7 @@ export class EditorSession {
     ++this.labelGeneration;
     this.labelContext = "";
     this.catalogScope = catalog.namespaceId;
-    this.catalogCanSeed = false;
+    this.catalogSeed = undefined;
     this.recordCommit(next);
     this.set({ namespaces: catalog.namespaces, namespacesLoading: false, namespacesError: null,
       definitions: catalog.definitions, definitionsLoading: false, definitionsError: null, explorer: { open: false, search: "" },
@@ -327,14 +341,14 @@ export class EditorSession {
     if (this.catalogScope === scope) return;
     const generation = ++this.generation;
     this.catalogScope = scope;
+    this.catalogSeed = undefined;
     this.clearSelectionState();
-    await this.refreshScopeCatalog(namespaceId, scope, generation, false);
+    await this.refreshScopeCatalog(scope, generation);
   }
 
-  private async refreshScopeCatalog(namespaceId: string, scope: string, generation: number, seed: boolean): Promise<void> {
-    this.catalogCanSeed = seed;
+  private async refreshScopeCatalog(scope: string, generation: number): Promise<void> {
     if (!this.state.namespaces.some(({ id }) => id === scope)) {
-      this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
+      this.set({ namespacesLoading: false, definitions: [], definitionsLoading: true, definitionsError: null });
       let namespaces: BayouNamespaceSummary[];
       try {
         namespaces = await this.host.datasource.getNamespaces();
@@ -350,7 +364,7 @@ export class EditorSession {
         return;
       }
     }
-    await this.loadCatalog(namespaceId, generation, seed, scope);
+    await this.loadCatalog(scope, generation);
   }
 
   snapshot(): EditorSessionState {
@@ -362,8 +376,9 @@ export class EditorSession {
     this.host.changed(this.state);
   }
 
-  private commit(next: BayouQuery, run: boolean): void {
+  private commit(next: BayouQuery, run: boolean, seedScope?: string): void {
     this.recordCommit(next);
+    if (seedScope !== undefined) this.catalogSeed = { key: codeDraftTargetKey(next), scope: seedScope };
     this.host.commit(next, run);
   }
 
@@ -371,13 +386,21 @@ export class EditorSession {
     try { return this.host.datasource.resolveTemplate?.(value) ?? value; } catch { return value; }
   }
 
-  /** Loads namespaces once, then settles the target against them. */
-  async start(): Promise<void> {
+  /** Only a new, empty target can be seeded by initial discovery. */
+  start(): Promise<void> {
+    const query = this.query();
+    this.catalogSeed = isEmptyCatalogTarget(query)
+      ? { key: codeDraftTargetKey(query), scope: query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId)) }
+      : undefined;
+    return this.discoverNamespaces();
+  }
+
+  private async discoverNamespaces(): Promise<void> {
     const generation = ++this.generation;
     this.catalogScope = undefined;
-    this.catalogCanSeed = true;
-    const initialNamespaceId = this.query().namespaceId;
-    const initialScope = initialNamespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(initialNamespaceId));
+    const origin = this.query();
+    const originKey = codeDraftTargetKey(origin);
+    const initialScope = origin.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(origin.namespaceId));
     this.clearSelectionState();
     this.set({ namespaces: [], namespacesLoading: true, namespacesError: null, definitions: [], definitionsLoading: false, definitionsError: null });
     let namespaces: BayouNamespaceSummary[];
@@ -392,15 +415,17 @@ export class EditorSession {
     this.set({ namespaces, namespacesLoading: false, namespacesError: null });
 
     const query = this.query();
+    if (codeDraftTargetKey(query) !== originKey) {
+      await this.refreshScope();
+      return;
+    }
     if (query.namespaceId === undefined) {
-      // A target that already names a definition but no namespace cannot be
-      // repaired by inference: which namespace owns that UUID is exactly the
-      // question being asked, so the editor asks the operator instead.
-      if (query.definitionId !== undefined) return;
+      // An authored draft with no namespace cannot be repaired by inference.
+      if (!this.catalogSeed) return;
       const preferred = namespaces.find(({ isDefault }) => isDefault) ?? namespaces[0];
       if (!preferred) return;
-      this.commit({ ...query, namespaceId: preferred.id }, false);
-      await this.loadCatalog(preferred.id, generation);
+      this.commit({ ...query, namespaceId: preferred.id }, false, preferred.id);
+      if (generation === this.generation) await this.loadCatalog(preferred.id, generation);
       return;
     }
     const scope = canonicalSelectorId(this.resolved(query.namespaceId));
@@ -416,11 +441,11 @@ export class EditorSession {
       if (!hasTemplate(query.namespaceId) && carriesSource(query)) this.commit(clearedTarget(query, query.namespaceId), false);
       return;
     }
-    await this.loadCatalog(query.namespaceId, generation);
+    await this.loadCatalog(scope, generation);
   }
 
   retryNamespaces(): void {
-    void this.start();
+    void this.discoverNamespaces();
   }
 
   retryDefinitions(): void {
@@ -429,7 +454,8 @@ export class EditorSession {
     const generation = ++this.generation;
     const scope = canonicalSelectorId(this.resolved(namespaceId));
     this.catalogScope = scope;
-    void this.refreshScopeCatalog(namespaceId, scope, generation, this.catalogCanSeed);
+    if (this.catalogSeed?.scope !== scope) this.catalogSeed = undefined;
+    void this.refreshScopeCatalog(scope, generation);
   }
 
   /**
@@ -440,22 +466,25 @@ export class EditorSession {
   selectNamespace(namespaceId: string): void {
     const query = this.query();
     if (query.namespaceId === namespaceId) return;
+    const scope = canonicalSelectorId(this.resolved(namespaceId));
+    const previous = query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId));
+    if (scope === previous && this.state.namespaces.some(({ id }) => id === scope)) {
+      this.commit({ ...query, namespaceId }, false);
+      return;
+    }
     const generation = ++this.generation;
+    this.catalogScope = scope;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
-    this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
-    if (hasTemplate(namespaceId)) {
-      const scope = canonicalSelectorId(this.resolved(namespaceId));
-      this.catalogScope = scope;
-      void this.refreshScopeCatalog(namespaceId, scope, generation, true);
-    } else {
-      void this.loadCatalog(namespaceId, generation);
-    }
+    const next = hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId);
+    const seed = hasTemplate(namespaceId) ? isEmptyCatalogTarget(next)
+      : next.sourceKind !== "inline_equation" && next.sourceKind !== "analysis";
+    this.commit(next, true, seed ? scope : undefined);
+    if (generation === this.generation) void this.refreshScopeCatalog(scope, generation);
   }
 
-  private async loadCatalog(namespaceId: string, generation: number, seed = true, scope = canonicalSelectorId(this.resolved(namespaceId))): Promise<void> {
+  private async loadCatalog(scope: string, generation: number): Promise<void> {
     this.catalogScope = scope;
-    this.catalogCanSeed = seed;
     this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
     let definitions: BayouDefinitionMetadata[];
     try {
@@ -469,11 +498,14 @@ export class EditorSession {
     this.set({ definitions, definitionsLoading: false, definitionsError: null });
 
     const query = this.query();
-    if (!seed || query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return;
+    if (!this.catalogSeed || this.catalogSeed.scope !== scope || query.namespaceId === undefined
+      || canonicalSelectorId(this.resolved(query.namespaceId)) !== scope) return;
     // An empty namespace seeds nothing and stays unconfigured; it is a state to
     // read, not a failure to retry.
-    const seeded = seedTarget(query, namespaceId, definitions);
-    if (seeded) this.commit(seeded, true);
+    const first = definitions[0];
+    if (!first) return;
+    const seeded = seedTarget(query, query.namespaceId, first);
+    if (seeded) this.commit(seeded, first.kind !== "derived_metric" || !first.dependencyIssues.some(issue => issue.issue === "unavailable"));
   }
 
   /** Choosing a definition or a version invalidates the values discovered under the old one. */
