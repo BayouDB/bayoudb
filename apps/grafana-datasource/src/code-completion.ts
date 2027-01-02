@@ -1,10 +1,10 @@
 import { insertCompletionText, pickedCompletion, type Completion, type CompletionSource } from "@codemirror/autocomplete";
-import { MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
+import { MAX_QUERY_VERSIONS, MAX_VERSION } from "../../web/lib/query/contract";
 import { parseOffsetDuration } from "../../web/lib/query/offset";
 import { parseBayouQL, MAX_BAYOUQL_LENGTH, type BayouQLAst, type BayouQLCatalog } from "./dsl";
-import { bareVariable, parseBayouQLWithTokens } from "./dsl/syntax";
+import { bareVariable, parseBayouQLWithTokens, recoverLabelDiscoveryScope, type Predicate } from "./dsl/syntax";
 import type { LabelDiscoveryTarget } from "./datasource";
-import { hasTemplate } from "./templating";
+import { hasTemplate, isSelectorUuid } from "./templating";
 import { selectedVersions, versionsAreCompatible } from "./metadata";
 import type { BayouDefinitionMetadata, BayouDerivedVersionMetadata, BayouNamespaceSummary, BayouVersion } from "./types";
 
@@ -64,7 +64,7 @@ function ambiguousVariable(token: Token, isSelector = false): boolean {
   // Grafana format text can include punctuation. A compiler span is an
   // upper bound, not permission to erase a plausibly swallowed predicate.
   const predicate = /\{|\)\s*,/.exec(body);
-  return body.includes(opener) || (isSelector && /(?:^[\w.]+|\s)[@{]/.test(body))
+  return body.includes(opener) || (isSelector && /(?:^[\w.]+|\s)[@{]|@\s*(?:\d+|current|all)\s*\{/.test(body))
     || (predicate !== null && /\bin\s*\(/.test(body.slice(predicate.index)));
 }
 function text(token?: Token): string | undefined {
@@ -93,6 +93,11 @@ function selectorSpans({ namespace, body }: BayouQLAst) {
   return [namespace.span, ...("inputs" in body ? body.inputs.map(input => input.selector.span) : [body.selector.span])];
 }
 
+function ambiguousPredicates(source: string, predicates: Predicate[]): boolean {
+  return predicates.some(({ label, values }) => [label, ...values].some(({ span: { start, end } }) =>
+    ambiguousVariable({ text: source.slice(start, end), from: start, to: end })));
+}
+
 function draftListClose(suffix: string): number | undefined {
   let end = 0;
   for (const match of suffix.matchAll(DRAFT_TOKEN)) {
@@ -107,22 +112,25 @@ function draftListClose(suffix: string): number | undefined {
   return undefined;
 }
 
-function selector(tokens: Token[], start: number): { kind: BayouQLAst["namespace"]["kind"]; value: string } | undefined {
+function selector(tokens: Token[], start: number): { kind: BayouQLAst["namespace"]["kind"]; value: string; next: number } | undefined {
   const token = tokens[start];
-  if (token?.text === "id" && tokens[start + 1]?.text === "(" && tokens[start + 3]?.text === ")") {
-    const value = text(tokens[start + 2]);
-    return value ? { kind: "id", value } : undefined;
+  if (token?.text === "id" && tokens[start + 1]?.text === "(") {
+    const quoted = tokens[start + 2];
+    const value = quoted?.text.startsWith('"') ? text(quoted) : undefined;
+    if (!value || tokens[start + 3]?.text !== ")") return undefined;
+    if (isSelectorUuid(value)) return { kind: "id", value, next: start + 4 };
+    return hasTemplate(value) ? { kind: "variable", value, next: start + 4 } : undefined;
   }
   const value = text(token);
-  if (!value || !token) return undefined;
-  if (bareVariable.test(token.text)) return { kind: "variable", value };
-  return WORD.test(token.text) || token.text.startsWith('"') ? { kind: "name", value } : undefined;
+  if (!value || !token || ambiguousVariable(token, true)) return undefined;
+  if (bareVariable.test(token.text)) return { kind: "variable", value, next: start + 1 };
+  return WORD.test(token.text) || token.text.startsWith('"') ? { kind: "name", value, next: start + 1 } : undefined;
 }
 
 function boundId<T>(choice: ReturnType<typeof selector>, entries: T[], id: (entry: T) => string, name: (entry: T) => string, resolve: (value: string) => string): string | undefined {
   if (!choice) return undefined;
   if (choice.kind !== "name") {
-    const value = hasTemplate(choice.value) ? resolve(choice.value) : choice.value;
+    const value = choice.kind === "variable" ? resolve(choice.value) : choice.value;
     const entry = entries.find(item => id(item).toLowerCase() === value.toLowerCase());
     return entry && id(entry);
   }
@@ -276,46 +284,49 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     }
     if (last === "select") return functions([...BAYOUQL_FUNCTIONS]);
     try {
+      const prior = priorIdentities(sources.priorCatalog);
       if (last === "namespace") {
-        const prior = priorIdentities(sources.priorCatalog)?.namespaces;
         return matching([...catalogChoices(await sources.namespaces(), item => item.name, item => item.id,
-          item => conflictsWithPrior(prior?.get(item.name), item.id), sources.acceptCatalogName), ...variables]);
+          item => conflictsWithPrior(prior?.namespaces.get(item.name), item.id), sources.acceptCatalogName), ...variables]);
       }
-      const namespace = selector(before, 1);
+      const namespace = before[0]?.text === "namespace" ? selector(before, 1) : undefined;
       if (!namespace) return context.explicit ? matching(variables) : null;
       const namespaces = await sources.namespaces();
       const namespaceId = boundId(namespace, namespaces, item => item.id, item => item.name, sources.resolveTemplate);
-      if (context.aborted || !namespaceId) return matching(variables);
+      if (context.aborted || !namespaceId || (namespace.kind === "name" && conflictsWithPrior(prior?.namespaces.get(namespace.value), namespaceId))) return matching(variables);
       const selectedNamespace = namespaces.find(item => item.id === namespaceId)!;
       const definitions = await sources.definitions(namespaceId);
       if (context.aborted) return null;
-      const namespaceEnd = namespace.kind === "id" ? 5 : 2;
+      const namespaceEnd = namespace.next;
       let metricAt = ["metric", "derived"].includes(before[namespaceEnd]?.text ?? "") ? namespaceEnd : -1;
       for (let i = namespaceEnd; i < before.length - 3; i++) {
         if (before[i]?.text === "let" && /^[A-D]$/.test(before[i + 1]?.text ?? "") && before[i + 2]?.text === "=" && before[i + 3]?.text === "metric") metricAt = i + 3;
       }
       const kind = before[metricAt]?.text === "derived" ? "derived_metric" : "metric";
-      const candidates = definitions.filter(item => item.kind === kind);
+      const candidates = definitions.filter(item => item.kind === kind && item.namespaceId.toLowerCase() === namespaceId.toLowerCase());
       if (metricAt === before.length - 1) {
-        const prior = priorIdentities(sources.priorCatalog)?.definitions;
-        const dynamicNamespace = hasTemplate(namespace.value);
         return matching([...catalogChoices(candidates, item => item.name, item => item.definitionId,
-          item => dynamicNamespace || conflictsWithPrior(prior?.get(definitionIdentityKey(item)), item.definitionId),
+          item => namespace.kind === "variable" || conflictsWithPrior(prior?.definitions.get(definitionIdentityKey(item)), item.definitionId),
           sources.acceptCatalogName && (definition => sources.acceptCatalogName!(selectedNamespace, definition))), ...variables]);
       }
       if (metricAt === -1) return matching(["metric", "derived", "let"].map(label => ({ label, apply: `${label} ` })));
       const selected = selector(before, metricAt + 1);
+      if (!selected || (selected.kind === "name" && namespace.kind === "variable")) return matching(variables);
       const definitionId = boundId(selected, candidates, item => item.definitionId, item => item.name, sources.resolveTemplate);
       const definition = candidates.find(item => item.definitionId === definitionId);
-      if (!definition) return context.explicit ? matching(variables) : null;
-      const marker = before.findIndex((token, index) => index > metricAt && token.text === "@");
+      if (!definition || (selected.kind === "name" && conflictsWithPrior(prior?.definitions.get(definitionIdentityKey(definition)), definition.definitionId))) {
+        return context.explicit ? matching(variables) : null;
+      }
+      const marker = before[selected.next]?.text === "@" ? selected.next : -1;
       const versionToken = marker === -1 ? undefined : before[marker + 1]?.text;
       const version: BayouVersion = versionToken === "all" ? { mode: "all" } : versionToken && /^\d+$/.test(versionToken) ? { mode: "number", number: Number(versionToken) } : { mode: "current" };
-      if (last === "@") {
+      if (last === "@" && marker === before.length - 1) {
         const versions = definition.kind === "metric" ? definition.versions : await sources.derivedVersions(namespaceId, definition.definitionId);
         return matching([{ label: "current" }, ...versions.map(item => ({ label: String(item.version) })),
           ...definition.kind === "metric" && !before.some(token => token.text === "let") && definition.versions.length <= MAX_QUERY_VERSIONS && versionsAreCompatible(definition.versions) ? [{ label: "all" }] : []]);
       }
+      if (marker !== -1 && versionToken !== "current" && versionToken !== "all" &&
+        (version.mode !== "number" || version.number < 1 || version.number > MAX_VERSION)) return matching(variables);
 
       let paren = -1;
       let brace = -1;
@@ -329,14 +340,30 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       }
       const groupBy = paren !== -1 && before[paren - 1]?.text === "by";
       if (brace < 0 && !groupBy) return last === "," && paren < 0 ? functions([...BAYOUQL_FUNCTIONS, ...variables]) : null;
-      const versions = definition.kind === "metric" ? selectedVersions(definition, version) : [];
-      const derivedShape = definition.kind === "derived_metric" ? version.mode === "number"
-        ? (await sources.derivedVersions(namespaceId, definition.definitionId)).find(item => item.version === version.number)
-        : definition : undefined;
-      const labels = definition.kind === "metric" ? (versionsAreCompatible(versions) ? versions[0]?.labels : undefined) : derivedShape?.dimensions;
-      if (brace < 0 || paren < brace) return matching([...literalChoices(labels?.map(item => item.name) ?? []), ...variables]);
+      const shape = async (version: BayouVersion) => {
+        const versions = definition.kind === "metric" ? selectedVersions(definition, version) : [];
+        const derivedShape = definition.kind === "derived_metric" ? version.mode === "number"
+          ? (await sources.derivedVersions(namespaceId, definition.definitionId)).find(item => item.version === version.number)
+          : definition : undefined;
+        const labels = definition.kind === "metric" ? (versionsAreCompatible(versions) ? versions[0]?.labels : undefined) : derivedShape?.dimensions;
+        return { versions, derivedShape, labels };
+      };
+      if (brace < 0 || paren < brace) {
+        if (brace >= 0) {
+          if (parsed.ok) {
+            const { body } = parsed.value.ast;
+            const predicates = "inputs" in body ? body.inputs.flatMap(input => input.filters) : body.filters;
+            if (!partial || !predicates.some(({ label }) => label.span.start === from && label.span.end === to)) return null;
+          } else {
+            if (last !== "{" && last !== ",") return null;
+            if (partial?.text === "in" && /^\s*\(/.test(source.slice(partial.to))) return null;
+            if (!partial && following.trim() && !/^\s*(?:[,}]|\s+in\s*\()/.test(following)) return null;
+          }
+        }
+        const { labels } = await shape(version);
+        return matching([...literalChoices(labels?.map(item => item.name) ?? []), ...variables]);
+      }
       if (before[paren - 1]?.text !== "in") return matching(variables);
-      if (derivedShape?.dependencyIssues.some(issue => issue.issue === "unavailable")) return matching(variables);
 
       // Find the current predicate's start, skipping commas inside value lists.
       let preceding = -1;
@@ -351,34 +378,46 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       const label = text(before[labelAt]);
       if (!label || context.aborted) return null;
 
-      // Keep only complete preceding predicates of this input, parsed by the
-      // same grammar. Do not send the value currently being authored.
-      const prefixFilters = preceding < 0 ? "" : `${source.slice(before[brace]!.from, before[preceding]!.from)} }`;
-      let query = parsed.ok ? parsed.value.ast : undefined;
-      if (!query) {
-        const repair = (end: number) => parseBayouQL(`${source.slice(0, from)}""${source.slice(end)}`);
-        let repaired = repair(to);
-        if (!repaired.ok) {
-          // Discovery drops this predicate's values anyway. Repair the rest
-          // of its list only in the temporary parse, not in the editor.
-          const close = draftListClose(following);
-          if (close !== undefined) repaired = repair(context.pos + close);
+      const selectorStart = before[metricAt + 1]!.from;
+      const recover = (draft: string) => {
+        const scope = recoverLabelDiscoveryScope(draft, selectorStart);
+        return scope && !ambiguousPredicates(draft, scope.filters) ? scope : undefined;
+      };
+      const scope = (() => {
+        if (parsed.ok) {
+          const { namespace, body, offset: queryOffset } = parsed.value.ast;
+          if (!("inputs" in body)) return !ambiguousPredicates(source, body.filters) ? { ...body, namespace, queryOffset, inputOffset: undefined } : undefined;
+          const input = body.inputs.find(input => input.selector.span.start === selectorStart);
+          return input && !ambiguousPredicates(source, input.filters) ? { ...input, namespace, kind: "metric" as const, queryOffset, inputOffset: input.offset } : undefined;
         }
-        if (repaired.ok) query = repaired.value;
-      }
-      if (!labels?.some(item => item.name === sources.resolveTemplate(label))) return matching(variables);
-      const prefixParsed = parseBayouQL(`namespace id(${JSON.stringify(namespaceId)}) ${kind === "metric" ? "metric" : "derived"} id(${JSON.stringify(definition.definitionId)}) ${prefixFilters}${kind === "metric" ? " select count()" : ""}`);
-      if (!prefixParsed.ok || !("filters" in prefixParsed.value.body)) return matching(variables);
-      const body = query?.body;
-      const input = body && "inputs" in body ? body.inputs.find(item => item.span.start <= before[metricAt]!.from && item.span.end >= before[paren]!.to) : undefined;
-      const predicates = input?.filters ?? (body && "filters" in body ? body.filters : prefixParsed.value.body.filters);
-      const filters = predicates.filter(filter => sources.resolveTemplate(filter.label.value) !== sources.resolveTemplate(label))
+        const existing = recover(source);
+        if (existing) return existing;
+        // Repair only for discovery. The edit range still comes from the
+        // unmodified document and never includes a later clause.
+        const repair = (end: number, close = "") => recover(`${source.slice(0, from)}""${source.slice(end)}${close}`);
+        const repaired = repair(to);
+        if (repaired) return repaired;
+        const close = draftListClose(following);
+        if (close !== undefined) return repair(context.pos + close);
+        if (to === source.length) return repair(to, ")}");
+      })();
+      if (!scope || scope.kind !== kind || scope.namespace.kind !== namespace.kind || scope.namespace.value !== namespace.value ||
+        scope.selector.kind !== selected.kind || scope.selector.value !== selected.value ||
+        !scope.filters.some(filter => filter.label.span.start === before[labelAt]!.from && filter.label.value === label)) return matching(variables);
+      const discoverySelection = scope.version.value;
+      const { labels, derivedShape, versions } = await shape(discoverySelection);
+      const resolvedLabel = sources.resolveTemplate(label);
+      if (!labels?.some(item => item.name === resolvedLabel) || derivedShape?.dependencyIssues.some(issue => issue.issue === "unavailable")) return matching(variables);
+      const filters = scope.filters.filter(filter => sources.resolveTemplate(filter.label.value) !== resolvedLabel)
         .map(filter => ({ label: filter.label.value, op: filter.op, values: filter.values.map(item => item.value) }));
-      const offset = (value: string | number | undefined) => parseOffsetDuration(typeof value === "string" ? sources.resolveTemplate(value) : value) ?? 0;
-      const offsetSeconds = offset(input?.offset?.value) + offset(query?.offset?.value);
+      const offset = (value: string | number | undefined) => value === undefined ? 0 : parseOffsetDuration(typeof value === "string" ? sources.resolveTemplate(value) : value);
+      const inputOffset = offset(scope.inputOffset?.value);
+      const queryOffset = offset(scope.queryOffset?.value);
+      if (inputOffset === undefined || queryOffset === undefined) return matching(variables);
+      const offsetSeconds = parseOffsetDuration(inputOffset + queryOffset);
       const discoveryNumber = derivedShape ? ("version" in derivedShape ? derivedShape.version : derivedShape.currentVersion)
-        : version.mode === "current" ? versions[0]?.version : undefined;
-      const discoveryVersion = discoveryNumber === undefined ? version : { mode: "number" as const, number: discoveryNumber };
+        : discoverySelection.mode === "current" ? versions[0]?.version : undefined;
+      const discoveryVersion = discoveryNumber === undefined ? discoverySelection : { mode: "number" as const, number: discoveryNumber };
       const values = await sources.labelValues({ refId: "BayouQL completion", namespaceId, sourceKind: kind,
         definitionId: definition.definitionId, version: discoveryVersion, filters, ...(offsetSeconds ? { offsetSeconds } : {}),
         ...(derivedShape ? { discoveryTimeMode: derivedShape.analysis?.timeMode ?? "range" } : {}) }, label, versions[0]?.valueType ?? "numeric");

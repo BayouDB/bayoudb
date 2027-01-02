@@ -19,6 +19,12 @@ export type Predicate = { label: Located<string>; op: "in" | "not_in"; values: L
 export type ChartFunction = { aggregation: Located<BayouAggregation>; groupBy: Located<string>[]; ranking?: Located<SeriesRanking> };
 export type Source = { selector: Selector; version: Located<BayouVersion>; filters: Predicate[] };
 export type Input = Source & { slot: number; chart: ChartFunction; offset?: Located<number | string>; span: BayouQLSpan };
+type LabelDiscoveryScope = Source & {
+  namespace: Selector;
+  kind: "metric" | "derived_metric";
+  inputOffset?: Located<number | string>;
+  queryOffset?: Located<number | string>;
+};
 export type QueryBody =
   | ({ kind: "metric"; functions: ChartFunction[] } & Source)
   | ({ kind: "derived_metric"; groupBy: Located<string>[]; ranking?: Located<SeriesRanking> } & Source)
@@ -48,6 +54,8 @@ const tokenPatterns = {
 export const bareVariable = /^(?:\$\w+|\$\{[^}]+\}|\[\[[^\]]+\]\])$/;
 const number = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const TIME_TAIL = ["every", "range", "offset", "legend", "sampling"];
+const FORMULA_TAIL = [...TIME_TAIL, "top", "bottom"];
+const DISCOVERY_BOUNDARY = [...TIME_TAIL, "let", "formula", "analysis"];
 
 type Token = Located<string> & { kind: keyof typeof tokenPatterns | "string" | "symbol" | "end" };
 function tokenize(text: string): Token[] {
@@ -150,6 +158,84 @@ class Parser {
     if (legend && (body.kind === "metric" || body.kind === "derived_metric")) this.fail("Only formulas and analyses support a legend", legend.span);
     if (this.token.kind !== "end") this.fail("Unexpected clause or trailing text");
     return { namespace, body, time, interval, offset, legend, sampling, span: this.extent(start) };
+  }
+
+  discoveryScope(selectorStart: number): LabelDiscoveryScope | undefined {
+    this.expect("namespace");
+    const namespace = this.selector();
+    let source: Source | undefined;
+    let inputOffset: LabelDiscoveryScope["inputOffset"];
+    let kind: LabelDiscoveryScope["kind"] = "metric";
+    let analysis = false;
+    if (this.accept("metric")) {
+      source = this.source();
+      if (this.accept("select")) this.discoveryClause(() => this.list(() => this.chartFunction(), MAX_METRIC_FUNCTIONS));
+      else if (this.token.kind !== "end") return;
+    } else if (this.accept("derived")) {
+      kind = "derived_metric";
+      source = this.source();
+      if (source.version.value.mode === "all") return;
+      this.groupBy();
+      this.ranking();
+    } else {
+      const inputs: { slot: number }[] = [];
+      while (this.at("let")) {
+        const { slot, source: input } = this.inputSource();
+        if (inputs.some(other => other.slot === slot)) return;
+        inputs.push({ slot });
+        if (this.accept("select")) this.discoveryClause(() => this.chartFunction(true));
+        else if (this.token.kind !== "end") return;
+        const offset = this.accept("offset") && this.duration();
+        if (input.selector.span.start === selectorStart) {
+          source = input;
+          inputOffset = offset;
+        }
+      }
+      if (this.accept("formula")) {
+        // Like formula(), stop at the first trailing clause keyword even if
+        // the arithmetic is not yet complete.
+        while (this.token.kind !== "end" && !FORMULA_TAIL.some(word => this.at(word))) {
+          if (["{", "}", "@", "=", "let", "formula", "analysis"].some(token => this.at(token))) return;
+          this.take();
+        }
+        this.ranking();
+      } else if (this.accept("analysis")) {
+        analysis = true;
+        this.discoveryClause(() => this.analysis(inputs));
+      } else if (this.token.kind !== "end") return;
+    }
+    if (source?.selector.span.start !== selectorStart) return;
+    if (!this.accept("range") && this.accept("every") && !this.accept("auto")) this.duration();
+    const queryOffset = this.accept("offset") && this.duration();
+    if (analysis && queryOffset) return;
+    if (this.accept("legend")) this.textValue();
+    if (this.accept("sampling")) this.choice(["auto", "off"] as const);
+    if (this.token.kind !== "end") return;
+    return { ...source, namespace, kind, inputOffset, queryOffset };
+  }
+
+  private discoveryClause(parse: () => unknown) {
+    const start = this.position;
+    try { parse(); return; }
+    catch (error) {
+      if (!(error instanceof BayouQLFailure)) throw error;
+      this.position = start;
+    }
+    // An unfinished chart or analysis operation does not affect discovery.
+    // Stop at scope clauses; never guess across unbalanced delimiters.
+    let depth = 0;
+    while (this.token.kind !== "end") {
+      if (DISCOVERY_BOUNDARY.some(word => this.at(word))) {
+        if (depth === 0) return;
+        this.fail("Ambiguous discovery scope");
+      }
+      if (["{", "}", "@", "="].some(symbol => this.at(symbol))) this.fail("Ambiguous discovery scope");
+      if (this.at("(")) depth++;
+      if (this.at(")")) depth--;
+      if (depth < 0) this.fail("Ambiguous discovery scope");
+      this.take();
+    }
+    if (depth) this.fail("Ambiguous discovery scope");
   }
 
   private selector(): Selector {
@@ -257,22 +343,26 @@ class Parser {
     const span = this.extent(kind.span);
     return { aggregation: { value: aggregation, span }, groupBy: this.groupBy(), ranking: input ? undefined : this.ranking() };
   }
-  private input(): Input {
+  private inputSource() {
     const start = this.expect("let").span;
     const letter = this.choice(["A", "B", "C", "D"] as const);
     this.expect("=");
     this.expect("metric");
     const source = this.source(true);
     if (source.version.value.mode === "all") this.fail("An input must pin one metric version", source.version.span);
+    return { start, slot: letter.value.charCodeAt(0) - 65, source };
+  }
+  private input(): Input {
+    const { start, slot, source } = this.inputSource();
     this.expect("select");
     const chart = this.chartFunction(true);
     const offset = this.accept("offset") && this.duration();
-    return { ...source, slot: letter.value.charCodeAt(0) - 65, chart, offset, span: this.extent(start) };
+    return { ...source, slot, chart, offset, span: this.extent(start) };
   }
   private formula(inputs: Input[]): Located<string> {
     const start = this.token.span;
     const tokens: Token[] = [];
-    while (this.token.kind !== "end" && ![...TIME_TAIL, "top", "bottom"].some(word => this.at(word))) tokens.push(this.take());
+    while (this.token.kind !== "end" && !FORMULA_TAIL.some(word => this.at(word))) tokens.push(this.take());
     if (!tokens.length) this.fail("Enter a formula");
     const span = this.extent(start);
     const value = this.text.slice(span.start, span.end);
@@ -285,7 +375,7 @@ class Parser {
     if (!compiled.ok) this.fail(compiled.message, variables.length ? span : { start: span.start + compiled.start, end: span.start + compiled.end });
     return { value, span };
   }
-  private analysis(inputs: Input[]): Located<AnalysisOperation> {
+  private analysis(inputs: readonly { slot: number }[]): Located<AnalysisOperation> {
     const { value: kind, span } = this.choice(["trend", "correlation", "slo", "set"] as const);
     this.expect("(");
     this.expect("A");
@@ -325,6 +415,14 @@ export function parseBayouQLWithTokens(text: string): BayouQLResult<{ ast: Bayou
   } catch (error) {
     if (error instanceof BayouQLFailure) return { ok: false, diagnostics: [error.diagnostic()] };
     throw error;
+  }
+}
+
+export function recoverLabelDiscoveryScope(text: string, selectorStart: number): LabelDiscoveryScope | undefined {
+  try { return new Parser(text, tokenize(text)).discoveryScope(selectorStart); }
+  catch (error) {
+    if (!(error instanceof BayouQLFailure)) throw error;
+    return undefined;
   }
 }
 

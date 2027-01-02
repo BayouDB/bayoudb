@@ -35,6 +35,7 @@ type Draft = {
   originKey: string; datasource: CodeAuthoringSources; editorGeneration: number; conflict?: true;
 };
 type DraftDiagnostics = { source: string; templateContext: string; discovery: ReturnType<typeof draftDiscovery>; items: BayouQLDiagnostic[] };
+type ActionDiagnostics = DraftDiagnostics & { revalidatable: boolean };
 
 export function BayouQLEditor(props: Props) {
   const [draft, setDraft] = React.useState<Draft | null>(null);
@@ -117,7 +118,7 @@ type DraftProps = Props & { draft: Draft; setDraft(next: Draft | ((current: Draf
 
 function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, datasource, variables, templateContext: appliedTemplateContext, range, apply }: DraftProps) {
   const [checked, setChecked] = React.useState<DraftDiagnostics | null>(null);
-  const [actionErrors, setActionErrors] = React.useState<DraftDiagnostics | null>(null);
+  const [actionErrors, setActionErrors] = React.useState<ActionDiagnostics | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState("");
   const [cachedDiscovery, setDiscovery] = React.useState(() => ({ catalog: editorCatalog, value: draftDiscovery(datasource) }));
@@ -188,8 +189,9 @@ function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, 
     setBusy(false);
     setChecked(null);
     setDiscovery({ catalog: editorCatalog, value: freshDiscovery });
-    const report = (items: BayouQLDiagnostic[]) => setActionErrors({ source: draft.source, templateContext, discovery: freshDiscovery, items });
-    if (!result.ok) { report(result.diagnostics); return; }
+    const report = (items: BayouQLDiagnostic[], revalidatable = false) =>
+      setActionErrors({ source: draft.source, templateContext, discovery: freshDiscovery, items, revalidatable });
+    if (!result.ok) { report(result.diagnostics, true); return; }
     const { target, catalog, pinned, currentInputSlots } = result.value;
     const canonical = formatBayouQL(target, { catalog, identity: pinned ? "id" : "name",
       currentInputSlots: action === "format" ? currentInputSlots : undefined });
@@ -209,10 +211,14 @@ function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, 
     }
   }
 
-  const inContext = (diagnostics: DraftDiagnostics | null) =>
+  const inContext = <T extends DraftDiagnostics>(diagnostics: T | null) =>
     diagnostics?.source === draft.source && diagnostics.discovery === discovery && diagnostics.templateContext === templateContext ? diagnostics : null;
   const currentCheck = inContext(checked);
-  const items = inContext(actionErrors)?.items ?? currentCheck?.items ?? [];
+  const currentAction = inContext(actionErrors);
+  // The action installs fresh discovery before lint retries. Lint can confirm
+  // the draft is valid, but cannot format it or send it to Grafana.
+  const items = currentAction && !(currentAction.revalidatable && currentCheck?.items.length === 0)
+    ? currentAction.items : currentCheck?.items ?? [];
   const diagnostics = items.length === 0 ? emptyDiagnostics : items.map(({ span, message }): Diagnostic => {
     const from = Math.min(span.start, draft.source.length);
     return { from, to: Math.min(Math.max(from, span.end), draft.source.length), severity: "error", message };
