@@ -232,11 +232,10 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     scopedVars: ScopedVars = {},
   ): Promise<string[]> {
     label = this.resolveTemplate(label, scopedVars);
-    // Editor suggestions exclude their own predicate before interpolation so an
-    // empty selection can still discover candidates. Query variables instead
-    // retain all explicitly authored predicates in fetchLabelValues.
+    // Editor suggestions ignore unfinished rows and exclude their own predicate.
+    // Query variables instead retain all explicitly authored predicates.
     const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined, aggregations: undefined, groupBy: undefined,
-      filters: (target.filters ?? []).filter((filter) => this.resolveTemplate(filter.label, scopedVars) !== label) };
+      filters: (target.filters ?? []).filter((filter) => filter.values.length > 0 && this.resolveTemplate(filter.label, scopedVars) !== label) };
     return this.fetchLabelValues({ ...this.applyTemplateVariables(narrowed, scopedVars), discoveryTimeMode: target.discoveryTimeMode }, label, valueType, from, to);
   }
 

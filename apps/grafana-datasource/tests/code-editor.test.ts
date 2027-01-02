@@ -164,6 +164,25 @@ test("bayouQLCompletion scopes catalog names and suggests pinned IDs in variable
   expect((await at('namespace "Production"\nmetric "User latency" select per'))?.options).toContainEqual(expect.objectContaining({ label: "percentiles(0.99)", info: expect.any(String) }));
 });
 
+test("bayouQLCompletion separates word insertions from a keyword when replacing a quoted token", async () => {
+  const { at, datasource } = completions();
+  datasource.getNamespaces = async () => [ns, { ...ns, id: newId }];
+  for (const [head, quoted, suffix, label, insertion] of [
+    ['namespace', '"Production"', ' metric "User latency" select sum()', ns.name, ` id("${ns.id}")`],
+    ['namespace $ns metric', '"User latency"', ' @3 {region in (EU)} select sum()', metric.name, ` id("${id}")`],
+    ['namespace Production metric "User latency" select sum() every', '"5m"', 'offset 1d', 'auto', ' auto '],
+  ]) {
+    const source = head + quoted + suffix;
+    expect(parseBayouQL(source).ok).toBe(true);
+    const result = await at(source, head.length + 1);
+    const option = result?.options.find(option => option.label === label);
+    expect(option?.apply).toBe(insertion);
+    const completed = source.slice(0, result!.from) + option!.apply + source.slice(result!.to);
+    expect(completed).toBe(head + insertion + suffix);
+    expect(parseBayouQL(completed).ok).toBe(true);
+  }
+});
+
 test("bayouQLCompletion matches partial JSON strings with spaces, commas, and escapes", async () => {
   const { at, datasource } = completions();
   const metricHead = 'namespace Production metric ';
@@ -921,7 +940,7 @@ test(codeMirrorEditorTest, async () => {
   const { render, fireEvent, waitFor, act } = await import("../../web/node_modules/@testing-library/react/pure");
   const { BayouQLEditor } = await import("../src/code-editor");
   const { EditorView } = await import("@codemirror/view");
-  const { diagnosticCount } = await import("@codemirror/lint");
+  const { diagnosticCount, forEachDiagnostic } = await import("@codemirror/lint");
   const { acceptCompletion, completionStatus, currentCompletions, startCompletion } = await import("@codemirror/autocomplete");
   const { datasource } = harness();
   const props: Parameters<typeof BayouQLEditor>[0] = {
@@ -1005,25 +1024,31 @@ test(codeMirrorEditorTest, async () => {
     await waitFor(() => expect(labels()).toContain("version 3"));
     expect(view.state.doc.toString()).toBe(draftText);
 
-    // A failed action's fresh discovery is reused by lint. A successful retry
-    // clears the diagnostic without implying the action succeeded.
+    // After discovery recovers, lint reports the current draft without implying
+    // the action succeeded, whether the draft is valid or has another error.
     const apply = mock(() => undefined);
     props.apply = apply;
     screen.rerender(element(range));
     for (const action of ["Apply & Run", "Format"]) {
-      setSource(`${prefix} select sum()`);
-      let fail = true;
-      datasource.getQueryDefinitions = async () => {
-        if (fail) { fail = false; throw new Error("Temporary metadata failure"); }
-        return [metric, published];
-      };
-      fireEvent.click(screen.getByRole("button", { name: action }));
-      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Could not load authorized definitions"));
-      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("BayouQL draft is valid."));
-      await waitFor(() => expect(diagnosticCount(view.state)).toBe(0));
-      expect(screen.getByText(/Unapplied changes/)).toBeTruthy();
-      expect(view.state.doc.toString()).toBe(`${prefix} select sum()`);
-      expect(apply).not.toHaveBeenCalled();
+      for (const [source, lintMessage] of [[`${prefix} select sum()`, ""], [invalid, '"missing" is not a grouping label']]) {
+        setSource(source);
+        let fail = true;
+        datasource.getQueryDefinitions = async () => {
+          if (fail) { fail = false; throw new Error("Temporary metadata failure"); }
+          return [metric, published];
+        };
+        fireEvent.click(screen.getByRole("button", { name: action }));
+        await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Could not load authorized definitions"));
+        await waitFor(() => {
+          expect(screen.getByRole("status").textContent).toContain(lintMessage || "BayouQL draft is valid.");
+          const messages: string[] = [];
+          forEachDiagnostic(view.state, diagnostic => messages.push(diagnostic.message));
+          expect(messages).toEqual(lintMessage ? [expect.stringContaining(lintMessage)] : []);
+        });
+        expect(screen.getByText(/Unapplied changes/)).toBeTruthy();
+        expect(view.state.doc.toString()).toBe(source);
+        expect(apply).not.toHaveBeenCalled();
+      }
     }
   } finally {
     screen.unmount();

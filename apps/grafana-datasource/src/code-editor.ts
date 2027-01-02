@@ -215,9 +215,9 @@ function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, 
     diagnostics?.source === draft.source && diagnostics.discovery === discovery && diagnostics.templateContext === templateContext ? diagnostics : null;
   const currentCheck = inContext(checked);
   const currentAction = inContext(actionErrors);
-  // The action installs fresh discovery before lint retries. Lint can confirm
-  // the draft is valid, but cannot format it or send it to Grafana.
-  const items = currentAction && !(currentAction.revalidatable && currentCheck?.items.length === 0)
+  // Lint retries validation with the action's discovery, but cannot reproduce
+  // failures that happen after validation, such as formatting errors.
+  const items = currentAction && !(currentAction.revalidatable && currentCheck)
     ? currentAction.items : currentCheck?.items ?? [];
   const diagnostics = items.length === 0 ? emptyDiagnostics : items.map(({ span, message }): Diagnostic => {
     const from = Math.min(span.start, draft.source.length);

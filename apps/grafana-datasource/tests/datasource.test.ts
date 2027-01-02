@@ -717,6 +717,25 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   expect(requests.at(-1)!.data).toMatchObject({ filters: [] });
 });
 
+test("getLabelValues skips unfinished variable labels and the edited predicate, retaining other filters", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const { backend, requests } = recordingBackend();
+  const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, backend,
+    templateService({ edited: "region", labels: ["region", "host"], other: "platform", platforms: ["desktop", "mobile"] }));
+  expect(await datasource.getLabelValues({ refId: "A", namespaceId: PLATFORM, definitionId: "definition", filters: [
+    { label: "$missing", op: "in", values: [] },
+    { label: "$labels", op: "in", values: [] },
+    { label: "$edited", op: "in", values: ["$unused"] },
+    { label: "$other", op: "in", values: ["$platforms"] },
+    { label: "host", op: "not_in", values: ["test"] },
+  ] }, "region", "numeric", from, to)).toEqual([]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.data).toMatchObject({ groupBy: ["region"], filters: [
+    { label: "platform", op: "in", values: ["desktop", "mobile"] },
+    { label: "host", op: "not_in", values: ["test"] },
+  ] });
+});
+
 test("invalid granularity stops panel requests while label suggestions remain available", async () => {
   const { BayouDataSource } = await import("../src/datasource");
   const { templateService } = await import("./template-service");

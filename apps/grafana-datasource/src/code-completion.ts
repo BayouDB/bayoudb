@@ -138,7 +138,16 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     if (query === undefined) return null;
     const matching = (options: readonly Completion[]) => {
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
-      return context.aborted || !filtered.length ? null : { from, to, options: filtered, filter: false };
+      if (context.aborted || !filtered.length) return null;
+      if (text.charAt(from) === '"' && /\w/.test(text.charAt(from - 1))) {
+        // Quotes separate the original token from its keyword. Word insertions
+        // need a space instead; named catalog picks keep their custom apply.
+        return { from, to, options: filtered.map(option => {
+          const apply = option.apply ?? option.label;
+          return typeof apply === "string" && /^\w/.test(apply) ? { ...option, apply: ` ${apply}` } : option;
+        }), filter: false };
+      }
+      return { from, to, options: filtered, filter: false };
     };
     const spaced = (options: readonly Completion[]) => {
       const before = /\w/.test(text.charAt(from - 1)) ? " " : "";

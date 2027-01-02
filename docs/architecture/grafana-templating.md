@@ -33,11 +33,12 @@ An accepted variable preserves authored sources without running the query;
 explicit literal scope changes instead clear sources and run the cleared target.
 Discovery reports unavailable saved namespaces without clearing their sources
 in either Builder or Code.
-Builder can retain an explicitly chosen, unresolved definition or input
-variable as an incomplete edit. Once the selection resolves in its active
-draft, Builder preserves pins and projection for the same source; a different
-source is reconciled against its metadata. Code validates selectors before
-Apply replaces the panel target.
+Builder immediately rejects a new definition or input variable that does not
+resolve to a compatible source in the current namespace, leaving the target
+unchanged. Once the variable resolves, select it again explicitly. Passive
+variable changes preserve previously saved templates and version pins rather
+than rewriting the target. Code validates selectors before Apply replaces the
+panel target.
 Bucket widths accept a single variable in metric rollups and formula intervals.
 The resolved value is a positive whole number of seconds, or a duration with an
 `s`, `m`, `h`, `d`, or `w` suffix, capped at the API's 31-day limit. The Query API
