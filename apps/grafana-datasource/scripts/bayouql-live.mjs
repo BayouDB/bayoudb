@@ -19,8 +19,12 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    const login = await page.request.post(`${origin}/login`, { data: { user: "admin", password: "alerting-acceptance-password" } });
-    expect(login.ok()).toBe(true);
+    await page.goto(`${origin}/login`);
+    const loggedIn = await page.evaluate(async () => (await fetch("/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user: "admin", password: "alerting-acceptance-password" }),
+    })).ok);
+    expect(loggedIn).toBe(true);
     const button = name => page.getByRole("button", { name, exact: true });
     const editor = page.getByRole("textbox", { name: "BayouQL", exact: true });
     let saved;
