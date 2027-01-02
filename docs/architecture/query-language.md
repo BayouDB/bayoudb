@@ -22,7 +22,15 @@ pure target validation against the selected metadata and request contracts.
 Code attaches errors to source spans; Builder retains incomplete rows and
 inactive drafts. Passive discovery of a configured target does not reconcile
 its authored fields: incompatible selections stay visible and block Builder
-runs until the author fixes them. Source is capped at 32,768 UTF-16 code units and 4,096 tokens;
+runs until the author fixes them. A new Builder source or input selection must
+resolve in the current authorized scope when chosen; otherwise Builder reports
+an error without changing or running the target. There is no deferred selection
+to apply when discovery or a variable later changes. Selecting a different
+spelling of the same source preserves its configuration and version pin.
+Code autocomplete declines suggestions when it cannot establish a safe edit
+boundary or the scope needed to discover candidates. It does not guess at how
+to repair ambiguous text or use a different scope as a fallback.
+Source is capped at 32,768 UTF-16 code units and 4,096 tokens;
 metric `select` is capped at 11 functions to bound request fan-out. Formula
 complexity and request sizes share existing arithmetic and API limits.
 

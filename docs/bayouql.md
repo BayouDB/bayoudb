@@ -11,6 +11,8 @@ every 5m
 
 This draws one overall average and both percentiles for the ten services with the largest peak p99. The winning services stay fixed over the time window. `by` and ranking apply to the preceding function, not the whole `select` list.
 
+Autocomplete may offer no suggestions when it can't safely tell which text to replace or which catalog scope to use. Finish the ambiguous text or resolve the scope, then try again.
+
 ## Copy a query
 
 Copy readable names to share a query with someone who has matching metrics. Paste into Code and review the namespace, variables and time picker before running. The recipient's datasource, catalog permissions and time range apply. BayouQL doesn't include credentials or the dashboard layout.
@@ -87,6 +89,6 @@ select count() by (service)
 every $interval
 ```
 
-Namespace and definition variables supply a single UUID. With a variable namespace, use a definition variable or ID rather than relying on the currently selected namespace to resolve a name. Multi-select values stay separate even if a value contains a comma or quote. Formula variables must resolve to numbers. Variables are resolved for each panel, not substituted into the BayouQL grammar. Use concrete selections for scheduled alerts. See [dashboard templating](architecture/grafana-templating.md).
+Namespace and definition variables supply a single UUID. With a variable namespace, use a definition variable or ID rather than relying on the currently selected namespace to resolve a name. Multi-select values stay separate even if a value contains a comma or quote. Formula variables must resolve to numbers. Variables are resolved for each panel, not substituted into the BayouQL grammar. In Builder, a new metric, saved equation, Formula input, or Analysis input must resolve to an available source when you select it. An unresolved choice shows an error without changing or running the query; choose it again once it resolves. Previously saved variables stay visible and later variable changes do not rewrite the query or change its version pins. Use concrete selections for scheduled alerts. See [dashboard templating](architecture/grafana-templating.md).
 
 For the formal syntax see the [grammar](../specs/bayouql/grammar.ebnf) and [compiler design](architecture/query-language.md).
