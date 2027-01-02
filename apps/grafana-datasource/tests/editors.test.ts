@@ -651,6 +651,7 @@ test("switching version keeps the functions the new version supports and resurre
   }];
   const query: BayouQuery = {
     refId: "A",
+    namespaceId: shifting[0]!.namespaceId,
     definitionId: shifting[0]!.definitionId,
     version: { mode: "number", number: 1 },
     aggregations: [{ kind: "max", groupBy: ["region"] }, { kind: "approx_distinct" }],
@@ -1978,4 +1979,262 @@ test("Builder formula and analysis edits run once across the switch to Code and 
       expect(editor.runs).toHaveLength(1);
     } finally { editor.close(); }
   }
+});
+
+test("Builder leaves a saved variable target intact when its resolved source kind changes", async () => {
+  const values = { source: derivedDefinition.definitionId };
+  const templates = new BayouTemplating(templateService(values));
+  const query: BayouQuery = { ...derivedQuery, definitionId: "$source", version: { mode: "number", number: 2 },
+    groupBy: ["region"], filters: [{ label: "region", op: "in", values: ["EU"] }], bucketSeconds: 300 };
+  const editor = await targetEditor(query, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    const staleOffset = dropdown(editor.redraw().tree, "offset-Time-offset");
+    values.source = baseQuery.definitionId!;
+    choose(staleOffset, "1h");
+    expect(editor.commits).toEqual([{ ...query, offsetSeconds: "1h" }]);
+    expect(editor.runs).toEqual([]);
+    expect(text(editor.redraw().tree)).toContain("The selector now resolves to a metric. Reselect it");
+    expect(editor.commits).toHaveLength(1);
+    values.source = derivedDefinition.definitionId;
+    choose(dropdown(editor.redraw().tree, "bayou-rollup"), "600");
+    expect(editor.runs).toEqual([{ ...query, offsetSeconds: "1h", bucketSeconds: 600, timeMode: "series" }]);
+  } finally { editor.close(); }
+});
+
+test("Builder reconciles a pending metric variable choice without restoring removed functions", async () => {
+  const stringMetric: BayouDefinitionMetadata = { ...definitions[0]!, kind: "metric", definitionId: definitions[1]!.definitionId,
+    currentVersion: 1, versions: [{ definitionId: definitions[1]!.definitionId, sourceVersionId: definitions[1]!.definitionId,
+      version: 1, valueType: "string", granularitySeconds: 60, labels }] };
+  for (const aggregations of [[{ kind: "sum" }, { kind: "count", groupBy: ["region"] }], []] satisfies BayouQuery["aggregations"][]) {
+    const values: Record<string, string> = {};
+    const templates = new BayouTemplating(templateService(values));
+    const editor = await targetEditor({ ...baseQuery, version: { mode: "number", number: 3 }, aggregations }, {
+      getQueryDefinitions: async () => [definitions[0]!, stringMetric],
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+    });
+    try {
+      const tree = editor.redraw().tree;
+      choose(dropdown(tree, "bayou-metric"), "$source");
+      values.source = stringMetric.definitionId;
+      choose(dropdown(tree, "bayou-rollup"), "300");
+      expect(editor.runs).toEqual([]);
+      editor.redraw();
+      const repaired = editor.redraw().tree;
+      expect(editor.commits.at(-1)).toMatchObject({ definitionId: "$source", version: { mode: "current" },
+        aggregations: aggregations.filter(fn => fn.kind === "count"), bucketSeconds: 300 });
+      expect(editor.runs).toEqual([]);
+      choose(dropdown(repaired, "bayou-rollup"), "600");
+      expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+    } finally { editor.close(); }
+  }
+
+  const values = { source: baseQuery.definitionId! };
+  const templates = new BayouTemplating(templateService(values));
+  const saved = { ...baseQuery, definitionId: "$source" };
+  const editor = await targetEditor(saved, {
+    getQueryDefinitions: async () => [definitions[0]!, stringMetric],
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    values.source = stringMetric.definitionId;
+    const tree = editor.redraw().tree;
+    expect(editor.commits).toEqual([]);
+    expect(text(tree)).toContain("does not support sum()");
+    choose(dropdown(tree, "bayou-rollup"), "600");
+    expect(editor.commits).toEqual([{ ...saved, timeMode: "series", bucketSeconds: 600 }]);
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
+});
+
+test("Builder guards saved-analysis runs using effective sampling and the selected version", async () => {
+  const range: BayouDerivedDefinitionMetadata = { ...derivedDefinition, analysis: { timeMode: "range", notices: [] } };
+  const series: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId,
+    analysis: { timeMode: "series", notices: [] } };
+  const ranking = { direction: "top", limit: 5, by: "range" } as const;
+  const current = await targetEditor({ ...derivedQuery, timeMode: "series", sampling: "auto" }, { getQueryDefinitions: async () => [range] });
+  try {
+    let { tree } = current.redraw();
+    expect(text(tree)).toContain("requires Entire range (stat)");
+    const rollup = dropdown(tree, "bayou-rollup");
+    expect(rollup.props.options.map(option => option.value)).toEqual(["range"]);
+    choose(rollup, "");
+    choose(dropdown(tree, "offset-Time-offset"), "1h");
+    expect(current.runs).toEqual([]);
+    choose(dropdown(current.redraw().tree, "bayou-rollup"), "range");
+    expect(current.runs).toEqual([current.commits.at(-1)!]);
+    expect(current.runs[0]).toMatchObject({ timeMode: "range", sampling: "auto" });
+    tree = current.redraw().tree;
+    expect(dropdown(tree, "bayou-A-sampling").props.disabled).toBe(true);
+  } finally { current.close(); }
+
+  const pinned = await targetEditor({ ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["region"], ranking }, {
+    getQueryDefinitions: async () => [range], getDerivedVersions: async () => [series],
+  });
+  try {
+    pinned.redraw();
+    await Bun.sleep(0);
+    let { tree } = pinned.redraw();
+    expect(text(tree)).toContain("requires sampling to be off");
+    expect(dropdown(tree, "bayou-rollup").props.options.map(option => option.value)).not.toContain("range");
+    choose(dropdown(tree, "bayou-rollup"), "300");
+    expect(pinned.runs).toEqual([]);
+    const sampling = dropdown(pinned.redraw().tree, "bayou-A-sampling");
+    expect(sampling.props.options.map(option => option.value)).toEqual(["off"]);
+    choose(sampling, "off");
+    expect(pinned.runs).toEqual([]);
+    ({ tree } = pinned.redraw());
+    expect(text(tree)).toContain("does not support ranking");
+    expect(elements(tree, "combobox").some(node => node.props.id === "ranking-A-show")).toBe(false);
+    (elements(tree, "button").find(node => text(node) === "Remove group ranking")!.props.onClick as () => void)();
+    expect(pinned.runs).toEqual([pinned.commits.at(-1)!]);
+    expect(pinned.runs[0]).toMatchObject({ version: { mode: "number", number: 1 }, sampling: "off", bucketSeconds: 300 });
+  } finally { pinned.close(); }
+});
+
+test("Builder shows undeclared derived grouping after variable discovery and runs only after removal", async () => {
+  const other: BayouDerivedDefinitionMetadata = { ...derivedDefinition, definitionId: definitions[1]!.definitionId,
+    dimensions: derivedDefinition.dimensions.filter(({ name }) => name === "platform") };
+  const values = { source: derivedDefinition.definitionId, split: "platform" };
+  const templates = new BayouTemplating(templateService(values));
+  const query = { ...derivedQuery, definitionId: "$source", groupBy: ["region"] };
+  const editor = await targetEditor(query, {
+    getQueryDefinitions: async () => [derivedDefinition, other], templateOptions: () => [{ value: "$split", label: "$split", group: "Variables" }],
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    editor.redraw();
+    values.source = other.definitionId;
+    const changed = editor.redraw().tree;
+    expect(editor.commits).toEqual([]);
+    expect(text(changed)).toContain("does not declare “region”");
+    choose(dropdown(changed, "bayou-derived-group-variable"), "$split");
+    expect(editor.commits).toEqual([{ ...query, groupBy: ["region", "$split"] }]);
+    expect(editor.runs).toEqual([]);
+    (control(editor.redraw().tree, "Remove undeclared grouping region")!.props.onClick as () => void)();
+    expect(editor.runs).toEqual([{ ...query, groupBy: ["$split"] }]);
+  } finally { editor.close(); }
+});
+
+test("Builder defers returning to a retained literal equation until the catalog can classify it", async () => {
+  for (const sourceKind of ["inline_equation", "analysis"] as const) {
+    const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };
+    const getDerivedVersions = mock(async () => [historical]);
+    const retained: BayouQuery = { ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["region"],
+      filters: [{ label: "platform", op: "in", values: ["web"] }] };
+    const editor = await targetEditor({ ...retained, sourceKind }, { getQueryDefinitions: () => pending.promise, getDerivedVersions });
+    const metrics = () => elements(editor.redraw().tree, "button").find(node => text(node) === "Metrics")!;
+    try {
+      expect(metrics().props.disabled).toBe(true);
+      (metrics().props.onClick as () => void)();
+      expect(editor.commits).toEqual([]);
+      pending.resolve([derivedDefinition]);
+      await Bun.sleep(0);
+      expect(metrics().props.disabled).toBe(false);
+      (metrics().props.onClick as () => void)();
+      expect(editor.commits).toEqual([retained]);
+      editor.redraw();
+      await Bun.sleep(0);
+      expect(getDerivedVersions).toHaveBeenCalledWith(retained.namespaceId!, retained.definitionId!);
+      choose(dropdown(editor.redraw().tree, "bayou-rollup"), "300");
+      expect(editor.runs).toEqual([{ ...retained, timeMode: "series", bucketSeconds: 300 }]);
+    } finally { editor.close(); }
+  }
+});
+
+test("Code Apply and Format survive normalized Grafana acknowledgements during discovery", async () => {
+  for (const action of ["Apply & Run", "Format"]) {
+    const editor = await targetEditor(baseQuery);
+    const click = (node: unknown, label: string) => (elements(node, "button").find(button => text(button) === label)!.props.onClick as () => void)();
+    try {
+      // Delay delivery of the Builder edit until the Code action is waiting.
+      const accept = editor.props.onChange;
+      let delivery = baseQuery;
+      editor.props.onChange = next => { delivery = next; editor.commits.push(next); };
+      choose(dropdown(editor.redraw().tree, "offset-Time-offset"), "1h");
+      expect(editor.commits).toHaveLength(1);
+      expect(editor.props.query).toBe(baseQuery);
+      click(editor.redraw().tree, "Code");
+      const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+      editor.props.datasource.getQueryDefinitions = () => pending.promise;
+      click(editor.redraw().code, action);
+      editor.redraw();
+      const normalized = { sampling: "auto", hide: false, timeMode: "series", sourceKind: "metric", ...delivery,
+        datasource: { type: "bayoudb-datasource", uid: "normalized" } } satisfies BayouQuery & { datasource: unknown };
+      editor.props.query = normalized;
+      editor.props.onChange = accept;
+      editor.redraw();
+      pending.resolve(definitions);
+      await Bun.sleep(0);
+      expect(text(editor.redraw().code)).toContain(action === "Format" ? "Formatted." : "Applied and sent to Grafana to run.");
+      expect(editor.runs).toHaveLength(action === "Format" ? 1 : 2);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder discovers restored filter values only for queryable derived versions", async () => {
+  const unavailable = [{ slot: 0, alias: "pin", issue: "unavailable", unavailableReason: "missing_version" }] as const;
+  for (const currentUnavailable of [true, false]) {
+    const current: BayouDerivedDefinitionMetadata = { ...derivedDefinition, dependencyIssues: currentUnavailable ? [...unavailable] : [] };
+    const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId,
+      dependencyIssues: currentUnavailable ? [{ slot: 0, alias: "pin", issue: "disabled" }, { slot: 1, alias: "older", issue: "superseded" }] : [...unavailable] };
+    const getLabelValues = mock(async () => ["EU"]);
+    const query: BayouQuery = { ...derivedQuery, version: currentUnavailable ? { mode: "current" } : { mode: "number", number: 1 },
+      filters: [{ label: "region", op: "in", values: ["US"] }] };
+    const editor = await targetEditor(query, { getQueryDefinitions: async () => [current], getDerivedVersions: async () => [historical], getLabelValues });
+    try {
+      editor.redraw();
+      await Bun.sleep(0);
+      const blocked = editor.redraw().tree;
+      expect(text(blocked)).toContain("its pinned source is unavailable");
+      expect(getLabelValues).not.toHaveBeenCalled();
+      choose(dropdown(blocked, "bayou-version"), currentUnavailable ? "v:1" : "current");
+      await Bun.sleep(0);
+      editor.redraw();
+      expect(getLabelValues).toHaveBeenCalledTimes(1);
+      expect(editor.runs).toHaveLength(1);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder does not reconcile a pending selector after Grafana replaces its target", async () => {
+  const values: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(values));
+  const editor = await targetEditor(baseQuery, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
+    editor.redraw();
+    editor.props.query = { ...editor.props.query, filters: [{ label: "region", op: "in", values: ["EU"] }] };
+    editor.redraw();
+    values.source = derivedDefinition.definitionId;
+    expect(text(editor.redraw().tree)).toContain("The selector now resolves to a saved equation");
+    expect(editor.commits).toHaveLength(1);
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
+});
+
+test("Code still cancels an outstanding Apply when the saved target's resolved template changes", async () => {
+  const values = { region: "EU" };
+  const templates = new BayouTemplating(templateService(values));
+  const editor = await targetEditor({ ...baseQuery, filters: [{ label: "region", op: "in", values: ["$region"] }] }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  const click = (node: unknown, label: string) => (elements(node, "button").find(button => text(button) === label)!.props.onClick as () => void)();
+  try {
+    click(editor.redraw().tree, "Code");
+    const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    editor.props.datasource.getQueryDefinitions = () => pending.promise;
+    click(editor.redraw().code, "Apply & Run");
+    editor.redraw();
+    values.region = "US";
+    editor.redraw();
+    pending.resolve(definitions);
+    await Bun.sleep(0);
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
 });
