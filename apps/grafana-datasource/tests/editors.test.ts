@@ -1512,6 +1512,47 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
   return { props, commits, runs, redraw, close: () => { draft?.hooks.unmount(); formula?.unmount(); author.unmount(); root.unmount(); } };
 }
 
+test("Builder preserves pinned query options when only the definition selector spelling changes", async () => {
+  const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };
+  for (const query of [
+    { ...baseQuery, aggregations: [{ kind: "avg" as const, groupBy: ["region"] }] },
+    { ...derivedQuery, groupBy: ["region"] },
+  ]) {
+    const pinned: BayouQuery = { ...query, version: { mode: "number", number: 1 }, bucketSeconds: 300, offsetSeconds: 600,
+      filters: [{ label: "region", op: "in", values: ["EU"] }] };
+    const templates = new BayouTemplating(templateService({ source: pinned.definitionId! }));
+    const editor = await targetEditor(pinned, { getDerivedVersions: async () => [historical],
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+    try {
+      editor.redraw();
+      await Bun.sleep(0);
+      choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
+      choose(dropdown(editor.redraw().tree, "bayou-metric"), pinned.definitionId!);
+      expect(editor.commits).toEqual([{ ...pinned, definitionId: "$source" }, pinned]);
+      expect(editor.runs).toEqual(editor.commits);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder grouping-variable edits preserve historical literals before metadata arrives and after discovery fails", async () => {
+  const pending = Promise.withResolvers<BayouDerivedVersionMetadata[]>();
+  const pinned: BayouQuery = { ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["continent", "$split"] };
+  const editor = await targetEditor(pinned, { getDerivedVersions: () => pending.promise,
+    templateOptions: () => [{ value: "$split", label: "$split", group: "Dashboard variables" }] });
+  try {
+    const pendingTree = editor.redraw().tree;
+    expect(text(pendingTree)).toContain("Loading saved equation version…");
+    (control(pendingTree, "Remove Grouping variable $split")!.props.onClick as () => void)();
+    pending.reject(new Error("Discovery failed"));
+    await Bun.sleep(0);
+    const failedTree = editor.redraw().tree;
+    expect(text(failedTree)).toContain("Could not load saved equation version metadata.");
+    choose(dropdown(failedTree, "bayou-derived-group-variable"), "$split");
+    expect(editor.commits).toEqual([{ ...pinned, groupBy: ["continent"] }, pinned]);
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
+});
+
 test("Builder reconciles a derived version's projection, rollup and analysis before committing or running", async () => {
   const historical = Promise.withResolvers<BayouDerivedVersionMetadata[]>();
   const { currentVersion: _, ...shape } = derivedDefinition;
@@ -1748,6 +1789,60 @@ test("Builder reconciles a resolved analysis variable as a definition selection 
       } else expect(editor.runs).toEqual(editor.commits);
     } finally { editor.close(); }
   }
+});
+
+test("Builder repairs a late-resolving definition variable without running under the old source kind", async () => {
+  const variables: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(variables));
+  const editor = await targetEditor({ ...baseQuery, sourceKind: "metric" }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), "$source");
+    const beforeResolution = editor.redraw().tree;
+    expect(text(editor.redraw().shell)).toContain("Unresolved dashboard variable $source");
+    variables.source = derivedDefinition.definitionId;
+    // An existing Builder control can still fire before the next render.
+    choose(dropdown(beforeResolution, "bayou-rollup"), "300");
+    expect(editor.runs).toEqual([]);
+    editor.redraw();
+    const repaired = editor.redraw().tree;
+    expect(editor.commits.at(-1)).toMatchObject({ definitionId: "$source", sourceKind: "derived_metric", version: { mode: "current" }, bucketSeconds: 300 });
+    expect(editor.runs).toEqual([]);
+    choose(dropdown(repaired, "bayou-rollup"), "600");
+    expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+    expect(editor.runs[0]).toMatchObject({ definitionId: "$source", sourceKind: "derived_metric", bucketSeconds: 600 });
+  } finally { editor.close(); }
+});
+
+test("Builder reselecting the same definition variable repairs an incompatible source kind", async () => {
+  const { tree, patches } = await render({ query: { ...baseQuery, sourceKind: "metric", definitionId: "$source" },
+    definitions: mixedDefinitions, resolveTemplate: value => value === "$source" ? derivedDefinition.definitionId : value });
+  choose(dropdown(tree, "bayou-metric"), "$source");
+  expect(patches).toHaveLength(1);
+  expect(patches[0]).toMatchObject({ definitionId: "$source", sourceKind: "derived_metric", version: { mode: "current" } });
+});
+
+test("Builder can select a saved equation with an unavailable current dependency without running it", async () => {
+  const current: BayouDerivedDefinitionMetadata = { ...derivedDefinition,
+    dependencyIssues: [{ slot: 0, alias: "current_input", issue: "unavailable", unavailableReason: "missing_version" }] };
+  const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };
+  const editor = await targetEditor(baseQuery, { getQueryDefinitions: async () => [...definitions, current], getDerivedVersions: async () => [historical] });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-metric"), current.definitionId);
+    expect(editor.commits.at(-1)).toMatchObject({ definitionId: current.definitionId, sourceKind: "derived_metric", version: { mode: "current" } });
+    expect(editor.runs).toEqual([]);
+    const blocked = editor.redraw().tree;
+    expect(elements(blocked, "p").filter(node => node.props.role === "alert").map(text))
+      .toContain("Input current_input cannot be queried: its pinned source is unavailable (missing_version).");
+    choose(dropdown(blocked, "bayou-rollup"), "300");
+    expect(editor.runs).toEqual([]);
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    await Bun.sleep(0);
+    expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+    expect(editor.runs[0]).toMatchObject({ definitionId: current.definitionId, version: { mode: "number", number: 1 } });
+    expect(text(editor.redraw().tree)).not.toContain("its pinned source is unavailable");
+  } finally { editor.close(); }
 });
 
 test("Builder rejects unavailable historical dependencies but allows intact historical pins", async () => {
