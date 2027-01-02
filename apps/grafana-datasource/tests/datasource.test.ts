@@ -631,7 +631,7 @@ test("panel substitutions run before namespace validation and use repeated-panel
   const { BayouDataSource } = await import("../src/datasource");
   const { backend, requests } = recordingBackend();
   const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, backend,
-    templateService({ namespace: PLATFORM, metric: "definition", region: ["us", "eu"] }));
+    templateService({ namespace: PLATFORM.toUpperCase(), metric: "definition", region: ["us", "eu"] }));
   const target = { refId: "A", namespaceId: "$namespace", definitionId: "$metric", aggregations: [{ kind: "sum" as const }],
     filters: [{ label: "region", op: "in" as const, values: ["$region"] }] };
   const range = { from: { toDate: () => from }, to: { toDate: () => to } };

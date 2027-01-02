@@ -1,4 +1,7 @@
 import { expect, mock, test } from "bun:test";
+import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
+import { EditorState, type TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { labelDiscoveryKey } from "../src/session";
@@ -6,14 +9,60 @@ import { labelDiscoveryKey } from "../src/session";
 import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuery } from "../src/types";
 
 type ElementNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+// Stateful shallow rendering for the Code editor only. CodeMirror and Grafana
+// remain boundary nodes; effect cleanup runs when a keyed draft is replaced.
+class EditorHooks {
+  private slots: unknown[] = [];
+  private effects = new Map<number, { deps: readonly unknown[]; cleanup?: () => void }>();
+  private next = 0;
+  private renderAgain = false;
+  private queued: Array<() => void> = [];
+  state(initial: unknown) {
+    const index = this.next++;
+    if (!(index in this.slots)) this.slots[index] = typeof initial === "function" ? initial() : initial;
+    return [this.slots[index], (value: unknown) => {
+      this.slots[index] = typeof value === "function" ? value(this.slots[index]) : value;
+      this.renderAgain = true;
+    }];
+  }
+  ref(current: unknown) {
+    const index = this.next++;
+    return this.slots[index] ??= { current };
+  }
+  effect(effect: () => void | (() => void), deps: readonly unknown[]) {
+    const index = this.next++;
+    const previous = this.effects.get(index);
+    if (!previous || deps.some((dep, i) => dep !== previous.deps[i])) this.queued.push(() => {
+      previous?.cleanup?.();
+      this.effects.set(index, { deps, cleanup: effect() || undefined });
+    });
+  }
+  render(component: () => unknown) {
+    let result: unknown;
+    do {
+      this.next = 0;
+      this.renderAgain = false;
+      this.queued = [];
+      activeHooks = this;
+      try { result = component(); } finally { activeHooks = undefined; }
+    } while (this.renderAgain);
+    for (const effect of this.queued) effect();
+    return result;
+  }
+  unmount() { for (const { cleanup } of this.effects.values()) cleanup?.(); }
+}
+let activeHooks: EditorHooks | undefined;
+const editorEffect = (effect: () => void | (() => void), deps: readonly unknown[]) => activeHooks?.effect(effect, deps);
+
 mock.module("react", () => ({
   default: {
-    useState: (initial: unknown) => [typeof initial === "function" ? initial() : initial, () => {}],
-    useRef: (current: unknown) => ({ current }),
-    useEffect: () => {},
+    useState: (initial: unknown) => activeHooks?.state(initial) ?? [typeof initial === "function" ? initial() : initial, () => {}],
+    useRef: (current: unknown) => activeHooks?.ref(current) ?? { current },
+    useEffect: editorEffect,
+    useLayoutEffect: editorEffect,
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): unknown => {
       const flattened = children.flat(Number.POSITIVE_INFINITY);
-      if (typeof type === "function") return type({ ...(props ?? {}), children: flattened });
+      if (typeof type === "function" && !(activeHooks && ["CodeDraft", "BayouCodeInput"].includes(type.name))) return type({ ...(props ?? {}), children: flattened });
       return { type, props: props ?? {}, children: flattened } satisfies ElementNode;
     },
   },
@@ -109,7 +158,7 @@ const derivedQuery: BayouQuery = {
 };
 
 type FormProps = Parameters<typeof import("../src/editors").QueryEditorForm>[0];
-type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<string | null> };
+type Harness = { tree: unknown; patches: Array<Partial<BayouQuery>>; requested: string[]; explorer: unknown[]; editing: Array<number | null> };
 type Dropdown = ElementNode & { props: { id: string; options: Array<{ value: string; label?: string; description?: string; group?: string }>; onChange(option: { value: string }): void } };
 
 /** Each dropdown is addressed by the id its label points at. */
@@ -134,7 +183,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
   const patches: Array<Partial<BayouQuery>> = [];
   const requested: string[] = [];
   const explorer: unknown[] = [];
-  const editing: Array<string | null> = [];
+  const editing: Array<number | null> = [];
   const form: FormProps = {
     namespaces: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0f001", name: "default", isDefault: true }],
     namespacesLoading: false,
@@ -145,13 +194,13 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     loadingLabels: new Set(),
     labelErrors: new Map(),
     explorer: { open: false, search: "" },
-    editing: null,
+    editingFunctionIndex: null,
     onPatch: (patch) => patches.push(patch),
     onNamespace: () => {},
     onRetryNamespaces: () => {},
     onRetryDefinitions: () => {},
     onLoadLabelValues: (label) => requested.push(label),
-    onEditing: (kind) => editing.push(kind),
+    onEditingFunction: (index) => editing.push(index),
     onExplorer: (changes) => explorer.push(changes),
     ...overrides,
     labelValues: overrides.labelValues ?? new Map(Object.entries(overrides.discoveredValues ?? {}).map(([label, values]) =>
@@ -161,7 +210,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     datasource: { getNamespaces: async () => form.namespaces, getQueryDefinitions: async () => form.definitions,
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
     range: () => ({ from: new Date(0), to: new Date(1) }), variables: form.templateOptions ?? [], templateContext: "",
-    apply: () => {}, builder: () => QueryEditorForm(form),
+    apply: () => undefined, builder: () => QueryEditorForm(form),
   });
   return { tree, patches, requested, explorer, editing };
 }
@@ -174,6 +223,213 @@ const baseQuery: BayouQuery = {
   aggregations: [{ kind: "sum" }],
   filters: [],
 };
+
+async function codeEditor() {
+  const { BayouQLEditor } = await import("../src/code-editor");
+  const namespace = { id: baseQuery.namespaceId!, name: "Production", isDefault: true };
+  const alternate = { id: "018f47a8-20cf-7af7-8f14-4fe57df0ffff", name: "Staging", isDefault: false };
+  const [definition] = definitions;
+  const other = { ...definition!, name: "Staging metric", namespaceId: alternate.id };
+  let available = [definition!, other];
+  const applied: BayouQuery[] = [];
+  const props: Parameters<typeof BayouQLEditor>[0] = {
+    target: baseQuery, catalog: { namespaces: [namespace, alternate], definitions: [definition!] },
+    datasource: { getNamespaces: async () => [namespace, alternate], getQueryDefinitions: async id => available.filter(item => item.namespaceId === id),
+      getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
+    range: () => ({ from: new Date(0), to: new Date(1) }), variables: [], templateContext: "",
+    apply: target => {
+      props.target = { ...target, refId: props.target.refId };
+      applied.push(props.target);
+      return props.target;
+    },
+    builder: () => null,
+  };
+  const root = new EditorHooks();
+  let child: { hooks: EditorHooks; key: unknown } | undefined;
+  let tree: unknown;
+  let code: unknown;
+  function redraw() {
+    tree = root.render(() => BayouQLEditor(props));
+    const node = (tree as ElementNode).children.find(item => item && typeof (item as ElementNode).type === "function") as ElementNode | undefined;
+    if (!node || child?.key !== node.props.key) {
+      child?.hooks.unmount();
+      child = node && { hooks: new EditorHooks(), key: node.props.key };
+    }
+    code = child && node && child.hooks.render(() => (node.type as (props: unknown) => unknown)(node.props));
+  }
+  function click(label: string) {
+    const button = [...elements(tree, "button"), ...elements(code, "button")].find(node => text(node) === label);
+    expect(button).toBeDefined();
+    expect(button?.props.disabled).not.toBe(true);
+    (button!.props.onClick as () => void)();
+    redraw();
+  }
+  function input() {
+    return (code as ElementNode).children.find(item => item && typeof (item as ElementNode).type === "function") as ElementNode;
+  }
+  redraw();
+  return { props, applied, alternate, other, redraw, click, input, edit: (source: string) => {
+    (input().props.onEdit as (source: string) => void)(source);
+    redraw();
+  }, text: () => `${text(tree)} ${text(code)}`, replaceCatalog: (next: BayouDefinitionMetadata[]) => { available = next; },
+  close: () => { child?.hooks.unmount(); root.unmount(); } };
+}
+
+test("Code blocks a dirty draft and in-flight Apply when Grafana replaces its target", async () => {
+  const editor = await codeEditor();
+  try {
+    editor.click("Code");
+    const validDraft = 'namespace "Production" metric login_latency select avg()';
+    editor.edit(validDraft);
+    const delayed = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    editor.props.datasource.getQueryDefinitions = () => delayed.promise;
+    editor.click("Apply & Run");
+    // Same refId, different query. A different refId is not required to conflict.
+    editor.props.target = { ...baseQuery, aggregations: [{ kind: "max" }] };
+    editor.redraw();
+    delayed.resolve(definitions);
+    await Bun.sleep(0);
+    expect(editor.applied).toEqual([]);
+    expect(editor.text()).toContain("cannot be applied here");
+    expect(editor.text()).toContain(validDraft);
+    editor.click("Discard Draft & Load Current Target");
+    expect(editor.input().props.source).toContain("select max()");
+  } finally { editor.close(); }
+});
+
+test("Code resets a clean draft on host or datasource replacement and never reuses the old completion context", async () => {
+  const editor = await codeEditor();
+  try {
+    editor.click("Code");
+    const previousContext = editor.input().props.completionContext;
+    editor.props.target = { ...baseQuery, refId: "B", aggregations: [{ kind: "count" }] };
+    editor.redraw();
+    expect(editor.input().props.source).toContain("select count()");
+    expect(editor.input().props.completionContext).not.toBe(previousContext);
+    const replacementContext = editor.input().props.completionContext;
+    editor.props.datasource = { ...editor.props.datasource };
+    editor.redraw();
+    expect(editor.input().props.completionContext).not.toBe(replacementContext);
+    editor.edit('namespace "Production" metric login_latency select last()');
+    editor.props.datasource = { ...editor.props.datasource };
+    editor.redraw();
+    expect(editor.text()).toContain("cannot be applied here");
+  } finally { editor.close(); }
+});
+
+test("Format retains the newly authored namespace's names and preserves @current until Apply", async () => {
+  const editor = await codeEditor();
+  try {
+    editor.click("Code");
+    editor.edit('namespace "Staging" let A = metric "Staging metric" @current select sum() formula A');
+    editor.click("Format");
+    await Bun.sleep(0);
+    editor.redraw();
+    expect(editor.input().props.source).toContain('@current select sum()');
+    const reassigned = { ...editor.other, definitionId: definitions[1]!.definitionId };
+    editor.replaceCatalog([{ ...editor.other, name: "Renamed" }, reassigned]);
+    editor.click("Apply & Run");
+    await Bun.sleep(0);
+    editor.redraw();
+    expect(editor.applied).toEqual([]);
+    expect(editor.text()).toContain("now identifies a different source");
+    const updated = { ...editor.other, kind: "metric" as const, currentVersion: 4,
+      versions: [{ definitionId: editor.other.definitionId, sourceVersionId: editor.other.definitionId, version: 4, granularitySeconds: 60, labels, valueType: "numeric" as const }] };
+    editor.replaceCatalog([updated]);
+    const staleDiscovery = editor.input().props.completionContext;
+    editor.click("Apply & Run");
+    await Bun.sleep(0);
+    editor.redraw();
+    expect(editor.applied[0]?.equation?.inputs[0]?.version).toBe(4);
+    expect(editor.input().props.source).toContain('@4 select sum()');
+    expect(editor.input().props.completionContext).not.toBe(staleDiscovery);
+  } finally { editor.close(); }
+});
+
+test("accepting a named catalog completion guards its definition identity on Apply", async () => {
+  const editor = await codeEditor();
+  try {
+    editor.click("Code");
+    const prefix = 'namespace "Staging" metric ';
+    let state = EditorState.create({ doc: `${prefix}Stag select sum()`, selection: { anchor: prefix.length + 4 } });
+    editor.edit(state.doc.toString());
+    const complete = editor.input().props.complete as CompletionSource;
+    const result = await complete(new CompletionContext(state, state.selection.main.head, true));
+    const choice = result?.options.find(option => option.label === editor.other.name);
+    if (!choice || typeof choice.apply !== "function") throw new Error("Expected a named catalog completion");
+    const view = { get state() { return state; }, dispatch(update: TransactionSpec) {
+      state = state.update(update).state;
+      (editor.input().props.onEdit as (value: string) => void)(state.doc.toString());
+    } } as unknown as EditorView;
+    choice.apply(view, choice, result!.from, result!.to!);
+    editor.redraw();
+    expect(editor.input().props.source).toBe(`${prefix}"Staging metric" select sum()`);
+    editor.replaceCatalog([{ ...editor.other, definitionId: definitions[1]!.definitionId }]);
+    editor.click("Apply & Run");
+    await Bun.sleep(0);
+    editor.redraw();
+    expect(editor.applied).toEqual([]);
+    expect(editor.text()).toContain("now identifies a different source");
+  } finally { editor.close(); }
+});
+
+test("Apply replaces cached lint and completion metadata with the newly published version", async () => {
+  const editor = await codeEditor();
+  try {
+    editor.click("Code");
+    const prefix = 'namespace "Staging" metric "Staging metric" @';
+    const versionChoices = async () => {
+      const complete = editor.input().props.complete as CompletionSource;
+      const result = await complete(new CompletionContext(EditorState.create({ doc: prefix }), prefix.length, true));
+      return result?.options.map(option => option.label);
+    };
+    editor.edit(`${prefix}4 select sum()`);
+    expect(await versionChoices()).not.toContain("4");
+    await Bun.sleep(320);
+    editor.redraw();
+    expect(editor.text()).toContain("Selected metric version is unavailable");
+    editor.replaceCatalog([{ ...editor.other, kind: "metric", currentVersion: 4,
+      versions: [{ definitionId: editor.other.definitionId, sourceVersionId: editor.other.definitionId, version: 4, granularitySeconds: 60, labels, valueType: "numeric" }] }]);
+    editor.click("Apply & Run");
+    await Bun.sleep(0);
+    editor.redraw();
+    expect(editor.applied[0]?.version).toEqual({ mode: "number", number: 4 });
+    expect(await versionChoices()).toContain("4");
+    await Bun.sleep(320);
+    editor.redraw();
+    expect(editor.text()).not.toContain("Selected metric version is unavailable");
+    expect(editor.input().props.diagnostics).toEqual([]);
+  } finally { editor.close(); }
+});
+
+test("Builder disables pinned copy only for active selector templates", async () => {
+  const equation = { expression: "A", inputs: [{ slot: 0, definitionId: 'prefix-$metric', version: 1, aggregation: { kind: "sum" as const }, filters: [], groupBy: [] }] };
+  for (const query of [{ ...baseQuery, namespaceId: "$namespace" }, { ...baseQuery, definitionId: "$metric" }, { ...baseQuery, sourceKind: "inline_equation" as const, equation }]) {
+    const { tree } = await render({ query });
+    expect(elements(tree, "button").find(node => text(node) === "Copy Pinned IDs")?.props.disabled).toBe(true);
+    expect(elements(tree, "button").find(node => text(node) === "Show Pinned IDs")).toBeUndefined();
+    expect(text(tree)).toContain("Replace selector variables to copy pinned IDs");
+  }
+  const { tree } = await render({ query: { ...baseQuery, equation, filters: [{ label: "region", op: "in", values: ["$region"] }] } });
+  expect(elements(tree, "button").find(node => text(node) === "Copy Pinned IDs")?.props.disabled).toBe(false);
+});
+
+test("Builder independently edits and removes repeated functions and keeps them when adding one", async () => {
+  const aggregations = [{ kind: "sum" as const, groupBy: ["region"] }, { kind: "sum" as const, groupBy: ["platform"] }];
+  const { tree, editing, patches } = await render({ query: { ...baseQuery, aggregations }, editingFunctionIndex: 1 });
+  const edit = elements(tree, "button").filter(node => node.props["aria-label"] === "Edit sum");
+  expect(edit.map(node => node.props["aria-expanded"])).toEqual([false, true]);
+  (edit[0]!.props.onClick as () => void)();
+  expect(editing.at(-1)).toBe(0);
+  (control(tree, "Group sum by region")!.props.onClick as () => void)();
+  expect(patches.at(-1)?.aggregations).toEqual([aggregations[0], { kind: "sum", groupBy: ["region", "platform"] }]);
+  (elements(tree, "button").filter(node => node.props["aria-label"] === "Remove sum")[1]!.props.onClick as () => void)();
+  expect(patches.at(-1)?.aggregations).toEqual([aggregations[0]]);
+  choose(dropdown(tree, "bayou-add-function"), "max");
+  expect(patches.at(-1)?.aggregations?.filter(fn => fn.kind === "sum")).toEqual(aggregations);
+  const full = await render({ query: { ...baseQuery, aggregations: Array.from({ length: 11 }, () => aggregations[0]!) } });
+  expect(dropdown(full.tree, "bayou-add-function").props.disabled).toBe(true);
+});
 
 test("catalog granularity switches between entire-range stats and time series", async () => {
   for (const query of [baseQuery, derivedQuery]) {
@@ -362,11 +618,11 @@ test("each function label authors its own percentiles and grouping keys", async 
   expect(text(closed.tree)).not.toContain("p99.9");
   expect(control(closed.tree, "Edit percentiles")!.props["aria-expanded"]).toBe(false);
   (control(closed.tree, "Edit percentiles")!.props.onClick as () => void)();
-  expect(closed.editing.at(-1)).toBe("percentiles");
+  expect(closed.editing.at(-1)).toBe(0);
 
   const open = await render({
     query: { ...baseQuery, aggregations: [{ kind: "percentiles", values: [0.5], groupBy: ["region"] }] },
-    editing: "percentiles",
+    editingFunctionIndex: 0,
   });
   expect(text(open.tree)).toContain("percentiles(0.5; region)");
   expect(control(open.tree, "Remove percentile 0.5")!.props.disabled).toBe(true);
@@ -381,7 +637,7 @@ test("each function label authors its own percentiles and grouping keys", async 
   // A scalar function takes grouping keys alone, and only its own.
   const scalar = await render({
     query: { ...baseQuery, aggregations: [{ kind: "max", groupBy: ["region", "platform"] }, { kind: "percentiles", values: [0.99] }] },
-    editing: "max",
+    editingFunctionIndex: 0,
   });
   expect(text(scalar.tree)).toContain("max(region, platform)");
   expect(text(scalar.tree)).not.toContain("Group by region, platform");
@@ -390,7 +646,7 @@ test("each function label authors its own percentiles and grouping keys", async 
   (control(scalar.tree, "Ungroup max by region")!.props.onClick as () => void)();
   expect(scalar.patches.at(-1)).toEqual({ aggregations: [{ kind: "max", groupBy: ["platform"] }, { kind: "percentiles", values: [0.99] }] });
 
-  const unlabelled = await render({ query: { ...baseQuery, definitionId: definitions[1]!.definitionId }, editing: "sum" });
+  const unlabelled = await render({ query: { ...baseQuery, definitionId: definitions[1]!.definitionId }, editingFunctionIndex: 0 });
   expect(text(unlabelled.tree)).toContain("Metric declares no labels");
 });
 
@@ -1004,24 +1260,24 @@ test("sampling is an advanced per-query Auto/Off choice and disabled for range s
 
 test("function ranking is visible, bounded, and survives grouping/percentile edits", async () => {
   const query: BayouQuery = { ...baseQuery, aggregations: [{ kind: "percentiles", values: [0.5, 0.99], groupBy: ["region"] }] };
-  const all = await render({ query, editing: "percentiles" });
-  dropdown(all.tree, "ranking-A-percentiles-show").props.onChange({ value: "top" });
+  const all = await render({ query, editingFunctionIndex: 0 });
+  dropdown(all.tree, "ranking-A-0-percentiles-show").props.onChange({ value: "top" });
   expect(all.patches.at(-1)?.aggregations?.[0]?.ranking).toEqual({ direction: "top", limit: 10, by: "range", percentile: 0.99 });
-  const ranked = await render({ query: { ...query, ...all.patches.at(-1) }, editing: "percentiles" });
+  const ranked = await render({ query: { ...query, ...all.patches.at(-1) }, editingFunctionIndex: 0 });
   expect(text(ranked.tree)).toContain("Top 10 by p99 · entire range");
   expect(text(ranked.tree)).toContain("All selected percentiles stay together.");
-  const count = elements(ranked.tree, "input").find(node => node.props.id === "ranking-A-percentiles-count")!;
+  const count = elements(ranked.tree, "input").find(node => node.props.id === "ranking-A-0-percentiles-count")!;
   (count.props.onBlur as (event: { target: { value: string } }) => void)({ target: { value: "501" } });
   expect(ranked.patches).toHaveLength(0);
   (count.props.onBlur as (event: { target: { value: string } }) => void)({ target: { value: "7" } });
   expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.limit).toBe(7);
-  dropdown(ranked.tree, "ranking-A-percentiles-percentile").props.onChange({ value: "0.5" });
+  dropdown(ranked.tree, "ranking-A-0-percentiles-percentile").props.onChange({ value: "0.5" });
   expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.percentile).toBe(0.5);
   (elements(ranked.tree, "button").find(node => node.props["aria-label"] === "Group percentiles by platform")!.props.onClick as () => void)();
   expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.limit).toBe(10);
   (elements(ranked.tree, "button").find(node => node.props["aria-label"] === "Remove percentile 0.99")!.props.onClick as () => void)();
   expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking?.percentile).toBe(0.5);
-  dropdown(ranked.tree, "ranking-A-percentiles-show").props.onChange({ value: "all" });
+  dropdown(ranked.tree, "ranking-A-0-percentiles-show").props.onChange({ value: "all" });
   expect(ranked.patches.at(-1)?.aggregations?.[0]?.ranking).toBeUndefined();
 });
 

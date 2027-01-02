@@ -1,5 +1,5 @@
 import React from "react";
-import { autocompletion, type CompletionSource } from "@codemirror/autocomplete";
+import { autocompletion, closeCompletion, type CompletionSource } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { defaultHighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
@@ -40,6 +40,7 @@ type CodeInputProps = {
   onEdit(source: string): void;
   onApply(): void;
   complete: CompletionSource;
+  completionContext: object;
 };
 
 export function BayouCodeInput(props: CodeInputProps) {
@@ -55,7 +56,11 @@ export function BayouCodeInput(props: CodeInputProps) {
         bayouLanguage, syntaxHighlighting(defaultHighlightStyle), editorTheme,
         lineNumbers(), highlightActiveLine(), lintGutter(), history(),
         EditorView.contentAttributes.of({ "aria-label": "BayouQL", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
-        autocompletion({ override: [(context) => live.current.complete(context)], maxRenderedOptions: 24, activateOnTyping: true }),
+        autocompletion({ override: [async context => {
+          const { complete, completionContext } = live.current;
+          const result = await complete(context);
+          return live.current.completionContext === completionContext ? result : null;
+        }], maxRenderedOptions: 24, activateOnTyping: true }),
         keymap.of([{ key: "Mod-Enter", run: () => { live.current.onApply(); return true; } }, ...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === "bayouql.sync")) {
@@ -72,6 +77,9 @@ export function BayouCodeInput(props: CodeInputProps) {
     if (!view || props.source === view.state.doc.toString()) return;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.source }, userEvent: "bayouql.sync" });
   }, [props.source]);
+  React.useEffect(() => {
+    if (editor.current) closeCompletion(editor.current);
+  }, [props.completionContext]);
   React.useEffect(() => {
     const view = editor.current;
     if (view) view.dispatch(setDiagnostics(view.state, props.diagnostics));

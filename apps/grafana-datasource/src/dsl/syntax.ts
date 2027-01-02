@@ -3,7 +3,7 @@ import type { AnalysisOperation } from "../../../web/lib/query/analysis-contract
 import type { SeriesRanking } from "../../../web/lib/query/ranking";
 import { compileFormulaExpression } from "../../../web/lib/derived/expression";
 import { SCALAR_KINDS } from "../contract";
-import { hasTemplate } from "../templating";
+import { hasTemplate, isSelectorUuid } from "../templating";
 import type { BayouAggregation, BayouVersion } from "../types";
 
 export type BayouQLSpan = { start: number; end: number };
@@ -11,7 +11,7 @@ export type BayouQLDiagnostic = { message: string; span: BayouQLSpan };
 export type BayouQLResult<T> = { ok: true; value: T } | { ok: false; diagnostics: BayouQLDiagnostic[] };
 export const MAX_BAYOUQL_LENGTH = 32768;
 const MAX_TOKENS = 4096;
-const MAX_METRIC_FUNCTIONS = 11;
+export const MAX_METRIC_FUNCTIONS = 11;
 
 export type Located<T> = { value: T; span: BayouQLSpan };
 export type Selector = { kind: "name" | "id" | "variable"; value: string; span: BayouQLSpan };
@@ -46,7 +46,6 @@ const tokenPatterns = {
   word: /[A-Za-z_][A-Za-z_0-9]*/y,
 };
 export const bareVariable = /^(?:\$\w+|\$\{[^}]+\}|\[\[[^\]]+\]\])$/;
-export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const number = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const TIME_TAIL = ["every", "range", "offset", "legend", "sampling"];
 
@@ -157,10 +156,10 @@ class Parser {
     const id = this.accept("id");
     if (id) {
       this.expect("(");
-      if (this.token.kind !== "string" || (!uuid.test(this.token.value) && !hasTemplate(this.token.value))) this.fail('Expected a quoted UUID or dashboard template in id("…")');
+      if (this.token.kind !== "string" || (!isSelectorUuid(this.token.value) && !hasTemplate(this.token.value))) this.fail('Expected a quoted UUID or dashboard template in id("…")');
       const value = this.take().value;
       this.expect(")");
-      return { kind: uuid.test(value) ? "id" : "variable", value, span: this.extent(id.span) };
+      return { kind: isSelectorUuid(value) ? "id" : "variable", value, span: this.extent(id.span) };
     }
     const variable = this.token.kind === "variable";
     if (!variable && this.token.kind !== "word" && this.token.kind !== "string") this.fail("Expected a catalog name, id(\"UUID\"), or dashboard variable");

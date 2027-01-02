@@ -4,7 +4,8 @@ import { BayouCodeInput } from "./code-input";
 import { BAYOUQL_FUNCTIONS, bayouQLCompletion } from "./code-completion";
 import { draftDiscovery, prepareBayouQL, type CodeAuthoringSources } from "./code-authoring";
 import { formatBayouQL, parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic } from "./dsl";
-import type { AppliedCodeCatalog } from "./session";
+import { codeDraftTargetKey, type AppliedCodeCatalog } from "./session";
+import { hasTemplate } from "./templating";
 import type { BayouQuery } from "./types";
 
 const h = React.createElement;
@@ -25,10 +26,13 @@ type Props = {
   variables: readonly { value: string; label?: string }[];
   templateContext: string;
   range(): { from: Date; to: Date };
-  apply(next: BayouQuery, catalog: AppliedCodeCatalog): void;
+  apply(next: BayouQuery, catalog: AppliedCodeCatalog, originKey: string): BayouQuery | undefined;
   builder(): unknown;
 };
-type Draft = { source: string; applied: string; priorCatalog: BayouQLCatalog };
+type Draft = {
+  source: string; applied: string; priorCatalog: BayouQLCatalog;
+  originKey: string; datasource: CodeAuthoringSources; editorGeneration: number; conflict?: true;
+};
 type DraftDiagnostics = { source: string; items: BayouQLDiagnostic[] };
 
 export function BayouQLEditor(props: Props) {
@@ -36,16 +40,33 @@ export function BayouQLEditor(props: Props) {
   const [confirmLeave, setConfirmLeave] = React.useState(false);
   const [identity, showIdentity] = React.useState<"name" | "id">("name");
   const [notice, setNotice] = React.useState("");
-  const preview = formatBayouQL(props.target, { catalog: props.catalog, identity });
+  const targetKey = codeDraftTargetKey(props.target);
+  const activeInputs = props.target.sourceKind === "analysis" ? props.target.analysis?.inputs
+    : props.target.sourceKind === "inline_equation" ? props.target.equation?.inputs : undefined;
+  const definitionIds = props.target.sourceKind === "analysis" || props.target.sourceKind === "inline_equation"
+    ? activeInputs?.map(input => input.definitionId) ?? [] : [props.target.definitionId];
+  const dynamicSelectors = [props.target.namespaceId, ...definitionIds].some(value => value !== undefined && hasTemplate(value));
+  const pinExplanation = "Pinned IDs require a fixed namespace and fixed definitions. Replace selector variables to copy pinned IDs.";
+  const previewIdentity = dynamicSelectors ? "name" : identity;
+  const preview = formatBayouQL(props.target, { catalog: props.catalog, identity: previewIdentity });
   const freshDraft = (): Draft => {
     const readable = formatBayouQL(props.target, { catalog: props.catalog });
     const source = readable.ok ? readable.value : "";
-    return { source, applied: source, priorCatalog: props.catalog };
+    return { source, applied: source, priorCatalog: props.catalog, originKey: targetKey, datasource: props.datasource,
+      editorGeneration: (draft?.editorGeneration ?? 0) + 1 };
   };
   const dirty = !!draft && draft.source !== draft.applied;
+  if (draft && !draft.conflict && (draft.originKey !== targetKey || draft.datasource !== props.datasource)) {
+    // React retries this render before rendering children, so old controls are
+    // never attached to the newly observed target, even before effects run.
+    setDraft(dirty ? { ...draft, conflict: true } : freshDraft());
+    setConfirmLeave(false);
+    return null;
+  }
   const openCode = () => { if (!draft) { setDraft(freshDraft()); setNotice(""); } };
   const leave = () => { setDraft(null); setConfirmLeave(false); setNotice(""); };
   const copy = async (mode: "name" | "id") => {
+    if (mode === "id" && dynamicSelectors) return;
     const value = formatBayouQL(props.target, { catalog: props.catalog, identity: mode });
     if (!value.ok) return;
     try {
@@ -63,37 +84,42 @@ export function BayouQLEditor(props: Props) {
     confirmLeave ? h("div", { role: "status", style: row },
       "Unapplied changes would be lost.",
       button("Discard & Return to Builder", leave), button("Keep Editing", () => setConfirmLeave(false))) : null,
-    draft ? h(CodeDraft, { ...props, draft, setDraft, reset: () => { setDraft(freshDraft()); setConfirmLeave(false); }, onApplied: () => setConfirmLeave(false) }) :
+    draft?.conflict ? h("div", { style: layout },
+      h("p", { role: "alert" }, "Grafana changed this target or datasource. These unapplied edits belong to the previous target and cannot be applied here."),
+      h("pre", { style: previewStyle, tabIndex: 0 }, draft.source),
+      h("div", { style: row }, button("Discard Draft & Load Current Target", () => { setDraft(freshDraft()); setConfirmLeave(false); }))) :
+    draft ? h(CodeDraft, { ...props, key: draft.editorGeneration, draft, setDraft, reset: () => { setDraft(freshDraft()); setConfirmLeave(false); }, onApplied: () => setConfirmLeave(false) }) :
       h("div", { style: layout }, props.builder(),
         h("section", { "aria-label": "BayouQL preview", style: layout },
           h("div", { style: row }, h("strong", null, "BayouQL"),
             button("Copy Names", () => { void copy("name"); }, { disabled: !preview.ok, title: "Copy names where unambiguous" }),
-            button("Copy Pinned IDs", () => { void copy("id"); }, { disabled: !preview.ok, title: "Copy stable namespace and definition IDs; versions remain as selected" }),
-            preview.ok ? button(identity === "name" ? "Show Pinned IDs" : "Show Names", () => showIdentity(identity === "name" ? "id" : "name")) : null),
+            button("Copy Pinned IDs", () => { void copy("id"); }, { disabled: !preview.ok || dynamicSelectors, title: dynamicSelectors ? pinExplanation : "Copy stable namespace and definition IDs; versions remain as selected" }),
+            preview.ok && !dynamicSelectors ? button(identity === "name" ? "Show Pinned IDs" : "Show Names", () => showIdentity(identity === "name" ? "id" : "name")) : null),
+          dynamicSelectors ? h("p", { style: { margin: 0 } }, pinExplanation) : null,
           preview.ok ? h("pre", { style: previewStyle, tabIndex: 0 }, preview.value)
             : h("p", null, preview.diagnostics[0]?.message ?? "Complete the Builder query to preview BayouQL."),
           notice ? h("span", { role: "status" }, notice) : null)));
 }
 
-type DraftProps = Props & { draft: Draft; setDraft(next: Draft): void; reset(): void; onApplied(): void };
+type DraftProps = Props & { draft: Draft; setDraft(next: Draft | ((current: Draft | null) => Draft | null)): void; reset(): void; onApplied(): void };
 
 function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, templateContext, range, apply }: DraftProps) {
-  const [checked, setChecked] = React.useState<DraftDiagnostics | null>(null);
+  const [checked, setChecked] = React.useState<(DraftDiagnostics & { discovery: ReturnType<typeof draftDiscovery>; templateContext: string }) | null>(null);
   const [actionErrors, setActionErrors] = React.useState<DraftDiagnostics | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState("");
-  const [discovery] = React.useState(() => draftDiscovery(datasource));
+  const [discovery, setDiscovery] = React.useState(() => draftDiscovery(datasource));
   const revision = React.useRef(0);
   const pending = React.useRef(false);
-  React.useEffect(() => () => { ++revision.current; }, []);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => () => { ++revision.current; }, []);
+  React.useLayoutEffect(() => {
     if (!draft.source.trim()) return;
     const parsed = parseBayouQL(draft.source);
-    if (!parsed.ok) { setChecked({ source: draft.source, items: parsed.diagnostics }); return; }
+    if (!parsed.ok) { setChecked({ source: draft.source, items: parsed.diagnostics, discovery, templateContext }); return; }
     let cancelled = false;
     const timer = setTimeout(() => {
       void prepareBayouQL(draft.source, datasource, draft.priorCatalog, discovery).then(result => {
-        if (!cancelled) setChecked({ source: draft.source, items: result.ok ? [] : result.diagnostics });
+        if (!cancelled) setChecked({ source: draft.source, items: result.ok ? [] : result.diagnostics, discovery, templateContext });
       });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -115,39 +141,59 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
     setBusy(true);
     setStatus("");
     setActionErrors(null);
-    const result = await prepareBayouQL(draft.source, datasource, draft.priorCatalog);
+    const freshDiscovery = draftDiscovery(datasource);
+    const result = await prepareBayouQL(draft.source, datasource, draft.priorCatalog, freshDiscovery);
     if (ticket !== revision.current) return;
     pending.current = false;
     setBusy(false);
+    setChecked(null);
+    setDiscovery(freshDiscovery);
     if (!result.ok) { setActionErrors({ source: draft.source, items: result.diagnostics }); return; }
-    const { target, catalog, pinned } = result.value;
-    const canonical = formatBayouQL(target, { catalog, identity: pinned ? "id" : "name" });
+    const { target, catalog, pinned, currentInputSlots } = result.value;
+    const canonical = formatBayouQL(target, { catalog, identity: pinned ? "id" : "name",
+      currentInputSlots: action === "format" ? currentInputSlots : undefined });
     if (!canonical.ok) { setActionErrors({ source: draft.source, items: canonical.diagnostics }); return; }
+    const changed = result.value.checkScope();
+    if (changed) { setActionErrors({ source: draft.source, items: [changed] }); return; }
     if (action === "apply") {
-      apply(target, catalog);
-      setDraft({ applied: canonical.value, source: canonical.value, priorCatalog: catalog });
-      setChecked(null);
+      const applied = apply(target, catalog, draft.originKey);
+      if (!applied) return;
+      setDraft({ ...draft, applied: canonical.value, source: canonical.value, priorCatalog: catalog, originKey: codeDraftTargetKey(applied) });
       setStatus("Applied and sent to Grafana to run.");
       onApplied();
     } else {
-      setDraft({ ...draft, source: canonical.value });
-      setChecked(null);
+      setDraft({ ...draft, source: canonical.value, priorCatalog: catalog });
       setStatus("Formatted. Apply & Run to save the changes.");
     }
   }
 
-  const items = actionErrors?.source === draft.source ? actionErrors.items : checked?.source === draft.source ? checked.items : [];
+  const items = actionErrors?.source === draft.source ? actionErrors.items : checked?.source === draft.source && checked.discovery === discovery && checked.templateContext === templateContext ? checked.items : [];
   const diagnostics = items.length === 0 ? emptyDiagnostics : items.map(({ span, message }): Diagnostic => {
     const from = Math.min(span.start, draft.source.length);
     return { from, to: Math.min(Math.max(from, span.end), draft.source.length), severity: "error", message };
   });
   const complete = bayouQLCompletion({ ...discovery, variables,
+    acceptCatalogName: (namespace, definition) => {
+      cancelAction();
+      setDraft(current => {
+        if (!current || current.editorGeneration !== draft.editorGeneration || current.conflict) return current;
+        const { namespaces, definitions } = current.priorCatalog;
+        return { ...current, priorCatalog: {
+          namespaces: [...namespaces.filter(item => item.name !== namespace.name), namespace],
+          definitions: definition === undefined ? definitions : [...definitions.filter(item =>
+            item.namespaceId !== definition.namespaceId || item.kind !== definition.kind || item.name !== definition.name), definition],
+        } };
+      });
+    },
     resolveTemplate: value => datasource.resolveTemplate?.(value) ?? value,
     labelValues: (target, label, valueType) => { const { from, to } = range(); return datasource.getLabelValues(target, label, valueType, from, to); },
   });
   return h("div", { style: layout },
-    h(BayouCodeInput, { source: draft.source, diagnostics, complete, onApply: () => { void act("apply"); },
-      onEdit: source => { cancelAction(); setDraft({ ...draft, source }); } }),
+    h(BayouCodeInput, { source: draft.source, diagnostics, complete, completionContext: discovery, onApply: () => { void act("apply"); },
+      onEdit: source => {
+        cancelAction();
+        setDraft(current => current?.editorGeneration === draft.editorGeneration && !current.conflict ? { ...current, source } : current);
+      } }),
     items.length ? h("div", { role: "status" }, ...items.map(({ span, message }, index) =>
       h("p", { key: index, style: { margin: 0 } }, `Line ${draft.source.slice(0, span.start).split("\n").length}: ${message}`))) : null,
     h("div", { style: row },

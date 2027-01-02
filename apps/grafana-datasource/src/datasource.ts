@@ -111,7 +111,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       return (await this.getNamespaces()).map(({ id, name }) => ({ text: name, value: id }));
     }
     if (!query.namespaceId) return [];
-    const namespaceId = template.scalar(query.namespaceId);
+    const namespaceId = template.selectorId(query.namespaceId);
     const definitions = await this.getQueryDefinitions(namespaceId);
     if (query.queryType === "metrics" || query.queryType === "derived_metrics") {
       const kind = query.queryType === "metrics" ? "metric" : "derived_metric";
@@ -119,7 +119,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         .map(({ name, definitionId }) => ({ text: name, value: definitionId }));
     }
     if (!query.definitionId) return [];
-    const definitionId = template.scalar(query.definitionId);
+    const definitionId = template.selectorId(query.definitionId);
     const definition = definitions.find((item) => item.definitionId === definitionId && item.kind === (query.sourceKind ?? "metric"));
     if (!definition) throw new Error("Variable query definition is unavailable in the selected namespace");
     const metadata = definition.kind === "metric" ? definition.versions.find((version) => version.version === definition.currentVersion) : undefined;

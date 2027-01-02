@@ -30,14 +30,17 @@ for authoring, not a grant to execute. Ambiguous names fail with an ID suggestio
 `@number`, or compatible metric `@all` history. The formatter may use a unique
 name only when the target UUID was found in the supplied catalog snapshot; it
 never chooses a fresh UUID by name to format an existing target. It falls back to
-IDs for missing/ambiguous names and supports ID-only output. When editing text
-generated from a prior catalog, supply that snapshot at Apply so reuse of a name
-by another UUID fails. Pasted name-only text with no prior snapshot is intentionally
-portable and binds in the recipient's authorized catalog.
+IDs for missing/ambiguous names and supports ID-only output. When editing text generated from a prior catalog, use that identity snapshot
+for explicit validation so reuse of a name by another UUID fails. Format and
+accepting named completions supply identities for the names they introduce.
+Pasted name-only text with no prior snapshot is intentionally portable and binds
+in the recipient's authorized catalog. Drafts and pending actions belong to the
+Grafana target and datasource they started from; a dirty draft cannot overwrite
+an externally replaced target.
 
 `@current` remains current for standalone metrics and saved derivations. Chart
 formula and analysis inputs always store a numbered pin; `@current` on a `let`
-input selects that pin at Apply. Numbered saved derived metrics use the requested
+input selects that pin at Apply; Format preserves `@current`. Numbered saved derived metrics use the requested
 version's dimension and granularity metadata, not the current definition's view.
 Input order in a chart formula defines the driver/grouping; letters A–D are stable
 slots, not a sort key. Analysis uses A or A/B in order, and all its inputs share
@@ -59,7 +62,8 @@ can expand to lists, while selectors, filter label names, intervals and offsets
 are scalar. A formula reference must resolve to one finite number. Interpolation
 validates a copy at Apply and then runs as usual with each request's scoped
 variables. No substituted value is pasted into code, and no selected variable
-value is persisted in place of the original reference.
+value is persisted in place of the original reference. The pinned-copy action is
+unavailable when an active namespace or definition selector is templated.
 
 Canonical text has a namespace line, source and function lines (or `let` lines
 and a formula/analysis line), and a time/options line. It quotes catalog names

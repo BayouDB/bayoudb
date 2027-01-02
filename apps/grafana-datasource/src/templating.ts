@@ -9,6 +9,9 @@ const references = () => /\$(\w+)|\$\{([^}]+)\}|\[\[([^\]]+)\]\]/g;
 export const hasTemplate = (value: string): boolean => references().test(value);
 export const MAX_TEMPLATE_VALUES = 50;
 
+export const isSelectorUuid = (value: string): boolean => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+export const canonicalSelectorId = (value: string): string => isSelectorUuid(value) ? value.toLowerCase() : value;
+
 export class BayouTemplating {
   constructor(private readonly service: TemplateSrv, private readonly scopedVars: ScopedVars = {}) {}
 
@@ -41,6 +44,10 @@ export class BayouTemplating {
     return values[0]!;
   }
 
+  selectorId(value: string): string {
+    return canonicalSelectorId(this.scalar(value));
+  }
+
   list(values: string[], limit = MAX_TEMPLATE_VALUES): string[] {
     const result = [...new Set(values.flatMap((value) => this.values(value, limit)))];
     if (result.length > limit) throw new Error(`Template expands to more than ${limit} values`);
@@ -63,7 +70,7 @@ export class BayouTemplating {
 
   query(target: BayouQuery): BayouQuery {
     const offset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.scalar(value) : value);
-    const scoped = { ...target, offsetSeconds: target.sourceKind === "analysis" ? undefined : offset(target.offsetSeconds), namespaceId: target.namespaceId === undefined ? undefined : this.scalar(target.namespaceId) };
+    const scoped = { ...target, offsetSeconds: target.sourceKind === "analysis" ? undefined : offset(target.offsetSeconds), namespaceId: target.namespaceId === undefined ? undefined : this.selectorId(target.namespaceId) };
     const interval = (value: number | string | undefined) => target.timeMode === "range" ? undefined
       : bucketSeconds(typeof value === "string" ? this.scalar(value) : value);
     // Switching editor modes retains the other mode's draft. Only the active
@@ -74,7 +81,7 @@ export class BayouTemplating {
         bucketSeconds: interval(target.analysis.bucketSeconds),
         name: target.analysis.name === undefined ? undefined : this.service.replace(target.analysis.name, this.scopedVars, "text"),
         inputs: target.analysis.inputs.map(input => ({ ...input, offsetSeconds: offset(input.offsetSeconds),
-          definitionId: input.definitionId === undefined ? undefined : this.scalar(input.definitionId),
+          definitionId: input.definitionId === undefined ? undefined : this.selectorId(input.definitionId),
           filters: this.filters(input.filters), groupBy: this.list(input.groupBy) })),
       } };
     }
@@ -85,14 +92,14 @@ export class BayouTemplating {
         expression: this.expression(target.equation.expression),
         name: target.equation.name === undefined ? undefined : this.service.replace(target.equation.name, this.scopedVars, "text"),
         inputs: target.equation.inputs.map((input) => ({ ...input, offsetSeconds: offset(input.offsetSeconds),
-          definitionId: input.definitionId === undefined ? undefined : this.scalar(input.definitionId),
+          definitionId: input.definitionId === undefined ? undefined : this.selectorId(input.definitionId),
           filters: this.filters(input.filters), groupBy: this.list(input.groupBy) })),
       } };
     }
     return {
       ...scoped,
       bucketSeconds: interval(target.bucketSeconds),
-      definitionId: target.definitionId === undefined ? undefined : this.scalar(target.definitionId),
+      definitionId: target.definitionId === undefined ? undefined : this.selectorId(target.definitionId),
       filters: target.filters && this.filters(target.filters),
       groupBy: target.sourceKind === "derived_metric" && target.groupBy ? this.list(target.groupBy) : target.groupBy,
       aggregations: target.sourceKind === "derived_metric" ? target.aggregations : target.aggregations?.map((aggregation) => ({ ...aggregation,

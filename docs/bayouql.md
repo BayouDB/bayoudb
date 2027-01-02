@@ -1,6 +1,6 @@
 # BayouQL in Grafana
 
-BayouQL is a text editor for one BayouDB query target. Start with a working query in **Builder**, switch to **Code**, and change the function or grouping. Use **Apply & Run** (Ctrl/Cmd+Enter) to update the panel. Switch back to Builder to refine it visually. Grafana saves the **last applied target**, not the draft in the editor. Formatting and reopening regenerate text; custom whitespace isn't part of the dashboard contract.
+BayouQL is a text editor for one BayouDB query target. Start with a working query in **Builder**, switch to **Code**, and change the function or grouping. Use **Apply & Run** (Ctrl/Cmd+Enter) to update the panel. Switch back to Builder to refine it visually. Grafana saves the **last applied target**, not the draft in the editor. Formatting and reopening regenerate text; custom whitespace isn't part of the dashboard contract. If Grafana replaces the target or datasource, a draft with unapplied edits remains visible for copying but can't be applied to the replacement. Discard it to load the current target.
 
 ```text
 namespace "production"
@@ -15,7 +15,7 @@ This draws one overall average and both percentiles for the ten services with th
 
 Copy readable names to share a query with someone who has matching metrics. Paste into Code and review the namespace, variables and time picker before running. The recipient's datasource, catalog permissions and time range apply. BayouQL doesn't include credentials or the dashboard layout.
 
-Copy with IDs when the exact source matters. Pinning an ID does **not** pin its version. For example, this target always selects version 3, even when another version is published:
+Use **Copy Pinned IDs** when the exact source matters. This action is unavailable while the namespace or any active definition selector uses a dashboard variable; use **Copy Names** to share the dynamic query. Variables in filters and other non-selector fields are not pinned. Pinning an ID does **not** pin its version. For example, this target always selects version 3, even when another version is published:
 
 ```text
 namespace id("550e8400-e29b-41d4-a716-446655440000")
@@ -55,7 +55,7 @@ formula (A - B) / B * 100
 every 15m legend "Change vs last week (%)"
 ```
 
-Declare up to four distinct slots A–D. Each input selects one base metric version and one scalar aggregation (a single percentile is fine). Use an explicit version for each input. The first input determines the result groups; the others can use subsets. Parentheses and arithmetic use the same rules as Builder. No cross-namespace joins or SQL are evaluated.
+Declare up to four distinct slots A–D. Each input selects one base metric version and one scalar aggregation (a single percentile is fine). Each `let` input needs `@number` (for example, `@3`) or `@current`. Format keeps `@current` as written; Apply resolves it to a numbered pin. Standalone `metric` and `derived` queries using `@current` continue to follow newly published versions. The first input determines the result groups; the others can use subsets. Parentheses and arithmetic use the same rules as Builder. No cross-namespace joins or SQL are evaluated.
 
 ## Analyses
 
@@ -67,7 +67,7 @@ analysis slo(A, B) burn_rate objective 0.999
 every 5m
 ```
 
-Analysis inputs use the same grouping in the same order. Choose the operation that matches the inputs:
+Analysis uses the same `let` version rules as formulas. Its inputs use the same grouping in the same order. Choose the operation that matches the inputs:
 
 | Operation | Inputs and options |
 | --- | --- |

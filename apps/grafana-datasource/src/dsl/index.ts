@@ -4,7 +4,7 @@ import type { BayouQuery } from "../types";
 
 export { bindBayouQL, type BayouQLBindingContext, type BayouQLCatalog } from "./bind";
 export { formatBayouQL, normalizeBayouQLTarget, type BayouQLFormatOptions } from "./format";
-export { MAX_BAYOUQL_LENGTH, parseBayouQL, type BayouQLAst, type BayouQLDiagnostic, type BayouQLResult, type BayouQLSpan } from "./syntax";
+export { MAX_BAYOUQL_LENGTH, MAX_METRIC_FUNCTIONS, parseBayouQL, type BayouQLAst, type BayouQLDiagnostic, type BayouQLResult, type BayouQLSpan } from "./syntax";
 
 export async function compileBayouQL(text: string, context: BayouQLBindingContext): Promise<BayouQLResult<BayouQuery>> {
   const parsed = parseBayouQL(text);

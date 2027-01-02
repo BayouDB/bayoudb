@@ -2,16 +2,17 @@ import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
 import { buildAnalysisApiRequest } from "./analysis";
-import { QueryValidationError } from "../../web/lib/query/contract";
+import { MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
 import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
 import { FormulaAutoRun } from "./auto-run";
 import { BayouQLEditor } from "./code-editor";
+import { MAX_METRIC_FUNCTIONS } from "./dsl";
 import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
 import { compileChartEquation, equationInputMetadata, equationShape, inputLetter } from "./equation";
-import { hasTemplate } from "./templating";
+import { canonicalSelectorId, hasTemplate } from "./templating";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
@@ -61,13 +62,13 @@ type QueryEditorFormProps = {
   loadingLabels: ReadonlySet<string>;
   labelErrors: ReadonlyMap<string, string>;
   explorer: ExplorerState;
-  editing: string | null;
+  editingFunctionIndex: number | null;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
   onNamespace(namespaceId: string): void;
   onRetryNamespaces(): void;
   onRetryDefinitions(): void;
   onLoadLabelValues(label: string, slot?: number): void;
-  onEditing(kind: string | null): void;
+  onEditingFunction(index: number | null): void;
   onExplorer(changes: Partial<ExplorerState>): void;
 };
 type ConfigEditorProps = {
@@ -262,9 +263,8 @@ function rollupOptions(granularitySeconds: number): Option[] {
 
 /** Keeps legends stable by charting functions in menu order rather than click order. */
 function orderedAggregations(aggregations: BayouFunction[], options: Option[]): BayouFunction[] {
-  return options
-    .map(({ value }) => aggregations.find((aggregation) => aggregation.kind === value))
-    .filter((aggregation): aggregation is BayouFunction => aggregation !== undefined);
+  const order = new Map(options.map(({ value }, index) => [value, index]));
+  return [...aggregations].sort((a, b) => (order.get(a.kind) ?? options.length) - (order.get(b.kind) ?? options.length));
 }
 
 /**
@@ -375,7 +375,7 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
               [...labels.filter((name) => name === label ? !selected : keys.includes(name)), ...keys.filter(hasTemplate)],
             )));
           })),
-        templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
+        templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${id}-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
           values: keys.filter(hasTemplate), discovered: [], loading: false, templateOptions,
           onChange: (variables) => changeArguments(chartedFunction(charted.kind, values, [...keys.filter((key) => !hasTemplate(key)), ...variables])), onRetry: () => {} }) : null,
         labels.length > 0 && keys.length === 0
@@ -537,13 +537,13 @@ export function QueryEditorForm({
   loadingLabels,
   labelErrors,
   explorer,
-  editing,
+  editingFunctionIndex,
   onPatch,
   onNamespace,
   onRetryNamespaces,
   onRetryDefinitions,
   onLoadLabelValues,
-  onEditing,
+  onEditingFunction,
   onExplorer,
 }: QueryEditorFormProps) {
   const namespace = namespaces.find((item) => item.id === resolveTemplate(query.namespaceId ?? ""));
@@ -665,10 +665,11 @@ export function QueryEditorForm({
       ...base.versions.map((item) => ({ value: `v:${item.version}`, label: `Version ${item.version}` })),
       // An incompatible history cannot be charted, so it is absent from the menu
       // rather than offered and then refused.
-      ...versionsAreCompatible(base.versions) ? [{ value: "all", label: "All compatible history" }] : [],
+      ...base.versions.length <= MAX_QUERY_VERSIONS && versionsAreCompatible(base.versions) ? [{ value: "all", label: "All compatible history" }] : [],
     ] : [];
   const versionValue = definition ? version.mode === "number" ? `v:${version.number}` : version.mode : null;
-  const availableFunctions = functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
+  const functionLimitReached = aggregations.length >= MAX_METRIC_FUNCTIONS;
+  const availableFunctions = functionLimitReached ? [] : functionOptions.filter(({ value }) => !aggregations.some((item) => item.kind === value));
   const rollups = granularitySeconds > 0 ? rollupOptions(granularitySeconds) : [];
   const rollupNeedsSelection = version.mode === "all" && new Set(versions.map((item) => item.granularitySeconds)).size > 1;
   const rollupValue = query.timeMode === "range" ? "range" : query.bucketSeconds === undefined ? rollupNeedsSelection ? null : "" : String(query.bucketSeconds);
@@ -750,8 +751,9 @@ export function QueryEditorForm({
   }
 
   function addFunction(kind: string) {
-    if (!kind || aggregations.some((item) => item.kind === kind)) return;
+    if (functionLimitReached || !kind || aggregations.some((item) => item.kind === kind)) return;
     const added = chartedFunction(kind as BayouFunction["kind"], [...DEFAULT_PERCENTILES], []);
+    onEditingFunction(null);
     onPatch({ aggregations: orderedAggregations([...aggregations, added], functionOptions) });
   }
 
@@ -896,7 +898,7 @@ export function QueryEditorForm({
         value: null,
         placeholder: "+ function",
         disabled: !metadata || !metadataCompatible || availableFunctions.length === 0,
-        title: availableFunctions.length ? "Chart another function in this panel" : "Every function is already charted",
+        title: functionLimitReached ? `At most ${MAX_METRIC_FUNCTIONS} functions can be charted` : availableFunctions.length ? "Chart another function in this panel" : "Every function is already charted",
         // Fixed, not `auto`: the menu can be no narrower than this control, and
         // that is the only lever on it — option descriptions are never measured,
         // and these labels are too short to widen the menu themselves. 30 spacing
@@ -912,18 +914,18 @@ export function QueryEditorForm({
         : null,
     ),
     !derivedTarget && aggregations.length ? h("div", { style: STYLES.subRow },
-      ...aggregations.map((charted) => h(SmartFunction, {
-        key: charted.kind,
-        id: query.refId, charted, timeMode: query.timeMode,
+      ...aggregations.map((charted, index) => h(SmartFunction, {
+        key: `${index}:${charted.kind}`,
+        id: `${query.refId}-${index}`, charted, timeMode: query.timeMode,
         labels: labels.map(({ name }) => name), templateOptions,
-        open: editing === charted.kind,
-        onToggle: () => onEditing(editing === charted.kind ? null : charted.kind),
+        open: editingFunctionIndex === index,
+        onToggle: () => onEditingFunction(editingFunctionIndex === index ? null : index),
         onChange: (next: BayouFunction) => onPatch({
-          aggregations: aggregations.map((item) => item.kind === charted.kind ? next : item),
+          aggregations: aggregations.map((item, itemIndex) => itemIndex === index ? next : item),
         }),
         onRemove: () => {
-          onEditing(null);
-          onPatch({ aggregations: aggregations.filter((item) => item.kind !== charted.kind) });
+          onEditingFunction(null);
+          onPatch({ aggregations: aggregations.filter((_, itemIndex) => itemIndex !== index) });
         },
       })),
     ) : null,
@@ -1359,25 +1361,26 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
 }
 
 export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: QueryEditorProps) {
-  const [state, setState] = React.useState<EditorSessionState>(INITIAL_SESSION_STATE);
+  const [snapshot, setSnapshot] = React.useState({ datasource, state: INITIAL_SESSION_STATE });
+  const state = snapshot.datasource === datasource ? snapshot.state : INITIAL_SESSION_STATE;
   // Grafana delivers query props asynchronously after `onChange`; the session
   // owns the current target between those deliveries while this holder exposes
   // the latest prop identity for synchronization.
-  const live = React.useRef({ query, range, onChange, onRunQuery });
-  live.current = { query, range, onChange, onRunQuery };
+  const live = React.useRef({ query, datasource, range, onChange, onRunQuery });
+  live.current = { query, datasource, range, onChange, onRunQuery };
   function editorRange() {
     const to = live.current.range?.to.toDate() ?? new Date();
     return { from: live.current.range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000), to };
   }
   const [session] = React.useState(() => new EditorSession({
-    datasource,
+    get datasource() { return live.current.datasource; },
     query: () => live.current.query,
     range: editorRange,
     commit: (next, run) => {
       live.current.onChange(next);
       if (run) live.current.onRunQuery();
     },
-    changed: setState,
+    changed: state => setSnapshot({ datasource: live.current.datasource, state }),
   }));
 
   session.synchronizeQuery(query);
@@ -1385,7 +1388,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   const templateOptions = datasource.templateOptions();
   const resolveTemplate = (value: string) => {
-    try { return datasource.resolveTemplate(value); } catch { return value; }
+    try { return canonicalSelectorId(datasource.resolveTemplate(value)); } catch { return value; }
   };
   let resolvedQuery = target;
   let templateError = "";
@@ -1428,7 +1431,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([resolvedQuery, templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
     range: editorRange,
-    apply: (next, catalog) => session.applyCodeTarget(next, catalog),
+    apply: (next, catalog, originKey) => session.applyCodeTarget(next, catalog, originKey, datasource),
     builder: () => h(QueryEditorForm, {
       query: target,
       templateOptions, resolveTemplate, resolvedQuery, templateError,
@@ -1443,13 +1446,13 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       loadingLabels: state.loadingLabels,
       labelErrors: state.labelErrors,
       explorer: state.explorer,
-      editing: state.editing,
+      editingFunctionIndex: state.editingFunctionIndex,
       onPatch: patch,
       onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
       onRetryNamespaces: () => session.retryNamespaces(),
       onRetryDefinitions: () => session.retryDefinitions(),
       onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
-      onEditing: (kind: string | null) => session.setEditing(kind),
+      onEditingFunction: (index: number | null) => session.setEditingFunctionIndex(index),
       onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
     }),
   }));

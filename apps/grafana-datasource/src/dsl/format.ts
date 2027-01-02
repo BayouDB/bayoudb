@@ -1,12 +1,12 @@
 import type { SeriesRanking } from "../../../web/lib/query/ranking";
 import { formatOffset, parseOffsetDuration } from "../../../web/lib/query/offset";
 import { bucketSeconds } from "../interval";
-import { hasTemplate } from "../templating";
+import { hasTemplate, isSelectorUuid } from "../templating";
 import type { BayouAggregation, BayouEquationInput, BayouFilter, BayouQuery, BayouSourceKind, BayouVersion } from "../types";
 import type { BayouQLCatalog } from "./bind";
-import { bareVariable, BayouQLFailure, parseBayouQL, type BayouQLResult, uuid } from "./syntax";
+import { bareVariable, BayouQLFailure, parseBayouQL, type BayouQLResult } from "./syntax";
 
-export type BayouQLFormatOptions = { catalog?: BayouQLCatalog; identity?: "name" | "id" };
+export type BayouQLFormatOptions = { catalog?: BayouQLCatalog; identity?: "name" | "id"; currentInputSlots?: ReadonlySet<number> };
 type ActiveTarget = Omit<BayouQuery, "refId" | "hide">;
 const distinct = <T>(items: T[] = []): T[] => [...new Set(items)];
 const complete = (items: BayouFilter[] = []): BayouFilter[] => items.filter(item => item.label && item.values.length).map(({ label, op, values }) => ({ label, op, values: distinct(values) }));
@@ -48,7 +48,7 @@ function missing(message: string): never { throw new BayouQLFailure(message, { s
 function selector(value: string | undefined, name: string | undefined, subject: string): string {
   if (!value) missing(`Choose ${subject} in Builder or enter it in Code`);
   if (hasTemplate(value)) return bareVariable.test(value) ? value : `id(${quote(value)})`;
-  if (!uuid.test(value)) missing(`Expected a UUID for ${subject}`);
+  if (!isSelectorUuid(value)) missing(`Expected a UUID for ${subject}`);
   return name === undefined ? `id(${quote(value)})` : quote(name);
 }
 function uniqueName<T>(items: readonly T[], id: string, identify: (item: T) => string, name: (item: T) => string): string | undefined {
@@ -91,7 +91,8 @@ export function formatBayouQL(target: BayouQuery, options: BayouQLFormatOptions 
       if (!mode?.inputs.length) missing("Choose at least one configured input before formatting");
       for (const input of mode.inputs) {
         if (!input.version) missing("Choose a numbered version for each input before formatting");
-        lines.push(`let ${String.fromCharCode(65 + input.slot)} = metric ${definition(input.definitionId, "metric")} @${input.version}${predicates(input.filters)} select ${aggregation(input.aggregation)}${group(input.groupBy)}${offset(input.offsetSeconds)}`);
+        const inputVersion = options.currentInputSlots?.has(input.slot) ? "current" : input.version;
+        lines.push(`let ${String.fromCharCode(65 + input.slot)} = metric ${definition(input.definitionId, "metric")} @${inputVersion}${predicates(input.filters)} select ${aggregation(input.aggregation)}${group(input.groupBy)}${offset(input.offsetSeconds)}`);
       }
       if (query.sourceKind === "analysis") {
         const op = query.analysis!.operation;

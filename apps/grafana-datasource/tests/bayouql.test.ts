@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
 import { compileBayouQL, formatBayouQL, MAX_BAYOUQL_LENGTH, normalizeBayouQLTarget, parseBayouQL, type BayouQLBindingContext, type BayouQLResult } from "../src/dsl";
 import { BayouTemplating } from "../src/templating";
 import type { BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouMetricDefinitionMetadata, BayouQuery } from "../src/types";
@@ -212,4 +213,25 @@ test("binder refuses unsupported aggregates, incompatible history and invalid ra
     [`${setInputs}\nanalysis correlation(A,B)`, "incompatible"],
     [`${inputA}\n${inputB}\nformula A`, "unused input"],
   ] as const) expect(diagnostic(await compileBayouQL(header + source, context)).message.toLowerCase()).toContain(expected);
+});
+
+
+test("BayouQL binds compatible history at the API version limit and rejects one too many", async () => {
+  const versions = Array.from({ length: MAX_QUERY_VERSIONS + 1 }, (_, i) => ({ ...errors.versions[0]!, version: i + 1 }));
+  const source = `${header}metric errors @all select count() range`;
+  expect((await compileBayouQL(source, { ...context, getDefinitions: () => [{ ...errors, versions: versions.slice(1) }] })).ok).toBe(true);
+  const { message, span } = diagnostic(await compileBayouQL(source, { ...context, getDefinitions: () => [{ ...errors, versions }] }));
+  expect(message).toContain(`at most ${MAX_QUERY_VERSIONS}`);
+  expect(source.slice(span.start, span.end)).toBe("@all");
+});
+
+test("derived offsets align with the selected historical version in series and range", async () => {
+  for (const time of ["every auto", "range"]) {
+    const source = `${header}derived "Error rate" @1 ${time} offset 1m`;
+    const { message, span } = diagnostic(await compileBayouQL(source, context));
+    expect(message).toContain("multiple");
+    expect(source.slice(span.start, span.end)).toBe("1m");
+    expect((await compileBayouQL(source.replace("@1", "@current"), context)).ok).toBe(true);
+    expect((await compileBayouQL(source.replace("1m", "2m"), context)).ok).toBe(true);
+  }
 });

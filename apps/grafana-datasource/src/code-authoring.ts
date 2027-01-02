@@ -1,5 +1,6 @@
-import { bindBayouQL, parseBayouQL, type BayouQLCatalog, type BayouQLResult } from "./dsl";
-import type { AppliedCodeCatalog, EditorSessionSources } from "./session";
+import { parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic, type BayouQLResult } from "./dsl";
+import { bindScopedBayouQL } from "./dsl/bind";
+import { codeDraftTargetKey, type AppliedCodeCatalog, type EditorSessionSources } from "./session";
 import type { BayouDerivedVersionMetadata, BayouQuery } from "./types";
 
 export type CodeAuthoringSources = EditorSessionSources & {
@@ -39,17 +40,17 @@ export async function prepareBayouQL(
   datasource: CodeAuthoringSources,
   priorCatalog: BayouQLCatalog,
   discovery?: ReturnType<typeof draftDiscovery>,
-): Promise<BayouQLResult<{ target: BayouQuery; catalog: AppliedCodeCatalog; pinned: boolean }>> {
+): Promise<BayouQLResult<{ target: BayouQuery; catalog: AppliedCodeCatalog; pinned: boolean; currentInputSlots: ReadonlySet<number>; checkScope(): BayouQLDiagnostic | undefined }>> {
   const parsed = parseBayouQL(source);
   if (!parsed.ok) return parsed;
   const { namespace, body } = parsed.value;
   const pinned = namespace.kind === "id" || ("selector" in body ? body.selector.kind === "id" : body.inputs.some(input => input.selector.kind === "id"));
+  const currentInputSlots = new Set("inputs" in body ? body.inputs.filter(input => input.version.value.mode === "current").map(input => input.slot) : []);
   try {
-    // No cache on explicit Apply/Format: re-check the credential, current
-    // versions and name identities, rather than trusting editor suggestions.
+    // Explicit actions pass fresh discovery, independent of prior suggestions.
     const namespaces = await (discovery?.namespaces() ?? datasource.getNamespaces());
     let catalog: AppliedCodeCatalog | undefined;
-    const result = await bindBayouQL(parsed.value, {
+    const result = await bindScopedBayouQL(parsed.value, {
       namespaces,
       priorCatalog,
       getDefinitions: async namespaceId => {
@@ -61,11 +62,19 @@ export async function prepareBayouQL(
       templating: { query: target => datasource.applyTemplateVariables(target) },
     });
     if (!result.ok) return result;
-    const checkedCatalog = catalog;
-    if (!checkedCatalog || datasource.applyTemplateVariables(result.value).namespaceId?.toLowerCase() !== checkedCatalog.namespaceId.toLowerCase()) {
-      return { ok: false, diagnostics: [{ span: namespace.span, message: "The namespace selection changed during validation. Try again." }] };
-    }
-    return { ok: true, value: { target: result.value, catalog: checkedCatalog, pinned } };
+    if (!catalog) throw new Error("Could not validate the namespace catalog.");
+    const { target, scoped } = result.value;
+    const validatedScope = codeDraftTargetKey(scoped);
+    // Binding checks selectors against the metadata it fetched. Check again at
+    // the consumer's async boundary before trusting the scoped view it validated.
+    const checkScope = (): BayouQLDiagnostic | undefined => {
+      try {
+        if (codeDraftTargetKey(datasource.applyTemplateVariables(target)) === validatedScope) return;
+      } catch { /* A now-unresolvable selection also requires revalidation. */ }
+      return { span: parsed.value.span, message: "Dashboard variables changed during validation. Try again." };
+    };
+    const changed = checkScope();
+    return changed ? { ok: false, diagnostics: [changed] } : { ok: true, value: { target, catalog, pinned, currentInputSlots, checkScope } };
   } catch (cause) {
     return { ok: false, diagnostics: [{ span: namespace.span, message: cause instanceof Error ? cause.message : "Could not validate this query." }] };
   }

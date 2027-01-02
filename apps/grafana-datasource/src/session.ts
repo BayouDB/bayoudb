@@ -1,5 +1,5 @@
 import { parseOffsetDuration } from "../../web/lib/query/offset";
-import { hasTemplate } from "./templating";
+import { canonicalSelectorId, hasTemplate } from "./templating";
 import { isConfiguredTarget } from "./contract";
 import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "./types";
@@ -31,7 +31,7 @@ export type EditorSessionState = {
   labelValues: Map<string, string[]>;
   loadingLabels: Set<string>;
   labelErrors: Map<string, string>;
-  editing: string | null;
+  editingFunctionIndex: number | null;
   explorer: ExplorerState;
 };
 
@@ -69,7 +69,7 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
   labelValues: new Map(),
   loadingLabels: new Set(),
   labelErrors: new Map(),
-  editing: null,
+  editingFunctionIndex: null,
   explorer: { open: false, search: "" },
 };
 
@@ -175,9 +175,9 @@ function codeTargetFields(target: BayouQuery): ReadonlyArray<keyof BayouQuery> {
   return [...chart, ...CATALOG_TARGET_FIELDS, ...(target.sourceKind === "derived_metric" ? ["ranking"] as const : [])];
 }
 
-function codeTargetKey(target: BayouQuery, fields: ReadonlyArray<keyof BayouQuery>): string {
+export function codeDraftTargetKey(target: BayouQuery): string {
   // Grafana may rebuild objects with a different field order when acknowledging a change.
-  return JSON.stringify(fields.map(field => target[field]), (_key, value: unknown) =>
+  return JSON.stringify(target, (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 }
@@ -214,11 +214,13 @@ export class EditorSession {
    * may replace it before Grafana echoes the commit.
    */
   private pendingNamespaceId: string | undefined;
-  private pendingCodeTarget: { refId: string; fields: ReadonlyArray<keyof BayouQuery>; key: string } | undefined;
+  private pendingCodeEcho: { stale: string; applied: string } | undefined;
+  private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
 
   constructor(host: EditorSessionHost) {
     this.host = host;
+    this.datasource = host.datasource;
     this.currentTarget = host.query();
   }
 
@@ -234,13 +236,20 @@ export class EditorSession {
    * normalize their fields while retaining the stale namespace.
    */
   synchronizeQuery(query: BayouQuery): void {
-    if (this.pendingCodeTarget) {
-      const { refId, fields, key } = this.pendingCodeTarget;
-      if (query.refId === refId && codeTargetKey(query, fields) !== key) return;
-      this.pendingCodeTarget = undefined;
+    if (this.datasource !== this.host.datasource) {
+      this.datasource = this.host.datasource;
+      this.pendingCodeEcho = undefined;
+      this.pendingNamespaceId = undefined;
+      ++this.generation;
+      ++this.labelGeneration;
+    }
+    if (this.pendingCodeEcho) {
+      const key = codeDraftTargetKey(query);
+      if (key === this.pendingCodeEcho.stale && key !== this.pendingCodeEcho.applied) return;
+      this.pendingCodeEcho = undefined;
     }
     if (this.pendingNamespaceId !== undefined) {
-      if (query.namespaceId !== this.pendingNamespaceId) return;
+      if (query.refId === this.currentTarget.refId && query.namespaceId !== this.pendingNamespaceId) return;
       this.pendingNamespaceId = undefined;
     }
     this.currentTarget = query;
@@ -249,17 +258,17 @@ export class EditorSession {
   /** Merge an editor change into the synchronous shadow before committing it. */
   patchTarget(changes: Partial<BayouQuery>, run = true): void {
     const next = { ...this.query(), ...changes };
-    if (this.pendingCodeTarget) this.awaitCodeEcho(next);
+    if (this.pendingCodeEcho) this.awaitCodeEcho(next);
     this.commit(next, run);
   }
 
   private awaitCodeEcho(next: BayouQuery): void {
-    const fields = codeTargetFields(next);
-    this.pendingCodeTarget = { refId: next.refId, fields, key: codeTargetKey(next, fields) };
+    this.pendingCodeEcho = { stale: this.pendingCodeEcho?.stale ?? codeDraftTargetKey(this.query()), applied: codeDraftTargetKey(next) };
   }
 
-  /** A validated Code target replaces its active fields in one commit and run. */
-  applyCodeTarget(compiled: BayouQuery, catalog: AppliedCodeCatalog): void {
+  /** A validated Code target replaces its active fields only on the target it was authored against. */
+  applyCodeTarget(compiled: BayouQuery, catalog: AppliedCodeCatalog, originKey: string, datasource: EditorSessionSources): BayouQuery | undefined {
+    if (this.host.datasource !== datasource || codeDraftTargetKey(this.query()) !== originKey) return;
     const next = { ...this.query() };
     // Preserve untyped Grafana fields and other Builder drafts, but do not keep
     // an active option just because Code omitted it (e.g. Auto vs old rollup).
@@ -277,15 +286,16 @@ export class EditorSession {
     this.currentTarget = next;
     this.set({ namespaces: catalog.namespaces, namespacesLoading: false, namespacesError: null,
       definitions: catalog.definitions, definitionsLoading: false, definitionsError: null, explorer: { open: false, search: "" },
-      labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editing: null });
+      labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editingFunctionIndex: null });
     this.host.commit(next, true);
+    return next;
   }
 
   /** Refresh when a template resolves to a different namespace, without modifying the saved draft. */
   refreshScope(): void {
     const { namespaceId } = this.query();
     if (namespaceId === undefined || this.state.namespacesLoading) return;
-    const scope = this.resolved(namespaceId);
+    const scope = canonicalSelectorId(this.resolved(namespaceId));
     if (this.catalogScope === scope) return;
     const generation = ++this.generation;
     this.clearSelectionState();
@@ -344,7 +354,7 @@ export class EditorSession {
       await this.loadCatalog(preferred.id, generation);
       return;
     }
-    if (!namespaces.some(({ id }) => id === this.resolved(query.namespaceId!))) {
+    if (!namespaces.some(({ id }) => id === canonicalSelectorId(this.resolved(query.namespaceId!)))) {
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
       // target is reset in place and issues nothing until the operator picks.
@@ -375,14 +385,14 @@ export class EditorSession {
     const generation = ++this.generation;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
-    this.pendingCodeTarget = undefined;
+    this.pendingCodeEcho = undefined;
     this.pendingNamespaceId = namespaceId;
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
   }
 
   private async loadCatalog(namespaceId: string, generation: number, seed = true): Promise<void> {
-    const scope = this.resolved(namespaceId);
+    const scope = canonicalSelectorId(this.resolved(namespaceId));
     this.catalogScope = scope;
     this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
     let definitions: BayouDefinitionMetadata[];
@@ -408,11 +418,11 @@ export class EditorSession {
   clearSelectionState(): void {
     ++this.labelGeneration;
     this.labelContext = "";
-    this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editing: null });
+    this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editingFunctionIndex: null });
   }
 
-  setEditing(kind: string | null): void {
-    this.set({ editing: kind });
+  setEditingFunctionIndex(index: number | null): void {
+    this.set({ editingFunctionIndex: index });
   }
 
   setExplorer(changes: Partial<ExplorerState>): void {
@@ -443,7 +453,7 @@ export class EditorSession {
     const query = labelDiscoveryTarget(this.query(), slot);
     const key = labelDiscoveryKey(this.query(), label, slot);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
-    const definition = this.state.definitions.find((item) => item.definitionId === this.resolved(query.definitionId ?? ""));
+    const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? "")));
     if (!definition) return;
     // A derived source has no value type of its own; discovery runs the derived
     // query itself grouped by the one dimension over the entire range.

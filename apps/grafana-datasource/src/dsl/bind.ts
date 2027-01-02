@@ -1,5 +1,5 @@
 import { minimumBucketSeconds } from "../../../web/lib/derived/formula";
-import { MAX_VERSION, parseQueryRequest, QueryValidationError } from "../../../web/lib/query/contract";
+import { MAX_QUERY_VERSIONS, MAX_VERSION, parseQueryRequest, QueryValidationError } from "../../../web/lib/query/contract";
 import { parseChartEquationRequest } from "../../../web/lib/query/equation-contract";
 import { parseOffsetDuration, validOffsetSeconds } from "../../../web/lib/query/offset";
 import { buildAnalysisApiRequest } from "../analysis";
@@ -7,9 +7,9 @@ import { buildApiRequest, buildDerivedApiRequest } from "../contract";
 import { buildEquationApiRequest } from "../equation";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "../interval";
 import { selectedVersions, versionsAreCompatible } from "../metadata";
-import { hasTemplate, type BayouTemplating } from "../templating";
+import { hasTemplate, isSelectorUuid, type BayouTemplating } from "../templating";
 import type { BayouAggregation, BayouDefinitionMetadata, BayouDerivedVersionMetadata, BayouEquationInput, BayouFilter, BayouFunction, BayouMetricVersionMetadata, BayouNamespaceSummary, BayouQuery, BayouSourceKind } from "../types";
-import { BayouQLFailure, type BayouQLAst, type BayouQLResult, type BayouQLSpan, type ChartFunction, type Input, type Located, type Predicate, type Selector, uuid } from "./syntax";
+import { BayouQLFailure, type BayouQLAst, type BayouQLResult, type BayouQLSpan, type ChartFunction, type Input, type Located, type Predicate, type Selector } from "./syntax";
 
 export type BayouQLCatalog = {
   namespaces: readonly BayouNamespaceSummary[];
@@ -106,7 +106,7 @@ function checkSelection(resolved: string | undefined, selected: string, selector
 function resolveSelector(selector: Selector, context: BayouQLBindingContext) {
   if (selector.kind !== "variable") return selector.value;
   const value = scope({ refId: "", namespaceId: selector.value }, context, selector.span).namespaceId;
-  if (!value || !uuid.test(value)) fail("Selector variables must contain one UUID", selector.span);
+  if (!value || !isSelectorUuid(value)) fail("Selector variables must contain one UUID", selector.span);
   return value;
 }
 async function load<T>(span: BayouQLSpan, subject: string, action: () => MaybePromise<T>): Promise<T> {
@@ -115,6 +115,13 @@ async function load<T>(span: BayouQLSpan, subject: string, action: () => MaybePr
 }
 
 export async function bindBayouQL(ast: BayouQLAst, context: BayouQLBindingContext): Promise<BayouQLResult<BayouQuery>> {
+  const result = await bindScopedBayouQL(ast, context);
+  return result.ok ? { ok: true, value: result.value.target } : result;
+}
+
+type ScopedBinding = { target: BayouQuery; scoped: BayouQuery };
+
+export async function bindScopedBayouQL(ast: BayouQLAst, context: BayouQLBindingContext): Promise<BayouQLResult<ScopedBinding>> {
   try { return { ok: true, value: await bind(ast, context) }; }
   catch (error) {
     if (error instanceof BayouQLFailure) return { ok: false, diagnostics: [error.diagnostic()] };
@@ -122,7 +129,7 @@ export async function bindBayouQL(ast: BayouQLAst, context: BayouQLBindingContex
   }
 }
 
-async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<BayouQuery> {
+async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<ScopedBinding> {
   const { body, time } = ast;
   const sourceSelectors = body.kind === "metric" || body.kind === "derived_metric" ? [body.selector] : body.inputs.map(input => input.selector);
   const dynamicNamespace = ast.namespace.kind === "variable";
@@ -144,12 +151,14 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Ba
     const selected = definition(body.selector, body.kind);
     const catalogTarget: BayouQuery = { ...target, definitionId: body.selector.kind === "variable" ? body.selector.value : selected.definitionId,
       version: body.version.value, bucketSeconds: interval, filters: filters(body.filters) };
+    let scoped: BayouQuery;
     if (body.kind === "metric" && selected.kind === "metric") {
       const versions = selectedVersions(selected, body.version.value);
       if (!versions.length) fail("Selected metric version is unavailable", body.version.span);
+      if (versions.length > MAX_QUERY_VERSIONS) fail(`Select at most ${MAX_QUERY_VERSIONS} metric versions`, body.version.span);
       if (!versionsAreCompatible(versions)) fail("Selected versions have incompatible value types or label declarations", body.version.span);
       catalogTarget.aggregations = body.functions.map(chartFunction);
-      const scoped = scope(catalogTarget, context, ast.span);
+      scoped = scope(catalogTarget, context, ast.span);
       checkSelection(scoped.namespaceId, namespace.id, ast.namespace);
       checkSelection(scoped.definitionId, selected.definitionId, body.selector);
       const granularities = versions.map(version => version.granularitySeconds);
@@ -173,20 +182,21 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Ba
         version = history.find(item => item.version === pinned) ?? fail("Selected derived version is unavailable", body.version.span);
       }
       catalogTarget.groupBy = labels(body.groupBy);
-      const scoped = scope(catalogTarget, context, ast.span);
+      scoped = scope(catalogTarget, context, ast.span);
       checkSelection(scoped.namespaceId, namespace.id, ast.namespace);
       checkSelection(scoped.definitionId, selected.definitionId, body.selector);
       checkLabels(new Set(version.dimensions.map(item => item.name)), scoped.groupBy ?? [], scoped.filters ?? [], body.groupBy, body.filters);
       const request = checked(body.ranking?.span ?? ast.span, () => parseQueryRequest(buildDerivedApiRequest(scoped, from, to, false, 1000)));
-      if (!range) {
-        const granularities = [version.minimumGranularitySeconds];
-        checkGranularities(granularities, body.version.span);
-        checkWidth(request.bucketSeconds ?? version.minimumGranularitySeconds, granularities, widthSpan);
-      }
+      const granularities = [version.minimumGranularitySeconds];
+      if (!range || request.offsetSeconds) checkGranularities(granularities, body.version.span);
+      // Published input offsets already align with their own inputs. The
+      // additional shift must align with their common stored granularity.
+      if (request.offsetSeconds) checkOffset(request.offsetSeconds, granularities, ast.offset?.span ?? ast.span);
+      if (!range) checkWidth(request.bucketSeconds ?? version.minimumGranularitySeconds, granularities, widthSpan);
       if (version.analysis && (request.downsample || request.ranking)) fail("Saved analysis requires sampling and ranking to be off", body.ranking?.span ?? ast.sampling?.span ?? ast.span);
       if (version.analysis?.timeMode && version.analysis.timeMode !== request.timeMode) fail(`This saved analysis requires ${version.analysis.timeMode === "range" ? "range" : "a series interval"}`, time.span);
-    }
-    return catalogTarget;
+    } else return fail("Selected source has a different kind", body.selector.span);
+    return { target: catalogTarget, scoped };
   }
 
   const inputVersions: BayouMetricVersionMetadata[] = [];
@@ -228,5 +238,5 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Ba
   }
   if (body.kind === "analysis") checked(body.operation.span, () => buildAnalysisApiRequest(scoped, from, to));
   else checked(body.ranking?.span ?? body.expression.span, () => parseChartEquationRequest(buildEquationApiRequest(scoped, from, to, false, 1000)));
-  return target;
+  return { target, scoped };
 }
