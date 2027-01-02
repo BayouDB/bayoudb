@@ -1585,7 +1585,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   const codeActive = React.useRef(false);
   const [authoringMode, setAuthoringMode] = React.useState<"builder" | "code">("builder");
-  React.useEffect(() => { void session.start({ seed: !codeActive.current }); }, [datasource, session]);
+  React.useEffect(() => { void session.start(); }, [datasource, session]);
   React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
   const resolveDefinition = (query: BayouQuery, definitions = session.snapshot().definitions) => {
@@ -1815,8 +1815,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     onModeChange: mode => {
       codeActive.current = mode === "code";
       setAuthoringMode(mode);
+      session.setCatalogDiscoveryMode(codeActive.current ? "metadata-only" : "builder");
       if (codeActive.current) {
-        session.revokeCatalogSeed();
         ++versionRequest.current;
         setVersionSelection(null);
       }

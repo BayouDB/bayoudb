@@ -246,6 +246,7 @@ export class EditorSession {
   private pendingEdit: { target: BayouQuery; base: string; commits: string[]; nextIndex: number } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
+  private catalogDiscoveryMode: "builder" | "metadata-only" = "builder";
   // Discovery may outlive its initiating target. Keep metadata, but do not
   // carry permission to seed across a target replacement or resolved scope change.
   private catalogSeed: { key: string; scope: string | undefined } | undefined;
@@ -314,7 +315,10 @@ export class EditorSession {
 
   private recordCommit(next: BayouQuery): void {
     const key = codeDraftTargetKey(next);
-    const edit = this.pendingEdit ??= { target: next, base: codeDraftTargetKey(this.deliveredTarget), commits: [], nextIndex: 0 };
+    const base = this.pendingEdit?.base ?? codeDraftTargetKey(this.deliveredTarget);
+    // A run with no authored change does not need to shadow the host target.
+    if (!this.pendingEdit && key === base) return;
+    const edit = this.pendingEdit ??= { target: next, base, commits: [], nextIndex: 0 };
     edit.target = next;
     // Adjacent commits with the same authored fields need only one acknowledgement.
     if (edit.commits.at(-1) !== key) edit.commits.push(key);
@@ -397,7 +401,9 @@ export class EditorSession {
 
   private commit(next: BayouQuery, run: boolean, seedScope?: string): void {
     this.recordCommit(next);
-    if (seedScope !== undefined) this.catalogSeed = { key: codeDraftTargetKey(next), scope: seedScope };
+    if (this.catalogDiscoveryMode === "builder" && seedScope !== undefined) {
+      this.catalogSeed = { key: codeDraftTargetKey(next), scope: seedScope };
+    }
     this.host.commit(next, run);
   }
 
@@ -406,9 +412,9 @@ export class EditorSession {
   }
 
   /** Only a new, empty target can be seeded by initial discovery. */
-  start({ seed = true } = {}): Promise<void> {
+  start(): Promise<void> {
     const query = this.query();
-    this.catalogSeed = seed && isEmptyCatalogTarget(query)
+    this.catalogSeed = this.catalogDiscoveryMode === "builder" && isEmptyCatalogTarget(query)
       ? { key: codeDraftTargetKey(query), scope: query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId)) }
       : undefined;
     return this.discoverNamespaces();
@@ -457,15 +463,18 @@ export class EditorSession {
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
       // target is reset in place and issues nothing until the operator picks.
-      if (!hasTemplate(query.namespaceId) && carriesSource(query)) this.commit(clearedTarget(query, query.namespaceId), false);
+      if (this.catalogDiscoveryMode === "builder" && !hasTemplate(query.namespaceId) && carriesSource(query)) {
+        this.commit(clearedTarget(query, query.namespaceId), false);
+      }
       return;
     }
     await this.loadCatalog(scope, generation);
   }
 
-  /** Code owns the empty draft now; discovery can publish metadata without seeding it. */
-  revokeCatalogSeed(): void {
-    this.catalogSeed = undefined;
+  /** While Code owns the draft, discovery can publish metadata but not edit the target. */
+  setCatalogDiscoveryMode(mode: "builder" | "metadata-only"): void {
+    this.catalogDiscoveryMode = mode;
+    if (mode === "metadata-only") this.catalogSeed = undefined;
   }
 
   retryNamespaces(): void {

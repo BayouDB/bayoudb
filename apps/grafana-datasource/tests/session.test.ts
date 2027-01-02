@@ -740,6 +740,23 @@ test("a normalized Code acknowledgement retains draft ownership and the next app
   expect(commits).toHaveLength(2);
 });
 
+test("a run without authored changes accepts Grafana's normalized target for the next edit", () => {
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation",
+    equation: { expression: "A * 2", inputs: [{ slot: 0, definitionId: "first", version: 1, aggregation: { kind: "sum" }, groupBy: [], filters: [] }] } };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [], getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+    changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  session.patchTarget({}, true);
+  expect(commits).toEqual([{ next: target, run: true }]);
+  const acknowledgement = { ...target, hide: false, timeMode: "series" as const, datasource: { uid: "bayou" } };
+  expect(codeDraftTargetKey(acknowledgement)).toBe(codeDraftTargetKey(target));
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  session.patchTarget({ offsetSeconds: 60 }, false);
+  expect(commits[1]).toEqual({ next: { ...acknowledgement, offsetSeconds: 60 }, run: false });
+});
+
 test("the first Builder edit after acknowledgement ignores stale props until the next target is acknowledged", () => {
   let prop: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
   const datasource = { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [], getLabelValues: async () => [] };
@@ -889,14 +906,19 @@ test("EditorSession seeds only the owned catalog across reordered namespace deli
     const target: BayouQuery = { refId: "A", namespaceId: namespace, definitionId: "saved" };
     const oldCatalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
     const currentCatalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    const startedOldCatalog = Promise.withResolvers<void>();
     const definition = metric(namespace, "first");
     const commits: Array<{ next: BayouQuery; run: boolean }> = [];
     const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
-      datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: id => id === departed
-        ? oldCatalog.promise : currentCatalog.promise, getLabelValues: async () => [] },
+      datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: id => {
+        if (id !== departed) return currentCatalog.promise;
+        startedOldCatalog.resolve();
+        return oldCatalog.promise;
+      }, getLabelValues: async () => [] },
       changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
     session.selectNamespace(departed);
     const intermediate = session.query();
+    await startedOldCatalog.promise;
     session.selectNamespace(namespace);
     const cleared = session.query();
     expect(cleared).toEqual({ refId: "A", namespaceId: namespace });
@@ -920,7 +942,7 @@ test("EditorSession seeds only the owned catalog across reordered namespace deli
     expect(session.query()).toBe(acknowledged);
     const ownership = tc.draw(gs.sampledFrom(["keep", "Code", "replacement"] as const), "catalog ownership");
     const replacement: BayouQuery = { ...acknowledged, filters: [{ label: "region", op: "in", values: [] }] };
-    if (ownership === "Code") session.revokeCatalogSeed();
+    if (ownership === "Code") session.setCatalogDiscoveryMode("metadata-only");
     if (ownership === "replacement") session.synchronizeQuery(replacement);
     currentCatalog.resolve([definition]);
     await settle();
@@ -1119,7 +1141,10 @@ test.each([true, false])("selectNamespace transfers only owned seed permission a
     }, changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
   await session.start();
   expect(session.snapshot().namespacesError).toBe("Discovery unavailable");
-  if (!owned) session.revokeCatalogSeed();
+  if (!owned) {
+    session.setCatalogDiscoveryMode("metadata-only");
+    session.setCatalogDiscoveryMode("builder");
+  }
   session.selectNamespace(namespace.id);
   await settle();
   const equivalent = { ...target, namespaceId: namespace.id };
@@ -1216,6 +1241,36 @@ test.each(["namespaces", "definitions", "acknowledged selection"] as const)("a h
   await settle();
   expect(session.query()).toBe(replacement);
   expect(commits).toHaveLength(stage === "acknowledged selection" ? 1 : 0);
+});
+
+test.each(["Code", "return to Builder"] as const)("unavailable namespace discovery respects %s ownership at delivery", async mode => {
+  const pending = Promise.withResolvers<BayouNamespaceSummary[]>();
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "saved",
+    version: { mode: "number", number: 1 }, aggregations: [{ kind: "avg" }] };
+  const definition = metric(alternateNamespace.id, "readable");
+  const datasource = { getNamespaces: () => pending.promise, getQueryDefinitions: async () => [definition], getLabelValues: async () => [] };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  const started = session.start();
+  session.setCatalogDiscoveryMode("metadata-only");
+  const origin = codeDraftTargetKey(session.query());
+  if (mode === "return to Builder") session.setCatalogDiscoveryMode("builder");
+  pending.resolve([alternateNamespace]);
+  await started;
+  expect(session.snapshot()).toMatchObject({ namespaces: [alternateNamespace], namespacesLoading: false, definitions: [] });
+  if (mode === "Code") {
+    expect(session.query()).toBe(target);
+    expect(commits).toEqual([]);
+    const drafted = { ...target, namespaceId: alternateNamespace.id, definitionId: definition.definitionId };
+    const catalog = { namespaceId: alternateNamespace.id, namespaces: [alternateNamespace], definitions: [definition] };
+    expect(session.applyCodeTarget(drafted, catalog, origin, datasource)).toEqual(drafted);
+    expect(commits).toEqual([{ next: drafted, run: true }]);
+  } else {
+    const cleared = { refId: "A", namespaceId: defaultNamespace.id };
+    expect(session.query()).toEqual(cleared);
+    expect(commits).toEqual([{ next: cleared, run: false }]);
+  }
 });
 
 test("initial discovery seeds only a genuinely empty target, not a preexisting draft without a definition", async () => {
