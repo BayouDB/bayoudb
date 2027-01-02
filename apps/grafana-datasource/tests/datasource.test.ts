@@ -8,6 +8,7 @@ import { parseAnalysisRequest, type AnalysisResponse } from "../../web/lib/query
 import type { QueryResponse, Measurement } from "../../web/lib/query/types";
 import type { LabelDiscoveryTarget } from "../src/datasource";
 import { templateService } from "./template-service";
+import { EditorSession } from "../src/session";
 import type { BayouQuery } from "../src/types";
 
 mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} }, CustomVariableSupport: class { getType() { return "custom"; } } }));
@@ -401,6 +402,35 @@ describe("BayouDB Grafana datasource", () => {
     // Not even namespace discovery: a panel of placeholders costs nothing.
     expect(requests).toEqual([]);
     expect(result).toEqual({ data: [] });
+  });
+
+  test.each(["inline_equation", "analysis"] as const)("changing the namespace of a %s runs the panel without submitting the cleared chart", async sourceKind => {
+    const { requests, backend } = recordingBackend();
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    const otherTarget: BayouQuery = { refId: "B", namespaceId: PLATFORM, definitionId: PLATFORM, aggregations: [{ kind: "sum" }] };
+    const inputs = [{ slot: 0, definitionId: PLATFORM, version: 2, aggregation: { kind: "sum" as const }, groupBy: [], filters: [] }];
+    const target: BayouQuery = { refId: "A", namespaceId: PLATFORM, sourceKind, ...(sourceKind === "analysis"
+      ? { analysis: { operation: { kind: "trend", output: "line" }, inputs } }
+      : { equation: { expression: "A * 2", inputs } }) };
+    const range = { from: { toDate: () => from }, to: { toDate: () => to } };
+    const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+    const session = new EditorSession({
+      datasource: { getNamespaces: async () => namespaces, getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+      query: () => target, range: () => ({ from, to }), changed: () => {}, commit: (next, run) => commits.push({ next, run }),
+    });
+    await session.start();
+    session.selectNamespace(TEAM_A);
+    expect(commits).toEqual([{ next: session.query(), run: true }]);
+    const cleared = session.query();
+    expect(cleared).toMatchObject({ namespaceId: TEAM_A, sourceKind });
+    expect((cleared.equation ?? cleared.analysis)!.inputs).toStrictEqual([{ slot: 0, aggregation: { kind: "sum" }, groupBy: [], filters: [] }]);
+
+    await expect(datasource.query({ targets: [cleared], range })).resolves.toEqual({ data: [] });
+    expect(requests).toEqual([]);
+    await expect(datasource.query({ targets: [cleared, otherTarget], range })).resolves.toEqual({ data: [] });
+    expect(requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+    expect(requests[1]!.data).toMatchObject({ namespaceId: PLATFORM, source: { kind: "metric", definitionId: PLATFORM } });
   });
 
   test("a stale namespace is named in the batch error and never reaches the Query API", async () => {

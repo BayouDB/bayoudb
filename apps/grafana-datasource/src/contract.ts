@@ -33,12 +33,15 @@ export function isDerivedTarget(target: Pick<BayouQuery, "sourceKind">): boolean
 }
 
 /**
- * A target only becomes a request once an operator has named both a namespace
- * and a definition in it. Anything less is a placeholder the panel is still
- * being built out of, and it produces no backend call at all.
+ * A target without a namespace or any selected definition is a placeholder.
+ * Formula and Analysis drafts retain their input rows after a namespace clear;
+ * once any input is selected, request validation still checks the whole chart.
  */
 export function isConfiguredTarget(target: BayouQuery): target is BayouQuery & { namespaceId: string } {
-  return target.namespaceId !== undefined && (target.sourceKind === "analysis" ? target.analysis !== undefined : target.sourceKind === "inline_equation" ? target.equation !== undefined : target.definitionId !== undefined);
+  if (target.namespaceId === undefined) return false;
+  if (target.sourceKind === "analysis") return target.analysis?.inputs.some(input => !!input.definitionId) ?? false;
+  if (target.sourceKind === "inline_equation") return target.equation?.inputs.some(input => !!input.definitionId) ?? false;
+  return target.definitionId !== undefined;
 }
 
 /**

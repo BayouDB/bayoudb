@@ -243,7 +243,14 @@ export class EditorSession {
   private labelContext = "";
   private deliveredTarget: BayouQuery;
   // Only an unacknowledged local edit owns a target over the host prop.
-  private pendingEdit: { target: BayouQuery; base: string; commits: string[]; nextIndex: number } | undefined;
+  private pendingEdit: {
+    target: BayouQuery;
+    base: string;
+    commits: string[];
+    // Exact commits map to a key index; -1 marks the base and stale normalized props.
+    targetIndices: WeakMap<BayouQuery, number>;
+    nextIndex: number;
+  } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
   private catalogDiscoveryMode: "builder" | "metadata-only" = "builder";
@@ -268,7 +275,7 @@ export class EditorSession {
       this.datasource = this.host.datasource;
       this.pendingEdit = undefined;
       this.invalidateCatalog();
-    } else if (query === this.deliveredTarget) {
+    } else if (query === this.deliveredTarget && query !== this.pendingEdit?.target) {
       // A rerender is not a host acknowledgement, even if a local edit has
       // returned to the same authored fields as the last delivered prop.
       return;
@@ -277,21 +284,26 @@ export class EditorSession {
     this.deliveredTarget = query;
     const key = codeDraftTargetKey(query);
     const edit = this.pendingEdit;
-    if (edit) {
-      // Another copy of the last acknowledged target cannot acknowledge a
-      // later occurrence, even if stale deliveries appeared between copies.
-      if (key === edit.commits[edit.nextIndex - 1]) return;
-      const index = edit.commits.indexOf(key, edit.nextIndex);
-      // A pre-edit copy is stale unless we've observed progress toward a
-      // local commit that returns to the base fields.
-      if (key === edit.base && (edit.nextIndex === 0 || index === -1)) return;
-      if (index !== -1 && index < edit.commits.length - 1) {
-        edit.nextIndex = index + 1;
+    if (edit && query !== edit.target) {
+      // Exact superseded targets can show progress but cannot acknowledge a
+      // later commit with the same fields. Only unfamiliar objects need a key match.
+      const knownIndex = edit.targetIndices.get(query);
+      if (knownIndex !== undefined) {
+        if (knownIndex < edit.commits.length - 1) edit.nextIndex = Math.max(edit.nextIndex, knownIndex + 1);
         return;
       }
-      if (index === -1 && edit.commits.includes(key)) return;
-      this.pendingEdit = undefined;
+      const index = edit.commits.indexOf(key, edit.nextIndex);
+      const intermediate = index !== -1 && index < edit.commits.length - 1;
+      // Copies of the last observed commit are stale, as are copies of the base
+      // until progress toward a commit returning to the base has been observed.
+      const duplicateOrBase = key === edit.commits[edit.nextIndex - 1] || (key === edit.base && (edit.nextIndex === 0 || index === -1));
+      if (duplicateOrBase || intermediate || (index === -1 && edit.commits.includes(key))) {
+        if (!duplicateOrBase && intermediate) edit.nextIndex = index + 1;
+        edit.targetIndices.set(query, -1);
+        return;
+      }
     }
+    this.pendingEdit = undefined;
     if (this.catalogScope !== undefined && (query.refId !== previous.refId
       || query.namespaceId !== previous.namespaceId)) this.invalidateCatalog();
     this.revokeSeedIfTargetChanged(key);
@@ -318,10 +330,11 @@ export class EditorSession {
     const base = this.pendingEdit?.base ?? codeDraftTargetKey(this.deliveredTarget);
     // A run with no authored change does not need to shadow the host target.
     if (!this.pendingEdit && key === base) return;
-    const edit = this.pendingEdit ??= { target: next, base, commits: [], nextIndex: 0 };
+    const edit = this.pendingEdit ??= { target: next, base, commits: [], targetIndices: new WeakMap([[this.deliveredTarget, -1]]), nextIndex: 0 };
     edit.target = next;
-    // Adjacent commits with the same authored fields need only one acknowledgement.
+    // Adjacent commits share a key but retain their own object identities.
     if (edit.commits.at(-1) !== key) edit.commits.push(key);
+    edit.targetIndices.set(next, edit.commits.length - 1);
     this.revokeSeedIfTargetChanged(key);
   }
 

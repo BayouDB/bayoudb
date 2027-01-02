@@ -801,7 +801,61 @@ test("superseded Code and Builder echoes do not replace the latest local target 
   expect(session.query()).toBe(target);
 });
 
-test("EditorSession acknowledges a round trip only after observing the intervening edit", () => {
+test.each(["base key", "earlier commit key"] as const)("EditorSession recognizes an exact latest target with a repeated %s despite a skipped delivery", repeatedKey => {
+  const base: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id };
+  const session = new EditorSession({ query: () => base, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [], getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+    changed: () => {}, commit: () => {} });
+  const bucketSeconds = repeatedKey === "base key" ? undefined : 60;
+  if (bucketSeconds !== undefined) session.patchTarget({ bucketSeconds });
+  const first = session.query();
+  session.patchTarget({ bucketSeconds: 180 });
+  const skipped = session.query();
+  session.patchTarget({ bucketSeconds });
+  const latest = session.query();
+  session.synchronizeQuery(first);
+  expect(session.query()).toBe(latest);
+  session.synchronizeQuery(latest);
+  const replacement = { ...skipped, hide: false };
+  session.synchronizeQuery(replacement);
+  expect(session.query()).toBe(replacement);
+});
+
+test("EditorSession distinguishes known stale objects from a normalized round-trip acknowledgement", () => {
+  const base: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id };
+  const session = new EditorSession({ query: () => base, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [], getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+    changed: () => {}, commit: () => {} });
+  session.patchTarget({ bucketSeconds: 60 });
+  const first = session.query();
+  session.patchTarget({ bucketSeconds: 120 });
+  const second = session.query();
+  session.patchTarget({ bucketSeconds: 60 });
+  const latest = session.query();
+  session.synchronizeQuery(second);
+  session.synchronizeQuery(first);
+  expect(session.query()).toBe(latest);
+  const acknowledgement = { ...latest, hide: false };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+
+  session.patchTarget({ bucketSeconds: 180 });
+  const intermediate = session.query();
+  session.patchTarget({ bucketSeconds: 60 });
+  const returned = session.query();
+  const staleCopy = { ...acknowledgement };
+  session.synchronizeQuery(staleCopy);
+  session.synchronizeQuery(intermediate);
+  for (const stale of [acknowledgement, staleCopy]) {
+    session.synchronizeQuery(stale);
+    expect(session.query()).toBe(returned);
+  }
+  const finalAcknowledgement = { ...returned, hide: false };
+  session.synchronizeQuery(finalAcknowledgement);
+  expect(session.query()).toBe(finalAcknowledgement);
+});
+
+test("EditorSession acknowledges a normalized round trip after observing the intervening edit", () => {
   const base: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
   const commits: BayouQuery[] = [];
   const session = new EditorSession({ query: () => base, range: () => ({ from: new Date(0), to: new Date(1) }),

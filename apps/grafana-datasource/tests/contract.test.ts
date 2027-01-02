@@ -58,6 +58,16 @@ test("catalog requests serialize each source's own grouping, version, ranking, s
     expect(target.ranking).toEqual(ranking);
   }));
 
+test.each(["inline_equation", "analysis"] as const)("isConfiguredTarget leaves partially selected %s inputs to request validation", sourceKind => {
+  const blank = { slot: 0, aggregation: { kind: "sum" as const }, groupBy: [], filters: [] };
+  const inputs = [blank, { ...blank, slot: 1, definitionId }];
+  const target: BayouQuery = { refId: "A", namespaceId, sourceKind, ...(sourceKind === "analysis"
+    ? { analysis: { operation: { kind: "correlation" }, inputs } }
+    : { equation: { expression: "A + B", inputs } }) };
+  expect(isConfiguredTarget(target)).toBe(true);
+  expect(isConfiguredTarget({ ...target, namespaceId: undefined })).toBe(false);
+});
+
 test("catalog configuration gates and aggregation fan-out honor absent scope and deliberate empty selections", () =>
   hegel.test(tc => {
     const namespace = tc.draw(gs.booleans());
