@@ -164,6 +164,30 @@ function seedTarget(query: BayouQuery, namespaceId: string, definitions: BayouDe
   };
 }
 
+const CATALOG_TARGET_FIELDS = ["definitionId", "version", "aggregations", "groupBy", "filters", "bucketSeconds"] as const;
+
+/** Fields owned by the incoming source, not the Grafana target or other Builder modes. */
+function codeTargetFields(target: BayouQuery): ReadonlyArray<keyof BayouQuery> {
+  const shared = ["namespaceId", "sourceKind", "timeMode"] as const;
+  if (target.sourceKind === "analysis") return [...shared, "analysis"];
+  const chart = [...shared, "offsetSeconds", "sampling"] as const;
+  if (target.sourceKind === "inline_equation") return [...chart, "equation", "ranking"];
+  return [...chart, ...CATALOG_TARGET_FIELDS, ...(target.sourceKind === "derived_metric" ? ["ranking"] as const : [])];
+}
+
+function codeTargetKey(target: BayouQuery, fields: ReadonlyArray<keyof BayouQuery>): string {
+  // Grafana may rebuild objects with a different field order when acknowledging a change.
+  return JSON.stringify(fields.map(field => target[field]), (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+}
+
+export type AppliedCodeCatalog = {
+  namespaceId: string;
+  namespaces: BayouNamespaceSummary[];
+  definitions: BayouDefinitionMetadata[];
+};
+
 function reason(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback;
 }
@@ -190,6 +214,8 @@ export class EditorSession {
    * may replace it before Grafana echoes the commit.
    */
   private pendingNamespaceId: string | undefined;
+  private pendingCodeTarget: { refId: string; fields: ReadonlyArray<keyof BayouQuery>; key: string } | undefined;
+  private catalogScope: string | undefined;
 
   constructor(host: EditorSessionHost) {
     this.host = host;
@@ -208,6 +234,11 @@ export class EditorSession {
    * normalize their fields while retaining the stale namespace.
    */
   synchronizeQuery(query: BayouQuery): void {
+    if (this.pendingCodeTarget) {
+      const { refId, fields, key } = this.pendingCodeTarget;
+      if (query.refId === refId && codeTargetKey(query, fields) !== key) return;
+      this.pendingCodeTarget = undefined;
+    }
     if (this.pendingNamespaceId !== undefined) {
       if (query.namespaceId !== this.pendingNamespaceId) return;
       this.pendingNamespaceId = undefined;
@@ -217,7 +248,53 @@ export class EditorSession {
 
   /** Merge an editor change into the synchronous shadow before committing it. */
   patchTarget(changes: Partial<BayouQuery>, run = true): void {
-    this.commit({ ...this.query(), ...changes }, run);
+    const next = { ...this.query(), ...changes };
+    if (this.pendingCodeTarget) this.awaitCodeEcho(next);
+    this.commit(next, run);
+  }
+
+  private awaitCodeEcho(next: BayouQuery): void {
+    const fields = codeTargetFields(next);
+    this.pendingCodeTarget = { refId: next.refId, fields, key: codeTargetKey(next, fields) };
+  }
+
+  /** A validated Code target replaces its active fields in one commit and run. */
+  applyCodeTarget(compiled: BayouQuery, catalog: AppliedCodeCatalog): void {
+    const next = { ...this.query() };
+    // Preserve untyped Grafana fields and other Builder drafts, but do not keep
+    // an active option just because Code omitted it (e.g. Auto vs old rollup).
+    const replace = <K extends keyof BayouQuery>(field: K) => {
+      if (compiled[field] === undefined) delete next[field];
+      else next[field] = compiled[field];
+    };
+    for (const field of codeTargetFields(compiled)) replace(field);
+    ++this.generation;
+    ++this.labelGeneration;
+    this.labelContext = "";
+    this.pendingNamespaceId = undefined;
+    this.awaitCodeEcho(next);
+    this.catalogScope = catalog.namespaceId;
+    this.currentTarget = next;
+    this.set({ namespaces: catalog.namespaces, namespacesLoading: false, namespacesError: null,
+      definitions: catalog.definitions, definitionsLoading: false, definitionsError: null, explorer: { open: false, search: "" },
+      labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editing: null });
+    this.host.commit(next, true);
+  }
+
+  /** Refresh when a template resolves to a different namespace, without modifying the saved draft. */
+  refreshScope(): void {
+    const { namespaceId } = this.query();
+    if (namespaceId === undefined || this.state.namespacesLoading) return;
+    const scope = this.resolved(namespaceId);
+    if (this.catalogScope === scope) return;
+    const generation = ++this.generation;
+    this.clearSelectionState();
+    if (!this.state.namespaces.some(({ id }) => id === scope)) {
+      this.catalogScope = scope;
+      this.set({ definitions: [], definitionsLoading: false, definitionsError: null });
+      return;
+    }
+    void this.loadCatalog(namespaceId, generation, false);
   }
 
   snapshot(): EditorSessionState {
@@ -241,6 +318,7 @@ export class EditorSession {
   /** Loads namespaces once, then settles the target against them. */
   async start(): Promise<void> {
     const generation = ++this.generation;
+    this.catalogScope = undefined;
     this.clearSelectionState();
     this.set({ namespaces: [], namespacesLoading: true, namespacesError: null, definitions: [], definitionsLoading: false, definitionsError: null });
     let namespaces: BayouNamespaceSummary[];
@@ -297,16 +375,19 @@ export class EditorSession {
     const generation = ++this.generation;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
+    this.pendingCodeTarget = undefined;
     this.pendingNamespaceId = namespaceId;
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     void this.loadCatalog(namespaceId, generation);
   }
 
-  private async loadCatalog(namespaceId: string, generation: number): Promise<void> {
+  private async loadCatalog(namespaceId: string, generation: number, seed = true): Promise<void> {
+    const scope = this.resolved(namespaceId);
+    this.catalogScope = scope;
     this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
     let definitions: BayouDefinitionMetadata[];
     try {
-      definitions = await this.host.datasource.getQueryDefinitions(this.resolved(namespaceId));
+      definitions = await this.host.datasource.getQueryDefinitions(scope);
     } catch (cause) {
       if (generation !== this.generation) return;
       this.set({ definitionsLoading: false, definitionsError: reason(cause, "Could not discover BayouDB definitions.") });
@@ -316,7 +397,7 @@ export class EditorSession {
     this.set({ definitions, definitionsLoading: false, definitionsError: null });
 
     const query = this.query();
-    if (query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return;
+    if (!seed || query.namespaceId !== namespaceId || query.definitionId !== undefined || query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return;
     // An empty namespace seeds nothing and stays unconfigured; it is a state to
     // read, not a failure to retry.
     const seeded = seedTarget(query, namespaceId, definitions);

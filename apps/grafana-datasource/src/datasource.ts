@@ -20,7 +20,9 @@ import { buildEquationApiRequest, equationResponseToFrames, type ChartEquationRe
 import type {
   BayouApiResponse,
   BayouDefinitionMetadata,
+  BayouDerivedVersionMetadata,
   BayouMetadataCatalogResponse,
+  BayouMetadataVersionsResponse,
   BayouNamespaceListResponse,
   BayouNamespaceSummary,
   BayouOptions,
@@ -204,6 +206,15 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       method: "GET",
     });
     return response.data.definitions;
+  }
+
+  async getDerivedVersions(namespaceId: string, definitionId: string): Promise<BayouDerivedVersionMetadata[]> {
+    const response = await this.backend.datasourceRequest<BayouMetadataVersionsResponse>({
+      url: metadataProxyPath(this.uid, { namespaceId, kind: "derived_metric", definitionId }),
+      method: "GET",
+    });
+    if (response.data.kind !== "derived_metric") throw new Error("Expected saved equation version metadata.");
+    return response.data.versions;
   }
 
   async getLabelValues(

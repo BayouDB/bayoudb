@@ -398,3 +398,62 @@ test("catalog seeding on namespace changes preserves panel identity and independ
         filters: [], ...(seed === "derived_metric" ? {} : { aggregations: [{ kind: seed === "numeric" ? "sum" : "approx_distinct" }] }) }, run: true },
     ]);
   }));
+
+test("applyCodeTarget commits once, ignores a same-namespace stale prop, and retains inactive Builder and Grafana fields", async () => {
+  const definition = metric(defaultNamespace.id, "base-metric");
+  const analysis: BayouQuery["analysis"] = { operation: { kind: "trend", output: "slope" }, inputs: [] };
+  const target = { refId: "C", hide: true, datasource: { uid: "my-bayou" }, namespaceId: defaultNamespace.id,
+    definitionId: "old-metric", aggregations: [{ kind: "sum" as const }], filters: [], bucketSeconds: 60, analysis };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition], getLabelValues: async () => [] },
+    query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {},
+    commit: (next, run) => { commits.push({ next, run }); },
+  });
+  const catalog = { namespaceId: defaultNamespace.id, namespaces: [defaultNamespace], definitions: [definition] };
+  session.applyCodeTarget({ refId: "ignored", hide: false, namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
+    expression: "A * $factor", inputs: [{ slot: 0, definitionId: definition.definitionId, version: 1, aggregation: { kind: "avg" }, filters: [], groupBy: [] }],
+  } }, catalog);
+  session.synchronizeQuery({ ...target });
+  expect(commits).toHaveLength(1);
+  expect(commits[0]!.run).toBe(true);
+  expect(session.query()).toMatchObject({ ...target, sourceKind: "inline_equation", equation: { expression: "A * $factor" } });
+  session.synchronizeQuery({ ...session.query(), equation: { inputs: session.query().equation!.inputs, expression: "A * $factor" } });
+  session.applyCodeTarget({ refId: "ignored", namespaceId: defaultNamespace.id, sourceKind: "metric", definitionId: definition.definitionId, aggregations: [{ kind: "count" }] }, catalog);
+  expect(session.query().bucketSeconds).toBeUndefined();
+  expect(session.query().analysis).toEqual(analysis);
+  expect(session.query().equation?.expression).toBe("A * $factor");
+  expect(commits.map(({ run }) => run)).toEqual([true, true]);
+});
+
+test("applyCodeTarget invalidates previous discovery, publishes its own catalog and refreshes a template without reseeding", async () => {
+  let resolveCatalog!: (definitions: BayouDefinitionMetadata[]) => void;
+  const slowCatalog = new Promise<BayouDefinitionMetadata[]>((resolve) => { resolveCatalog = resolve; });
+  let selection = alternateNamespace.id;
+  const definition = metric(alternateNamespace.id, "code-metric");
+  const target = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric" };
+  const commits: BayouQuery[] = [];
+  const catalogRequests: string[] = [];
+  const namespaces = [defaultNamespace, alternateNamespace];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => namespaces, resolveTemplate: (value) => value === "$ns" ? selection : value,
+      getQueryDefinitions: (id) => { catalogRequests.push(id); return catalogRequests.length === 1 ? slowCatalog : Promise.resolve([metric(id, "new-selection")]); },
+      getLabelValues: async () => [] },
+    query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: (next) => { commits.push(next); },
+  });
+  const started = session.start();
+  await settle();
+  session.applyCodeTarget({ refId: "A", namespaceId: "$ns", definitionId: "$metric", aggregations: [{ kind: "count" }] },
+    { namespaceId: alternateNamespace.id, namespaces, definitions: [definition] });
+  resolveCatalog([metric(defaultNamespace.id, "stale")]);
+  await started;
+  session.refreshScope();
+  expect(catalogRequests).toEqual([defaultNamespace.id]);
+  expect(session.snapshot().definitions).toEqual([definition]);
+  selection = defaultNamespace.id;
+  session.refreshScope();
+  await settle();
+  expect(session.snapshot().definitions.map(({ definitionId }) => definitionId)).toEqual(["new-selection"]);
+  expect(commits).toHaveLength(1);
+  expect(session.query()).toMatchObject({ namespaceId: "$ns", definitionId: "$metric" });
+});

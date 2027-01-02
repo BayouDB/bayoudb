@@ -5,6 +5,7 @@ import { buildAnalysisApiRequest } from "./analysis";
 import { QueryValidationError } from "../../web/lib/query/contract";
 import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
 import { FormulaAutoRun } from "./auto-run";
+import { BayouQLEditor } from "./code-editor";
 import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip } from "@grafana/ui";
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
@@ -23,6 +24,7 @@ import type {
   BayouDefinitionMetadata,
   BayouDependencyIssue,
   BayouDerivedDefinitionMetadata,
+  BayouDerivedVersionMetadata,
   BayouFilter,
   BayouFunction,
   BayouMetricDefinitionMetadata,
@@ -37,7 +39,7 @@ export type { ExplorerState } from "./session";
 
 type QueryEditorProps = {
   query: BayouQuery;
-  datasource: Pick<BayouDataSource, "getNamespaces" | "getQueryDefinitions" | "getLabelValues" | "resolveTemplate" | "templateOptions" | "applyTemplateVariables">;
+  datasource: Pick<BayouDataSource, "getNamespaces" | "getQueryDefinitions" | "getDerivedVersions" | "getLabelValues" | "resolveTemplate" | "templateOptions" | "applyTemplateVariables">;
   range?: { from: { toDate(): Date }; to: { toDate(): Date } };
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
@@ -52,6 +54,7 @@ type QueryEditorFormProps = {
   namespacesLoading: boolean;
   namespacesError: string | null;
   definitions: BayouDefinitionMetadata[];
+  historicalDerived?: { loading: boolean; version?: BayouDerivedVersionMetadata; error?: string };
   loading: boolean;
   definitionsError: string | null;
   labelValues: ReadonlyMap<string, string[]>;
@@ -527,6 +530,7 @@ export function QueryEditorForm({
   namespacesLoading,
   namespacesError,
   definitions,
+  historicalDerived,
   loading,
   definitionsError,
   labelValues,
@@ -553,6 +557,7 @@ export function QueryEditorForm({
   const catalog = catalogOrder(definitions);
   const definition = catalog.find((item) => item.definitionId === resolveTemplate(query.definitionId ?? ""));
   const derived = definition?.kind === "derived_metric" ? definition : undefined;
+  const derivedShape = historicalDerived ? historicalDerived.version : derived;
   const base = definition?.kind === "metric" ? definition : undefined;
   // A saved derived target whose definition has not arrived yet still hides the
   // base-metric controls, so the form never offers an aggregation the API would
@@ -565,8 +570,8 @@ export function QueryEditorForm({
   const labels = metadataCompatible ? (metadata?.labels ?? []) : [];
   // Grouping and filtering read the same either way: a derived version publishes
   // canonical dimension names where a base version declares labels.
-  const projection = derived ? derived.dimensions.map(({ name }) => name) : labels.map(({ name }) => name);
-  const granularitySeconds = derived ? derived.minimumGranularitySeconds : compatibleGranularity(versions);
+  const projection = derived ? (derivedShape?.dimensions ?? []).map(({ name }) => name) : labels.map(({ name }) => name);
+  const granularitySeconds = derived ? derivedShape?.minimumGranularitySeconds ?? 0 : compatibleGranularity(versions);
   const functionOptions = metadata?.valueType === "string" ? STRING_FUNCTIONS : NUMERIC_FUNCTIONS;
   const aggregations = targetAggregations(query);
   // A derived target groups once for the whole request; only a base metric's
@@ -670,27 +675,6 @@ export function QueryEditorForm({
   const filters = query.filters ?? [];
   const filtersUsable = projection.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
-  const complete = filters.filter((filter) => filter.values.length > 0);
-  const filterText = complete.length
-    ? `{${complete
-      .map((filter) => `${filter.label} ${FILTER_OPERATORS.find(({ value }) => value === filter.op)?.label ?? filter.op} (${filter.values.map((value) => `"${value}"`).join(", ")})`)
-      .join(", ")}}`
-    : "";
-  const expression = (derivedTarget ? [
-    definition ? `"${definition.name}"` : "«choose a metric»",
-    `v${version.mode === "number" ? version.number : derived?.currentVersion ?? "?"}`,
-    groupBy.length ? `by ${groupBy.join(", ")}` : "",
-    filterText,
-    query.ranking ? rankingLabel(query.ranking, query.timeMode) : "",
-    query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
-  ] : [
-    aggregations.length ? aggregations.map(item => functionLabel(item, query.timeMode)).join(", ") : "«choose a function»",
-    definition ? `"${definition.name}"` : "«choose a metric»",
-    version.mode === "all" ? "all versions" : `v${version.mode === "number" ? version.number : definition?.currentVersion ?? "?"}`,
-    filterText,
-    query.timeMode === "range" ? "over entire range" : `every ${formatDuration(query.bucketSeconds ?? granularitySeconds)}`,
-  ]).filter(Boolean).join(" ") + (query.offsetSeconds ? ` · offset ${typeof query.offsetSeconds === "number" ? formatOffset(query.offsetSeconds) : query.offsetSeconds} ago` : "");
-
   function changeDefinition(definitionId: string) {
     const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
     if (hasTemplate(definitionId)) {
@@ -835,31 +819,33 @@ export function QueryEditorForm({
       h(Dropdown, {
         id: "bayou-rollup",
         label: "Granularity",
-        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: metadata || derived ? `Stored resolution · ${formatDuration(granularitySeconds)}` : "Stored resolution" }, ...rollups]), ...templateOptions],
+        options: [{ value: "range", label: "Entire range (stat)" }, ...(rollupNeedsSelection ? rollups : [{ value: "", label: metadata || derivedShape ? `Stored resolution · ${formatDuration(granularitySeconds)}` : "Stored resolution" }, ...rollups]), ...templateOptions],
         createCustomValue: true,
         title: "Choose the time interval for each data point, or use a variable containing seconds or a duration such as 5m.",
         value: rollupValue,
         placeholder: "Choose a compatible granularity",
-        disabled: !scoped || (derivedTarget ? !derived : !metadata || !metadataCompatible),
+        disabled: !scoped || (derivedTarget ? !derivedShape : !metadata || !metadataCompatible),
         width: 30,
         onChange: (option) => onPatch({ timeMode: option.value === "range" ? "range" : "series", bucketSeconds: selectedInterval(option.value) }),
       }),
     ),
     // A derived source explains itself where a base metric offers functions:
     // the panel cannot change what it computes, so it says what that is.
-    derived ? h("div", { style: STYLES.row },
+    historicalDerived?.loading ? h("p", { role: "status", style: STYLES.muted }, "Loading saved equation version…") : null,
+    historicalDerived?.error ? h("p", { role: "alert", style: STYLES.warning }, historicalDerived.error) : null,
+    derivedShape ? h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Derived"),
       h("span", {
-        style: derived.status === "current" ? STYLES.tagOff : STYLES.tagOn,
+        style: derivedShape.status === "current" ? STYLES.tagOff : STYLES.tagOn,
         "aria-label": "Derived metric status",
-      }, DERIVED_STATUS[derived.status]),
-      h("span", { style: STYLES.muted }, `minimum granularity ${formatDuration(derived.minimumGranularitySeconds)}${derived.outputUnit ? ` · unit ${derived.outputUnit}` : ""}`),
+      }, DERIVED_STATUS[derivedShape.status]),
+      h("span", { style: STYLES.muted }, `minimum granularity ${formatDuration(derivedShape.minimumGranularitySeconds)}${derivedShape.outputUnit ? ` · unit ${derivedShape.outputUnit}` : ""}`),
     ) : null,
-    derived ? h("p", { style: STYLES.expression, "aria-label": "Formula summary" }, derived.formulaSummary) : null,
-    derived?.analysis ? h("p", { style: STYLES.muted, role: "status" },
-      `Contains saved analysis calculations. Sampling and ranking must be off.${derived.analysis.timeMode ? ` Requires ${derived.analysis.timeMode === "range" ? "Entire range (stat)" : "time series"}.` : ""} ${derived.analysis.notices.join(" ")}`) : null,
-    derived && derived.dependencyIssues.length ? h("div", { style: STYLES.subRow },
-      ...derived.dependencyIssues.map((issue) => h("span", {
+    derivedShape ? h("p", { style: STYLES.expression, "aria-label": "Formula summary" }, derivedShape.formulaSummary) : null,
+    derivedShape?.analysis ? h("p", { style: STYLES.muted, role: "status" },
+      `Contains saved analysis calculations. Sampling and ranking must be off.${derivedShape.analysis.timeMode ? ` Requires ${derivedShape.analysis.timeMode === "range" ? "Entire range (stat)" : "time series"}.` : ""} ${derivedShape.analysis.notices.join(" ")}`) : null,
+    derivedShape && derivedShape.dependencyIssues.length ? h("div", { style: STYLES.subRow },
+      ...derivedShape.dependencyIssues.map((issue) => h("span", {
         key: `${issue.slot}:${issue.alias}`,
         style: STYLES.muted,
       }, `${issue.alias} ${DEPENDENCY_ISSUE[issue.issue]}${issue.unavailableReason ? ` (${issue.unavailableReason})` : ""}`)),
@@ -869,7 +855,7 @@ export function QueryEditorForm({
     derivedTarget ? h("div", { style: STYLES.row },
       h("span", { style: STYLES.rowLabel }, "Group by"),
       projection.length === 0
-        ? h("span", { style: STYLES.muted }, "This derived metric declares no dimensions")
+        ? h("span", { style: STYLES.muted }, derivedShape ? "This derived metric declares no dimensions" : "No dimension metadata available")
         : h("div", { style: STYLES.tags }, projection.map((name) => {
           const selected = groupBy.includes(name);
           return h("button", {
@@ -1015,7 +1001,6 @@ export function QueryEditorForm({
             onChange: (option) => changeVersion(option.value),
           }),
           h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition.")))),
-    h("p", { style: { ...STYLES.expression, background: "transparent", border: 0, borderTop: `1px solid ${BORDER}`, borderRadius: 0, padding: "12px 0 0", opacity: 0.65 }, "aria-label": "Visual query summary" }, expression),
     explorer.open ? h(MetricCatalog, {
       definitions: catalog,
       namespaceName: namespace?.name ?? "",
@@ -1380,13 +1365,14 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   // the latest prop identity for synchronization.
   const live = React.useRef({ query, range, onChange, onRunQuery });
   live.current = { query, range, onChange, onRunQuery };
+  function editorRange() {
+    const to = live.current.range?.to.toDate() ?? new Date();
+    return { from: live.current.range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000), to };
+  }
   const [session] = React.useState(() => new EditorSession({
     datasource,
     query: () => live.current.query,
-    range: () => {
-      const to = live.current.range?.to.toDate() ?? new Date();
-      return { from: live.current.range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000), to };
-    },
+    range: editorRange,
     commit: (next, run) => {
       live.current.onChange(next);
       if (run) live.current.onRunQuery();
@@ -1406,7 +1392,25 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   try { resolvedQuery = datasource.applyTemplateVariables(target); }
   catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
-  React.useEffect(() => { void session.start(); }, [datasource, scopeContext]);
+  React.useEffect(() => { void session.start(); }, [datasource, session]);
+  React.useEffect(() => { session.refreshScope(); }, [scopeContext, session]);
+
+  const derivedId = target.sourceKind === "derived_metric" ? resolveTemplate(target.definitionId ?? "") : "";
+  const derived = state.definitions.find(item => item.definitionId === derivedId && item.kind === "derived_metric");
+  const pinnedVersion = target.version?.mode === "number" ? target.version.number : undefined;
+  const historyKey = derived && pinnedVersion !== undefined && pinnedVersion !== derived.currentVersion
+    ? `${scopeContext}/${derivedId}/${pinnedVersion}` : "";
+  const [history, setHistory] = React.useState<{ key: string; version?: BayouDerivedVersionMetadata; error?: string } | null>(null);
+  React.useEffect(() => {
+    if (!historyKey) return;
+    let cancelled = false;
+    void datasource.getDerivedVersions(scopeContext, derivedId).then(versions => {
+      if (cancelled) return;
+      const version = versions.find(item => item.version === pinnedVersion);
+      setHistory(version ? { key: historyKey, version } : { key: historyKey, error: "Saved equation version is unavailable." });
+    }, () => { if (!cancelled) setHistory({ key: historyKey, error: "Could not load saved equation version metadata." }); });
+    return () => { cancelled = true; };
+  }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion]);
 
   // Saved rows and time-range changes discover values without requiring focus.
   const discoveryContext = JSON.stringify([resolvedQuery.namespaceId, resolvedQuery.sourceKind, resolvedQuery.definitionId, resolvedQuery.version,
@@ -1420,27 +1424,34 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     session.patchTarget(changes, run);
   }
 
-  return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(QueryEditorForm, {
-    query: target,
-    templateOptions, resolveTemplate, resolvedQuery, templateError,
-    namespaces: state.namespaces,
-    namespacesLoading: state.namespacesLoading,
-    namespacesError: state.namespacesError,
-    definitions: state.definitions,
-    loading: state.definitionsLoading,
-    definitionsError: state.definitionsError,
-    labelValues: state.labelValues,
-    loadingLabels: state.loadingLabels,
-    labelErrors: state.labelErrors,
-    explorer: state.explorer,
-    editing: state.editing,
-    onPatch: patch,
-    onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
-    onRetryNamespaces: () => session.retryNamespaces(),
-    onRetryDefinitions: () => session.retryDefinitions(),
-    onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
-    onEditing: (kind: string | null) => session.setEditing(kind),
-    onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
+  return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
+    target, datasource, variables: templateOptions, templateContext: JSON.stringify([resolvedQuery, templateError]),
+    catalog: { namespaces: state.namespaces, definitions: state.definitions },
+    range: editorRange,
+    apply: (next, catalog) => session.applyCodeTarget(next, catalog),
+    builder: () => h(QueryEditorForm, {
+      query: target,
+      templateOptions, resolveTemplate, resolvedQuery, templateError,
+      namespaces: state.namespaces,
+      namespacesLoading: state.namespacesLoading,
+      namespacesError: state.namespacesError,
+      definitions: state.definitions,
+      historicalDerived: historyKey ? history?.key === historyKey ? { loading: false, version: history.version, error: history.error } : { loading: true } : undefined,
+      loading: state.definitionsLoading,
+      definitionsError: state.definitionsError,
+      labelValues: state.labelValues,
+      loadingLabels: state.loadingLabels,
+      labelErrors: state.labelErrors,
+      explorer: state.explorer,
+      editing: state.editing,
+      onPatch: patch,
+      onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
+      onRetryNamespaces: () => session.retryNamespaces(),
+      onRetryDefinitions: () => session.retryDefinitions(),
+      onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
+      onEditing: (kind: string | null) => session.setEditing(kind),
+      onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
+    }),
   }));
 }
 

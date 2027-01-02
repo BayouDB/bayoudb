@@ -130,11 +130,12 @@ function control(node: unknown, label: string): ElementNode | undefined {
 // Bun must install the React element mock before the editor module is loaded.
 async function render(overrides: Partial<FormProps> & { query: BayouQuery; discoveredValues?: Record<string, string[]> }): Promise<Harness> {
   const { QueryEditorForm } = await import("../src/editors");
+  const { BayouQLEditor } = await import("../src/code-editor");
   const patches: Array<Partial<BayouQuery>> = [];
   const requested: string[] = [];
   const explorer: unknown[] = [];
   const editing: Array<string | null> = [];
-  const tree = QueryEditorForm({
+  const form: FormProps = {
     namespaces: [{ id: "018f47a8-20cf-7af7-8f14-4fe57df0f001", name: "default", isDefault: true }],
     namespacesLoading: false,
     namespacesError: null,
@@ -155,6 +156,12 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     ...overrides,
     labelValues: overrides.labelValues ?? new Map(Object.entries(overrides.discoveredValues ?? {}).map(([label, values]) =>
       [labelDiscoveryKey(overrides.query, label), values])),
+  };
+  const tree = BayouQLEditor({ target: form.query, catalog: { namespaces: form.namespaces, definitions: form.definitions },
+    datasource: { getNamespaces: async () => form.namespaces, getQueryDefinitions: async () => form.definitions,
+      getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
+    range: () => ({ from: new Date(0), to: new Date(1) }), variables: form.templateOptions ?? [], templateContext: "",
+    apply: () => {}, builder: () => QueryEditorForm(form),
   });
   return { tree, patches, requested, explorer, editing };
 }
@@ -175,7 +182,7 @@ test("catalog granularity switches between entire-range stats and time series", 
     expect(initial.patches.at(-1)).toEqual({ timeMode: "range", bucketSeconds: undefined });
     const range = await render({ query: { ...query, timeMode: "range" }, definitions: mixedDefinitions });
     expect(dropdown(range.tree, "bayou-rollup").props.value).toBe("range");
-    expect(text(range.tree)).toContain("over entire range");
+    expect(text(elements(range.tree, "pre")[0])).toEndWith("\nrange");
     choose(dropdown(range.tree, "bayou-rollup"), "300");
     expect(range.patches.at(-1)).toEqual({ timeMode: "series", bucketSeconds: 300 });
   }
@@ -210,7 +217,7 @@ test("query builder exposes discovery-backed controls without manual query field
   expect(rendered).not.toContain("UUID");
   expect(rendered).not.toContain("comma-separated");
   expect(rendered).not.toContain("JSON array");
-  expect(rendered).toContain('sum(*) "login_latency" v3 every 1m');
+  expect(text(elements(tree, "pre")[0])).toBe('namespace "default"\nmetric "login_latency" @current\nselect sum()\nevery auto');
 
   // Every control is discovery-backed. A function chip contains its complete
   // grouping projection, including `*` for a global rollup.
@@ -291,7 +298,8 @@ test("an emptied function selection charts nothing and says so where the functio
   // No chip survives, and the expression names the hole rather than reading as
   // a query that would run.
   expect(elements(empty.tree, "button").filter((element) => String(element.props["aria-label"] ?? "").startsWith("Edit "))).toHaveLength(0);
-  expect(rendered).toContain('«choose a function» "login_latency" v3 every 1m');
+  expect(rendered).toContain("Choose at least one metric function before formatting");
+  expect(elements(empty.tree, "pre")).toHaveLength(0);
   // The picker still offers every function, so the state is one click deep.
   expect(dropdown(empty.tree, "bayou-add-function").props.disabled).toBe(false);
   expect(dropdown(empty.tree, "bayou-add-function").props.options).toHaveLength(10);
@@ -378,7 +386,7 @@ test("each function label authors its own percentiles and grouping keys", async 
   expect(text(scalar.tree)).toContain("max(region, platform)");
   expect(text(scalar.tree)).not.toContain("Group by region, platform");
   expect(text(scalar.tree)).not.toContain("Percentiles");
-  expect(text(scalar.tree)).toContain('max(region, platform), percentiles(0.99) "login_latency" v3 every 1m');
+  expect(text(elements(scalar.tree, "pre")[0])).toContain('select max() by ("region", "platform"), percentiles(0.99)');
   (control(scalar.tree, "Ungroup max by region")!.props.onClick as () => void)();
   expect(scalar.patches.at(-1)).toEqual({ aggregations: [{ kind: "max", groupBy: ["platform"] }, { kind: "percentiles", values: [0.99] }] });
 
@@ -397,8 +405,7 @@ test("discovered filter values render as a removable set for the selected functi
     discoveredValues: { platform: ["android", "ios", "web"] },
   });
 
-  const rendered = text(tree);
-  expect(rendered).toContain('percentiles(0.5, 0.99; region) "login_latency" v3 {platform in ("web")}');
+  expect(text(elements(tree, "pre")[0])).toContain('metric "login_latency" @3 {"platform" in ("web")}\nselect percentiles(0.5, 0.99) by ("region")');
   expect(elements(tree, "input")).toHaveLength(0);
   expect(requested).toEqual([]);
 
@@ -606,7 +613,7 @@ test("a derived selection reads its own shape and offers no aggregation to choos
   expect(rendered).toContain("current");
   expect(rendered).toContain("minimum granularity 1m · unit %");
   expect(elements(tree, "span").find((element) => element.props["aria-label"] === "Derived metric status")).toBeDefined();
-  expect(rendered).toContain('"checkout_error_share" v2 every 1m');
+  expect(text(elements(tree, "pre")[0])).toContain('derived "checkout_error_share" @current\nevery auto');
 
   // A derived version can change formula and dimensions outright, so charting a
   // history together is never offered — only current or one specific version.
@@ -654,7 +661,7 @@ test("derived grouping and filtering are driven by canonical dimension names", a
   expect(text(grouped.tree)).toContain("Group by");
   expect(tag(grouped, "Ungroup by region")!.props["aria-pressed"]).toBe(true);
   expect(tag(grouped, "Group by platform")!.props["aria-pressed"]).toBe(false);
-  expect(text(grouped.tree)).toContain('"checkout_error_share" v2 by region every 1m');
+  expect(text(elements(grouped.tree, "pre")[0])).toContain('derived "checkout_error_share" @current by ("region")\nevery auto');
 
   // Grouping is target-wide for a derived source, so it patches `groupBy` and
   // never a per-function projection. Dimension order, not click order.
@@ -681,7 +688,7 @@ test("derived grouping and filtering are driven by canonical dimension names", a
   });
   expect(dropdown(filtered.tree, "bayou-filter-0-label").props.options)
     .toEqual([{ value: "region", label: "region" }, { value: "platform", label: "platform" }]);
-  expect(text(filtered.tree)).toContain('"checkout_error_share" v2 {platform in ("web")} every 1m');
+  expect(text(elements(filtered.tree, "pre")[0])).toContain('derived "checkout_error_share" @current {"platform" in ("web")}\nevery auto');
 
   const dimensionless = await render({
     definitions: [{ ...derivedDefinition, dimensions: [] }],
@@ -1113,3 +1120,16 @@ test("mode switches preserve all saved drafts and only constrain time mode for b
     }
     expect(draft).toEqual(original);
   }), 30_000); // The extended Hegel profile renders several editor trees per case.
+
+test("Builder renders a BayouQL-applied historical derived version with its pinned dimensions", async () => {
+  const version = { version: 1, sourceVersionId: derivedDefinition.definitionId, status: "current" as const,
+    minimumGranularitySeconds: 300, dimensions: [{ id: "continent", name: "continent" }],
+    outputUnit: null, formulaSummary: "Historical share", dependencyIssues: [] };
+  const { tree } = await render({ definitions: mixedDefinitions, historicalDerived: { loading: false, version },
+    query: { ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["continent"], filters: [{ label: "continent", op: "in", values: ["Europe"] }] } });
+  expect(control(tree, "Ungroup by continent")?.props["aria-pressed"]).toBe(true);
+  expect(control(tree, "Group by region")).toBeUndefined();
+  expect(dropdown(tree, "bayou-filter-0-label").props.options.map(item => item.value)).toEqual(["continent"]);
+  expect(text(elements(tree, "pre")[0])).toContain('derived "checkout_error_share" @1 {"continent" in ("Europe")} by ("continent")');
+  expect(text(tree)).toContain("Historical share");
+});
