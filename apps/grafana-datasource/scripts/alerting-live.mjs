@@ -1,6 +1,7 @@
 /** From apps/web: GRAFANA_HOME=/path/to/grafana bun ../grafana-datasource/scripts/alerting-live.mjs
  * Uses isolated Grafana data/config plus FullStackFixture databases. No shared
  * Grafana configuration or Docker restart is needed. Build the plugin first.
+ * Set BAYOUQL_BROWSER=1 to author the scheduled target in Grafana using Chromium.
  */
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -114,12 +115,20 @@ try {
   expect(fullSeries.frames[0].schema.fields[0].type).toBe("time");
   expect(fullSeries.frames[0].data.values[0]).toHaveLength(3);
   checks.push("range values; unique function/percentile labels; formula and saved-equation values; unsampled time series");
+  let alertTarget = target;
+  if (process.env.BAYOUQL_BROWSER === "1") {
+    const { checkBayouQL } = await import("./bayouql-live.mjs");
+    const httpUid = "bayou-http-acceptance";
+    await api("/api/datasources", { name: "Bayou HTTP acceptance", uid: httpUid, type: "bayoudb-datasource", access: "proxy", jsonData: { apiUrl: fixture.controlOrigin }, secureJsonData: { queryKey: key.key } });
+    alertTarget = await checkBayouQL({ api, origin, target, httpUid });
+    checks.push("BayouQL HTTP and gRPC: Builder, invalid draft, Apply & Run, save and reload");
+  }
   console.log("Backend query checks passed; testing scheduled alert");
   await api("/api/folders", { uid: "alerting-acceptance", title: "Alerting acceptance" });
   await api("/api/v1/provisioning/contact-points", { uid: "local-sink", name: "local-sink", type: "webhook", settings: { url: `http://127.0.0.1:${sink.port}`, httpMethod: "POST" }, disableResolveMessage: false });
   await api("/api/v1/provisioning/policies", { receiver: "local-sink", group_by: ["alertname"], group_wait: "0s", group_interval: "1s", repeat_interval: "1h" }, "PUT");
   const rule = await api("/api/v1/provisioning/alert-rules", { uid: "bayou-acceptance-rule", title: "Bayou value above ten", folderUID: "alerting-acceptance", ruleGroup: "bayou", condition: "C", for: "0s", noDataState: "NoData", execErrState: "Error", isPaused: false,
-    data: [{ refId: "A", datasourceUid: uid, relativeTimeRange: { from: 600, to: 0 }, model: target },
+    data: [{ refId: "A", datasourceUid: uid, relativeTimeRange: { from: 600, to: 0 }, model: alertTarget },
       { refId: "B", datasourceUid: "__expr__", relativeTimeRange: { from: 0, to: 0 }, model: { refId: "B", type: "reduce", expression: "A", reducer: "last", settings: { mode: "dropNN" } } },
       { refId: "C", datasourceUid: "__expr__", relativeTimeRange: { from: 0, to: 0 }, model: { refId: "C", type: "threshold", expression: "B", conditions: [{ evaluator: { type: "gt", params: [10] } }] } }],
   });

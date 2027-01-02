@@ -2,6 +2,10 @@
 
 A Grafana datasource for BayouDB Query API v1. Grafana's datasource proxy and Go backend use the `byq_` machine credential from encrypted `secureJsonData`; dashboards never receive the key.
 
+## BayouQL
+
+Switch from **Builder** to **Code** to edit or paste a [BayouQL query](../../docs/bayouql.md). **Apply & Run** (Ctrl/Cmd+Enter) updates the structured target used by dashboards and alerts. Unapplied drafts are not saved. Copy with IDs when sharing a query that must select the same namespace and definition.
+
 ## Build and test
 
 Install the Go version in `.go-version` (Go 1.27.2) and Bun 1.3.14. From the repository root:
@@ -231,6 +235,8 @@ Empty ranges show no data. Range edges follow the metric's stored bucket
 resolution; individual observations cannot be recovered from a partial bucket.
 
 ## Runtime acceptance
+
+After building, run `BAYOUQL_BROWSER=1 GRAFANA_HOME=/path/to/grafana bun ../grafana-datasource/scripts/alerting-live.mjs` from `apps/web` with Playwright Chromium and Grafana 12.4.6 installed. This exercises both transports in an isolated Grafana, saves and reloads the edited targets, then schedules an alert from the saved gRPC target.
 
 With the shared database stack running, exercise the plugin through pinned Grafana 12.4.6:
 
