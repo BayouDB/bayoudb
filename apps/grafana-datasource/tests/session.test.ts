@@ -737,6 +737,120 @@ test("superseded Code and Builder echoes do not replace the latest local target 
   expect(session.query()).toBe(target);
 });
 
+test("EditorSession keeps a pending edit through reordered prop deliveries and releases it to the host", () =>
+  hegel.test(tc => {
+    const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
+    const commits: BayouQuery[] = [];
+    const catalog = { namespaceId: defaultNamespace.id, namespaces: [defaultNamespace], definitions: [] };
+    let datasource = { getNamespaces: async () => catalog.namespaces, getQueryDefinitions: async () => catalog.definitions,
+      getLabelValues: async () => [] };
+    const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+      get datasource() { return datasource; }, changed: () => {}, commit: next => commits.push(next) });
+    const rounds = tc.draw(gs.integers({ minValue: 1, maxValue: 5 }), "edit bursts");
+    const normalize = (query: BayouQuery): BayouQuery => ({
+      ...query, hide: false, sourceKind: "metric", timeMode: "series", version: { mode: "current" },
+      aggregations: query.aggregations?.map(aggregation => ({ ...aggregation, groupBy: [] })),
+    });
+
+    for (let round = 0; round < rounds; round++) {
+      const base = session.query();
+      const kind = base.aggregations?.[0]?.kind === "max" ? "min" : "max";
+      const aggregations: NonNullable<BayouQuery["aggregations"]> = [{ kind }];
+      if (tc.draw(gs.booleans(), "start in Code")) {
+        expect(session.applyCodeTarget({ ...base, aggregations }, catalog, codeDraftTargetKey(base), datasource)).toBeDefined();
+      } else session.patchTarget({ aggregations });
+      const edited = session.query();
+      session.patchTarget({ aggregations: base.aggregations });
+      const roundTrip = session.query();
+      expect(codeDraftTargetKey(roundTrip)).toBe(codeDraftTargetKey(base));
+      const before = tc.draw(gs.permutations([base, edited]), "before a distinct edit");
+      for (const stale of before) {
+        session.synchronizeQuery(tc.draw(gs.booleans()) ? stale : normalize(stale));
+        expect(session.query()).toBe(roundTrip);
+      }
+
+      const bucketSeconds = 60 * (round + 1);
+      session.patchTarget({ bucketSeconds });
+      const latest = session.query();
+      expect(latest).toEqual({ ...base, bucketSeconds });
+      const staleProps = tc.draw(gs.permutations([base, edited, roundTrip, edited]), "reordered or repeated props");
+      const deliveries = tc.draw(gs.integers({ minValue: 0, maxValue: staleProps.length }), "delivered props");
+      for (const stale of staleProps.slice(0, deliveries)) {
+        session.synchronizeQuery(tc.draw(gs.booleans()) ? stale : normalize(stale));
+        expect(session.query()).toBe(latest);
+      }
+
+      const outcome = tc.draw(gs.sampledFrom(["exact", "normalized", "replacement", "datasource"] as const), "settlement");
+      if (outcome === "datasource") datasource = { ...datasource };
+      const delivered = outcome === "exact" ? latest : outcome === "normalized" ? normalize(latest)
+        : outcome === "datasource" ? base : { ...base, definitionId: `external-${round}` };
+      session.synchronizeQuery(delivered);
+      expect(session.query()).toBe(delivered);
+      // Once the host owns the target again, the abandoned edit history cannot
+      // veto a fresh prop with the same fields as an earlier local edit.
+      const returned = normalize(edited);
+      session.synchronizeQuery(returned);
+      expect(session.query()).toBe(returned);
+      expect(commits).toHaveLength((round + 1) * 3);
+    }
+  }));
+
+test("EditorSession seeds only the owned catalog across reordered namespace deliveries", () =>
+  hegel.testAsync(async tc => {
+    const namespace = defaultNamespace.id;
+    const departed = alternateNamespace.id;
+    const target: BayouQuery = { refId: "A", namespaceId: namespace, definitionId: "saved" };
+    const oldCatalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    const currentCatalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+    const definition = metric(namespace, "first");
+    const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+    const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+      datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: id => id === departed
+        ? oldCatalog.promise : currentCatalog.promise, getLabelValues: async () => [] },
+      changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+    session.selectNamespace(departed);
+    const intermediate = session.query();
+    session.selectNamespace(namespace);
+    const cleared = session.query();
+    expect(cleared).toEqual({ refId: "A", namespaceId: namespace });
+    const finishOld = () => oldCatalog.resolve([metric(departed, "stale")]);
+    const before = tc.draw(gs.permutations(["base", "intermediate", "old catalog"] as const), "delivery order");
+    const deliveries = before.slice(0, tc.draw(gs.integers({ minValue: 0, maxValue: before.length }), "events before acknowledgement"));
+    for (const event of deliveries) {
+      if (event === "old catalog") finishOld();
+      else {
+        const stale = event === "base" ? target : intermediate;
+        session.synchronizeQuery(tc.draw(gs.booleans()) ? stale : { ...stale, hide: false, filters: [] });
+      }
+      await settle();
+      expect(session.query()).toBe(cleared);
+      expect(session.snapshot().definitions).toEqual([]);
+      expect(commits).toHaveLength(2);
+    }
+
+    const acknowledged = tc.draw(gs.booleans()) ? cleared : { ...cleared, hide: false, filters: [] };
+    session.synchronizeQuery(acknowledged);
+    expect(session.query()).toBe(acknowledged);
+    const ownership = tc.draw(gs.sampledFrom(["keep", "Code", "replacement"] as const), "catalog ownership");
+    const replacement: BayouQuery = { ...acknowledged, filters: [{ label: "region", op: "in", values: [] }] };
+    if (ownership === "Code") session.revokeCatalogSeed();
+    if (ownership === "replacement") session.synchronizeQuery(replacement);
+    currentCatalog.resolve([definition]);
+    await settle();
+    if (!deliveries.includes("old catalog")) {
+      finishOld();
+      await settle();
+    }
+    expect(session.snapshot().definitions).toEqual([definition]);
+    if (ownership === "keep") {
+      expect(commits).toHaveLength(3);
+      expect(commits[2]).toMatchObject({ next: { namespaceId: namespace, definitionId: definition.definitionId }, run: true });
+    } else {
+      expect(commits).toHaveLength(2);
+      expect(session.query()).toBe(ownership === "replacement" ? replacement : acknowledged);
+    }
+  }));
+
 test("retryDefinitions rediscovers a literal replacement namespace without seeding its draft", async () => {
   const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric" };
   const replacement: BayouQuery = { refId: "A", namespaceId: alternateNamespace.id, filters: [{ label: "region", op: "in", values: ["eu"] }] };

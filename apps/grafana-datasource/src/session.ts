@@ -243,9 +243,9 @@ export class EditorSession {
   private generation = 0;
   private labelGeneration = 0;
   private labelContext = "";
-  private currentTarget: BayouQuery;
   private deliveredTarget: BayouQuery;
-  private pendingEcho: { base: string; commits: string[]; nextIndex: number } | undefined;
+  // Only an unacknowledged local edit owns a target over the host prop.
+  private pendingEdit: { target: BayouQuery; base: string; commits: string[]; nextIndex: number } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
   // Discovery may outlive its initiating target. Keep metadata, but do not
@@ -255,44 +255,45 @@ export class EditorSession {
   constructor(host: EditorSessionHost) {
     this.host = host;
     this.datasource = host.datasource;
-    this.currentTarget = this.deliveredTarget = host.query();
+    this.deliveredTarget = host.query();
   }
 
-  /** The target this session has most recently observed or committed. */
+  /** The host target, overlaid only while a local edit is pending. */
   query(): BayouQuery {
-    return this.currentTarget;
+    return this.pendingEdit?.target ?? this.deliveredTarget;
   }
 
   /** Ignore superseded local targets, not unrelated replacements from Grafana. */
   synchronizeQuery(query: BayouQuery): void {
     if (this.datasource !== this.host.datasource) {
       this.datasource = this.host.datasource;
-      this.pendingEcho = undefined;
+      this.pendingEdit = undefined;
       this.invalidateCatalog();
     } else if (query === this.deliveredTarget) {
       // A rerender is not a host acknowledgement, even if a local edit has
       // returned to the same authored fields as the last delivered prop.
       return;
     }
+    const previous = this.query();
     this.deliveredTarget = query;
     const key = codeDraftTargetKey(query);
-    const echo = this.pendingEcho;
-    if (echo) {
+    const edit = this.pendingEdit;
+    if (edit) {
       // Copies of the pre-edit prop cannot acknowledge a round trip. For
       // local commits, match the earliest outstanding occurrence: delivery
       // can skip commits, but identical targets do not identify a later one.
-      if (key === echo.base) return;
-      const index = echo.commits.indexOf(key, echo.nextIndex);
-      if (index !== -1 && index < echo.commits.length - 1) {
-        echo.nextIndex = index + 1;
+      if (key === edit.base) return;
+      const index = edit.commits.indexOf(key, edit.nextIndex);
+      if (index !== -1 && index < edit.commits.length - 1) {
+        edit.nextIndex = index + 1;
         return;
       }
-      if (index === -1 && echo.commits.includes(key)) return;
-      this.pendingEcho = undefined;
+      if (index === -1 && edit.commits.includes(key)) return;
+      this.pendingEdit = undefined;
     }
-    if (this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
-      || query.namespaceId !== this.currentTarget.namespaceId)) this.invalidateCatalog();
-    this.updateTarget(query, key);
+    if (this.catalogScope !== undefined && (query.refId !== previous.refId
+      || query.namespaceId !== previous.namespaceId)) this.invalidateCatalog();
+    this.revokeSeedIfTargetChanged(key);
   }
 
   private invalidateCatalog(): void {
@@ -302,9 +303,8 @@ export class EditorSession {
     this.catalogSeed = undefined;
   }
 
-  private updateTarget(query: BayouQuery, key: string): void {
+  private revokeSeedIfTargetChanged(key: string): void {
     if (this.catalogSeed?.key !== key) this.catalogSeed = undefined;
-    this.currentTarget = query;
   }
 
   /** Merge an editor change into the synchronous shadow before committing it. */
@@ -314,9 +314,10 @@ export class EditorSession {
 
   private recordCommit(next: BayouQuery): void {
     const key = codeDraftTargetKey(next);
-    const echo = this.pendingEcho ??= { base: codeDraftTargetKey(this.currentTarget), commits: [], nextIndex: 0 };
-    echo.commits.push(key);
-    this.updateTarget(next, key);
+    const edit = this.pendingEdit ??= { target: next, base: codeDraftTargetKey(this.deliveredTarget), commits: [], nextIndex: 0 };
+    edit.target = next;
+    edit.commits.push(key);
+    this.revokeSeedIfTargetChanged(key);
   }
 
   /** A validated Code target replaces its active fields only on the target it was authored against. */
