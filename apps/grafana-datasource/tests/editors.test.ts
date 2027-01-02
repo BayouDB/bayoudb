@@ -4,6 +4,8 @@ import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { MAX_QUERY_SERIES } from "../../web/lib/query/contract";
+import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH } from "../src/alert-contract";
 import { FormulaAutoRun } from "../src/auto-run";
 import { labelDiscoveryKey } from "../src/session";
 import { BayouTemplating } from "../src/templating";
@@ -1261,8 +1263,7 @@ test("templates stay editable in namespace, metric, and filter choices without b
   choose(filter, "prefix-${region}");
   expect(result.patches.at(-1)!.filters![0]!.values).toEqual(["$region", "prefix-${region}"]);
   choose(dropdown(result.tree, "bayou-metric"), "$metric");
-  expect(result.patches.at(-1)!.definitionId).toBe("$metric");
-  expect(result.patches.at(-1)).not.toHaveProperty("filters");
+  expect(result.patches).toHaveLength(1);
 });
 
 test("metric and saved-equation rollups preserve selected variables and duration text", async () => {
@@ -1476,6 +1477,7 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
   const root = new EditorHooks();
   const author = new EditorHooks();
   let formula: EditorHooks | undefined;
+  let draft: { hooks: EditorHooks; key: unknown } | undefined;
   const commits: BayouQuery[] = [];
   const runs: BayouQuery[] = [];
   const props: Parameters<typeof QueryEditor>[0] = { query, datasource: {
@@ -1497,11 +1499,17 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
     const equationNode = boundary(tree, ChartEquationEditor);
     if (!equationNode) { formula?.unmount(); formula = undefined; }
     const equation = equationNode ? (formula ??= new EditorHooks()).render(() => ChartEquationEditor(equationNode.props as Parameters<typeof ChartEquationEditor>[0])) : null;
-    return { shell, tree, equation };
+    const draftNode = (tree as ElementNode | undefined)?.children.find(item => typeof (item as ElementNode | undefined)?.type === "function") as ElementNode | undefined;
+    if (!draftNode || draft?.key !== draftNode.props.key) {
+      draft?.hooks.unmount();
+      draft = draftNode && { hooks: new EditorHooks(), key: draftNode.props.key };
+    }
+    const code = draftNode && draft?.hooks.render(() => (draftNode.type as (props: unknown) => unknown)(draftNode.props));
+    return { shell, tree, equation, code };
   }
   redraw();
   await Bun.sleep(0);
-  return { props, commits, runs, redraw, close: () => { formula?.unmount(); author.unmount(); root.unmount(); } };
+  return { props, commits, runs, redraw, close: () => { draft?.hooks.unmount(); formula?.unmount(); author.unmount(); root.unmount(); } };
 }
 
 test("Builder reconciles a derived version's projection, rollup and analysis before committing or running", async () => {
@@ -1662,6 +1670,147 @@ test("Builder makes custom percentile levels removable at the eight-level limit 
   expect(control(room.tree, "Add percentile 0.5")?.props.disabled).toBe(false);
   (control(room.tree, "Add percentile 0.5")!.props.onClick as () => void)();
   expect(room.patches.at(-1)?.aggregations?.[0]).toMatchObject({ values: [.1, .2, .3, .4, .5, .6, .7, .8], ranking: { percentile: .8 } });
+});
+
+test("Builder edits ranking of percentiles across versions without label grouping", async () => {
+  const ranking = { direction: "top" as const, limit: MAX_QUERY_SERIES / 2, by: "range" as const, percentile: 0.99 };
+  const query: BayouQuery = { ...baseQuery, timeMode: "range", version: { mode: "all" },
+    aggregations: [{ kind: "percentiles", values: [0.5, 0.99], ranking }] };
+  const initial = await render({ query, editingFunctionIndex: 0 });
+  const rank = dropdown(initial.tree, "ranking-A-0-percentiles-show");
+  expect(rank.props.value).toBe("top");
+  choose(rank, "bottom");
+  expect(initial.patches.at(-1)?.aggregations?.[0]?.ranking).toEqual({ ...ranking, direction: "bottom" });
+  (control(initial.tree, "Add percentile 0.95")!.props.onClick as () => void)();
+  const enlarged = { ...query, ...initial.patches.at(-1) };
+  const capped = { ...ranking, limit: Math.floor(MAX_QUERY_SERIES / 3) };
+  expect(enlarged.aggregations?.[0]).toEqual({ kind: "percentiles", values: [0.5, 0.95, 0.99], ranking: capped });
+  const edited = await render({ query: enlarged, editingFunctionIndex: 0 });
+  (control(edited.tree, "Remove percentile 0.99")!.props.onClick as () => void)();
+  expect(edited.patches.at(-1)?.aggregations?.[0]?.ranking).toEqual({ ...capped, percentile: 0.95 });
+  choose(dropdown(edited.tree, "bayou-version"), "v:3");
+  expect(edited.patches.at(-1)?.aggregations?.[0]?.ranking).toBeUndefined();
+});
+
+test("Builder reconciles offsets against every selected base version before running", async () => {
+  const cases = [
+    { value: 30, next: "v:3", expected: undefined },
+    { value: "30s", next: "all", expected: undefined },
+    { value: "1m", next: "all", expected: "1m" },
+    { value: "$aligned", next: "all", expected: "$aligned" },
+    { value: "$misaligned", next: "all", expected: undefined },
+    { value: "$invalid", next: "all", expected: undefined },
+    { value: "$missing", next: "all", expected: "$missing", error: "Unresolved dashboard variable $missing" },
+  ] as const;
+  const templates = new BayouTemplating(templateService({ aligned: "60s", misaligned: "30s", invalid: "no duration" }));
+  for (const { value, next, expected, ...problem } of cases) {
+    const editor = await targetEditor({ ...baseQuery, sourceKind: "metric", version: { mode: "number", number: 1 }, offsetSeconds: value }, {
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+    });
+    try {
+      choose(dropdown(editor.redraw().tree, "bayou-version"), next);
+      expect(editor.commits).toHaveLength(1);
+      expect(editor.commits[0]).toMatchObject({ version: next === "all" ? { mode: "all" } : { mode: "number", number: 3 } });
+      expect(editor.commits[0]?.offsetSeconds).toBe(expected);
+      if ("error" in problem) {
+        expect(editor.runs).toEqual([]);
+        expect(text(editor.redraw().shell)).toContain(problem.error);
+      } else expect(editor.runs).toEqual(editor.commits);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder reconciles a resolved analysis variable as a definition selection and preserves unresolved expressions", async () => {
+  const savedAnalysis: BayouDerivedDefinitionMetadata = { ...derivedDefinition, dimensions: derivedDefinition.dimensions.slice(0, 1),
+    minimumGranularitySeconds: 300, analysis: { timeMode: "range", notices: [] } };
+  const templates = new BayouTemplating(templateService({ source: savedAnalysis.definitionId, regionLabel: "region", platformLabel: "platform" }));
+  const origin: BayouQuery = { ...baseQuery, timeMode: "series", sampling: "auto", bucketSeconds: "1m", offsetSeconds: "1m", filters: [
+    { label: "$regionLabel", op: "in", values: ["EU"] }, { label: "$platformLabel", op: "in", values: ["web"] },
+  ] };
+  for (const missing of [undefined, "$unresolvedLabel", "$unresolvedSource"]) {
+    const query: BayouQuery = missing === "$unresolvedLabel" ? { ...origin, filters: [...origin.filters!, { label: missing, op: "in", values: ["EU"] }] } : origin;
+    const editor = await targetEditor(query, { getQueryDefinitions: async () => [...definitions, savedAnalysis],
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+    try {
+      const selector = missing === "$unresolvedSource" ? missing : "$source";
+      choose(dropdown(editor.redraw().tree, "bayou-metric"), selector);
+      expect(editor.commits).toHaveLength(1);
+      if (selector === "$unresolvedSource") {
+        expect(editor.commits[0]).toEqual({ ...query, definitionId: selector, sourceKind: "metric" });
+      } else {
+        expect(editor.commits[0]).toEqual({ ...query, definitionId: selector, sourceKind: "derived_metric", version: { mode: "current" },
+          filters: [origin.filters![0]!, ...(missing ? [query.filters!.at(-1)!] : [])], aggregations: undefined, groupBy: undefined,
+          timeMode: "range", sampling: "off", offsetSeconds: undefined, bucketSeconds: undefined });
+      }
+      if (missing) {
+        expect(editor.runs).toEqual([]);
+        expect(text(editor.redraw().shell)).toContain(`Unresolved dashboard variable ${missing}`);
+      } else expect(editor.runs).toEqual(editor.commits);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder rejects unavailable historical dependencies but allows intact historical pins", async () => {
+  const version: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };
+  let issues: BayouDerivedVersionMetadata["dependencyIssues"] = [{ slot: 0, alias: "old", issue: "unavailable", unavailableReason: "missing_version" }];
+  const editor = await targetEditor(derivedQuery, { getDerivedVersions: async () => [{ ...version, dependencyIssues: issues }] });
+  try {
+    const select = () => choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    select();
+    await Bun.sleep(0);
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
+    const saved = editor.redraw().tree;
+    expect(dropdown(saved, "bayou-version").props.value).toBe("current");
+    expect(text(saved)).toContain("Input old cannot be queried: its pinned source is unavailable (missing_version).");
+    issues = (["deleted", "disabled", "superseded"] as const).map((issue, slot) => ({ slot, alias: `input${slot}`, issue }));
+    select();
+    await Bun.sleep(0);
+    expect(editor.runs).toEqual([{ ...derivedQuery, version: { mode: "number", number: 1 } }]);
+    expect(text(editor.redraw().tree)).not.toContain("its pinned source is unavailable");
+  } finally { editor.close(); }
+});
+
+test("Code Apply retries Builder metadata for the same historical pin", async () => {
+  const version: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId,
+    dimensions: [{ id: "continent", name: "continent" }], minimumGranularitySeconds: 300 };
+  let requests = 0;
+  const editor = await targetEditor({ ...derivedQuery, version: { mode: "number", number: 1 } }, {
+    getDerivedVersions: async () => {
+      if (++requests === 1) throw new Error("Discovery failed");
+      return [version];
+    },
+  });
+  const click = (node: unknown, label: string) => (elements(node, "button").find(button => text(button) === label)!.props.onClick as () => void)();
+  try {
+    editor.redraw();
+    await Bun.sleep(0);
+    expect(text(editor.redraw().tree)).toContain("Could not load saved equation version metadata.");
+    click(editor.redraw().tree, "Code");
+    click(editor.redraw().code, "Apply & Run");
+    await Bun.sleep(0);
+    expect(editor.runs[0]?.version).toEqual({ mode: "number", number: 1 });
+    click(editor.redraw().tree, "Builder");
+    editor.redraw();
+    await Bun.sleep(0);
+    const builder = editor.redraw().tree;
+    expect(text(builder)).not.toContain("Could not load saved equation version metadata.");
+    expect(control(builder, "Group by continent")).toBeDefined();
+    expect(dropdown(builder, "bayou-rollup").props.options.some(option => option.label === "Stored resolution · 5m")).toBe(true);
+  } finally { editor.close(); }
+});
+
+test("Builder uses the query contract's distinct formula and analysis legend limits", async () => {
+  const name = "L".repeat(MAX_ANALYSIS_LEGEND_LENGTH + 1);
+  const input = { slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] };
+  const formula = await render({ query: { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", name, inputs: [input] } } });
+  const analysis = await render({ query: { ...baseQuery, sourceKind: "analysis", analysis: { name: name.slice(1), operation: { kind: "trend", output: "slope" }, inputs: [input] } } });
+  const legend = (tree: unknown, placeholder: string) => elements(tree, "input").find(node => node.props.placeholder === placeholder)!;
+  const formulaLegend = legend(formula.tree, "Formula (default)");
+  expect(formulaLegend.props).toMatchObject({ value: name, maxLength: MAX_FORMULA_LEGEND_LENGTH });
+  (formulaLegend.props.onChange as (event: unknown) => void)({ target: { value: `${name}!` } });
+  expect(formula.patches.at(-1)?.equation?.name).toBe(`${name}!`);
+  expect(legend(analysis.tree, "Analysis (default)").props).toMatchObject({ value: name.slice(1), maxLength: MAX_ANALYSIS_LEGEND_LENGTH });
 });
 
 test("Builder switching from all-history to a templated saved equation selects current", async () => {

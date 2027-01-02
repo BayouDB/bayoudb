@@ -2,8 +2,9 @@ import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
 import { buildAnalysisApiRequest } from "./analysis";
-import { MAX_PERCENTILES, MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
+import { MAX_PERCENTILES, MAX_QUERY_SERIES, MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
 import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
+import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH } from "./alert-contract";
 import { FormulaAutoRun } from "./auto-run";
 import { BayouQLEditor } from "./code-editor";
 import { MAX_METRIC_FUNCTIONS } from "./dsl";
@@ -50,6 +51,7 @@ type QueryEditorFormProps = {
   templateError?: string;
   templateOptions?: Option[];
   resolveTemplate?: (value: string) => string;
+  applyTemplateVariables?: QueryEditorProps["datasource"]["applyTemplateVariables"];
   resolvedQuery?: BayouQuery;
   query: BayouQuery;
   namespaces: BayouNamespaceSummary[];
@@ -297,9 +299,10 @@ function chartedFunction(kind: BayouFunction["kind"], values: number[], keys: st
  * one — an empty selection charts nothing, which is a state the editor names
  * rather than a click it refuses.
  */
-function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], open, onToggle, onChange, onRemove }: {
+function SmartFunction({ id, charted, labels, timeMode, ranksVersions, templateOptions = [], open, onToggle, onChange, onRemove }: {
   id: string;
   charted: BayouFunction;
+  ranksVersions: boolean;
   timeMode?: "series" | "range";
   labels: string[];
   templateOptions?: Option[];
@@ -323,8 +326,10 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
   const values = charted.kind === "percentiles" ? charted.values : [];
   const changeArguments = (next: BayouFunction) => {
     const nextValues = next.kind === "percentiles" ? next.values : [];
-    const ranking = next.kind !== "top_values" && next.groupBy?.length && charted.ranking ? { ...charted.ranking,
-      limit: Math.min(charted.ranking.limit, Math.floor(1000 / Math.max(1, nextValues.length))),
+    // A percentile edit does not remove any ranking groups. In particular,
+    // versions are still separate groups even without projected labels.
+    const ranking = next.kind !== "top_values" && (next.groupBy?.length || ranksVersions || keys.length === 0) && charted.ranking ? { ...charted.ranking,
+      limit: Math.min(charted.ranking.limit, rankingLimit(nextValues)),
       ...(nextValues.length ? { percentile: nextValues.includes(charted.ranking.percentile!) ? charted.ranking.percentile : nextValues.at(-1)! } : {}),
     } : undefined;
     onChange({ ...next, ...(next.kind === "top_values" && charted.kind === "top_values" ? { limit: charted.limit } : {}), ranking });
@@ -384,14 +389,16 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
         templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${id}-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
           values: keys.filter(hasTemplate), discovered: [], loading: false, templateOptions,
           onChange: (variables) => changeArguments(chartedFunction(charted.kind, values, [...keys.filter((key) => !hasTemplate(key)), ...variables])), onRetry: () => {} }) : null,
-        labels.length > 0 && keys.length === 0
-          ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
-          : null,
+        keys.length === 0 && ranksVersions && charted.kind !== "top_values"
+          ? h("span", { style: STYLES.muted }, "Each version ranks as its own group without projected labels.")
+          : labels.length > 0 && keys.length === 0 && !ranksVersions
+            ? h("span", { style: STYLES.muted }, `${charted.kind} charts one line across every series`)
+            : null,
       ),
       charted.kind === "top_values" ? h(Dropdown, { id: `top-values-${id}`, label: "Values", stacked: true,
         value: String(charted.limit), options: selectedFirst(Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })), String(charted.limit)),
         onChange: option => onChange({ ...charted, limit: Number(option.value) }) }) : h(RankingEditor, { id: `ranking-${id}-${charted.kind}`, ranking: charted.ranking, timeMode,
-        grouped: keys.length > 0, percentiles: values,
+        grouped: keys.length > 0 || ranksVersions || charted.ranking !== undefined, percentiles: values,
         onChange: (ranking) => onChange({ ...charted, ranking }) }),
     ) : null,
   );
@@ -527,11 +534,49 @@ function SamplingOptions({ query, onPatch }: Pick<QueryEditorFormProps, "query" 
       : "Auto preserves the aggregation interval. Use Off for calculations, stacks, or bands that need full, aligned points."));
 }
 
+// Unresolved expressions remain authored so the reconciled target can report
+// the interpolation error. Resolved durations that fail parsing or alignment
+// are incompatible with the new selection and can be dropped.
+function durationFits(value: number | string, parse: typeof bucketSeconds, granularities: number[], resolve: (value: string) => string): boolean {
+  let resolved = value;
+  if (typeof value === "string") {
+    try { resolved = resolve(value); } catch { return hasTemplate(value); }
+  }
+  try {
+    const seconds = parse(resolved);
+    return seconds === undefined || granularities.every(width => seconds % width === 0);
+  } catch { return false; }
+}
+
+function reconcileDerivedShape(origin: BayouQuery, shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata,
+  resolve: (value: string) => string, interpolate: QueryEditorProps["datasource"]["applyTemplateVariables"]): Partial<BayouQuery> {
+  const dimensions = new Set(shape.dimensions.map(({ name }) => name));
+  const groupBy = origin.groupBy?.filter(group => {
+    if (!hasTemplate(group)) return dimensions.has(group);
+    try {
+      return interpolate({ refId: origin.refId, sourceKind: "derived_metric", groupBy: [group] }).groupBy?.every(label => dimensions.has(label));
+    } catch { return true; }
+  });
+  const filters = origin.filters?.filter(filter => {
+    try { return dimensions.has(resolve(filter.label)); } catch { return hasTemplate(filter.label); }
+  });
+  const widths = [shape.minimumGranularitySeconds];
+  return {
+    ...(groupBy?.length !== origin.groupBy?.length ? { groupBy: groupBy?.length ? groupBy : undefined } : {}),
+    ...(filters?.length !== origin.filters?.length ? { filters } : {}),
+    ...(origin.bucketSeconds !== undefined && !durationFits(origin.bucketSeconds, bucketSeconds, widths, resolve) ? { bucketSeconds: undefined } : {}),
+    ...(origin.offsetSeconds !== undefined && !durationFits(origin.offsetSeconds, parseOffsetDuration, widths, resolve) ? { offsetSeconds: undefined } : {}),
+    ...(origin.ranking && (!groupBy?.length || shape.analysis) ? { ranking: undefined } : {}),
+    ...(shape.analysis ? { sampling: "off", timeMode: shape.analysis.timeMode ?? origin.timeMode } : {}),
+  };
+}
+
 export function QueryEditorForm({
   query,
   templateError,
   templateOptions = [],
-  resolveTemplate = (value) => value,
+  resolveTemplate: interpolateScalar = (value) => value,
+  applyTemplateVariables = (target) => target,
   resolvedQuery = query,
   namespaces,
   namespacesLoading,
@@ -557,6 +602,9 @@ export function QueryEditorForm({
   onEditingFunction,
   onExplorer,
 }: QueryEditorFormProps) {
+  const resolveTemplate = (value: string) => {
+    try { return canonicalSelectorId(interpolateScalar(value)); } catch { return value; }
+  };
   const namespace = namespaces.find((item) => item.id === resolveTemplate(query.namespaceId ?? ""));
   // Three ways a target can hold no usable namespace, and each reads
   // differently: discovery has not answered yet, the target predates any
@@ -692,31 +740,30 @@ export function QueryEditorForm({
   const filtersUsable = projection.length > 0 && metadataCompatible;
   const incompleteFilters = filters.filter((filter) => filter.values.length === 0).length;
   function changeDefinition(definitionId: string) {
+    if (definitionId === query.definitionId) return;
     const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
-    if (hasTemplate(definitionId)) {
-      const sourceKind = nextDefinition?.kind ?? query.sourceKind ?? "metric";
-      onPatch({ definitionId, sourceKind,
-        ...(sourceKind === "derived_metric" && query.version?.mode === "all" ? { version: { mode: "current" } } : {}),
-        aggregations: query.aggregations ?? (sourceKind === "derived_metric" ? undefined : [{ kind: "sum" }]) });
+    if (!nextDefinition) {
+      if (hasTemplate(definitionId)) {
+        const sourceKind = query.sourceKind ?? "metric";
+        onPatch({ definitionId, sourceKind,
+          aggregations: query.aggregations ?? (sourceKind === "derived_metric" ? undefined : [{ kind: "sum" }]) }, false);
+      }
       return;
     }
-    if (!nextDefinition) return;
     if (nextDefinition.kind === "derived_metric") {
-      const dimensions = nextDefinition.dimensions.map(({ name }) => name);
-      const keptGroupBy = groupBy.filter((name) => dimensions.includes(name) || hasTemplate(name));
+      const origin = derivedTarget ? query : { ...query, groupBy: undefined };
+      const changes = reconcileDerivedShape(origin, nextDefinition, interpolateScalar, applyTemplateVariables);
       onPatch({
         definitionId,
         sourceKind: "derived_metric",
-        ...(nextDefinition.analysis ? { sampling: "off", ranking: undefined, timeMode: nextDefinition.analysis.timeMode ?? query.timeMode } : {}),
         version: { mode: "current" },
-        // The published version owns the aggregates, so a carried-over function
-        // would name one the caller never chose — and the API rejects it.
+        // The published version owns the aggregates.
         aggregations: undefined,
-        // Grouping and filters survive whatever the new dimension set still
-        // names; anything it dropped cannot be requested at all.
-        groupBy: keptGroupBy.length ? keptGroupBy : undefined,
-        bucketSeconds: undefined,
-        filters: filters.filter((filter) => dimensions.includes(filter.label) || hasTemplate(filter.label)),
+        groupBy: origin.groupBy,
+        bucketSeconds: query.bucketSeconds,
+        filters,
+        ...changes,
+        ...((changes.timeMode ?? query.timeMode) === "range" ? { bucketSeconds: undefined } : {}),
       });
       return;
     }
@@ -731,6 +778,8 @@ export function QueryEditorForm({
       // groups per function.
       groupBy: undefined,
       bucketSeconds: undefined,
+      ...(query.offsetSeconds !== undefined && !durationFits(query.offsetSeconds, parseOffsetDuration, [current.granularitySeconds], interpolateScalar) ? { offsetSeconds: undefined } : {}),
+      ...(query.ranking ? { ranking: undefined } : {}),
       filters: [],
     });
   }
@@ -761,8 +810,13 @@ export function QueryEditorForm({
       // A dropped function is not resurrected: the selection is whatever the
       // new version still supports, empty included. A function's grouping only
       // survives while the new version still declares those labels.
-      aggregations: kept.map((charted) => charted.groupBy ? { ...charted, groupBy: charted.groupBy.filter((label) => nextLabels.has(label) || hasTemplate(label)) } : charted),
+      aggregations: kept.map((charted) => {
+        const groupBy = charted.groupBy?.filter((label) => nextLabels.has(label) || hasTemplate(label));
+        return { ...charted, ...(charted.groupBy ? { groupBy } : {}),
+          ...(charted.ranking && !groupBy?.length && nextVersions.length === 1 ? { ranking: undefined } : {}) };
+      }),
       bucketSeconds: nextVersion.mode === "all" && differentGranularities ? compatibleGranularity(nextVersions) : undefined,
+      ...(query.offsetSeconds !== undefined && !durationFits(query.offsetSeconds, parseOffsetDuration, nextVersions.map(item => item.granularitySeconds), interpolateScalar) ? { offsetSeconds: undefined } : {}),
       filters: filters.filter((filter) => nextLabels.has(filter.label) || hasTemplate(filter.label)),
     });
   }
@@ -933,7 +987,7 @@ export function QueryEditorForm({
     !derivedTarget && aggregations.length ? h("div", { style: STYLES.subRow },
       ...aggregations.map((charted, index) => h(SmartFunction, {
         key: `${index}:${charted.kind}`,
-        id: `${query.refId}-${index}`, charted, timeMode: query.timeMode,
+        id: `${query.refId}-${index}`, charted, timeMode: query.timeMode, ranksVersions: versions.length > 1,
         labels: labels.map(({ name }) => name), templateOptions,
         open: editingFunctionIndex === index,
         onToggle: () => onEditingFunction(editingFunctionIndex === index ? null : index),
@@ -1038,6 +1092,10 @@ export function QueryEditorForm({
   );
 }
 
+function rankingLimit(percentiles: number[]): number {
+  return Math.floor(MAX_QUERY_SERIES / Math.max(1, percentiles.length));
+}
+
 function rankingLabel(ranking: SeriesRanking, timeMode?: "series" | "range"): string {
   const basis = timeMode === "range" || ranking.by === "range" ? "entire range" : ranking.by === "peak" ? "peak" : "latest";
   return `${ranking.direction === "top" ? "Top" : "Bottom"} ${ranking.limit} by ${ranking.percentile ? `p${ranking.percentile * 100} · ` : ""}${basis}`;
@@ -1053,7 +1111,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
   const [count, setCount] = React.useState(String(ranking?.limit ?? 10));
   React.useEffect(() => { setCount(String(ranking?.limit ?? 10)); setError(undefined); }, [ranking?.limit]);
   if (!grouped) return null;
-  const maximum = Math.floor(1000 / Math.max(1, percentiles.length));
+  const maximum = rankingLimit(percentiles);
   const commitCount = (text: string) => {
     const value = Number(text);
     if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
@@ -1358,7 +1416,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
         createCustomValue: true, title: "Choose an interval or a variable containing seconds or a duration such as 5m.",
         value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
         onChange: (option) => commit({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
-      h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: analysis ? "Analysis (default)" : "Formula (default)", maxLength: 120,
+      h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: analysis ? "Analysis (default)" : "Formula (default)", maxLength: analysis ? MAX_ANALYSIS_LEGEND_LENGTH : MAX_FORMULA_LEGEND_LENGTH,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
     analysis && ["slo", "set"].includes(analysis.operation.kind) ? h("p", { style: STYLES.equationHint }, "Entire range (stat) merges each input’s full window before calculating one stat per group. Use input offsets to compare different windows.") : null,
     analysis ? null : h(RankingEditor, { id: `ranking-${query.refId}`, ranking: query.ranking, timeMode: query.timeMode,
@@ -1439,7 +1497,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const pinnedVersion = target.version?.mode === "number" ? target.version.number : undefined;
   const historyKey = derived && pinnedVersion !== undefined && pinnedVersion !== derived.currentVersion
     ? `${scopeContext}/${derivedId}/${pinnedVersion}` : "";
-  const [history, setHistory] = React.useState<{ datasource: QueryEditorProps["datasource"]; key: string; version?: BayouDerivedVersionMetadata; error?: string } | null>(null);
+  type HistoricalVersion = { datasource: QueryEditorProps["datasource"]; key: string; version?: BayouDerivedVersionMetadata; error?: string };
+  const [{ revision: historyRevision, result: history }, setHistory] = React.useState<{ revision: number; result?: HistoricalVersion }>({ revision: 0 });
   const targetKey = codeDraftTargetKey(target);
   const versionSelectionKey = JSON.stringify([targetKey, scopeContext, derivedId]);
   const [versionSelection, setVersionSelection] = React.useState<{ datasource: QueryEditorProps["datasource"]; key: string; loading: boolean; error?: string } | null>(null);
@@ -1451,13 +1510,15 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   React.useEffect(() => {
     if (!historyKey || (history?.datasource === datasource && history.key === historyKey && history.version)) return;
     let cancelled = false;
+    const publish = (result: HistoricalVersion) => {
+      if (!cancelled) setHistory(previous => previous.revision === historyRevision ? { ...previous, result } : previous);
+    };
     void datasource.getDerivedVersions(scopeContext, derivedId).then(versions => {
-      if (cancelled) return;
       const version = versions.find(item => item.version === pinnedVersion);
-      setHistory(version ? { datasource, key: historyKey, version } : { datasource, key: historyKey, error: "Saved equation version is unavailable." });
-    }, () => { if (!cancelled) setHistory({ datasource, key: historyKey, error: "Could not load saved equation version metadata." }); });
+      publish(version ? { datasource, key: historyKey, version } : { datasource, key: historyKey, error: "Saved equation version is unavailable." });
+    }, () => publish({ datasource, key: historyKey, error: "Could not load saved equation version metadata." }));
     return () => { cancelled = true; };
-  }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion]);
+  }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion, historyRevision]);
 
   // Saved rows and time-range changes discover values without requiring focus.
   const discoveryContext = session.labelDiscoveryContext();
@@ -1466,8 +1527,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
 
   function patch(changes: Partial<BayouQuery>, run = true) {
-    if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
     const current = session.query();
+    if ("definitionId" in changes || "version" in changes) {
+      session.clearSelectionState();
+      setVersionSelection(null);
+      ++versionRequest.current;
+      if (run) {
+        try { datasource.applyTemplateVariables({ ...current, ...changes }); }
+        catch { run = false; }
+      }
+    }
     // Entering Formula or Analysis from the catalog is a mount, not an edit.
     if (!run && changes.sourceKind && current.sourceKind !== "inline_equation" && current.sourceKind !== "analysis") {
       autoRun.markRun(currentFormulaRunKey({ ...current, ...changes }, datasource));
@@ -1483,10 +1552,11 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     const request = ++versionRequest.current;
     const stillSelected = () => versionRequest.current === request && matchesSelection();
     const number = version.mode === "number" ? version.number : definition.currentVersion;
+    const selection = { datasource, key: versionSelectionKey };
     let shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata = definition;
+    let nextHistory: HistoricalVersion | undefined;
     if (number !== definition.currentVersion) {
       const key = `${scopeContext}/${definition.definitionId}/${number}`;
-      const selection = { datasource, key: versionSelectionKey };
       let historical = history?.datasource === datasource && history.key === key ? history.version : undefined;
       if (!historical) {
         setVersionSelection({ ...selection, loading: true });
@@ -1502,48 +1572,37 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
           return;
         }
       }
-      setHistory({ datasource, key, version: historical });
+      nextHistory = { datasource, key, version: historical };
       shape = historical;
     }
-    setVersionSelection(null);
-    const dimensions = new Set(shape.dimensions.map(({ name }) => name));
-    // An unresolved expression is not evidence of incompatibility. Keep it
-    // authored, so interpolation of the reconciled target can report the error.
-    const keepIfUnresolved = (value: number | string, compatible: () => boolean) => {
-      try { return compatible(); } catch { return typeof value === "string" && hasTemplate(value); }
-    };
-    const groupBy = origin.groupBy?.filter(group => keepIfUnresolved(group, () => {
-      if (!hasTemplate(group)) return dimensions.has(group);
-      const scoped = datasource.applyTemplateVariables({ refId: origin.refId, sourceKind: "derived_metric", groupBy: [group] }).groupBy;
-      return scoped?.every(label => dimensions.has(label)) === true;
-    }));
-    const filters = origin.filters?.filter(filter => keepIfUnresolved(filter.label, () => dimensions.has(datasource.resolveTemplate(filter.label))));
-    const widthCompatible = (value: number | string, parse: typeof bucketSeconds) => keepIfUnresolved(value, () => {
-      const seconds = parse(typeof value === "string" ? datasource.resolveTemplate(value) : value);
-      return seconds !== undefined && seconds % shape.minimumGranularitySeconds === 0;
-    });
-    const changes: Partial<BayouQuery> = { version,
-      ...(groupBy?.length !== origin.groupBy?.length ? { groupBy: groupBy?.length ? groupBy : undefined } : {}),
-      ...(filters?.length !== origin.filters?.length ? { filters } : {}),
-      ...(origin.bucketSeconds !== undefined && !widthCompatible(origin.bucketSeconds, bucketSeconds) ? { bucketSeconds: undefined } : {}),
-      ...(origin.offsetSeconds !== undefined && !widthCompatible(origin.offsetSeconds, parseOffsetDuration) ? { offsetSeconds: undefined } : {}),
-      ...(origin.ranking && (!groupBy?.length || shape.analysis) ? { ranking: undefined } : {}),
-      ...(shape.analysis ? { sampling: "off", timeMode: shape.analysis.timeMode ?? origin.timeMode } : {}),
-    };
-    let run = true;
-    try { datasource.applyTemplateVariables({ ...origin, ...changes }); }
-    catch { run = false; }
-    patch(changes, run);
+    const unavailable = shape.dependencyIssues.find(issue => issue.issue === "unavailable");
+    if (unavailable) {
+      setVersionSelection({ ...selection, loading: false,
+        error: `Input ${unavailable.alias} cannot be queried: its pinned source is unavailable${unavailable.unavailableReason ? ` (${unavailable.unavailableReason})` : ""}.` });
+      return;
+    }
+    if (nextHistory) setHistory(previous => ({ ...previous, result: nextHistory }));
+    patch({ version, ...reconcileDerivedShape(origin, shape, value => datasource.resolveTemplate(value), target => datasource.applyTemplateVariables(target)) });
   }
 
   return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([resolvedQuery, templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
     range: range && { from: range.from.toDate(), to: range.to.toDate() },
-    apply: (next, catalog, originKey) => session.applyCodeTarget(next, catalog, originKey, datasource),
+    apply: (next, catalog, originKey) => {
+      const applied = session.applyCodeTarget(next, catalog, originKey, datasource);
+      if (applied) {
+        ++versionRequest.current;
+        setVersionSelection(null);
+        // Explicit Apply refreshed discovery, even if the pin did not change.
+        setHistory(previous => ({ revision: previous.revision + 1 }));
+      }
+      return applied;
+    },
     builder: () => h(QueryEditorForm, {
       query: target,
-      templateOptions, resolveTemplate, resolvedQuery, templateError,
+      templateOptions, resolveTemplate: (value: string) => datasource.resolveTemplate(value),
+      applyTemplateVariables: (target: BayouQuery) => datasource.applyTemplateVariables(target), resolvedQuery, templateError,
       namespaces: state.namespaces,
       namespacesLoading: state.namespacesLoading,
       namespacesError: state.namespacesError,
