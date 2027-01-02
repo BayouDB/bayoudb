@@ -422,7 +422,8 @@ export function FilterValues({ id, label, values, discovered, loading, error, di
   id: string; label: string; values: string[]; discovered: string[]; loading: boolean;
   error?: string; disabled?: boolean; templateOptions?: Option[]; onChange(values: string[]): void; onRetry(): void;
 }) {
-  const available = discovered.filter((value) => !values.includes(value));
+  // A discovered literal containing a reference would be interpolated if saved.
+  const available = discovered.filter((value) => !hasTemplate(value) && !values.includes(value));
   return h("div", { style: STYLES.row },
     ...values.map((value) => h("button", { key: value, type: "button",
       style: { ...STYLES.chipOn, borderRadius: 14 }, title: `Remove ${value}`,
@@ -1431,7 +1432,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   React.useEffect(() => { void session.start(); }, [datasource, session]);
-  React.useEffect(() => { session.refreshScope(); }, [scopeContext, session]);
+  React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
   const derivedId = target.sourceKind === "derived_metric" ? resolveTemplate(target.definitionId ?? "") : "";
   const derived = state.definitions.find(item => item.definitionId === derivedId && item.kind === "derived_metric");
@@ -1439,9 +1440,14 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const historyKey = derived && pinnedVersion !== undefined && pinnedVersion !== derived.currentVersion
     ? `${scopeContext}/${derivedId}/${pinnedVersion}` : "";
   const [history, setHistory] = React.useState<{ datasource: QueryEditorProps["datasource"]; key: string; version?: BayouDerivedVersionMetadata; error?: string } | null>(null);
-  const [versionSelection, setVersionSelection] = React.useState<{ originKey: string; scope: string; loading: boolean; error?: string } | null>(null);
+  const targetKey = codeDraftTargetKey(target);
+  const versionSelectionKey = JSON.stringify([targetKey, scopeContext, derivedId]);
+  const [versionSelection, setVersionSelection] = React.useState<{ datasource: QueryEditorProps["datasource"]; key: string; loading: boolean; error?: string } | null>(null);
   const versionRequest = React.useRef(0);
-  React.useEffect(() => () => { ++versionRequest.current; }, [datasource]);
+  React.useLayoutEffect(() => {
+    setVersionSelection(previous => previous?.datasource === datasource && previous.key === versionSelectionKey ? previous : null);
+    return () => { ++versionRequest.current; };
+  }, [datasource, versionSelectionKey]);
   React.useEffect(() => {
     if (!historyKey || (history?.datasource === datasource && history.key === historyKey && history.version)) return;
     let cancelled = false;
@@ -1454,8 +1460,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion]);
 
   // Saved rows and time-range changes discover values without requiring focus.
-  const discoveryContext = JSON.stringify([resolvedQuery.namespaceId, resolvedQuery.sourceKind, resolvedQuery.definitionId, resolvedQuery.version,
-    resolvedQuery.filters, resolvedQuery.analysis, resolvedQuery.equation?.inputs.map(({ slot, definitionId, version, filters }) => ({ slot, definitionId, version, filters }))]);
+  const discoveryContext = session.labelDiscoveryContext();
   React.useEffect(() => {
     session.refreshLabelValues();
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
@@ -1472,16 +1477,16 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {
     const origin = session.query();
-    const originKey = codeDraftTargetKey(origin);
+    const matchesSelection = () => live.current.datasource === datasource && codeDraftTargetKey(session.query()) === targetKey
+      && resolveTemplate(origin.namespaceId ?? "") === scopeContext && resolveTemplate(origin.definitionId ?? "") === definition.definitionId;
+    if (!matchesSelection()) return;
     const request = ++versionRequest.current;
+    const stillSelected = () => versionRequest.current === request && matchesSelection();
     const number = version.mode === "number" ? version.number : definition.currentVersion;
     let shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata = definition;
     if (number !== definition.currentVersion) {
       const key = `${scopeContext}/${definition.definitionId}/${number}`;
-      const selection = { originKey, scope: scopeContext };
-      const stillSelected = () => versionRequest.current === request && live.current.datasource === datasource
-        && codeDraftTargetKey(session.query()) === originKey && resolveTemplate(origin.namespaceId ?? "") === scopeContext
-        && resolveTemplate(origin.definitionId ?? "") === definition.definitionId;
+      const selection = { datasource, key: versionSelectionKey };
       let historical = history?.datasource === datasource && history.key === key ? history.version : undefined;
       if (!historical) {
         setVersionSelection({ ...selection, loading: true });
@@ -1502,29 +1507,33 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     }
     setVersionSelection(null);
     const dimensions = new Set(shape.dimensions.map(({ name }) => name));
-    const keepGroup = (group: string) => {
+    // An unresolved expression is not evidence of incompatibility. Keep it
+    // authored, so interpolation of the reconciled target can report the error.
+    const keepIfUnresolved = (value: number | string, compatible: () => boolean) => {
+      try { return compatible(); } catch { return typeof value === "string" && hasTemplate(value); }
+    };
+    const groupBy = origin.groupBy?.filter(group => keepIfUnresolved(group, () => {
       if (!hasTemplate(group)) return dimensions.has(group);
-      try {
-        const scoped = datasource.applyTemplateVariables({ refId: origin.refId, sourceKind: "derived_metric", groupBy: [group] }).groupBy;
-        return !!scoped?.length && scoped.every(label => dimensions.has(label));
-      } catch { return false; }
-    };
-    const groupBy = origin.groupBy?.filter(keepGroup);
-    const filters = origin.filters?.filter(filter => dimensions.has(resolveTemplate(filter.label)));
-    const widthCompatible = (value: number | string, parse: typeof bucketSeconds) => {
-      try {
-        const seconds = parse(typeof value === "string" ? resolveTemplate(value) : value);
-        return seconds !== undefined && seconds % shape.minimumGranularitySeconds === 0;
-      } catch { return false; }
-    };
-    patch({ version,
+      const scoped = datasource.applyTemplateVariables({ refId: origin.refId, sourceKind: "derived_metric", groupBy: [group] }).groupBy;
+      return scoped?.every(label => dimensions.has(label)) === true;
+    }));
+    const filters = origin.filters?.filter(filter => keepIfUnresolved(filter.label, () => dimensions.has(datasource.resolveTemplate(filter.label))));
+    const widthCompatible = (value: number | string, parse: typeof bucketSeconds) => keepIfUnresolved(value, () => {
+      const seconds = parse(typeof value === "string" ? datasource.resolveTemplate(value) : value);
+      return seconds !== undefined && seconds % shape.minimumGranularitySeconds === 0;
+    });
+    const changes: Partial<BayouQuery> = { version,
       ...(groupBy?.length !== origin.groupBy?.length ? { groupBy: groupBy?.length ? groupBy : undefined } : {}),
       ...(filters?.length !== origin.filters?.length ? { filters } : {}),
       ...(origin.bucketSeconds !== undefined && !widthCompatible(origin.bucketSeconds, bucketSeconds) ? { bucketSeconds: undefined } : {}),
       ...(origin.offsetSeconds !== undefined && !widthCompatible(origin.offsetSeconds, parseOffsetDuration) ? { offsetSeconds: undefined } : {}),
       ...(origin.ranking && (!groupBy?.length || shape.analysis) ? { ranking: undefined } : {}),
       ...(shape.analysis ? { sampling: "off", timeMode: shape.analysis.timeMode ?? origin.timeMode } : {}),
-    });
+    };
+    let run = true;
+    try { datasource.applyTemplateVariables({ ...origin, ...changes }); }
+    catch { run = false; }
+    patch(changes, run);
   }
 
   return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
@@ -1540,7 +1549,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       namespacesError: state.namespacesError,
       definitions: state.definitions,
       historicalDerived: historyKey ? history?.datasource === datasource && history.key === historyKey ? { loading: false, version: history.version, error: history.error } : { loading: true } : undefined,
-      derivedVersionSelection: versionSelection?.originKey === codeDraftTargetKey(target) && versionSelection.scope === scopeContext ? versionSelection : undefined,
+      derivedVersionSelection: versionSelection?.datasource === datasource && versionSelection.key === versionSelectionKey ? versionSelection : undefined,
       loading: state.definitionsLoading,
       definitionsError: state.definitionsError,
       labelValues: state.labelValues,

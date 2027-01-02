@@ -6,6 +6,8 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { FormulaAutoRun } from "../src/auto-run";
 import { labelDiscoveryKey } from "../src/session";
+import { BayouTemplating } from "../src/templating";
+import { templateService } from "./template-service";
 
 import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouQuery } from "../src/types";
 
@@ -1171,6 +1173,18 @@ test("changing the base grouping or removing the base preserves invalid selectio
   expect(control(afterRemoval.tree, "Run equation")!.props.disabled).toBe(true);
 });
 
+test("Builder offers only representable discovered filter values while keeping authored variables editable", async () => {
+  const query: BayouQuery = { ...baseQuery, filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const { tree, patches } = await render({ query, discoveredValues: { region: ["us", "host-$region", "${region:raw}", "[[region]]"] },
+    templateOptions: [{ value: "$host", label: "$host", group: "Dashboard variables" }] });
+  const picker = dropdown(tree, "bayou-filter-0-value");
+  expect(picker.props.options.map(({ value }) => value)).toEqual(["us", "$host"]);
+  expect(control(tree, "Remove Add filter value $region")).toBeDefined();
+  expect(picker.props.createCustomValue).toBe(true);
+  choose(picker, "$host");
+  expect(patches.at(-1)?.filters?.[0]?.values).toEqual(["$host", "$region"]);
+});
+
 test("templates stay editable in namespace, metric, and filter choices without being replaced by resolved IDs", async () => {
   const templateOptions = ["namespace", "metric", "region"].map((name) => ({ value: `$${name}`, label: `$${name}`, group: "Dashboard variables" }));
   const query: BayouQuery = { ...baseQuery, namespaceId: "$namespace", definitionId: "$metric", filters: [{ label: "region", op: "in", values: ["$region"] }] };
@@ -1421,7 +1435,7 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
     const equationNode = boundary(tree, ChartEquationEditor);
     if (!equationNode) { formula?.unmount(); formula = undefined; }
     const equation = equationNode ? (formula ??= new EditorHooks()).render(() => ChartEquationEditor(equationNode.props as Parameters<typeof ChartEquationEditor>[0])) : null;
-    return { tree, equation };
+    return { shell, tree, equation };
   }
   redraw();
   await Bun.sleep(0);
@@ -1455,6 +1469,71 @@ test("Builder reconciles a derived version's projection, rollup and analysis bef
   } finally { editor.close(); }
 });
 
+test("Builder preserves unresolved derived filters, grouping, rollup and offset when selecting a version without running", async () => {
+  const version = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId,
+    dimensions: derivedDefinition.dimensions.slice(0, 1) };
+  const filters: BayouQuery["filters"] = [{ label: "$dimension", op: "in", values: ["EU"] }];
+  const cases: Array<[Record<string, string | string[]>, string]> = [
+    [{ group: "region", bucket: "5m", offset: "1h" }, "Unresolved dashboard variable $dimension"],
+    [{ dimension: ["region", "platform"], group: "region", bucket: "5m", offset: "1h" }, "Template expands to more than 1 values"],
+    [{ dimension: "region", bucket: "5m", offset: "1h" }, "Unresolved dashboard variable $group"],
+    [{ dimension: "region", group: "region", offset: "1h" }, "Unresolved dashboard variable $bucket"],
+    [{ dimension: "region", group: "region", bucket: "5m" }, "Unresolved dashboard variable $offset"],
+  ];
+  for (const [variables, error] of cases) {
+    const templates = new BayouTemplating(templateService(variables));
+    const editor = await targetEditor({ ...derivedQuery, filters: [...filters, { label: "platform", op: "in", values: ["web"] }],
+      groupBy: ["$group", "platform"], bucketSeconds: "$bucket", offsetSeconds: "$offset" }, {
+      getDerivedVersions: async () => [version],
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+    });
+    try {
+      choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+      await Bun.sleep(0);
+      expect(editor.commits).toEqual([{ ...derivedQuery, version: { mode: "number", number: 1 }, filters,
+        groupBy: ["$group"], bucketSeconds: "$bucket", offsetSeconds: "$offset" }]);
+      expect(editor.runs).toEqual([]);
+      expect(elements(editor.redraw().shell, "p").find(node => node.props.role === "alert")?.children).toEqual([error]);
+      Object.assign(variables, { dimension: "region", group: "region", bucket: "5m", offset: "1h" });
+      choose(dropdown(editor.redraw().tree, "bayou-version"), "current");
+      expect(editor.runs).toEqual([{ ...editor.commits[0]!, version: { mode: "current" } }]);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder refreshes filter suggestions when only the global or input offset changes", async () => {
+  const values = { delay: "1h" };
+  const templates = new BayouTemplating(templateService(values));
+  const requests: Array<{ offset: number | string | undefined; resolve(values: string[]): void }> = [];
+  const editor = await targetEditor({ ...baseQuery, sourceKind: "inline_equation", offsetSeconds: "$delay", equation: {
+    expression: "A", inputs: [{ slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" },
+      groupBy: [], filters: [{ label: "region", op: "in", values: [] }] }],
+  } }, {
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+    getLabelValues: target => new Promise(resolve => requests.push({ offset: target.offsetSeconds, resolve })),
+  });
+  try {
+    const options = () => dropdown(editor.redraw().equation, "equation-A-A-value-0").props.options.map(({ value }) => value);
+    options();
+    expect(requests.map(({ offset }) => offset)).toEqual([3600]);
+    requests[0]!.resolve(["old"]);
+    await Bun.sleep(0);
+    expect(options()).toContain("old");
+    values.delay = "2h";
+    options();
+    expect(requests.map(({ offset }) => offset)).toEqual([3600, 7200]);
+    expect(options()).not.toContain("old");
+    editor.props.query = { ...editor.props.query, equation: { ...editor.props.query.equation!,
+      inputs: [{ ...editor.props.query.equation!.inputs[0]!, offsetSeconds: "1d" }] } };
+    options();
+    expect(requests.map(({ offset }) => offset)).toEqual([3600, 7200, 93600]);
+    requests[1]!.resolve(["stale"]);
+    requests[2]!.resolve(["shifted"]);
+    await Bun.sleep(0);
+    expect(options()).toEqual(["shifted"]);
+  } finally { editor.close(); }
+});
+
 test("Builder supersedes a pending historical selection and never runs an unavailable version", async () => {
   const slow = Promise.withResolvers<[]>();
   let request = 0;
@@ -1470,6 +1549,38 @@ test("Builder supersedes a pending historical selection and never runs an unavai
     await Bun.sleep(0);
     expect(text(editor.redraw().tree)).toContain("Saved equation version is unavailable.");
     expect(editor.runs).toHaveLength(1);
+  } finally { editor.close(); }
+});
+
+test("Builder historical selection belongs to the resolved definition and datasource", async () => {
+  const other: BayouDerivedDefinitionMetadata = { ...derivedDefinition, definitionId: "other", name: "other" };
+  const requests = [Promise.withResolvers<BayouDerivedVersionMetadata[]>(), Promise.withResolvers<BayouDerivedVersionMetadata[]>()];
+  let request = 0;
+  let selected = derivedDefinition.definitionId;
+  const editor = await targetEditor({ ...derivedQuery, definitionId: "$source" }, {
+    getQueryDefinitions: async () => [derivedDefinition, other],
+    getDerivedVersions: () => requests[request++]!.promise,
+    resolveTemplate: value => value === "$source" ? selected : value,
+  });
+  const loading = "Loading selected saved equation version…";
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    expect(text(editor.redraw().tree)).toContain(loading);
+    selected = other.definitionId;
+    expect(text(editor.redraw().tree)).not.toContain(loading);
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    requests[0]!.reject(new Error("Old definition failed"));
+    await Bun.sleep(0);
+    expect(text(editor.redraw().tree)).toContain(loading);
+    editor.props.datasource = { ...editor.props.datasource };
+    editor.redraw();
+    await Bun.sleep(0);
+    expect(text(editor.redraw().tree)).not.toContain(loading);
+    requests[1]!.resolve([{ ...other, version: 1, sourceVersionId: other.definitionId }]);
+    await Bun.sleep(0);
+    expect(text(editor.redraw().tree)).not.toContain(loading);
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
   } finally { editor.close(); }
 });
 

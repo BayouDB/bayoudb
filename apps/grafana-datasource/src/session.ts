@@ -182,6 +182,10 @@ export function codeDraftTargetKey(target: BayouQuery): string {
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 }
 
+function namespaceTargetKey(query: BayouQuery): string {
+  return JSON.stringify([query.refId, query.namespaceId]);
+}
+
 export type AppliedCodeCatalog = {
   namespaceId: string;
   namespaces: BayouNamespaceSummary[];
@@ -209,12 +213,7 @@ export class EditorSession {
   private labelGeneration = 0;
   private labelContext = "";
   private currentTarget: BayouQuery;
-  /**
-   * A namespace transition is atomic: no target naming the namespace just left
-   * may replace it before Grafana echoes the commit.
-   */
-  private pendingNamespaceId: string | undefined;
-  private pendingCodeEcho: { stale: string; applied: string } | undefined;
+  private pendingEcho: { superseded: Set<string>; departed: Set<string>; latest: string } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
   private catalogCanSeed = true;
@@ -230,41 +229,48 @@ export class EditorSession {
     return this.currentTarget;
   }
 
-  /**
-   * Grafana may render stale query props after `onChange`. During a namespace
-   * transition, only an echoed target for the selected namespace may win.
-   * Comparing serialized objects is incorrect because Grafana may reorder or
-   * normalize their fields while retaining the stale namespace.
-   */
+  /** Ignore superseded local targets, not unrelated replacements from Grafana. */
   synchronizeQuery(query: BayouQuery): void {
     if (this.datasource !== this.host.datasource) {
       this.datasource = this.host.datasource;
-      this.pendingCodeEcho = undefined;
-      this.pendingNamespaceId = undefined;
-      ++this.generation;
-      ++this.labelGeneration;
+      this.pendingEcho = undefined;
+      this.invalidateCatalog();
     }
-    if (this.pendingCodeEcho) {
+    const echo = this.pendingEcho;
+    let acknowledged = false;
+    if (echo) {
       const key = codeDraftTargetKey(query);
-      if (key === this.pendingCodeEcho.stale && key !== this.pendingCodeEcho.applied) return;
-      this.pendingCodeEcho = undefined;
+      acknowledged = key === echo.latest;
+      if (!acknowledged && (echo.superseded.has(key) || echo.departed.has(namespaceTargetKey(query)))) return;
+      this.pendingEcho = undefined;
     }
-    if (this.pendingNamespaceId !== undefined) {
-      if (query.refId === this.currentTarget.refId && query.namespaceId !== this.pendingNamespaceId) return;
-      this.pendingNamespaceId = undefined;
-    }
+    if (!acknowledged && this.catalogScope !== undefined && (namespaceTargetKey(query) !== namespaceTargetKey(this.currentTarget)
+      || (echo && this.state.definitionsLoading))) this.invalidateCatalog();
     this.currentTarget = query;
+  }
+
+  private invalidateCatalog(): void {
+    ++this.generation;
+    ++this.labelGeneration;
+    this.catalogScope = undefined;
   }
 
   /** Merge an editor change into the synchronous shadow before committing it. */
   patchTarget(changes: Partial<BayouQuery>, run = true): void {
-    const next = { ...this.query(), ...changes };
-    if (this.pendingCodeEcho) this.awaitCodeEcho(next);
-    this.commit(next, run);
+    this.commit({ ...this.query(), ...changes }, run);
   }
 
-  private awaitCodeEcho(next: BayouQuery): void {
-    this.pendingCodeEcho = { stale: this.pendingCodeEcho?.stale ?? codeDraftTargetKey(this.query()), applied: codeDraftTargetKey(next) };
+  private awaitEcho(): NonNullable<EditorSession["pendingEcho"]> {
+    return this.pendingEcho ??= { superseded: new Set(), departed: new Set(), latest: codeDraftTargetKey(this.query()) };
+  }
+
+  private recordCommit(next: BayouQuery): void {
+    if (this.pendingEcho) {
+      this.pendingEcho.superseded.add(this.pendingEcho.latest);
+      this.pendingEcho.latest = codeDraftTargetKey(next);
+      this.pendingEcho.departed.delete(namespaceTargetKey(next));
+    }
+    this.currentTarget = next;
   }
 
   /** A validated Code target replaces its active fields only on the target it was authored against. */
@@ -281,11 +287,10 @@ export class EditorSession {
     ++this.generation;
     ++this.labelGeneration;
     this.labelContext = "";
-    this.pendingNamespaceId = undefined;
-    this.awaitCodeEcho(next);
+    this.awaitEcho();
     this.catalogScope = catalog.namespaceId;
     this.catalogCanSeed = false;
-    this.currentTarget = next;
+    this.recordCommit(next);
     this.set({ namespaces: catalog.namespaces, namespacesLoading: false, namespacesError: null,
       definitions: catalog.definitions, definitionsLoading: false, definitionsError: null, explorer: { open: false, search: "" },
       labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map(), editingFunctionIndex: null });
@@ -296,7 +301,14 @@ export class EditorSession {
   /** Refresh when a template resolves to a different namespace, without modifying the saved draft. */
   refreshScope(): void {
     const { namespaceId } = this.query();
-    if (namespaceId === undefined || this.state.namespacesLoading) return;
+    if (this.state.namespacesLoading) return;
+    if (namespaceId === undefined) {
+      if (this.state.definitions.length || this.state.definitionsLoading || this.state.definitionsError) {
+        this.clearSelectionState();
+        this.set({ definitions: [], definitionsLoading: false, definitionsError: null });
+      }
+      return;
+    }
     const scope = canonicalSelectorId(this.resolved(namespaceId));
     if (this.catalogScope === scope) return;
     const generation = ++this.generation;
@@ -337,7 +349,7 @@ export class EditorSession {
   }
 
   private commit(next: BayouQuery, run: boolean): void {
-    this.currentTarget = next;
+    this.recordCommit(next);
     this.host.commit(next, run);
   }
 
@@ -421,8 +433,8 @@ export class EditorSession {
     const generation = ++this.generation;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
-    this.pendingCodeEcho = undefined;
-    this.pendingNamespaceId = namespaceId;
+    // Grafana can normalize the old target's fields while retaining its namespace.
+    this.awaitEcho().departed.add(namespaceTargetKey(query));
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     if (hasTemplate(namespaceId)) {
       const scope = canonicalSelectorId(this.resolved(namespaceId));
@@ -471,21 +483,31 @@ export class EditorSession {
     this.set({ explorer: { ...this.state.explorer, ...changes } });
   }
 
+  /** Keep the Builder effect and the session cache on the same discovery keys. */
+  labelDiscoveryContext(): string {
+    const query = this.query();
+    let resolved = query;
+    try { resolved = this.host.datasource.applyTemplateVariables?.(query) ?? query; } catch { /* Discovery reports the failure. */ }
+    const resolvedOffset = (value: number | string | undefined) => typeof value === "string" ? this.resolved(value) : value;
+    return JSON.stringify(labelRequests(query).map(({ label, slot }) => [
+      labelDiscoveryKey(query, label, slot), labelDiscoveryKey(resolved, this.resolved(label), slot),
+      // Offsets still affect discovery if interpolation of an unrelated field fails.
+      query.sourceKind === "analysis" ? undefined : resolvedOffset(query.offsetSeconds),
+      slot === undefined ? undefined : resolvedOffset(labelDiscoveryTarget(query, slot)?.offsetSeconds),
+    ]));
+  }
+
   /** Restored rows load immediately; changing source, filters, or time invalidates discovery. */
   refreshLabelValues(): void {
     const query = this.query();
-    const requests = labelRequests(query);
     const { from, to } = this.host.range();
-    const keys = [...new Set(requests.map(({ label, slot }) => labelDiscoveryKey(query, label, slot)))].sort();
-    let resolved = query;
-    try { resolved = this.host.datasource.applyTemplateVariables?.(query) ?? query; } catch { /* Discovery reports the failure. */ }
-    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), keys, requests.map(({ label, slot }) => labelDiscoveryKey(resolved, this.resolved(label), slot))]);
+    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), this.labelDiscoveryContext()]);
     if (context !== this.labelContext) {
       ++this.labelGeneration;
       this.labelContext = context;
       this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map() });
     }
-    for (const { label, slot } of requests) {
+    for (const { label, slot } of labelRequests(query)) {
       const key = labelDiscoveryKey(query, label, slot);
       if (!this.state.labelValues.has(key) && !this.state.labelErrors.has(key)) this.loadLabelValues(label, slot);
     }

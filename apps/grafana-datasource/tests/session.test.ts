@@ -165,6 +165,34 @@ test("session drops a catalog response from the namespace it left behind", async
   expect(session.query()).toBe(propTarget);
 });
 
+test("a same-refId host replacement supersedes a pending namespace transition and its catalog", async () => {
+  const replacementNamespace = { id: "namespace-replacement", name: "replacement", isDefault: false };
+  const namespaces = [defaultNamespace, alternateNamespace, replacementNamespace];
+  const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const replacementMetric = metric(replacementNamespace.id, "replacement-definition");
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric" };
+  const replacement: BayouQuery = { ...target, namespaceId: replacementNamespace.id, definitionId: replacementMetric.definitionId };
+  const datasource = { getNamespaces: async () => namespaces, getLabelValues: async () => [],
+    getQueryDefinitions: (id: string) => id === alternateNamespace.id ? pending.promise : Promise.resolve(id === replacementNamespace.id ? [replacementMetric] : []) };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    changed: () => {}, commit: next => commits.push(next) });
+  await session.start();
+  session.selectNamespace(alternateNamespace.id);
+  const origin = session.query();
+  session.synchronizeQuery(replacement);
+  expect(session.query()).toBe(replacement);
+  expect(session.applyCodeTarget(origin, { namespaceId: alternateNamespace.id, namespaces, definitions: [] }, codeDraftTargetKey(origin), datasource)).toBeUndefined();
+  pending.resolve([metric(alternateNamespace.id, "abandoned-metric")]);
+  await settle();
+  expect(session.snapshot().definitions).toEqual([]);
+  expect(commits).toEqual([origin]);
+  session.refreshScope();
+  await settle();
+  expect(session.snapshot().definitions).toEqual([replacementMetric]);
+  expect(commits).toEqual([origin]);
+});
+
 test("chart equations survive discovery and clear all metric pins on a namespace change", async () => {
   let query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, sourceKind: "inline_equation", equation: {
     expression: "A * 100", inputs: [{ slot: 0, definitionId: "original", version: 1, aggregation: { kind: "sum" }, filters: [], groupBy: ["region"] }],
@@ -479,6 +507,29 @@ test("applyCodeTarget accepts a same-refId host replacement rather than treating
   expect(session.applyCodeTarget(authored, catalog, origin, datasource)).toBeUndefined();
   expect(session.applyCodeTarget(authored, catalog, codeDraftTargetKey(replacement), { ...datasource })).toBeUndefined();
   expect(commits).toEqual([authored]);
+});
+
+test("superseded Code and Builder echoes do not replace the latest local target before acknowledgement", () => {
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
+  const datasource = { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [], getLabelValues: async () => [] };
+  const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    changed: () => {}, commit: () => {} });
+  const catalog = { namespaceId: defaultNamespace.id, namespaces: [defaultNamespace], definitions: [] };
+  const code = session.applyCodeTarget({ ...target, aggregations: [{ kind: "avg" }] }, catalog, codeDraftTargetKey(target), datasource)!;
+  session.patchTarget({ bucketSeconds: 120 });
+  const builder = session.query();
+  session.synchronizeQuery({ ...code });
+  expect(session.query()).toBe(builder);
+  session.patchTarget({ offsetSeconds: 3600 });
+  const latest = session.query();
+  session.synchronizeQuery({ ...target });
+  session.synchronizeQuery({ ...builder });
+  expect(session.query()).toEqual({ ...code, bucketSeconds: 120, offsetSeconds: 3600 });
+  const acknowledgement = { ...latest };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  session.synchronizeQuery(target);
+  expect(session.query()).toBe(target);
 });
 
 test("refreshScope discovers newly readable namespaces without seeding or accepting older discoveries", async () => {
