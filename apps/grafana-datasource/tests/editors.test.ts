@@ -219,7 +219,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     datasource: { getNamespaces: async () => form.namespaces, getQueryDefinitions: async () => form.definitions,
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
     range: { from: new Date(0), to: new Date(1) }, variables: form.templateOptions ?? [], templateContext: "",
-    apply: () => undefined, builder: () => QueryEditorForm(form),
+    onOpenCode: () => {}, apply: () => undefined, builder: () => QueryEditorForm(form),
   });
   return { tree, patches, requested, explorer, editing };
 }
@@ -246,6 +246,7 @@ async function codeEditor() {
     datasource: { getNamespaces: async () => [namespace, alternate], getQueryDefinitions: async id => available.filter(item => item.namespaceId === id),
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
     range: { from: new Date(0), to: new Date(1) }, variables: [], templateContext: "",
+    onOpenCode: () => {},
     apply: target => {
       props.target = { ...target, refId: props.target.refId };
       applied.push(props.target);
@@ -1583,7 +1584,8 @@ test("Builder discovers filter values using the selected derived version, not th
 
     editor.props.query = { ...pinned, timeMode: "series", version: { mode: "current" } };
     expect(options().props.options).toEqual([]);
-    expect(getLabelValues.mock.calls[1]?.[0]).toEqual({ ...editor.props.query, discoveryTimeMode: "range" });
+    expect(getLabelValues.mock.calls[1]?.[0]).toEqual({ ...editor.props.query,
+      version: { mode: "number", number: current.currentVersion }, discoveryTimeMode: "range" });
     await Bun.sleep(0);
     expect(options().props.options.map(({ value }) => value)).toEqual(["current"]);
     expect(getLabelValues).toHaveBeenCalledTimes(2);
@@ -2365,5 +2367,39 @@ test("Code still cancels an outstanding Apply when the saved target's resolved t
     await Bun.sleep(0);
     expect(editor.commits).toEqual([]);
     expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
+});
+
+test.each(["namespaces", "definitions"] as const)("opening Code on an empty target revokes seeding during pending %s", async stage => {
+  const namespace = { id: baseQuery.namespaceId!, name: "Production", isDefault: true };
+  const namespaces = Promise.withResolvers<typeof namespace[]>();
+  const catalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const editor = await targetEditor({ refId: "A" }, {
+    getNamespaces: () => namespaces.promise, getQueryDefinitions: () => catalog.promise,
+  });
+  try {
+    if (stage === "definitions") {
+      namespaces.resolve([namespace]);
+      await Bun.sleep(0);
+      expect(editor.commits).toEqual([{ refId: "A", namespaceId: namespace.id }]);
+    }
+    const click = (tree: unknown, label: string) => {
+      const button = elements(tree, "button").find(node => text(node) === label)!;
+      expect(button.props.disabled).not.toBe(true);
+      (button.props.onClick as () => void)();
+    };
+    click(editor.redraw().tree, "Code");
+    const input = (editor.redraw().code as ElementNode).children.find(item => typeof (item as ElementNode | undefined)?.type === "function") as ElementNode;
+    (input.props.onEdit as (source: string) => void)(`namespace Production metric "${definitions[0]!.name}" select avg()`);
+    namespaces.resolve([namespace]);
+    catalog.resolve(definitions);
+    await Bun.sleep(0);
+    expect(editor.commits).toHaveLength(stage === "definitions" ? 1 : 0);
+    expect(editor.runs).toEqual([]);
+    const { code, tree } = editor.redraw();
+    expect(text(tree)).not.toContain("Grafana changed this target or datasource");
+    click(code, "Apply & Run");
+    await Bun.sleep(0);
+    expect(editor.runs).toMatchObject([{ namespaceId: namespace.id, definitionId: definitions[0]!.definitionId, aggregations: [{ kind: "avg" }] }]);
   } finally { editor.close(); }
 });

@@ -166,7 +166,7 @@ test("bayouQLCompletion uses the selected derived version's analysis time mode f
   expect((await at(`${prefix}@1 {"historical grouping" in (`))?.options.map(option => option.label)).toContain("android");
   expect(values[0]?.target).toMatchObject({ version: { mode: "number", number: 1 }, discoveryTimeMode: "series" });
   expect((await at(`${prefix}@current {current in (`))?.options.map(option => option.label)).toContain("android");
-  expect(values[1]?.target).not.toHaveProperty("discoveryTimeMode");
+  expect(values[1]?.target).toMatchObject({ version: { mode: "number", number: 2 }, discoveryTimeMode: "range" });
 });
 
 test("prepareBayouQL refuses a derived selector that changes during historical metadata discovery", async () => {
@@ -527,11 +527,11 @@ test(codeMirrorEditorTest, async () => {
   const { diagnosticCount } = await import("@codemirror/lint");
   const { acceptCompletion, completionStatus, currentCompletions, startCompletion } = await import("@codemirror/autocomplete");
   const { datasource } = harness();
-  const props = {
+  const props: Parameters<typeof BayouQLEditor>[0] = {
     target: { refId: "A", namespaceId: ns.id, definitionId: metric.definitionId, aggregations: [{ kind: "avg" as const }] },
     catalog: { namespaces: [ns], definitions: [metric] }, datasource,
     variables: [{ value: "$region" }, { value: "$replica" }, { value: "$rack" }], templateContext: "",
-    apply: () => undefined, builder: () => null,
+    onOpenCode: () => {}, apply: () => undefined, builder: () => null,
   };
   const element = (range?: { from: Date; to: Date }) => React.createElement(BayouQLEditor, { ...props, range }) as Parameters<typeof render>[0];
   const screen = render(element());
@@ -590,6 +590,23 @@ test(codeMirrorEditorTest, async () => {
     await act(async () => { pending.resolve(["stale option"]); await Bun.sleep(100); });
     expect(labels()).toContain("current option");
     expect(labels()).not.toContain("stale option");
+
+    // A publication changes the metadata and lookup key without rewriting @current.
+    const draftPrefix = 'namespace Production derived "Saved share" @current {current in (';
+    const draftText = `${draftPrefix})}`;
+    const range = { from: new Date(100), to: new Date(200) };
+    const published: BayouDerivedDefinitionMetadata = { ...derived, currentVersion: 3, analysis: { timeMode: "series", notices: [] } };
+    datasource.getLabelValues = async target => [target.version?.mode === "number" ? `version ${target.version.number}` : "unpinned"];
+    setSource(draftText, draftPrefix.length);
+    act(() => { startCompletion(view); });
+    await waitFor(() => expect(labels()).toContain("version 2"));
+    datasource.getQueryDefinitions = async () => [metric, published];
+    props.catalog = { ...props.catalog, definitions: [metric, published] };
+    screen.rerender(element(range));
+    expect(completionStatus(view.state)).toBeNull();
+    act(() => { startCompletion(view); });
+    await waitFor(() => expect(labels()).toContain("version 3"));
+    expect(view.state.doc.toString()).toBe(draftText);
   } finally {
     screen.unmount();
   }

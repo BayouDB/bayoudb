@@ -398,10 +398,12 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
         .map(filter => ({ label: filter.label.value, op: filter.op, values: filter.values.map(item => item.value) }));
       const offset = (value: string | number | undefined) => parseOffsetDuration(typeof value === "string" ? sources.resolveTemplate(value) : value) ?? 0;
       const offsetSeconds = offset(input?.offset?.value) + (parsed.ok ? offset(parsed.value.offset?.value) : 0);
-      const discoveryVersion = input && version.mode === "current" ? { mode: "number" as const, number: definition.currentVersion } : version;
+      const discoveryNumber = derivedShape ? ("version" in derivedShape ? derivedShape.version : derivedShape.currentVersion)
+        : input && version.mode === "current" ? definition.currentVersion : undefined;
+      const discoveryVersion = discoveryNumber === undefined ? version : { mode: "number" as const, number: discoveryNumber };
       const values = await sources.labelValues({ refId: "BayouQL completion", namespaceId, sourceKind: kind,
         definitionId: definition.definitionId, version: discoveryVersion, filters, ...(offsetSeconds ? { offsetSeconds } : {}),
-        ...(derivedShape?.analysis?.timeMode === "series" ? { discoveryTimeMode: "series" } : {}) }, label, versions[0]?.valueType ?? "numeric");
+        ...(derivedShape ? { discoveryTimeMode: derivedShape.analysis?.timeMode ?? "range" } : {}) }, label, versions[0]?.valueType ?? "numeric");
       return matching([...literalChoices(values), ...variables]);
     } catch {
       // Discovery is optional assistance; compiler diagnostics and Apply

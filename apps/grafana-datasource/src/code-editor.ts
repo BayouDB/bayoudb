@@ -26,6 +26,7 @@ type Props = {
   variables: readonly { value: string; label?: string }[];
   templateContext: string;
   range?: { from: Date; to: Date };
+  onOpenCode(): void;
   apply(next: BayouQuery, catalog: AppliedCodeCatalog, originKey: string): BayouQuery | undefined;
   builder(): unknown;
 };
@@ -63,7 +64,12 @@ export function BayouQLEditor(props: Props) {
     setConfirmLeave(false);
     return null;
   }
-  const openCode = () => { if (!draft) { setDraft(freshDraft()); setNotice(""); } };
+  const openCode = () => {
+    if (draft) return;
+    props.onOpenCode();
+    setDraft(freshDraft());
+    setNotice("");
+  };
   const leave = () => { setDraft(null); setConfirmLeave(false); setNotice(""); };
   const copy = async (mode: "name" | "id") => {
     if (mode === "id" && dynamicSelectors) return;
@@ -103,12 +109,18 @@ export function BayouQLEditor(props: Props) {
 
 type DraftProps = Props & { draft: Draft; setDraft(next: Draft | ((current: Draft | null) => Draft | null)): void; reset(): void; onApplied(): void };
 
-function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, templateContext: appliedTemplateContext, range, apply }: DraftProps) {
+function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, datasource, variables, templateContext: appliedTemplateContext, range, apply }: DraftProps) {
   const [checked, setChecked] = React.useState<(DraftDiagnostics & { discovery: ReturnType<typeof draftDiscovery> }) | null>(null);
   const [actionErrors, setActionErrors] = React.useState<DraftDiagnostics | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState("");
-  const [discovery, setDiscovery] = React.useState(() => draftDiscovery(datasource));
+  const [cachedDiscovery, setDiscovery] = React.useState(() => ({ catalog: editorCatalog, value: draftDiscovery(datasource) }));
+  let discovery = cachedDiscovery.value;
+  if (cachedDiscovery.catalog.namespaces !== editorCatalog.namespaces || cachedDiscovery.catalog.definitions !== editorCatalog.definitions) {
+    // Invalidate pending completions as soon as Builder observes a new catalog.
+    discovery = draftDiscovery(datasource);
+    setDiscovery({ catalog: editorCatalog, value: discovery });
+  }
   const revision = React.useRef(0);
   const pending = React.useRef(false);
   const sourceIsOverLimit = draft.source.length > MAX_BAYOUQL_LENGTH;
@@ -169,7 +181,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
     pending.current = false;
     setBusy(false);
     setChecked(null);
-    setDiscovery(freshDiscovery);
+    setDiscovery({ catalog: editorCatalog, value: freshDiscovery });
     const report = (items: BayouQLDiagnostic[]) => setActionErrors({ source: draft.source, templateContext, items });
     if (!result.ok) { report(result.diagnostics); return; }
     const { target, catalog, pinned, currentInputSlots } = result.value;

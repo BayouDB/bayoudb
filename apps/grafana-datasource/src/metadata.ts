@@ -1,3 +1,4 @@
+import { hasTemplate } from "./templating";
 import type { BayouFunction, BayouMetricDefinitionMetadata, BayouMetricVersionMetadata, BayouVersion } from "./types";
 
 /**
@@ -41,4 +42,18 @@ export function versionsAreCompatible(versions: BayouMetricVersionMetadata[]): b
     version.valueType === valueType
     && version.labels.length === labels.size
     && version.labels.every(({ name }) => labels.has(name)));
+}
+
+// Unresolved expressions remain authored so the reconciled target can report
+// the interpolation error. Resolved durations that fail parsing or alignment
+// are incompatible with the new selection and can be dropped.
+export function durationFits(value: number | string, parse: (value: number | string) => number | undefined, granularities: number[], resolve: (value: string) => string): boolean {
+  let resolved = value;
+  if (typeof value === "string") {
+    try { resolved = resolve(value); } catch { return hasTemplate(value); }
+  }
+  try {
+    const seconds = parse(resolved);
+    return seconds === undefined || granularities.every(width => seconds % width === 0);
+  } catch { return false; }
 }

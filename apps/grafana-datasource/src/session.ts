@@ -1,7 +1,7 @@
 import { parseOffsetDuration } from "../../web/lib/query/offset";
 import { canonicalSelectorId, hasTemplate } from "./templating";
 import { isConfiguredTarget } from "./contract";
-import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
+import { defaultAggregations, durationFits, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { LabelDiscoveryTarget } from "./datasource";
 import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery, BayouTimeMode } from "./types";
 
@@ -75,8 +75,14 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
 };
 
 /** Discover an equation input through the same bounded metric query as the catalog. */
-function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | undefined {
-  if (slot === undefined) return ["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? undefined : query;
+function labelDiscoveryTarget(query: BayouQuery, slot?: number, derived?: DerivedLabelDiscovery): LabelDiscoveryTarget | undefined {
+  if (slot === undefined) {
+    if (query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return undefined;
+    // Use the version that supplied the dimensions and time mode, even if the chart follows current.
+    return query.sourceKind === "derived_metric" && derived
+      ? { ...query, version: { mode: "number", number: derived.version }, discoveryTimeMode: derived.timeMode }
+      : query;
+  }
   const input = (query.sourceKind === "analysis" ? query.analysis : query.equation)?.inputs.find((item) => item.slot === slot);
   if (!input?.definitionId || !input.version) return undefined;
   return { refId: query.refId, namespaceId: query.namespaceId, sourceKind: "metric",
@@ -89,9 +95,9 @@ export type DerivedLabelDiscovery = { version: number; timeMode: BayouTimeMode }
 
 /** A label shared by two inputs can still have entirely different values. */
 export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number, derived?: DerivedLabelDiscovery): string {
-  const target = labelDiscoveryTarget(query, slot);
+  const target = labelDiscoveryTarget(query, slot, derived);
   return JSON.stringify([target?.namespaceId, target?.sourceKind ?? "metric", target?.definitionId,
-    target?.version ?? { mode: "current" }, target?.sourceKind === "derived_metric" ? derived : undefined,
+    target?.version ?? { mode: "current" }, target?.discoveryTimeMode,
     query.offsetSeconds, target?.offsetSeconds, label,
     (target?.filters ?? []).filter((filter) => filter.label !== label && filter.values.length > 0)]);
 }
@@ -148,24 +154,25 @@ function carriesSource(query: BayouQuery): boolean {
  * no functions: its published version owns them, and the API rejects a caller
  * that sends one.
  */
-function seedTarget(query: BayouQuery, namespaceId: string, first: BayouDefinitionMetadata): BayouQuery | undefined {
+function seedTarget(query: BayouQuery, namespaceId: string, first: BayouDefinitionMetadata): { target: BayouQuery; granularity: number } | undefined {
   const shared = clearedTarget(query, namespaceId);
   // Seeding clears the projection; ranking cannot apply without it.
   delete shared.ranking;
   if (first.kind === "derived_metric") {
-    return { ...shared, definitionId: first.definitionId, sourceKind: "derived_metric", version: { mode: "current" }, filters: [],
-      ...(first.analysis ? { sampling: "off", timeMode: first.analysis.timeMode ?? shared.timeMode } : {}) };
+    return { granularity: first.minimumGranularitySeconds, target: { ...shared, definitionId: first.definitionId,
+      sourceKind: "derived_metric", version: { mode: "current" }, filters: [],
+      ...(first.analysis ? { sampling: "off", timeMode: first.analysis.timeMode ?? shared.timeMode } : {}) } };
   }
   const current = first.versions.find((item) => item.version === first.currentVersion);
   if (!current) return undefined;
-  return {
+  return { granularity: current.granularitySeconds, target: {
     ...shared,
     definitionId: first.definitionId,
     sourceKind: "metric",
     version: { mode: "current" },
     aggregations: defaultAggregations(current.valueType),
     filters: [],
-  };
+  } };
 }
 
 const CATALOG_TARGET_FIELDS = ["definitionId", "version", "aggregations", "groupBy", "filters", "bucketSeconds"] as const;
@@ -270,7 +277,9 @@ export class EditorSession {
     const key = codeDraftTargetKey(query);
     const echo = this.pendingEcho;
     if (echo && key !== echo.latest && echo.superseded.has(key)) return;
-    this.pendingEcho = undefined;
+    // A normalized copy of the pre-edit prop can look like an acknowledgement
+    // when local edits round-trip. Keep ignoring their intermediate targets.
+    if (!echo || key !== echo.latest || key !== codeDraftTargetKey(this.deliveredTarget)) this.pendingEcho = undefined;
     if (this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
       || query.namespaceId !== this.currentTarget.namespaceId)) this.invalidateCatalog();
     this.deliveredTarget = query;
@@ -444,6 +453,11 @@ export class EditorSession {
     await this.loadCatalog(scope, generation);
   }
 
+  /** Code owns the empty draft now; discovery can publish metadata without seeding it. */
+  revokeCatalogSeed(): void {
+    this.catalogSeed = undefined;
+  }
+
   retryNamespaces(): void {
     void this.discoverNamespaces();
   }
@@ -505,7 +519,16 @@ export class EditorSession {
     const first = definitions[0];
     if (!first) return;
     const seeded = seedTarget(query, query.namespaceId, first);
-    if (seeded) this.commit(seeded, first.kind !== "derived_metric" || !first.dependencyIssues.some(issue => issue.issue === "unavailable"));
+    if (!seeded) return;
+    const { target, granularity } = seeded;
+    let run = first.kind !== "derived_metric" || !first.dependencyIssues.some(issue => issue.issue === "unavailable");
+    if (target.offsetSeconds !== undefined && !durationFits(target.offsetSeconds, parseOffsetDuration, [granularity], value => {
+      try { return this.host.datasource.resolveTemplate?.(value) ?? value; }
+      catch (cause) { run = false; throw cause; }
+    })) delete target.offsetSeconds;
+    try { this.host.datasource.applyTemplateVariables?.(target); }
+    catch { run = false; }
+    this.commit(target, run);
   }
 
   /** Choosing a definition or a version invalidates the values discovered under the old one. */
@@ -527,7 +550,7 @@ export class EditorSession {
   labelDiscoveryContext(derived?: DerivedLabelDiscovery): string {
     const query = this.query();
     return JSON.stringify(labelRequests(query).map(({ label, slot }) => [
-      labelDiscoveryKey(query, label, slot, derived), this.resolvedLabelDiscoveryKey(query, label, slot),
+      labelDiscoveryKey(query, label, slot, derived), this.resolvedLabelDiscoveryKey(query, label, slot, derived),
     ]));
   }
 
@@ -541,8 +564,8 @@ export class EditorSession {
     return (this.resolveOffset(query.offsetSeconds) ?? 0) + (offset ?? 0) || undefined;
   }
 
-  private resolvedLabelDiscoveryKey(query: BayouQuery, label: string, slot?: number): unknown {
-    const target = labelDiscoveryTarget(query, slot);
+  private resolvedLabelDiscoveryKey(query: BayouQuery, label: string, slot?: number, derived?: DerivedLabelDiscovery): unknown {
+    const target = labelDiscoveryTarget(query, slot, derived);
     if (!target) return;
     const resolvedLabel = this.resolved(label);
     // Match the datasource's discovery scope, not the chart's: rollups,
@@ -580,7 +603,7 @@ export class EditorSession {
 
   loadLabelValues(label: string, slot?: number, derived?: DerivedLabelDiscovery): void {
     const current = this.query();
-    const query = labelDiscoveryTarget(current, slot);
+    const query = labelDiscoveryTarget(current, slot, derived);
     const key = labelDiscoveryKey(current, label, slot, derived);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
     const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? ""))
@@ -608,10 +631,7 @@ export class EditorSession {
     const discover = () => {
       try {
         const offsetSeconds = slot === undefined ? undefined : this.labelDiscoveryOffset(current, query, slot);
-        const target: LabelDiscoveryTarget = { ...query,
-          ...(offsetSeconds === undefined ? {} : { offsetSeconds }),
-          ...(definition.kind === "derived_metric" && derived ? { discoveryTimeMode: derived.timeMode } : {}),
-        };
+        const target = offsetSeconds === undefined ? query : { ...query, offsetSeconds };
         return this.host.datasource.getLabelValues(target, label, discovery.valueType, from, to);
       } catch (cause) { return Promise.reject(cause); }
     };

@@ -345,7 +345,11 @@ test("derived discovery invalidates in-flight results when selected metadata cha
   session.refreshLabelValues(series);
   session.refreshLabelValues(latest);
   session.refreshLabelValues(latest);
-  expect(requests.map(({ args }) => args[0].discoveryTimeMode)).toEqual(["range", "series", "series"]);
+  expect(requests.map(({ args: [{ version, discoveryTimeMode }] }) => [version, discoveryTimeMode])).toEqual([
+    [{ mode: "number", number: 2 }, "range"], [{ mode: "number", number: 2 }, "series"], [{ mode: "number", number: 3 }, "series"],
+  ]);
+  expect(session.query()).toBe(query);
+  expect(query.version).toEqual({ mode: "current" });
   requests[2]!.resolve(["latest"]);
   requests[0]!.resolve(["stale range"]);
   requests[1]!.resolve(["stale series"]);
@@ -527,6 +531,7 @@ test("catalog seeding on namespace changes preserves panel identity and independ
     const panel = { refId, datasource: { type: "bayoudb-datasource", uid }, hide: tc.draw(gs.booleans()),
       sampling: tc.draw(gs.sampledFrom(["auto", "off"] as const)),
       timeMode: tc.draw(gs.sampledFrom(["series", "range"] as const)), offsetSeconds: tc.draw(gs.integers({ minValue: 0, maxValue: 86_400 })) };
+    const { offsetSeconds, ...identity } = panel;
     const seed = tc.draw(gs.sampledFrom(["numeric", "string", "derived_metric"] as const));
     const base = metric(alternateNamespace.id, "new-metric");
     const next: BayouDefinitionMetadata = seed === "derived_metric" ? {
@@ -545,7 +550,8 @@ test("catalog seeding on namespace changes preserves panel identity and independ
     await settle();
     expect(commits).toEqual([
       { target: { ...panel, namespaceId: alternateNamespace.id, ranking }, run: true },
-      { target: { ...panel, namespaceId: alternateNamespace.id, definitionId: next.definitionId, sourceKind: next.kind, version: { mode: "current" },
+      { target: { ...identity, ...(offsetSeconds % 60 === 0 ? { offsetSeconds } : {}),
+        namespaceId: alternateNamespace.id, definitionId: next.definitionId, sourceKind: next.kind, version: { mode: "current" },
         filters: [], ...(seed === "derived_metric" ? {} : { aggregations: [{ kind: seed === "numeric" ? "sum" : "approx_distinct" }] }) }, run: true },
     ]);
   }));
@@ -925,7 +931,7 @@ test("initial discovery seeds only a genuinely empty target, not a preexisting d
   }
 });
 
-test("an unchanged prop cannot acknowledge a round-trip Builder edit or revive an intermediate target", () => {
+test.each([false, true])("a stale prop (normalized copy: %s) cannot acknowledge a round-trip Builder edit", normalized => {
   const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
   const datasource = { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [], getLabelValues: async () => [] };
   const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
@@ -934,9 +940,9 @@ test("an unchanged prop cannot acknowledge a round-trip Builder edit or revive a
   const intermediate = session.query();
   session.patchTarget({ aggregations: [{ kind: "sum" }] });
   const reverted = session.query();
-  session.synchronizeQuery(target);
+  session.synchronizeQuery(normalized ? { ...target, hide: false, timeMode: "series" } : target);
   session.synchronizeQuery({ ...intermediate, hide: false });
-  expect(session.query()).toBe(reverted);
+  expect(codeDraftTargetKey(session.query())).toBe(codeDraftTargetKey(reverted));
   session.patchTarget({ bucketSeconds: 120 });
   const latest = session.query();
   session.synchronizeQuery(target);
@@ -948,4 +954,27 @@ test("an unchanged prop cannot acknowledge a round-trip Builder edit or revive a
   const replacement = { ...ack, definitionId: "external-replacement" };
   session.synchronizeQuery(replacement);
   expect(session.query()).toBe(replacement);
+});
+
+test.each([
+  ["30s", undefined, true],
+  ["2m", "$offset", true],
+  [undefined, "$offset", false],
+] as const)("namespace seeding reconciles the selected metric's offset ($offset = %s)", async (value, seededOffset, run) => {
+  const definition = metric(alternateNamespace.id, "new-metric");
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric", offsetSeconds: "$offset" };
+  const template = new BayouTemplating(templateService(value === undefined ? {} : { offset: value }));
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getQueryDefinitions: async () => [definition],
+      getLabelValues: async () => [], resolveTemplate: value => template.scalar(value), applyTemplateVariables: query => template.query(query) },
+    changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  session.selectNamespace(alternateNamespace.id);
+  await settle();
+  expect(commits).toEqual([
+    { next: { refId: "A", namespaceId: alternateNamespace.id, offsetSeconds: "$offset" }, run: true },
+    { next: { refId: "A", namespaceId: alternateNamespace.id, definitionId: definition.definitionId, sourceKind: "metric",
+      version: { mode: "current" }, aggregations: [{ kind: "sum" }], filters: [],
+      ...(seededOffset === undefined ? {} : { offsetSeconds: seededOffset }) }, run },
+  ]);
 });

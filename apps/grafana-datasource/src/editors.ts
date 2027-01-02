@@ -16,7 +16,7 @@ import { compileChartEquation, equationInputMetadata, equationShape, inputLetter
 import { canonicalSelectorId, hasTemplate } from "./templating";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { chartSampling, completeFilters, DEFAULT_PERCENTILES, targetAggregations } from "./contract";
-import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
+import { compatibleGranularity, defaultAggregations, durationFits, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { DerivedLabelDiscovery, EditorSessionState, ExplorerState } from "./session";
 import { codeDraftTargetKey, EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
@@ -540,20 +540,6 @@ function SamplingOptions({ query, onPatch, savedAnalysis, metadataPending }: Pic
     h("p", { style: STYLES.muted }, query.timeMode === "range" ? "Entire-range stats are never sampled."
       : savedAnalysis ? "Saved analysis calculations require sampling to be off."
         : "Auto preserves the aggregation interval. Use Off for calculations, stacks, or bands that need full, aligned points."));
-}
-
-// Unresolved expressions remain authored so the reconciled target can report
-// the interpolation error. Resolved durations that fail parsing or alignment
-// are incompatible with the new selection and can be dropped.
-function durationFits(value: number | string, parse: typeof bucketSeconds, granularities: number[], resolve: (value: string) => string): boolean {
-  let resolved = value;
-  if (typeof value === "string") {
-    try { resolved = resolve(value); } catch { return hasTemplate(value); }
-  }
-  try {
-    const seconds = parse(resolved);
-    return seconds === undefined || granularities.every(width => seconds % width === 0);
-  } catch { return false; }
 }
 
 function reconcileDerivedShape(origin: BayouQuery, shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata,
@@ -1775,6 +1761,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([codeDraftTargetKey(resolvedQuery), templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
     range: range && { from: range.from.toDate(), to: range.to.toDate() },
+    onOpenCode: () => session.revokeCatalogSeed(),
     apply: (next, catalog, originKey) => {
       const applied = session.applyCodeTarget(next, catalog, originKey, datasource);
       if (applied) {

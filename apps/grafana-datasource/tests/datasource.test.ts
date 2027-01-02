@@ -651,7 +651,7 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   const requests: Recorded[] = [];
   const definitions = [
     { kind: "metric", definitionId: "metric-id", name: "Latency", currentVersion: 1, versions: [{ version: 1, valueType: "numeric", labels: [{ name: "region" }, { name: "host" }] }] },
-    { kind: "derived_metric", definitionId: "derived-id", name: "Ratio", dimensions: [{ name: "region" }] },
+    { kind: "derived_metric", definitionId: TEAM_A, name: "Ratio", currentVersion: 4, dimensions: [{ name: "region" }], analysis: { timeMode: "series" } },
   ];
   const service = templateService({ namespace: PLATFORM, metric: "metric-id", region: ["us,east", "eu"], host: [] });
   const datasource = new BayouDataSource({ uid: "variables", jsonData: {} }, { datasourceRequest: async <T>(request: Recorded) => {
@@ -662,16 +662,18 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   const query = { refId: "variable", namespaceId: "$namespace", definitionId: "$metric" };
   expect(await datasource.metricFindQuery({ ...query, queryType: "namespaces" })).toEqual(namespaces.map(({ id, name }) => ({ text: name, value: id })));
   expect(await datasource.metricFindQuery({ ...query, queryType: "metrics" })).toEqual([{ text: "Latency", value: "metric-id" }]);
-  expect(await datasource.metricFindQuery({ ...query, queryType: "derived_metrics" })).toEqual([{ text: "Ratio", value: "derived-id" }]);
+  expect(await datasource.metricFindQuery({ ...query, queryType: "derived_metrics" })).toEqual([{ text: "Ratio", value: TEAM_A }]);
   expect(await datasource.metricFindQuery({ ...query, queryType: "labels" })).toEqual([{ text: "region", value: "region" }, { text: "host", value: "host" }]);
   expect(await datasource.metricFindQuery({ ...query, queryType: "label_values", label: "host", filters: [{ label: "region", op: "in", values: ["$region"] }] },
     { range: { from: { toDate: () => from }, to: { toDate: () => to } } })).toEqual([{ text: "a", value: "a" }, { text: "z", value: "z" }]);
   expect(requests.at(-1)!.data).toMatchObject({ namespaceId: PLATFORM, timeMode: "range", from: from.toISOString(), to: to.toISOString(),
     source: { definitionId: "metric-id", aggregation: { kind: "count" } }, groupBy: ["host"], filters: [{ label: "region", op: "in", values: ["us,east", "eu"] }] });
-  expect(await datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: "derived-id", sourceKind: "derived_metric" })).toEqual([{ text: "region", value: "region" }]);
-  await datasource.metricFindQuery({ ...query, queryType: "label_values", definitionId: "derived-id", sourceKind: "derived_metric", label: "region",
+  expect(await datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: TEAM_A, sourceKind: "derived_metric" })).toEqual([{ text: "region", value: "region" }]);
+  await datasource.metricFindQuery({ ...query, queryType: "label_values", definitionId: TEAM_A, sourceKind: "derived_metric", label: "region",
     filters: [{ label: "region", op: "not_in", values: ["eu"] }] }, { range: { from: { toDate: () => from }, to: { toDate: () => to } } });
-  expect(requests.at(-1)!.data).toMatchObject({ source: { kind: "derived_metric" }, filters: [{ label: "region", op: "not_in", values: ["eu"] }] });
+  expect(requests.at(-1)!.data).toMatchObject({ source: { kind: "derived_metric", version: { mode: "number", number: 4 } },
+    filters: [{ label: "region", op: "not_in", values: ["eu"] }] });
+  expect(parseQueryRequest(requests.at(-1)!.data).timeMode).toBe("series");
   expect((requests.at(-1)!.data as BayouApiRequest).source).not.toHaveProperty("aggregation");
   const result = await new Promise((resolve, reject) => datasource.variables.query({ targets: [{ ...query, queryType: "labels" }] }).subscribe({ next: resolve, error: reject }));
   expect(result).toEqual({ data: [{ text: "region", value: "region" }, { text: "host", value: "host" }] });
