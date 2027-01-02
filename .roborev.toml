@@ -1,0 +1,10 @@
+review_guidelines = """
+BayouDB is pre-release. There are no users, deployed dashboards, or external
+consumers. Breaking internal contracts are intentional; review the current
+contract and in-tree callers, not migrations or legacy compatibility.
+
+BayouQL rejects new unresolved selector choices. Autocomplete may decline
+suggestions when the edit boundary or discovery scope is ambiguous. Missing
+speculative suggestions are not defects. Check that accepted edits preserve
+query semantics, including existing dashboard templates and filters.
+"""
