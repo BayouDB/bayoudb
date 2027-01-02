@@ -52,7 +52,7 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
       const initialCount = posts.length;
       const before = await editor.innerText();
       const replaceText = async text => {
-        await editor.press("Control+a");
+        await editor.press("ControlOrMeta+a");
         await page.keyboard.insertText(text);
       };
       await replaceText(before.replace("sum()", "invalid()"));
@@ -63,6 +63,8 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
       // Give Grafana time to dispatch an unintended run before trying the valid draft.
       await page.waitForTimeout(500);
       await replaceText(before.replace("sum()", "last()"));
+      // A valid draft must also stay unapplied after debounced validation.
+      await page.waitForTimeout(500);
       expect(posts).toHaveLength(initialCount);
       await button("Apply & Run").click();
       await expect.poll(() => posts.length).toBeGreaterThan(initialCount);
@@ -72,7 +74,7 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
       await button("Builder").click();
       await button("Code").click();
       await expect(editor).toContainText("last()");
-      await page.keyboard.press("Control+s");
+      await page.keyboard.press("ControlOrMeta+s");
       await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
       await expect.poll(async () => {
         const response = await api(`/api/dashboards/uid/${uid}`, undefined, "GET");
