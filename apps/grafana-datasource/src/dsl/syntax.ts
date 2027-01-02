@@ -19,12 +19,6 @@ export type Predicate = { label: Located<string>; op: "in" | "not_in"; values: L
 export type ChartFunction = { aggregation: Located<BayouAggregation>; groupBy: Located<string>[]; ranking?: Located<SeriesRanking> };
 export type Source = { selector: Selector; version: Located<BayouVersion>; filters: Predicate[] };
 export type Input = Source & { slot: number; chart: ChartFunction; offset?: Located<number | string>; span: BayouQLSpan };
-type LabelDiscoveryScope = Source & {
-  namespace: Selector;
-  kind: "metric" | "derived_metric";
-  inputOffset?: Located<number | string>;
-  queryOffset?: Located<number | string>;
-};
 export type QueryBody =
   | ({ kind: "metric"; functions: ChartFunction[] } & Source)
   | ({ kind: "derived_metric"; groupBy: Located<string>[]; ranking?: Located<SeriesRanking> } & Source)
@@ -55,13 +49,22 @@ export const bareVariable = /^(?:\$\w+|\$\{[^}]+\}|\[\[[^\]]+\]\])$/;
 const number = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const TIME_TAIL = ["every", "range", "offset", "legend", "sampling"];
 const FORMULA_TAIL = [...TIME_TAIL, "top", "bottom"];
-const DISCOVERY_BOUNDARY = [...TIME_TAIL, "let", "formula", "analysis"];
 
-type Token = Located<string> & { kind: keyof typeof tokenPatterns | "string" | "symbol" | "end" };
-function tokenize(text: string): Token[] {
+type Token = Located<string> & { kind: keyof typeof tokenPatterns | "string" | "symbol" | "end" | "completion" };
+type CompletionKind = "namespace_keyword" | "namespace" | "source_keyword" | "selector" | "version" |
+  "function" | "analysis" | "label" | "value" | "interval" | "variable";
+type CompletionSource = Partial<Source> & { kind: "metric" | "derived_metric"; input: boolean; offset?: Located<string> };
+type CompletionSite = {
+  kind: CompletionKind;
+  namespace?: Selector;
+  source?: CompletionSource;
+  label?: string;
+  analysisInputs?: number;
+};
+
+function tokenize(text: string, tokens: Token[] = [], start = 0): Token[] {
   if (text.length > MAX_BAYOUQL_LENGTH) throw new BayouQLFailure(`Query holds at most ${MAX_BAYOUQL_LENGTH} characters`, { start: MAX_BAYOUQL_LENGTH, end: text.length });
-  const tokens: Token[] = [];
-  for (let start = 0; start < text.length;) {
+  while (start < text.length) {
     const ch = text[start]!;
     let token: Token | undefined;
     if (/\s/.test(ch)) { start++; continue; }
@@ -95,8 +98,20 @@ function tokenize(text: string): Token[] {
 
 class Parser {
   private position = 0;
+  completion?: CompletionSite;
+  queryOffset?: Located<string>;
+  missingMetricFunction = false;
+  private completionNamespace?: Selector;
+  private completionSource?: CompletionSource;
+
+  private complete(kind: CompletionKind, extra: Pick<CompletionSite, "label" | "analysisInputs"> = {}): BayouQLSpan | undefined {
+    if (this.token.kind !== "completion") return;
+    this.completion = { kind, namespace: this.completionNamespace, source: this.completionSource, ...extra };
+    return this.take().span;
+  }
   constructor(private readonly text: string, private readonly tokens: Token[]) {}
   private get token() { return this.tokens[this.position]!; }
+  failedAtEnd(error: BayouQLFailure) { return this.token.kind === "end" && error.span === this.token.span; }
   private get last() { return this.tokens[this.position - 1]!; }
   private at(value: string) { return (this.token.kind === "word" || this.token.kind === "symbol") && this.token.value === value; }
   private take() { return this.tokens[this.position++]!; }
@@ -111,15 +126,18 @@ class Parser {
   private extent(start: BayouQLSpan): BayouQLSpan { return { start: start.start, end: this.last.span.end }; }
 
   parse(): BayouQLAst {
-    const start = this.expect("namespace").span;
-    const namespace = this.selector();
+    const start = this.complete("namespace_keyword") ?? this.expect("namespace").span;
+    const namespace = this.selector("namespace");
+    this.completionNamespace = namespace;
+    if (this.complete("source_keyword")) this.fail("Choose a source");
     let body: QueryBody;
     if (this.accept("metric")) {
-      const source = this.source();
+      const source = this.source("metric");
       this.expect("select");
+      this.missingMetricFunction = !!this.completion && this.token.kind === "end";
       body = { kind: "metric", ...source, functions: this.list(() => this.chartFunction(), MAX_METRIC_FUNCTIONS) };
     } else if (this.accept("derived")) {
-      const source = this.source();
+      const source = this.source("derived_metric");
       if (source.version.value.mode === "all") this.fail("Saved derived metrics do not support @all", source.version.span);
       body = { kind: "derived_metric", ...source, groupBy: this.groupBy(), ranking: this.ranking() };
     } else if (this.at("let")) {
@@ -143,7 +161,7 @@ class Parser {
     if (range) time = { value: "range", span: range.span };
     else if (this.accept("every")) {
       time = { value: "series", span: this.last.span };
-      if (!this.accept("auto")) interval = this.duration();
+      if (!this.accept("auto")) interval = this.duration("interval");
     }
     if (range) {
       const ranks = body.kind === "metric" ? body.functions.map(fn => fn.ranking) : "ranking" in body ? [body.ranking] : [];
@@ -151,7 +169,8 @@ class Parser {
       if (incompatible) this.fail("Entire-range queries must rank by range, not peak or latest", incompatible.span);
     }
     const offset = this.accept("offset") && this.duration();
-    const legend = this.accept("legend") && this.textValue();
+    this.queryOffset = offset || undefined;
+    const legend = this.accept("legend") && this.textValue(false, "variable");
     const sampling = this.accept("sampling") && this.choice(["auto", "off"] as const);
     if (body.kind === "analysis" && offset) this.fail("Use offsets on individual analysis inputs", offset.span);
     if (body.kind === "analysis" && sampling) this.fail("Analysis is always unsampled", sampling.span);
@@ -160,85 +179,9 @@ class Parser {
     return { namespace, body, time, interval, offset, legend, sampling, span: this.extent(start) };
   }
 
-  discoveryScope(selectorStart: number): LabelDiscoveryScope | undefined {
-    this.expect("namespace");
-    const namespace = this.selector();
-    let source: Source | undefined;
-    let inputOffset: LabelDiscoveryScope["inputOffset"];
-    let kind: LabelDiscoveryScope["kind"] = "metric";
-    let analysis = false;
-    if (this.accept("metric")) {
-      source = this.source();
-      if (this.accept("select")) this.discoveryClause(() => this.list(() => this.chartFunction(), MAX_METRIC_FUNCTIONS));
-      else if (this.token.kind !== "end") return;
-    } else if (this.accept("derived")) {
-      kind = "derived_metric";
-      source = this.source();
-      if (source.version.value.mode === "all") return;
-      this.groupBy();
-      this.ranking();
-    } else {
-      const inputs: { slot: number }[] = [];
-      while (this.at("let")) {
-        const { slot, source: input } = this.inputSource();
-        if (inputs.some(other => other.slot === slot)) return;
-        inputs.push({ slot });
-        if (this.accept("select")) this.discoveryClause(() => this.chartFunction(true));
-        else if (this.token.kind !== "end") return;
-        const offset = this.accept("offset") && this.duration();
-        if (input.selector.span.start === selectorStart) {
-          source = input;
-          inputOffset = offset;
-        }
-      }
-      if (this.accept("formula")) {
-        // Like formula(), stop at the first trailing clause keyword even if
-        // the arithmetic is not yet complete.
-        while (this.token.kind !== "end" && !FORMULA_TAIL.some(word => this.at(word))) {
-          if (["{", "}", "@", "=", "let", "formula", "analysis"].some(token => this.at(token))) return;
-          this.take();
-        }
-        this.ranking();
-      } else if (this.accept("analysis")) {
-        analysis = true;
-        this.discoveryClause(() => this.analysis(inputs));
-      } else if (this.token.kind !== "end") return;
-    }
-    if (source?.selector.span.start !== selectorStart) return;
-    if (!this.accept("range") && this.accept("every") && !this.accept("auto")) this.duration();
-    const queryOffset = this.accept("offset") && this.duration();
-    if (analysis && queryOffset) return;
-    if (this.accept("legend")) this.textValue();
-    if (this.accept("sampling")) this.choice(["auto", "off"] as const);
-    if (this.token.kind !== "end") return;
-    return { ...source, namespace, kind, inputOffset, queryOffset };
-  }
-
-  private discoveryClause(parse: () => unknown) {
-    const start = this.position;
-    try { parse(); return; }
-    catch (error) {
-      if (!(error instanceof BayouQLFailure)) throw error;
-      this.position = start;
-    }
-    // An unfinished chart or analysis operation does not affect discovery.
-    // Stop at scope clauses; never guess across unbalanced delimiters.
-    let depth = 0;
-    while (this.token.kind !== "end") {
-      if (DISCOVERY_BOUNDARY.some(word => this.at(word))) {
-        if (depth === 0) return;
-        this.fail("Ambiguous discovery scope");
-      }
-      if (["{", "}", "@", "="].some(symbol => this.at(symbol))) this.fail("Ambiguous discovery scope");
-      if (this.at("(")) depth++;
-      if (this.at(")")) depth--;
-      if (depth < 0) this.fail("Ambiguous discovery scope");
-      this.take();
-    }
-    if (depth) this.fail("Ambiguous discovery scope");
-  }
-
-  private selector(): Selector {
+  private selector(kind: "namespace" | "selector"): Selector {
+    const completion = this.complete(kind);
+    if (completion) return { kind: "name", value: "completion", span: completion };
     const next = this.tokens[this.position + 1];
     if (this.at("id") && next?.kind === "symbol" && next.value === "(") {
       const id = this.take();
@@ -254,37 +197,47 @@ class Parser {
     if (!value) this.fail("A catalog name cannot be empty", span);
     return { kind: variable ? "variable" : "name", value, span };
   }
-  private source(requireVersion = false): Source {
-    const selector = this.selector();
+  private source(kind: CompletionSource["kind"], input = false): Source {
+    const scope: CompletionSource = { kind, input };
+    this.completionSource = scope;
+    const selector = this.selector("selector");
+    scope.selector = selector;
     const marker = this.accept("@");
     let version: Located<BayouVersion> = { value: { mode: "current" }, span: selector.span };
     if (marker) {
-      if (this.accept("current")) version = { value: { mode: "current" }, span: this.extent(marker.span) };
+      if (this.complete("version") || this.accept("current")) version = { value: { mode: "current" }, span: this.extent(marker.span) };
       else if (this.accept("all")) version = { value: { mode: "all" }, span: this.extent(marker.span) };
       else version = { value: { mode: "number", number: this.integer(1, MAX_VERSION).value }, span: this.extent(marker.span) };
-    } else if (requireVersion) this.fail("Choose a version for this input (@number or @current)");
-    const filters = this.accept("{") ? this.list(() => this.predicate(), MAX_LABEL_FILTERS) : [];
-    if (filters.length) this.expect("}");
+    } else if (input) this.fail("Choose a version for this input (@number or @current)");
+    scope.version = version;
+    const filters: Predicate[] = [];
+    scope.filters = filters;
+    if (this.accept("{")) {
+      this.list(() => this.predicate(), MAX_LABEL_FILTERS, filters);
+      this.expect("}");
+    }
     return { selector, version, filters };
   }
   private predicate(): Predicate {
-    const label = this.textValue(true);
+    const label = this.textValue(true, "label");
     const not = this.accept("not");
     this.expect("in");
     this.expect("(");
-    const values = this.list(() => this.textValue(), MAX_FILTER_VALUES);
+    const values = this.list(() => this.textValue(false, "value", label.value), MAX_FILTER_VALUES);
     this.expect(")");
     return { label, op: not ? "not_in" : "in", values, span: this.extent(label.span) };
   }
-  private list<T>(item: () => T, maximum: number): T[] {
-    const items = [item()];
+  private list<T>(item: () => T, maximum: number, items: T[] = []): T[] {
+    items.push(item());
     while (this.accept(",")) {
       if (items.length === maximum) this.fail(`Use at most ${maximum} entries here`);
       items.push(item());
     }
     return items;
   }
-  private textValue(nonEmpty = false): Located<string> {
+  private textValue(nonEmpty = false, kind?: CompletionKind, label?: string): Located<string> {
+    const completion = kind && this.complete(kind, { label });
+    if (completion) return { value: "completion", span: completion };
     if (!["word", "string", "variable"].includes(this.token.kind)) this.fail("Expected text or a dashboard variable (quote literal values with double quotes)");
     const { value, span } = this.take();
     if (nonEmpty && !value) this.fail("A label name cannot be empty", span);
@@ -293,7 +246,7 @@ class Parser {
   private groupBy(): Located<string>[] {
     if (!this.accept("by")) return [];
     this.expect("(");
-    const labels = this.list(() => this.textValue(true), MAX_GROUP_BY_LABELS);
+    const labels = this.list(() => this.textValue(true, "label"), MAX_GROUP_BY_LABELS);
     this.expect(")");
     return labels;
   }
@@ -314,7 +267,9 @@ class Parser {
     this.take();
     return { value, span };
   }
-  private duration(): Located<string> {
+  private duration(kind: "interval" | "variable" = "variable"): Located<string> {
+    const completion = this.complete(kind);
+    if (completion) return { value: "0", span: completion };
     if (!["number", "variable", "string"].includes(this.token.kind)) this.fail("Expected a duration or dashboard variable");
     return this.take();
   }
@@ -328,6 +283,8 @@ class Parser {
     return { value: { direction: direction.value, limit, by, ...(percentile === undefined ? {} : { percentile }) }, span: this.extent(direction.span) };
   }
   private chartFunction(input = false): ChartFunction {
+    const completion = this.complete("function");
+    if (completion) return { aggregation: { value: { kind: "count" }, span: completion }, groupBy: this.groupBy(), ranking: input ? undefined : this.ranking() };
     const kind = this.choice([...SCALAR_KINDS, "percentiles", "top_values"] as const);
     this.expect("(");
     let aggregation: BayouAggregation;
@@ -343,26 +300,27 @@ class Parser {
     const span = this.extent(kind.span);
     return { aggregation: { value: aggregation, span }, groupBy: this.groupBy(), ranking: input ? undefined : this.ranking() };
   }
-  private inputSource() {
+  private input(): Input {
     const start = this.expect("let").span;
     const letter = this.choice(["A", "B", "C", "D"] as const);
     this.expect("=");
     this.expect("metric");
-    const source = this.source(true);
+    const source = this.source("metric", true);
+    const scope = this.completionSource!;
     if (source.version.value.mode === "all") this.fail("An input must pin one metric version", source.version.span);
-    return { start, slot: letter.value.charCodeAt(0) - 65, source };
-  }
-  private input(): Input {
-    const { start, slot, source } = this.inputSource();
     this.expect("select");
     const chart = this.chartFunction(true);
     const offset = this.accept("offset") && this.duration();
-    return { ...source, slot, chart, offset, span: this.extent(start) };
+    scope.offset = offset || undefined;
+    return { ...source, slot: letter.value.charCodeAt(0) - 65, chart, offset, span: this.extent(start) };
   }
   private formula(inputs: Input[]): Located<string> {
     const start = this.token.span;
     const tokens: Token[] = [];
-    while (this.token.kind !== "end" && !FORMULA_TAIL.some(word => this.at(word))) tokens.push(this.take());
+    while (this.token.kind !== "end" && !FORMULA_TAIL.some(word => this.at(word))) {
+      const completion = this.complete("variable");
+      tokens.push(completion ? { kind: "variable", value: "", span: completion } : this.take());
+    }
     if (!tokens.length) this.fail("Enter a formula");
     const span = this.extent(start);
     const value = this.text.slice(span.start, span.end);
@@ -376,6 +334,11 @@ class Parser {
     return { value, span };
   }
   private analysis(inputs: readonly { slot: number }[]): Located<AnalysisOperation> {
+    const completion = this.complete("analysis", { analysisInputs: inputs.length });
+    if (completion) {
+      if ((inputs.length !== 1 && inputs.length !== 2) || inputs.some((input, i) => input.slot !== i)) this.fail("Declare input A or inputs A and B", completion);
+      return { value: { kind: "trend", output: "slope" }, span: completion };
+    }
     const { value: kind, span } = this.choice(["trend", "correlation", "slo", "set"] as const);
     this.expect("(");
     this.expect("A");
@@ -398,35 +361,89 @@ class Parser {
       operation = { kind, output, objective: objective.value };
     } else if (kind === "set") {
       const output = this.choice(["union", "intersection", "difference", "jaccard", "intersection_ratio"] as const).value;
-      const identity = this.accept("identity") && this.textValue();
+      const identity = this.accept("identity") && this.textValue(false, "variable");
       operation = { kind, output, ...(identity ? { identityDomain: identity.value } : {}) };
     } else operation = { kind };
     return { value: operation, span: this.extent(span) };
   }
 }
 
-// Expose lexer spans only after the parser has accepted their interpretation.
-export function parseBayouQLWithTokens(text: string): BayouQLResult<{ ast: BayouQLAst; tokens: readonly Token[] }> {
-  try {
-    const tokens = tokenize(text);
-    const ast = new Parser(text, tokens).parse();
-    tokens.pop(); // The synthetic EOF token has no source text.
-    return { ok: true, value: { ast, tokens } };
-  } catch (error) {
+export function parseBayouQL(text: string): BayouQLResult<BayouQLAst> {
+  try { return { ok: true, value: new Parser(text, tokenize(text)).parse() }; }
+  catch (error) {
     if (error instanceof BayouQLFailure) return { ok: false, diagnostics: [error.diagnostic()] };
     throw error;
   }
 }
 
-export function recoverLabelDiscoveryScope(text: string, selectorStart: number): LabelDiscoveryScope | undefined {
-  try { return new Parser(text, tokenize(text)).discoveryScope(selectorStart); }
-  catch (error) {
-    if (!(error instanceof BayouQLFailure)) throw error;
-    return undefined;
-  }
+// Grafana format arguments can swallow BayouQL clauses. Completion only
+// trusts simple references and format arguments without opening delimiters.
+function ambiguousCompletionVariable({ kind, value }: Token): boolean {
+  if (kind !== "variable" || !/^(?:\$\{|\[\[)/.test(value)) return false;
+  const body = value.slice(2, value.startsWith("${") ? -1 : -2);
+  return !/^[\w.]+(?::[\w-]+(?::[^\s"({}\[\]]*)?)?$/.test(body);
 }
 
-export function parseBayouQL(text: string): BayouQLResult<BayouQLAst> {
-  const parsed = parseBayouQLWithTokens(text);
-  return parsed.ok ? { ok: true, value: parsed.value.ast } : parsed;
+export function parseBayouQLCompletion(text: string, pos: number) {
+  if (text.length > MAX_BAYOUQL_LENGTH) return;
+  const tokens: Token[] = [];
+  let lexicalError: BayouQLFailure | undefined;
+  let ast: BayouQLAst | undefined;
+  try { tokenize(text, tokens); }
+  catch (error) {
+    if (!(error instanceof BayouQLFailure)) throw error;
+    lexicalError = error;
+  }
+  if (!lexicalError) {
+    try { ast = new Parser(text, tokens).parse(); }
+    catch (error) { if (!(error instanceof BayouQLFailure)) throw error; }
+  }
+  if (tokens.some(ambiguousCompletionVariable)) return;
+
+  const partial = tokens.find(({ kind, span, value }) =>
+    span.start <= pos && pos <= span.end && ["word", "string", "variable", "number"].includes(kind) &&
+    !(span.end === pos && ["select", "analysis"].includes(value) && !text.slice(pos).trim()) &&
+    // A missing call can precede an intact grouping or ranking clause.
+    !(!ast && span.start === pos && kind === "word" && ["by", "top", "bottom"].includes(value)));
+  let from = partial?.span.start ?? pos;
+  let to = partial?.span.end ?? pos;
+  if (ast && partial) {
+    const { namespace, body } = ast;
+    const inputs = "inputs" in body ? body.inputs : [];
+    const spans = [namespace.span, ...("inputs" in body ? inputs.map(input => input.selector.span) : [body.selector.span]),
+      ...(body.kind === "metric" ? body.functions : inputs.map(input => input.chart)).map(fn => fn.aggregation.span),
+      ...(body.kind === "analysis" ? [body.operation.span] : [])];
+    to = spans.find(span => span.start === from)?.end ?? to;
+  } else if (to > pos) {
+    // No parser span authorizes replacing text to the right of the cursor.
+    return;
+  }
+  if (lexicalError) {
+    from = lexicalError.span.start;
+    const prefix = text.slice(from, pos);
+    // The only unlexed text we can replace is a partial token at the cursor.
+    if (lexicalError.message === "Unterminated string") {
+      if (!prefix.startsWith('"') || /[{}]|\)\s*,|@(?:\d|current\b|all\b)|\b(?:in|select\s+\w+)\s*\(/.test(prefix)) return;
+    } else if (!/^\$\w*$|^\$\{[\w.]*$|^\[\[[\w.]*$/.test(prefix)) return;
+    to = pos;
+    try { tokenize(text, tokens, to); }
+    catch (error) {
+      if (!(error instanceof BayouQLFailure)) throw error;
+      return;
+    }
+    if (tokens.some(ambiguousCompletionVariable)) return;
+  }
+
+  if (tokens.some(({ span }) => (span.start < from && from < span.end) || (span.start < to && to < span.end))) return;
+  const hole: Token = { kind: "completion", value: "", span: { start: from, end: to } };
+  const before = tokens.filter(token => token.kind !== "end" && token.span.end <= from);
+  const parser = new Parser(text, [...before, hole, ...tokens.filter(token => token.span.start >= to)]);
+  try { parser.parse(); }
+  catch (error) {
+    if (!(error instanceof BayouQLFailure)) throw error;
+    // A grammar-valid prefix at EOF does not hide any later clauses. Also
+    // allow predicate editing before a trailing select with no function yet.
+    if (!parser.failedAtEnd(error) || (!parser.missingMetricFunction && text.slice(to).trim())) return;
+  }
+  if (parser.completion) return { ...parser.completion, from, to, queryOffset: parser.queryOffset?.value };
 }

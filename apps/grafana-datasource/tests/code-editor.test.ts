@@ -67,10 +67,10 @@ test("prepareBayouQL does not reuse lint discovery or silently rebind a readable
 });
 
 function completions() {
-  const { datasource, values } = harness();
+  const { datasource, values, discovery: requests } = harness();
   const discovery = draftDiscovery(datasource);
   let time = 0;
-  return { values, datasource, changeRange: () => { time++; }, async at(source: string, pos = source.length) {
+  return { values, datasource, requests, changeRange: () => { time++; }, async at(source: string, pos = source.length) {
     const completion = bayouQLCompletion({ ...discovery,
       labelValues: (target, label, type) => discovery.labelValues(target, label, type, new Date(time), new Date(time + 3_600_000)),
       resolveTemplate: datasource.resolveTemplate, variables: [{ value: "$region" }, { value: "$ns" }] });
@@ -185,23 +185,17 @@ test("bayouQLCompletion matches partial JSON strings with spaces, commas, and es
   expect(await at(filterHead + '"a\\q')).toBeNull();
 });
 
-test("bayouQLCompletion preserves selectors' following version and predicates while recovering incomplete tokens", async () => {
+test("bayouQLCompletion preserves the suffix of lexically unambiguous selectors", async () => {
   const { at } = completions();
   const statements = [
-    ['namespace ', '"Prod', '', '\nmetric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
-    ['namespace ', '"Prod', '', ' metric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
+    ['namespace ', 'Prod', '', ' metric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
+    ['namespace ', '"Prod', '', ' metric Usage select avg()', ns.name, '"Production"'],
     ['namespace ', '"Prod', 'uction metric"', ' metric "User latency" select avg()', ns.name, '"Production"'],
-    ['namespace ', '"Prod', 'uction derived"', ' derived "Saved share" range', ns.name, '"Production"'],
-    ['namespace ', '"Prod', '', ' metric "derived" select avg()', ns.name, '"Production"'],
-    ['namespace Production\nderived ', '"Sav', '', ' @1 {region in (EU)} range', derived.name, '"Saved share"'],
-    ['namespace Production\nmetric ', '"Us', '', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
-    ['namespace Production\nmetric ', '"Us', '', ' @3 {region in ("EU")}\nselect avg()', metric.name, '"User latency"'],
-    ['namespace Production\nmetric ', '"Us', 'er latency"', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
-    ['namespace Production\nmetric ', '"Us', 'er @1 latency"', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
-    ['namespace Production\nmetric ', '[[reg', '', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
-    ['namespace Production\nmetric ', '${reg', '', ' @3 select avg()', '${region}', '${region}'],
-    ['namespace Production\nmetric ', '${reg', 'ion:join:,}', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
-    ['namespace Production\nmetric ', '[[reg', 'ion:join:,]]', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
+    ['namespace Production derived ', '"Sav', '', ' @1 {region in (EU)} range', derived.name, '"Saved share"'],
+    ['namespace Production metric ', '"Us', 'er latency"', ' @3 {region in (EU)} select avg()', metric.name, '"User latency"'],
+    ['namespace Production metric ', '[[reg', '', ' @3 {region in (EU)} select avg()', '[[region]]', '[[region]]'],
+    ['namespace Production metric ', '${reg', '', ' @3 select avg()', '${region}', '${region}'],
+    ['namespace Production metric ', '${reg', 'ion:join:,}', ' @3 {region in (EU)} select avg()', '${region}', '${region}'],
   ] as const;
   for (const [head, prefix, tail, suffix, label, insertion] of statements) {
     const source = head + prefix + tail + suffix;
@@ -223,12 +217,12 @@ test("bayouQLCompletion declines a formatted selector that borrows a predicate's
     expect(await at(head + prefix + tail, head.length + prefix.length)).toBeNull();
   }
   for (const token of ['${reg @3 {region in (EU)}', '${reg @3 {}', '${reg {region}', '${reg @3}', '[[reg @3 {]]',
-    '${reg:raw@3{}', '${reg:raw@current{}', '${reg:raw@all{}', '[[reg:raw@3{]]']) {
+    '${reg:raw@3{}', '${reg:raw@current{}', '${reg:raw@all{}', '[[reg:raw@3{]]', '[[__user.login:join:@{]]']) {
     const source = head + token + ' select avg()';
     expect(parseBayouQL(source).ok).toBe(true);
     expect(await at(source, head.length + 5)).toBeNull();
   }
-  for (const token of ['${__user.login}', '${reg:join:),}', '${reg:join:@3}', '[[__user.login:join:@{]]']) {
+  for (const token of ['${__user.login}', '${reg:join:),}', '${reg:join:@3}', '[[__user.login:join:@]]']) {
     const suffix = ' @3 select avg()';
     const source = head + token + suffix;
     expect(parseBayouQL(source).ok).toBe(true);
@@ -238,17 +232,17 @@ test("bayouQLCompletion declines a formatted selector that borrows a predicate's
   }
 });
 
-test("bayouQLCompletion preserves draft selector clauses and declines interior quoted replacements", async () => {
-  const { at } = completions();
-  const before = 'namespace Production metric "Us';
-  for (const suffix of [' @3 {region in ("EU")} select', ' @3 {region in ("select avg()")} select']) {
-    const result = await at(before + suffix, before.length);
-    expect(result?.options).toContainEqual(expect.objectContaining({ label: metric.name, apply: '"User latency"' }));
-    expect(result?.to).toBe(before.length);
-    expect(await at(before + 'er @1 latency"' + suffix, before.length)).toBeNull();
+test("bayouQLCompletion declines selector edits when a quoted token crosses the draft cursor", async () => {
+  const { at, requests } = completions();
+  for (const [before, suffix] of [
+    ['namespace "Prod', '\nmetric "User latency" select avg()'],
+    ['namespace Production metric "Us', ' @3 {region in ("EU")} select'],
+    ['namespace Production metric "Us', 'er @1 latency" @3 {region in (EU)} select'],
+    ['namespace Production metric "Us', ' @3 {region in ("select avg()")} select'],
+  ]) {
+    expect(await at(before + suffix, before.length)).toBeNull();
   }
-  expect(await at(before + ' @3 {region in ("', before.length)).toBeNull();
-  expect(await at(before + ' @3 {region in (')).toBeNull();
+  expect(requests).toEqual([]);
 });
 
 test("bayouQLCompletion distinguishes format arguments from a borrowed predicate brace", async () => {
@@ -287,7 +281,7 @@ test("bayouQLCompletion preserves later predicates and EOF after formatted varia
   const source = head + partial + "ion:join:,)}";
   expect(await at(source, cursor)).toBeNull();
 
-  for (const tail of ["ion:join:)}", "ion:join:),}", "ion:join:[[,}"]) {
+  for (const tail of ["ion:join:)}", "ion:join:),}"]) {
     const suffix = "), platform in (${platform})}";
     const complete = head + partial + tail + suffix;
     expect(parseBayouQL(complete).ok).toBe(true);
@@ -334,7 +328,26 @@ test("bayouQLCompletion replaces predicate labels without replacing in or not in
   }
   expect((await at(head))?.options.map(option => option.label)).toContain("not");
   const afterSeparator = `${head}region not in (EU), `;
-  expect((await at(`${afterSeparator} } select`, afterSeparator.length))?.options.map(option => option.label)).toContain("not");
+  expect((await at(afterSeparator))?.options.map(option => option.label)).toContain("not");
+  expect(await at(`${afterSeparator} } select`, afterSeparator.length)).toBeNull();
+});
+
+test("bayouQLCompletion distinguishes quoted predicate-label boundaries from value boundaries", async () => {
+  const { at, values } = completions();
+  const head = 'namespace Production metric "User latency" {';
+  for (const label of ['"reg"', '"reg']) {
+    for (const operator of ["in", "not in"]) {
+      const suffix = ` ${operator} (EU)} select`;
+      const source = head + label + suffix;
+      const result = await at(source, head.length + label.length);
+      const option = result?.options.find(option => option.label === "region");
+      expect(option?.apply).toBe('"region"');
+      expect([result?.from, result?.to]).toEqual([head.length, head.length + label.length]);
+      expect(source.slice(result!.to)).toBe(suffix);
+      expect(parseBayouQL(source.slice(0, result!.from) + option!.apply + suffix + " avg()").ok).toBe(true);
+    }
+  }
+  expect(values).toEqual([]);
 });
 
 test("bayouQLCompletion uses historical derived dimensions, not the current definition", async () => {
@@ -437,75 +450,76 @@ test("bayouQLCompletion retains global and input offsets while editing an empty 
     version: { mode: "number", number: 3 }, filters: [{ label: "platform", op: "in", values: ["desktop"] }], offsetSeconds: 8 * 86400 }, label: "region", valueType: "numeric" }]);
 });
 
-test("bayouQLCompletion recovers the selected input's later predicates and offsets independently of unrelated clauses", async () => {
+test("bayouQLCompletion treats resolved blank offset variables as zero without dropping other offsets", async () => {
+  const cases = [
+    ['namespace Production metric "User latency" {region in (', ')} select avg() offset $blank', 0],
+    ['namespace Production let A = metric "User latency" @3 {region in (', ')} select avg() offset $blank formula A offset 1d', 1],
+    ['namespace Production let A = metric "User latency" @3 {region in (', ')} select avg() offset 7d formula A offset "$blank"', 7],
+    ['namespace Production let A = metric "User latency" @3 {region in (', ')} select avg() offset 7d formula A offset $missing', undefined],
+    ['namespace Production metric "User latency" {region in (', ')} select avg() offset $invalid', undefined],
+    ['namespace Production metric "User latency" {region in (', ')} select avg() offset ""', undefined],
+  ] as const;
+  for (const [before, suffix, days] of cases) {
+    const { at, values, datasource } = completions();
+    const templating = new BayouTemplating(templateService({ blank: "", invalid: "never" }));
+    datasource.resolveTemplate = value => templating.scalar(value);
+    const result = await at(before + suffix, before.length);
+    if (days === undefined) {
+      expect(result?.options.map(option => option.label) ?? []).not.toContain("android");
+      expect(values).toEqual([]);
+    } else {
+      expect(result?.options.map(option => option.label)).toContain("android");
+      expect(values).toHaveLength(1);
+      expect(values[0]?.target.offsetSeconds).toBe(days ? days * 86400 : undefined);
+    }
+  }
+});
+
+test("bayouQLCompletion declines discovery when other clauses leave the selected input scope uncertain", async () => {
+  const { at, values, requests } = completions();
   const before = 'namespace Production let A = metric "User latency" @3 {region in (';
   const chart = '), platform in ("desktop")} select avg() offset 7d';
-  for (const [rest, days] of [
-    ["", 7],
-    [" formula", 7],
-    [" analysis trend(A)", 7],
-    [" formula (A + every auto offset 1d", 8],
-    [' let B = metric "User latency" @3 {not in (mobile)} select avg() offset 2d formula A + offset 1d', 8],
-  ] as const) {
-    const { at, values } = completions();
-    const source = before + chart + rest;
-    expect(parseBayouQL(source).ok).toBe(false);
-    const result = await at(source, before.length);
-    expect(result?.to).toBe(before.length);
-    expect(result?.options.map(option => option.label)).toContain("android");
-    expect(values).toHaveLength(1);
-    expect(values[0]?.target).toMatchObject({ version: { mode: "number", number: 3 },
-      filters: [{ label: "platform", op: "in", values: ["desktop"] }], offsetSeconds: days * 86400 });
+  for (const rest of ['', ' formula', ' analysis trend(A)', ' formula (A + every auto offset 1d',
+    ' let B = metric "User latency" @3 {not in (mobile)} select avg() offset 2d formula A + offset 1d']) {
+    expect(await at(before + chart + rest, before.length)).toBeNull();
   }
+  expect(requests).toEqual([]);
+  expect(values).toEqual([]);
 });
 
-test("bayouQLCompletion suppresses value discovery when predicates or offsets cannot be recovered", async () => {
-  const before = 'namespace Production let A = metric "User latency" @3 {region in (';
-  for (const suffix of [
-    '), platform in ()} select avg() offset 7d',
-    '), platform in ("desktop")} select avg() offset',
-    '), platform in ("desktop")} select avg() offset ""',
-    '), platform in ("desktop")} select avg( offset 7d',
-    '), platform in ("desktop")} select avg() offset 7d formula A + offset',
+test("bayouQLCompletion declines malformed lists and suffixes instead of repairing discovery scope", async () => {
+  const { at, values, requests } = completions();
+  for (const [value, suffix] of [
+    ['', '), platform in ()} select avg() offset 7d'],
+    ['', '), platform in (desktop)} select avg() offset'],
+    ['', '), platform in (desktop)} select avg( offset 7d'],
+    [', "a', '), platform in ("desktop")} select avg() offset 7d'],
+    [', "a', '), platform in (desktop)} select avg() offset 7d'],
+    ['"a', ', second, ), platform in (desktop)} select avg() offset 7d'],
+    ['first, , "a', '), platform in (desktop)} select avg() offset 7d'],
   ]) {
-    const { at, values } = completions();
-    expect((await at(before + suffix, before.length))?.options.map(option => option.label)).toEqual(["$region", "$ns"]);
-    expect(values).toEqual([]);
+    const before = `namespace Production metric "User latency" @3 {region in (${value}`;
+    expect(await at(before + suffix, before.length)).toBeNull();
   }
+  expect(requests).toEqual([]);
+  expect(values).toEqual([]);
 });
 
-test("bayouQLCompletion repairs an unfinished quoted filter value without consuming its query suffix", async () => {
-  const prefix = 'namespace Production metric "User latency" {region in (';
+test("bayouQLCompletion preserves predicates and offsets after a genuinely unfinished quoted value", async () => {
+  const head = 'namespace Production metric "User latency" {region in (';
   for (const [value, suffix, filters] of [
     ['"a', ')} select avg() offset 7d', []],
-    ['"andr', ', "second"), platform in ("desktop")} select avg() offset 7d', [{ label: "platform", op: "in", values: ["desktop"] }]],
-    ['"a', ') within a valid value")} select avg() offset 7d', []],
+    ['"andr', ', second), platform in (desktop)} select avg() offset 7d', [{ label: "platform", op: "in", values: ["desktop"] }]],
   ] as const) {
     const { at, values } = completions();
-    const source = prefix + value + suffix;
-    const result = await at(source, prefix.length + value.length);
+    const source = head + value + suffix;
+    const result = await at(source, head.length + value.length);
     expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
+    expect([result?.from, result?.to]).toEqual([head.length, head.length + value.length]);
     const completed = source.slice(0, result!.from) + '"android"' + source.slice(result!.to);
-    const remaining = suffix.startsWith(") within") ? suffix.slice(suffix.indexOf('"') + 1) : suffix;
-    expect(completed).toBe(prefix + '"android"' + remaining);
+    expect(completed).toBe(head + '"android"' + suffix);
     expect(parseBayouQL(completed).ok).toBe(true);
     expect(values[0]?.target).toMatchObject({ filters, offsetSeconds: 7 * 86400 });
-  }
-});
-
-test("bayouQLCompletion repairs the current list for discovery without extending the editor range", async () => {
-  for (const isInput of [false, true]) {
-    const { at, values } = completions();
-    const before = `namespace Production ${isInput ? 'let A = ' : ''}metric "User latency" @3 {region in ("a`;
-    const suffix = `, second, ), platform in ("desktop")} select avg() offset 7d${isInput ? ' formula A offset 1d' : ''}`;
-    const source = before + suffix;
-    expect(parseBayouQL(source).ok).toBe(false);
-    const result = await at(source, before.length);
-    expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
-    expect(result?.to).toBe(before.length);
-    expect(source.slice(result!.to)).toBe(suffix);
-    expect(values[0]?.target).toMatchObject({ filters: [{ label: "platform", op: "in", values: ["desktop"] }],
-      offsetSeconds: (isInput ? 8 : 7) * 86400 });
   }
 });
 
@@ -521,50 +535,29 @@ test("bayouQLCompletion keeps the parsed quote boundary for punctuation-led valu
   }
 });
 
-test("bayouQLCompletion declines an incompatible quoted value suffix but preserves later predicates", async () => {
-  const head = 'namespace Production metric "User latency" {region in (';
-  const prefix = head + '"a';
-  const { at } = completions();
-  for (const suffix of [',b", )} select count()', 'nd, "second', 'nd, "second"), platform in ("desktop")} select avg() offset 7d']) {
-    expect(await at(prefix + suffix, prefix.length)).toBeNull();
+test("bayouQLCompletion never treats punctuation inside a complete quoted value as a draft boundary", async () => {
+  const { at, values, requests } = completions();
+  const before = 'namespace Production metric "User latency" {region in ("a';
+  for (const suffix of [
+    '), b")} select',
+    ',b", )} select count()',
+    ', "second"), platform in ("desktop")} select avg() offset 7d',
+    '), "display name" not in (")east")} select count()',
+  ]) {
+    expect(await at(before + suffix, before.length)).toBeNull();
   }
-  const cases: [string, NonNullable<BayouQuery["filters"]>][] = [
-    ['), $ns in (",east")} select count()', [{ label: "$ns", op: "in", values: [",east"] }]],
-    ['), "display name" not in (")east")} select count()', [{ label: "display name", op: "not_in", values: [")east"] }]],
-  ];
-  for (const [suffix, filters] of cases) {
-    const { at, values } = completions();
-    const source = prefix + suffix;
-    const result = await at(source, prefix.length);
-    expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
-    const completed = source.slice(0, result!.from) + '"android"' + source.slice(result!.to);
-    expect(completed).toBe(head + '"android"' + suffix);
-    expect(parseBayouQL(completed).ok).toBe(true);
-    expect(values[0]?.target.filters).toEqual(filters);
-  }
+  expect(requests).toEqual([]);
+  expect(values).toEqual([]);
+
+  const validTail = '), b"), platform in (desktop)} select avg() offset 7d';
+  const source = before + validTail;
+  const result = await at(source, before.length);
+  expect(result?.options.map(option => option.label)).toContain("android");
+  expect(source.slice(result!.to)).toBe('), platform in (desktop)} select avg() offset 7d');
+  expect(values[0]?.target).toMatchObject({ filters: [{ label: "platform", op: "in", values: ["desktop"] }], offsetSeconds: 7 * 86400 });
 });
 
-test("bayouQLCompletion preserves next quoted values even when select is unfinished or metadata fails", async () => {
-  for (const label of ["second", ")second", ",second"]) {
-    const { at, datasource } = completions();
-    const prefix = 'namespace Production metric "User latency" {region in ("';
-    const suffix = `, "${label}")} select`;
-    const result = await at(`${prefix}a${suffix}`, prefix.length + 1);
-    expect(result?.options.map(option => option.label)).toContain("android");
-    expect(result?.to).toBe(prefix.length + 1);
-    const validValue = `, with comma"${suffix}`;
-    expect(await at(`${prefix}a${validValue}`, prefix.length + 1)).toBeNull();
-    expect((await at(`${prefix}a${validValue} avg()`, prefix.length + 1))?.to).toBe(prefix.length + 1 + ', with comma"'.length);
-    datasource.getNamespaces = async () => { throw new Error("Discovery failed"); };
-    const fresh = bayouQLCompletion({ ...draftDiscovery(datasource), labelValues: datasource.getLabelValues,
-      resolveTemplate: datasource.resolveTemplate, variables: [{ value: "$area" }] });
-    const resultWithoutMetadata = await fresh(new CompletionContext(EditorState.create({ doc: `${prefix}a${suffix}` }), prefix.length + 1, true));
-    expect(resultWithoutMetadata?.options.map(option => option.label)).toEqual(["$area"]);
-    expect(resultWithoutMetadata?.to).toBe(prefix.length + 1);
-  }
-});
-
-test("bayouQLCompletion falls back to a safe range if discovery fails after recovering a quoted value", async () => {
+test("bayouQLCompletion keeps the parser-established edit range if value discovery fails", async () => {
   const { at, datasource } = completions();
   datasource.getLabelValues = async () => { throw new Error("Discovery failed"); };
   const prefix = 'namespace Production metric "User latency" {region in ("';
@@ -767,6 +760,31 @@ test("bayouQLCompletion replaces existing function calls without touching the su
   }
 });
 
+test("bayouQLCompletion suggests only valid aggregation kinds in metric and let selections", async () => {
+  const { at } = completions();
+  const metricHead = 'namespace Production metric "User latency" select ';
+  const inputHead = 'namespace Production let A = metric "User latency" @3 select ';
+  for (const [before, suffix, scalarOnly] of [
+    [metricHead, "", false],
+    [metricHead + "avg(), ", "sum()", false],
+    [metricHead + "avg(), ", "", false],
+    [inputHead, "", true],
+    [inputHead, "avg() formula A", true],
+  ] as const) {
+    const source = before + suffix;
+    const result = await at(source, before.length);
+    expect(result?.options.every(option => option.type === "function")).toBe(true);
+    expect(result?.options.some(option => option.label === "top_values(10)")).toBe(!scalarOnly);
+    for (const option of result!.options) {
+      const completed = source.slice(0, result!.from) + (option.apply ?? option.label) + source.slice(result!.to);
+      expect(parseBayouQL(completed + (scalarOnly && !suffix ? " formula A" : "")).ok).toBe(true);
+    }
+  }
+  expect(await at(metricHead + "avg(), $reg")).toBeNull();
+  const value = 'namespace Production metric "User latency" {region in ($reg';
+  expect((await at(value))?.options.map(option => option.label)).toEqual(["$region"]);
+});
+
 test("bayouQLCompletion does not replace grouping, ranking, or time clauses with functions", async () => {
   const { at } = completions();
   const head = 'namespace Production metric "User latency" select avg() ';
@@ -864,7 +882,7 @@ test("draftTemplateContext detects draft-only variables recovering and changing 
   expect(context()).not.toBe(first);
 });
 
-test("draftTemplateContext invalidates escaped variables in recovered predicates after an unfinished value", async () => {
+test("draftTemplateContext still detects escaped variables when completion declines an ambiguous value boundary", async () => {
   const { at, datasource, values } = completions();
   const variables = { platform: ["desktop"] };
   const templating = new BayouTemplating(templateService(variables));
@@ -875,12 +893,11 @@ test("draftTemplateContext invalidates escaped variables in recovered predicates
   expect(parsed.ok).toBe(false);
   const context = () => draftTemplateContext(parsed, datasource, source);
   const original = context();
-  await at(source, before.length);
-  expect(values[0]?.target.filters).toEqual([{ label: "platform", op: "in", values: ["$platform"] }]);
+  expect(await at(source, before.length)).toBeNull();
   variables.platform = ["console"];
   expect(context()).not.toBe(original);
-  await at(source, before.length);
-  expect(values).toHaveLength(2);
+  expect(await at(source, before.length)).toBeNull();
+  expect(values).toEqual([]);
 });
 
 const codeMirrorEditorTest = "BayouQLEditor refreshes typed completion, rejects stale results, and keeps lint on identical picks";
