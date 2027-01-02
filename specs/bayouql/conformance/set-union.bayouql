@@ -1,0 +1,5 @@
+namespace "Starfall Arena"
+let A = metric "players" @2 select approx_distinct() by (region)
+let B = metric "players" @1 select approx_distinct() by (region)
+analysis set(A,B) union identity $domain
+every $granularity legend "${title:text} · \"analysis\""

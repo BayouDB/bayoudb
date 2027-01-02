@@ -1,0 +1,4 @@
+namespace "Starfall Arena"
+metric "players" @1
+select top_values(4) by (platform), count(), approx_distinct() by (region)
+every 5m

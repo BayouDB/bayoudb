@@ -1,0 +1,4 @@
+namespace "Starfall Arena"
+let A = metric "queue \"wait\"" @2 select max() by (region) offset 5m
+analysis trend(A) time_to_threshold threshold -0.25
+every $granularity legend "${title:text} · \"analysis\""
