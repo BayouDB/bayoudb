@@ -182,8 +182,27 @@ export function codeDraftTargetKey(target: BayouQuery): string {
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 }
 
-function namespaceTargetKey(query: BayouQuery): string {
-  return JSON.stringify([query.refId, query.namespaceId]);
+function targetEchoKey(query: BayouQuery): string {
+  // Ignore Grafana's delivery metadata and implicit defaults, but keep the
+  // authored query, including unfinished filters and inactive Builder drafts.
+  return codeDraftTargetKey({
+    refId: query.refId,
+    hide: query.hide ?? false,
+    namespaceId: query.namespaceId,
+    sourceKind: query.sourceKind ?? "metric",
+    definitionId: query.definitionId,
+    version: query.version ?? { mode: "current" },
+    timeMode: query.timeMode ?? "series",
+    sampling: query.sampling ?? "auto",
+    offsetSeconds: query.offsetSeconds,
+    bucketSeconds: query.bucketSeconds,
+    aggregations: (query.aggregations ?? []).map(fn => ({ ...fn, groupBy: fn.groupBy ?? [] })),
+    groupBy: query.groupBy ?? [],
+    filters: query.filters ?? [],
+    ranking: query.ranking,
+    equation: query.equation,
+    analysis: query.analysis,
+  });
 }
 
 export type AppliedCodeCatalog = {
@@ -213,7 +232,7 @@ export class EditorSession {
   private labelGeneration = 0;
   private labelContext = "";
   private currentTarget: BayouQuery;
-  private pendingEcho: { superseded: Set<string>; departed: Set<string>; latest: string } | undefined;
+  private pendingEcho: { superseded: Set<string>; latest: string } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
   private catalogCanSeed = true;
@@ -239,13 +258,13 @@ export class EditorSession {
     const echo = this.pendingEcho;
     let acknowledged = false;
     if (echo) {
-      const key = codeDraftTargetKey(query);
+      const key = targetEchoKey(query);
       acknowledged = key === echo.latest;
-      if (!acknowledged && (echo.superseded.has(key) || echo.departed.has(namespaceTargetKey(query)))) return;
+      if (!acknowledged && echo.superseded.has(key)) return;
       this.pendingEcho = undefined;
     }
-    if (!acknowledged && this.catalogScope !== undefined && (namespaceTargetKey(query) !== namespaceTargetKey(this.currentTarget)
-      || (echo && this.state.definitionsLoading))) this.invalidateCatalog();
+    if (!acknowledged && this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
+      || query.namespaceId !== this.currentTarget.namespaceId || (echo && this.state.definitionsLoading))) this.invalidateCatalog();
     this.currentTarget = query;
   }
 
@@ -260,15 +279,14 @@ export class EditorSession {
     this.commit({ ...this.query(), ...changes }, run);
   }
 
-  private awaitEcho(): NonNullable<EditorSession["pendingEcho"]> {
-    return this.pendingEcho ??= { superseded: new Set(), departed: new Set(), latest: codeDraftTargetKey(this.query()) };
+  private awaitEcho(): void {
+    this.pendingEcho ??= { superseded: new Set([targetEchoKey(this.host.query())]), latest: targetEchoKey(this.query()) };
   }
 
   private recordCommit(next: BayouQuery): void {
     if (this.pendingEcho) {
       this.pendingEcho.superseded.add(this.pendingEcho.latest);
-      this.pendingEcho.latest = codeDraftTargetKey(next);
-      this.pendingEcho.departed.delete(namespaceTargetKey(next));
+      this.pendingEcho.latest = targetEchoKey(next);
     }
     this.currentTarget = next;
   }
@@ -299,7 +317,7 @@ export class EditorSession {
   }
 
   /** Refresh when a template resolves to a different namespace, without modifying the saved draft. */
-  refreshScope(): void {
+  async refreshScope(): Promise<void> {
     const { namespaceId } = this.query();
     if (this.state.namespacesLoading) return;
     if (namespaceId === undefined) {
@@ -314,7 +332,7 @@ export class EditorSession {
     const generation = ++this.generation;
     this.catalogScope = scope;
     this.clearSelectionState();
-    void this.refreshScopeCatalog(namespaceId, scope, generation, false);
+    await this.refreshScopeCatalog(namespaceId, scope, generation, false);
   }
 
   private async refreshScopeCatalog(namespaceId: string, scope: string, generation: number, seed: boolean): Promise<void> {
@@ -390,11 +408,11 @@ export class EditorSession {
       return;
     }
     const scope = canonicalSelectorId(this.resolved(query.namespaceId));
+    if (hasTemplate(query.namespaceId) && scope !== initialScope) {
+      await this.refreshScope();
+      return;
+    }
     if (!namespaces.some(({ id }) => id === scope)) {
-      if (hasTemplate(query.namespaceId) && scope !== initialScope) {
-        this.refreshScope();
-        return;
-      }
       this.catalogScope = scope;
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
@@ -413,13 +431,9 @@ export class EditorSession {
     const { namespaceId } = this.query();
     if (namespaceId === undefined) return;
     const generation = ++this.generation;
-    if (hasTemplate(namespaceId)) {
-      const scope = canonicalSelectorId(this.resolved(namespaceId));
-      this.catalogScope = scope;
-      void this.refreshScopeCatalog(namespaceId, scope, generation, this.catalogCanSeed);
-    } else {
-      void this.loadCatalog(namespaceId, generation, this.catalogCanSeed);
-    }
+    const scope = canonicalSelectorId(this.resolved(namespaceId));
+    this.catalogScope = scope;
+    void this.refreshScopeCatalog(namespaceId, scope, generation, this.catalogCanSeed);
   }
 
   /**
@@ -433,8 +447,7 @@ export class EditorSession {
     const generation = ++this.generation;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
-    // Grafana can normalize the old target's fields while retaining its namespace.
-    this.awaitEcho().departed.add(namespaceTargetKey(query));
+    this.awaitEcho();
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     if (hasTemplate(namespaceId)) {
       const scope = canonicalSelectorId(this.resolved(namespaceId));

@@ -65,6 +65,8 @@ test("session keeps a committed namespace target while Grafana's prop is stale",
   const session = new EditorSession(host);
 
   await session.start();
+  // A local edit may not yet have reached Grafana when the namespace changes.
+  session.patchTarget({ filters: [{ label: "region", op: "in", values: ["us"] }] });
   session.selectNamespace(alternateNamespace.id);
   await settle();
   expect(commits.at(-1)).toMatchObject({
@@ -76,9 +78,9 @@ test("session keeps a committed namespace target while Grafana's prop is stale",
   // Grafana commonly materializes a fresh object for the stale target. Its
   // identity differs, but it must not overwrite the namespace change.
   session.synchronizeQuery({
-    filters: [],
-    aggregations: [{ kind: "sum" }],
-    version: { mode: "current" },
+    aggregations: [{ groupBy: [], kind: "sum" }],
+    sourceKind: "metric",
+    timeMode: "series",
     definitionId: defaultMetric.definitionId,
     namespaceId: defaultNamespace.id,
     refId: "A",
@@ -191,6 +193,56 @@ test("a same-refId host replacement supersedes a pending namespace transition an
   await settle();
   expect(session.snapshot().definitions).toEqual([replacementMetric]);
   expect(commits).toEqual([origin]);
+});
+
+test.each(["definition", "filter"] as const)("a changed %s in the departed namespace replaces the pending namespace target", async (change) => {
+  const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const original = metric(defaultNamespace.id, "original-metric");
+  const other = metric(defaultNamespace.id, "replacement-metric");
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: original.definitionId,
+    filters: [{ label: "region", op: "in", values: ["us"] }] };
+  const replacement: BayouQuery = change === "definition" ? { ...target, definitionId: other.definitionId }
+    : { ...target, filters: [{ label: "region", op: "in", values: ["eu"] }] };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getLabelValues: async () => [],
+      getQueryDefinitions: async id => id === alternateNamespace.id ? pending.promise : [original, other] },
+    query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: next => commits.push(next),
+  });
+  await session.start();
+  session.selectNamespace(alternateNamespace.id);
+  session.synchronizeQuery(replacement);
+  expect(session.query()).toBe(replacement);
+  pending.resolve([metric(alternateNamespace.id, "abandoned-metric")]);
+  await settle();
+  expect(session.snapshot().definitions).toEqual([]);
+  session.refreshScope();
+  await settle();
+  expect(session.snapshot().definitions).toEqual([original, other]);
+  expect(session.query()).toBe(replacement);
+  expect(commits).toHaveLength(1);
+});
+
+test("a normalized namespace acknowledgement keeps the pending catalog eligible to seed", async () => {
+  const pending = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const definition = metric(alternateNamespace.id, "new-metric");
+  const target = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric", datasource: { uid: "bayou" } };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace, alternateNamespace], getLabelValues: async () => [],
+      getQueryDefinitions: async id => id === alternateNamespace.id ? pending.promise : [] },
+    query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: next => commits.push(next),
+  });
+  await session.start();
+  session.selectNamespace(alternateNamespace.id);
+  const acknowledgement: BayouQuery = { refId: "A", namespaceId: alternateNamespace.id, filters: [] };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  pending.resolve([definition]);
+  await settle();
+  expect(session.snapshot().definitions).toEqual([definition]);
+  expect(session.query().definitionId).toBe(definition.definitionId);
+  expect(commits).toHaveLength(2);
 });
 
 test("chart equations survive discovery and clear all metric pins on a namespace change", async () => {
@@ -530,6 +582,75 @@ test("superseded Code and Builder echoes do not replace the latest local target 
   expect(session.query()).toBe(acknowledgement);
   session.synchronizeQuery(target);
   expect(session.query()).toBe(target);
+});
+
+test("retryDefinitions rediscovers a literal replacement namespace without seeding its draft", async () => {
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric" };
+  const replacement: BayouQuery = { refId: "A", namespaceId: alternateNamespace.id, filters: [{ label: "region", op: "in", values: ["eu"] }] };
+  const definition = metric(alternateNamespace.id, "new-metric");
+  const requests: string[] = [];
+  const commits: BayouQuery[] = [];
+  let discoveries = 0;
+  const session = new EditorSession({
+    datasource: {
+      getNamespaces: async () => {
+        if (++discoveries === 1) return [defaultNamespace];
+        if (discoveries === 2) throw new Error("Namespace discovery unavailable");
+        return [defaultNamespace, alternateNamespace];
+      },
+      getQueryDefinitions: async id => { requests.push(id); return id === alternateNamespace.id ? [definition] : []; },
+      getLabelValues: async () => [],
+    }, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: next => commits.push(next),
+  });
+  await session.start();
+  session.synchronizeQuery(replacement);
+  session.refreshScope();
+  await settle();
+  expect(session.snapshot().definitionsError).toBe("Namespace discovery unavailable");
+  expect(requests).toEqual([defaultNamespace.id]);
+  session.retryDefinitions();
+  await settle();
+  expect(discoveries).toBe(3);
+  expect(requests).toEqual([defaultNamespace.id, alternateNamespace.id]);
+  expect(session.snapshot()).toMatchObject({ namespaces: [defaultNamespace, alternateNamespace], definitions: [definition], definitionsError: null });
+  expect(session.query()).toBe(replacement);
+  expect(commits).toEqual([]);
+});
+
+test.each(["initial load", "retry"])("a variable change during namespace discovery preserves the draft on %s", async (path) => {
+  const pending = Promise.withResolvers<BayouNamespaceSummary[]>();
+  let scope = defaultNamespace.id;
+  const target: BayouQuery = { refId: "A", namespaceId: "$ns", filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const definition = metric(alternateNamespace.id, "new-metric");
+  const requests: string[] = [];
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({
+    datasource: {
+      resolveTemplate: value => value === "$ns" ? scope : value,
+      getNamespaces: () => pending.promise,
+      getQueryDefinitions: async id => {
+        requests.push(id);
+        if (path === "retry" && requests.length === 1) throw new Error("Catalog unavailable");
+        return [definition];
+      },
+      getLabelValues: async () => [],
+    }, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {}, commit: next => commits.push(next),
+  });
+  const started = session.start();
+  scope = alternateNamespace.id;
+  session.refreshScope();
+  pending.resolve([defaultNamespace, alternateNamespace]);
+  await started;
+  expect(requests).toEqual([alternateNamespace.id]);
+  if (path === "retry") {
+    expect(session.snapshot().definitionsError).toBe("Catalog unavailable");
+    session.retryDefinitions();
+    await settle();
+    expect(requests).toEqual([alternateNamespace.id, alternateNamespace.id]);
+  }
+  expect(session.snapshot()).toMatchObject({ definitions: [definition], definitionsError: null });
+  expect(session.query()).toBe(target);
+  expect(commits).toEqual([]);
 });
 
 test("refreshScope discovers newly readable namespaces without seeding or accepting older discoveries", async () => {
