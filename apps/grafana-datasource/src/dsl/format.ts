@@ -38,7 +38,8 @@ export function normalizeBayouQLTarget(query: BayouQuery): ActiveTarget {
     if (kind === "analysis" && query.analysis) return { ...common, analysis: { ...fields, operation: query.analysis.operation } };
     return { ...common, equation: { ...fields, expression: query.equation!.expression.trim() }, ...(query.ranking ? { ranking: rank(query.ranking) } : {}) };
   }
-  const source = { ...common, definitionId: query.definitionId, version: query.version ?? { mode: "current" as const }, filters: complete(query.filters),
+  const version = kind === "derived_metric" && query.version?.mode === "all" ? undefined : query.version;
+  const source = { ...common, definitionId: query.definitionId, version: version ?? { mode: "current" as const }, filters: complete(query.filters),
     ...withDuration("bucketSeconds", range ? undefined : fieldDuration(query.bucketSeconds)) };
   if (kind === "derived_metric") return { ...source, groupBy: distinct(query.groupBy), ...(query.ranking ? { ranking: rank(query.ranking) } : {}) };
   return { ...source, aggregations: (query.aggregations ?? []).map(fn => ({ ...aggregate(fn), groupBy: distinct(fn.groupBy), ...(fn.ranking ? { ranking: rank(fn.ranking) } : {}) })) };
@@ -115,7 +116,17 @@ export function formatBayouQL(target: BayouQuery, options: BayouQLFormatOptions 
     lines.push(`${query.timeMode === "range" ? "range" : `every ${interval === undefined ? "auto" : duration(interval)}`}${offset(query.offsetSeconds)}${name === undefined ? "" : ` legend ${text(name)}`}${query.sampling === "off" ? " sampling off" : ""}`);
     const output = lines.join("\n");
     const parsed = parseBayouQL(output);
-    return parsed.ok ? { ok: true, value: output } : parsed;
+    if (!parsed.ok) return parsed;
+    if (query.sourceKind === "inline_equation") {
+      const { body } = parsed.value;
+      const originalRank = query.ranking;
+      if (body.kind !== "inline_equation" || body.expression.value !== query.equation!.expression ||
+          body.ranking?.value.direction !== originalRank?.direction || body.ranking?.value.limit !== originalRank?.limit ||
+          body.ranking?.value.by !== originalRank?.by || body.ranking?.value.percentile !== originalRank?.percentile) {
+        missing("Formula must contain only an arithmetic expression; set ranking separately");
+      }
+    }
+    return { ok: true, value: output };
   } catch (error) {
     return { ok: false, diagnostics: [error instanceof BayouQLFailure ? error.diagnostic() : { message: error instanceof Error ? error.message : "Unable to format target", span: { start: 0, end: 0 } }] };
   }

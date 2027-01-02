@@ -1,3 +1,4 @@
+import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH, TOP_VALUES_CATEGORY_LABEL } from "../../../grafana-datasource/src/alert-contract";
 import { ResultBudget } from "../query/budget";
 import { buildAnalysisApiRequest, analysisResponseToFrames } from "../../../grafana-datasource/src/analysis";
 import { analysisOperationSchema, type AnalysisRequest, type AnalysisResponse } from "../query/analysis-contract";
@@ -28,11 +29,11 @@ const querySchema = z.object({
   timeMode: z.enum(["series", "range"]).optional(), offsetSeconds: duration, bucketSeconds: duration,
   groupBy, filters, ranking,
   aggregations: z.array(z.intersection(z.union([aggregation, z.object({ kind: z.literal("top_values"), limit: z.number().int().min(1).max(20) })]), z.object({ groupBy, ranking }))).max(SCALAR_KINDS.length + 1).optional(),
-  analysis: z.object({ operation: analysisOperationSchema, bucketSeconds: duration, name: z.string().max(120).optional(),
+  analysis: z.object({ operation: analysisOperationSchema, bucketSeconds: duration, name: z.string().max(MAX_ANALYSIS_LEGEND_LENGTH).optional(),
     inputs: z.array(z.object({ slot: z.number().int().min(0).max(1), definitionId: z.string().optional(), version: z.number().int().positive().optional(),
       aggregation, filters: filters.default([]), groupBy: groupBy.default([]), offsetSeconds: duration })).min(1).max(2),
   }).optional(),
-  equation: z.object({ expression: z.string().max(4096), name: z.string().max(1024).optional(), bucketSeconds: duration,
+  equation: z.object({ expression: z.string().max(4096), name: z.string().max(MAX_FORMULA_LEGEND_LENGTH).optional(), bucketSeconds: duration,
     inputs: z.array(z.object({ slot: z.number().int().min(0).max(3), definitionId: z.string().optional(), version: z.number().int().positive().optional(),
       aggregation, filters: filters.default([]), groupBy: groupBy.default([]), offsetSeconds: duration })).min(1).max(4),
   }).optional(),
@@ -126,8 +127,8 @@ export async function executeGrafanaQuery(evaluation: Evaluation, dependencies: 
   } else {
     // Sequential bounded fan-out avoids multiplying the query memory budget.
     for (const [index, request] of evaluation.requests.entries()) {
-      if (request.source.kind === "metric" && request.source.aggregation.kind === "top_values" && request.groupBy.includes("bayou_category")) {
-        throw validationError({ labels: ["top_values reserves bayou_category for the category label"] });
+      if (request.source.kind === "metric" && request.source.aggregation.kind === "top_values" && request.groupBy.includes(TOP_VALUES_CATEGORY_LABEL)) {
+        throw validationError({ labels: [`top_values reserves ${TOP_VALUES_CATEGORY_LABEL} for the category label`] });
       }
       const response = await dependencies.execute(request);
       for (const series of response.series) {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
+import { buildDerivedApiRequest } from "../src/contract";
 import { compileBayouQL, formatBayouQL, MAX_BAYOUQL_LENGTH, normalizeBayouQLTarget, parseBayouQL, type BayouQLBindingContext, type BayouQLResult } from "../src/dsl";
 import { BayouTemplating } from "../src/templating";
 import type { BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouMetricDefinitionMetadata, BayouQuery } from "../src/types";
@@ -233,5 +234,103 @@ test("derived offsets align with the selected historical version in series and r
     expect(source.slice(span.start, span.end)).toBe("1m");
     expect((await compileBayouQL(source.replace("@1", "@current"), context)).ok).toBe(true);
     expect((await compileBayouQL(source.replace("1m", "2m"), context)).ok).toBe(true);
+  }
+});
+
+test("formatBayouQL refuses a Builder formula with an embedded ranking clause", async () => {
+  const target = value(await compileBayouQL(`${header}${inputA}\nformula A`, context));
+  const malformed = { ...target, equation: { ...target.equation!, expression: "A top 2 by peak" } };
+  expect(diagnostic(formatBayouQL(malformed, { catalog })).message).toContain("arithmetic expression");
+});
+
+test("formatBayouQL converts a derived all-history draft to current without allowing authored @all", async () => {
+  const source = `${header}derived "Error rate"`;
+  const target = value(await compileBayouQL(source, context));
+  const builder: BayouQuery = { ...target, version: { mode: "all" } };
+  const formatted = value(formatBayouQL(builder, { catalog }));
+  expect(formatted).toContain('derived "Error rate" @current');
+  expect(normalizeBayouQLTarget(value(await compileBayouQL(formatted, context)))).toEqual(normalizeBayouQLTarget(builder));
+  expect(diagnostic(parseBayouQL(`${source} @all`)).message).toContain("do not support @all");
+});
+
+test("bindBayouQL enforces saved-target legend limits at the authored legend", async () => {
+  for (const [query, limit, kind] of [
+    [`${inputA}\nanalysis trend(A) slope`, 120, "analysis"],
+    [`${inputA}\nformula A`, 1024, "equation"],
+  ] as const) {
+    const legend = "x".repeat(limit);
+    const source = `${header}${query} every auto legend`;
+    expect(value(await compileBayouQL(`${source} "${legend}"`, context))[kind]?.name).toBe(legend);
+    const overlong = `${source} "${legend}x"`;
+    const { message, span } = diagnostic(await compileBayouQL(overlong, context));
+    expect(message).toContain(`at most ${limit} characters`);
+    expect(overlong.slice(span.start, span.end)).toBe(`"${legend}x"`);
+    const variableContext = { ...context, templating: new BayouTemplating(templateService({ title: `${legend}x` })) };
+    const reference = "${title:text}";
+    expect(value(await compileBayouQL(`${source} ${JSON.stringify(reference)}`, variableContext))[kind]?.name).toBe(reference);
+  }
+});
+
+test("bindBayouQL reserves bayou_category only when top_values synthesizes it", async () => {
+  const metricWithCategory = { ...players, versions: players.versions.map(version => ({ ...version,
+    labels: [...version.labels, { name: "bayou_category", path: "category" }],
+  })) };
+  const categoryContext = { ...context, getDefinitions: () => [metricWithCategory],
+    templating: new BayouTemplating(templateService({ first: "region", category: ["service", "bayou_category"] })),
+  };
+  for (const [grouping, culprit] of [["bayou_category", "bayou_category"], ["$first, $category", "$category"]] as const) {
+    const source = `${header}metric players select top_values(5) by (${grouping})`;
+    const { message, span } = diagnostic(await compileBayouQL(source, categoryContext));
+    expect(message).toContain("top_values reserves bayou_category");
+    expect(source.slice(span.start, span.end)).toBe(culprit);
+    expect((await compileBayouQL(source.replace("top_values(5)", "count()"), categoryContext)).ok).toBe(true);
+  }
+});
+
+test("parseBayouQL treats bare id as a name unless it opens a selector constructor", async () => {
+  const namedId = metric("id", 14);
+  const idContext = { ...context, getDefinitions: () => [namedId] };
+  const source = `${header}metric id select count()`;
+  expect(value(await compileBayouQL(source, idContext)).definitionId).toBe(namedId.definitionId);
+  expect(value(await compileBayouQL(source.replace("metric id", `metric id ("${namedId.definitionId}")`), idContext)).definitionId).toBe(namedId.definitionId);
+  expect(diagnostic(parseBayouQL(source.replace("metric id", 'metric id("not-a-uuid")'))).message).toContain("Expected a quoted UUID");
+});
+
+test("bindBayouQL points to the token that expands to an undeclared label", async () => {
+  const variableContext = { ...context, templating: new BayouTemplating(templateService({ first: "region", second: ["service", "unknown_group"], badFilter: "unknown_filter" })) };
+  for (const [query, messagePart, culprit] of [
+    ["metric errors select count() by ($first, $second)", '"unknown_group" is not a grouping label', "$second"],
+    ['metric errors {$first in ("EU"), $badFilter in ("web")} select count()', '"unknown_filter" is not a filter label', "$badFilter"],
+  ] as const) {
+    const source = header + query;
+    const { message, span } = diagnostic(await compileBayouQL(source, variableContext));
+    expect(message).toContain(messagePart);
+    expect(source.slice(span.start, span.end)).toBe(culprit);
+  }
+});
+
+test("bindBayouQL requires each saved-analysis version's time mode and unsampled, unranked requests", async () => {
+  const saved = { ...derived, name: "Saved analysis", analysis: { timeMode: "series" as const, notices: [] } };
+  const savedHistory = { ...historical, analysis: { timeMode: "range" as const, notices: [] } };
+  const analysisContext = { ...context, getDefinitions: () => [saved], getDerivedVersions: () => [savedHistory] };
+  const current = `${header}derived "Saved analysis" @current by (region)`;
+  const pinned = `${header}derived "Saved analysis" @1 by (site)`;
+  for (const [source, expected] of [
+    [`${current} every 5m`, "requires sampling and ranking to be off"],
+    [`${current} every 5m sampling auto`, "requires sampling and ranking to be off"],
+    [`${current} top 5 by peak every 5m sampling off`, "requires sampling and ranking to be off"],
+    [`${pinned} top 5 by range range`, "requires sampling and ranking to be off"],
+    [`${current} range`, "requires a series interval"],
+    [`${pinned} every 2m sampling off`, "requires range"],
+  ] as const) expect(diagnostic(await compileBayouQL(source, analysisContext)).message).toContain(expected);
+  for (const [source, version] of [
+    [`${current} every 5m sampling off`, { mode: "current" }],
+    [`${pinned} range`, { mode: "number", number: 1 }],
+  ] as const) {
+    const target = value(await compileBayouQL(source, analysisContext));
+    const request = buildDerivedApiRequest(target, new Date("2026-01-01"), new Date("2026-01-02"), false, 1000);
+    expect(request.source).toMatchObject({ version });
+    expect(request).not.toHaveProperty("downsample");
+    expect(request).not.toHaveProperty("ranking");
   }
 });

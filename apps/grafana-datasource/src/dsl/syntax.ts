@@ -153,8 +153,9 @@ class Parser {
   }
 
   private selector(): Selector {
-    const id = this.accept("id");
-    if (id) {
+    const next = this.tokens[this.position + 1];
+    if (this.at("id") && next?.kind === "symbol" && next.value === "(") {
+      const id = this.take();
       this.expect("(");
       if (this.token.kind !== "string" || (!isSelectorUuid(this.token.value) && !hasTemplate(this.token.value))) this.fail('Expected a quoted UUID or dashboard template in id("…")');
       const value = this.take().value;

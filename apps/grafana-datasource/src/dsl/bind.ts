@@ -2,6 +2,7 @@ import { minimumBucketSeconds } from "../../../web/lib/derived/formula";
 import { MAX_QUERY_VERSIONS, MAX_VERSION, parseQueryRequest, QueryValidationError } from "../../../web/lib/query/contract";
 import { parseChartEquationRequest } from "../../../web/lib/query/equation-contract";
 import { parseOffsetDuration, validOffsetSeconds } from "../../../web/lib/query/offset";
+import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH, TOP_VALUES_CATEGORY_LABEL } from "../alert-contract";
 import { buildAnalysisApiRequest } from "../analysis";
 import { buildApiRequest, buildDerivedApiRequest } from "../contract";
 import { buildEquationApiRequest } from "../equation";
@@ -61,12 +62,21 @@ function chartFunction(fn: ChartFunction): BayouFunction {
   const ranking = fn.ranking?.value;
   return { ...aggregation, groupBy: labels(fn.groupBy), ...(ranking ? { ranking } : {}) };
 }
-function checkLabels(names: ReadonlySet<string>, group: string[], predicates: BayouFilter[], syntax: Located<string>[], filterSyntax: Predicate[]) {
-  for (const label of group) if (!names.has(label)) {
-    fail(`${JSON.stringify(label)} is not a grouping label on the selected version`, (syntax.find(loc => loc.value === label) ?? syntax.find(loc => hasTemplate(loc.value)) ?? syntax[0]!).span);
+function checkLabels(names: ReadonlySet<string>, group: string[], predicates: BayouFilter[], syntax: Located<string>[], filterSyntax: Predicate[], context: BayouQLBindingContext, topValues = false) {
+  for (const label of group) {
+    const message = topValues && label === TOP_VALUES_CATEGORY_LABEL ? `top_values reserves ${TOP_VALUES_CATEGORY_LABEL} for the category label`
+      : !names.has(label) ? `${JSON.stringify(label)} is not a grouping label on the selected version` : undefined;
+    if (!message) continue;
+    // A grouping token can expand to several labels and the full scope deduplicates them.
+    // On failure, resolve tokens individually to find the first one that supplied the label.
+    const origin = syntax.find(item => hasTemplate(item.value)
+      ? scope({ refId: "", sourceKind: "derived_metric", groupBy: [item.value] }, context, item.span).groupBy?.includes(label)
+      : item.value === label);
+    fail(message, (origin ?? syntax[0]!).span);
   }
-  for (const { label } of predicates) if (!names.has(label)) {
-    fail(`${JSON.stringify(label)} is not a filter label on the selected version`, (filterSyntax.find(loc => loc.label.value === label) ?? filterSyntax.find(loc => hasTemplate(loc.label.value)) ?? filterSyntax[0]!).label.span);
+  // Templating resolves filter labels in place without changing predicate order.
+  for (const [index, { label }] of predicates.entries()) if (!names.has(label)) {
+    fail(`${JSON.stringify(label)} is not a filter label on the selected version`, filterSyntax[index]!.label.span);
   }
 }
 function checkGranularities(granularities: number[], span: BayouQLSpan) {
@@ -170,7 +180,7 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Sc
       for (const [index, fn] of scoped.aggregations!.entries()) {
         const syntax = body.functions[index]!;
         checkAggregate(fn, versions[0]!.valueType, syntax.aggregation.span);
-        checkLabels(names, fn.groupBy ?? [], scoped.filters ?? [], syntax.groupBy, body.filters);
+        checkLabels(names, fn.groupBy ?? [], scoped.filters ?? [], syntax.groupBy, body.filters, context, fn.kind === "top_values");
         checked(syntax.ranking?.span ?? syntax.aggregation.span, () => parseQueryRequest(buildApiRequest(scoped, fn, from, to, false, 1000)));
       }
     } else if (body.kind === "derived_metric" && selected.kind === "derived_metric") {
@@ -185,7 +195,7 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Sc
       scoped = scope(catalogTarget, context, ast.span);
       checkSelection(scoped.namespaceId, namespace.id, ast.namespace);
       checkSelection(scoped.definitionId, selected.definitionId, body.selector);
-      checkLabels(new Set(version.dimensions.map(item => item.name)), scoped.groupBy ?? [], scoped.filters ?? [], body.groupBy, body.filters);
+      checkLabels(new Set(version.dimensions.map(item => item.name)), scoped.groupBy ?? [], scoped.filters ?? [], body.groupBy, body.filters, context);
       const request = checked(body.ranking?.span ?? ast.span, () => parseQueryRequest(buildDerivedApiRequest(scoped, from, to, false, 1000)));
       const granularities = [version.minimumGranularitySeconds];
       if (!range || request.offsetSeconds) checkGranularities(granularities, body.version.span);
@@ -199,6 +209,10 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Sc
     return { target: catalogTarget, scoped };
   }
 
+  if (ast.legend) {
+    const limit = body.kind === "analysis" ? MAX_ANALYSIS_LEGEND_LENGTH : MAX_FORMULA_LEGEND_LENGTH;
+    if (ast.legend.value.length > limit) fail(`Legend holds at most ${limit} characters`, ast.legend.span);
+  }
   const inputVersions: BayouMetricVersionMetadata[] = [];
   const inputs = body.inputs.map((input: Input): BayouEquationInput => {
     const selected = definition(input.selector, "metric");
@@ -231,7 +245,7 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Sc
         (["trend", "correlation"].includes(body.operation.value.kind) && version.valueType !== "numeric"))) {
       fail(`Metric value type is incompatible with ${body.operation.value.kind}`, syntax.selector.span);
     }
-    checkLabels(new Set(version.labels.map(label => label.name)), input.groupBy, input.filters, syntax.chart.groupBy, syntax.filters);
+    checkLabels(new Set(version.labels.map(label => label.name)), input.groupBy, input.filters, syntax.chart.groupBy, syntax.filters, context);
     const inputOffset = parseOffsetDuration(input.offsetSeconds);
     const globalOffset = parseOffsetDuration(scoped.offsetSeconds);
     checkOffset(inputOffset === undefined && globalOffset === undefined ? undefined : (inputOffset ?? 0) + (globalOffset ?? 0), [version.granularitySeconds], syntax.offset?.span ?? ast.offset?.span ?? syntax.span);
