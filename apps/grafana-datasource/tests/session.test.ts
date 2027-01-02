@@ -480,3 +480,40 @@ test("applyCodeTarget accepts a same-refId host replacement rather than treating
   expect(session.applyCodeTarget(authored, catalog, codeDraftTargetKey(replacement), { ...datasource })).toBeUndefined();
   expect(commits).toEqual([authored]);
 });
+
+test("refreshScope discovers newly readable namespaces without seeding or accepting older discoveries", async () => {
+  const latestNamespace = { id: "namespace-latest", name: "latest", isDefault: false };
+  const older = Promise.withResolvers<BayouNamespaceSummary[]>();
+  let scope = defaultNamespace.id;
+  let discoveries = 0;
+  const catalogRequests: string[] = [];
+  const commits: BayouQuery[] = [];
+  const target: BayouQuery = { refId: "A", namespaceId: "$ns", filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const session = new EditorSession({
+    datasource: {
+      resolveTemplate: value => value === "$ns" ? scope : value,
+      getNamespaces: () => {
+        ++discoveries;
+        if (discoveries === 1) return Promise.resolve([defaultNamespace]);
+        if (discoveries === 2) return older.promise;
+        return Promise.resolve([defaultNamespace, latestNamespace]);
+      },
+      getQueryDefinitions: async id => { catalogRequests.push(id); return id === defaultNamespace.id ? [] : [metric(id, `${id}-metric`)]; },
+      getLabelValues: async () => [],
+    }, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), commit: next => commits.push(next), changed: () => {},
+  });
+  await session.start();
+  scope = alternateNamespace.id;
+  session.refreshScope();
+  expect(session.snapshot().definitionsLoading).toBe(true);
+  scope = latestNamespace.id;
+  session.refreshScope();
+  await settle();
+  older.resolve([defaultNamespace, alternateNamespace]);
+  await settle();
+  expect(session.snapshot().namespaces).toEqual([defaultNamespace, latestNamespace]);
+  expect(session.snapshot().definitions).toEqual([metric(latestNamespace.id, `${latestNamespace.id}-metric`)]);
+  expect(catalogRequests).toEqual([defaultNamespace.id, latestNamespace.id]);
+  expect(session.query()).toEqual(target);
+  expect(commits).toEqual([]);
+});

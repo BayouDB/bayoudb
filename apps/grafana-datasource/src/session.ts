@@ -217,6 +217,7 @@ export class EditorSession {
   private pendingCodeEcho: { stale: string; applied: string } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
+  private catalogCanSeed = true;
 
   constructor(host: EditorSessionHost) {
     this.host = host;
@@ -283,6 +284,7 @@ export class EditorSession {
     this.pendingNamespaceId = undefined;
     this.awaitCodeEcho(next);
     this.catalogScope = catalog.namespaceId;
+    this.catalogCanSeed = false;
     this.currentTarget = next;
     this.set({ namespaces: catalog.namespaces, namespacesLoading: false, namespacesError: null,
       definitions: catalog.definitions, definitionsLoading: false, definitionsError: null, explorer: { open: false, search: "" },
@@ -298,13 +300,31 @@ export class EditorSession {
     const scope = canonicalSelectorId(this.resolved(namespaceId));
     if (this.catalogScope === scope) return;
     const generation = ++this.generation;
+    this.catalogScope = scope;
     this.clearSelectionState();
+    void this.refreshScopeCatalog(namespaceId, scope, generation, false);
+  }
+
+  private async refreshScopeCatalog(namespaceId: string, scope: string, generation: number, seed: boolean): Promise<void> {
+    this.catalogCanSeed = seed;
     if (!this.state.namespaces.some(({ id }) => id === scope)) {
-      this.catalogScope = scope;
-      this.set({ definitions: [], definitionsLoading: false, definitionsError: null });
-      return;
+      this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
+      let namespaces: BayouNamespaceSummary[];
+      try {
+        namespaces = await this.host.datasource.getNamespaces();
+      } catch (cause) {
+        if (generation !== this.generation) return;
+        this.set({ definitionsLoading: false, definitionsError: reason(cause, "Could not discover BayouDB namespaces.") });
+        return;
+      }
+      if (generation !== this.generation) return;
+      this.set({ namespaces, namespacesError: null });
+      if (!namespaces.some(({ id }) => id === scope)) {
+        this.set({ definitionsLoading: false });
+        return;
+      }
     }
-    void this.loadCatalog(namespaceId, generation, false);
+    await this.loadCatalog(namespaceId, generation, seed, scope);
   }
 
   snapshot(): EditorSessionState {
@@ -329,6 +349,9 @@ export class EditorSession {
   async start(): Promise<void> {
     const generation = ++this.generation;
     this.catalogScope = undefined;
+    this.catalogCanSeed = true;
+    const initialNamespaceId = this.query().namespaceId;
+    const initialScope = initialNamespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(initialNamespaceId));
     this.clearSelectionState();
     this.set({ namespaces: [], namespacesLoading: true, namespacesError: null, definitions: [], definitionsLoading: false, definitionsError: null });
     let namespaces: BayouNamespaceSummary[];
@@ -354,7 +377,13 @@ export class EditorSession {
       await this.loadCatalog(preferred.id, generation);
       return;
     }
-    if (!namespaces.some(({ id }) => id === canonicalSelectorId(this.resolved(query.namespaceId!)))) {
+    const scope = canonicalSelectorId(this.resolved(query.namespaceId));
+    if (!namespaces.some(({ id }) => id === scope)) {
+      if (hasTemplate(query.namespaceId) && scope !== initialScope) {
+        this.refreshScope();
+        return;
+      }
+      this.catalogScope = scope;
       // The namespace is gone and the UUID stays. Rehoming the panel silently
       // would chart another namespace's data under the same title, so the
       // target is reset in place and issues nothing until the operator picks.
@@ -371,7 +400,14 @@ export class EditorSession {
   retryDefinitions(): void {
     const { namespaceId } = this.query();
     if (namespaceId === undefined) return;
-    void this.loadCatalog(namespaceId, ++this.generation);
+    const generation = ++this.generation;
+    if (hasTemplate(namespaceId)) {
+      const scope = canonicalSelectorId(this.resolved(namespaceId));
+      this.catalogScope = scope;
+      void this.refreshScopeCatalog(namespaceId, scope, generation, this.catalogCanSeed);
+    } else {
+      void this.loadCatalog(namespaceId, generation, this.catalogCanSeed);
+    }
   }
 
   /**
@@ -388,12 +424,18 @@ export class EditorSession {
     this.pendingCodeEcho = undefined;
     this.pendingNamespaceId = namespaceId;
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
-    void this.loadCatalog(namespaceId, generation);
+    if (hasTemplate(namespaceId)) {
+      const scope = canonicalSelectorId(this.resolved(namespaceId));
+      this.catalogScope = scope;
+      void this.refreshScopeCatalog(namespaceId, scope, generation, true);
+    } else {
+      void this.loadCatalog(namespaceId, generation);
+    }
   }
 
-  private async loadCatalog(namespaceId: string, generation: number, seed = true): Promise<void> {
-    const scope = canonicalSelectorId(this.resolved(namespaceId));
+  private async loadCatalog(namespaceId: string, generation: number, seed = true, scope = canonicalSelectorId(this.resolved(namespaceId))): Promise<void> {
     this.catalogScope = scope;
+    this.catalogCanSeed = seed;
     this.set({ definitions: [], definitionsLoading: true, definitionsError: null });
     let definitions: BayouDefinitionMetadata[];
     try {

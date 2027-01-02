@@ -4,13 +4,14 @@ import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { FormulaAutoRun } from "../src/auto-run";
 import { labelDiscoveryKey } from "../src/session";
 
-import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouQuery } from "../src/types";
+import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouQuery } from "../src/types";
 
 type ElementNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
-// Stateful shallow rendering for the Code editor only. CodeMirror and Grafana
-// remain boundary nodes; effect cleanup runs when a keyed draft is replaced.
+// Hook state is separate across the authoring-mode boundaries. CodeMirror and
+// Grafana remain inert nodes; an unmounted editor runs its effect cleanups.
 class EditorHooks {
   private slots: unknown[] = [];
   private effects = new Map<number, { deps: readonly unknown[]; cleanup?: () => void }>();
@@ -62,7 +63,7 @@ mock.module("react", () => ({
     useLayoutEffect: editorEffect,
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): unknown => {
       const flattened = children.flat(Number.POSITIVE_INFINITY);
-      if (typeof type === "function" && !(activeHooks && ["CodeDraft", "BayouCodeInput"].includes(type.name))) return type({ ...(props ?? {}), children: flattened });
+      if (typeof type === "function" && !(activeHooks && ["BayouQLEditor", "ChartEquationEditor", "CodeDraft", "BayouCodeInput"].includes(type.name))) return type({ ...(props ?? {}), children: flattened });
       return { type, props: props ?? {}, children: flattened } satisfies ElementNode;
     },
   },
@@ -196,6 +197,9 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     explorer: { open: false, search: "" },
     editingFunctionIndex: null,
     onPatch: (patch) => patches.push(patch),
+    onDerivedVersion: (_definition, version) => patches.push({ version }),
+    autoRun: new FormulaAutoRun(""),
+    isAutoRunCurrent: () => true,
     onNamespace: () => {},
     onRetryNamespaces: () => {},
     onRetryDefinitions: () => {},
@@ -1388,4 +1392,135 @@ test("Builder renders a BayouQL-applied historical derived version with its pinn
   expect(dropdown(tree, "bayou-filter-0-label").props.options.map(item => item.value)).toEqual(["continent"]);
   expect(text(elements(tree, "pre")[0])).toContain('derived "checkout_error_share" @1 {"continent" in ("Europe")} by ("continent")');
   expect(text(tree)).toContain("Historical share");
+});
+
+async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typeof import("../src/editors").QueryEditor>[0]["datasource"]> = {}) {
+  const { QueryEditor, ChartEquationEditor } = await import("../src/editors");
+  const { BayouQLEditor } = await import("../src/code-editor");
+  const root = new EditorHooks();
+  const author = new EditorHooks();
+  let formula: EditorHooks | undefined;
+  const commits: BayouQuery[] = [];
+  const runs: BayouQuery[] = [];
+  const props: Parameters<typeof QueryEditor>[0] = { query, datasource: {
+    getNamespaces: async () => [{ id: baseQuery.namespaceId!, name: "Production", isDefault: true }],
+    getQueryDefinitions: async () => mixedDefinitions,
+    getDerivedVersions: async () => [], getLabelValues: async () => [],
+    templateOptions: () => [], resolveTemplate: value => value, applyTemplateVariables: target => target,
+    ...overrides,
+  }, onChange(next) { commits.push(next); props.query = next; }, onRunQuery() { runs.push(props.query); } };
+  function boundary(node: unknown, component: unknown): ElementNode | undefined {
+    if (!node || typeof node !== "object" || !("children" in node)) return;
+    const element = node as ElementNode;
+    return element.type === component ? element : element.children.map(child => boundary(child, component)).find(Boolean);
+  }
+  function redraw() {
+    const shell = root.render(() => QueryEditor(props));
+    const authorNode = boundary(shell, BayouQLEditor)!;
+    const tree = author.render(() => BayouQLEditor(authorNode.props as Parameters<typeof BayouQLEditor>[0]));
+    const equationNode = boundary(tree, ChartEquationEditor);
+    if (!equationNode) { formula?.unmount(); formula = undefined; }
+    const equation = equationNode ? (formula ??= new EditorHooks()).render(() => ChartEquationEditor(equationNode.props as Parameters<typeof ChartEquationEditor>[0])) : null;
+    return { tree, equation };
+  }
+  redraw();
+  await Bun.sleep(0);
+  return { props, commits, runs, redraw, close: () => { formula?.unmount(); author.unmount(); root.unmount(); } };
+}
+
+test("Builder reconciles a derived version's projection, rollup and analysis before committing or running", async () => {
+  const historical = Promise.withResolvers<BayouDerivedVersionMetadata[]>();
+  const { currentVersion: _, ...shape } = derivedDefinition;
+  const version = { ...shape, version: 1, sourceVersionId: derivedDefinition.definitionId, minimumGranularitySeconds: 300,
+    dimensions: [...shape.dimensions.slice(0, 1), { id: "continent", name: "continent" }], analysis: { timeMode: "range" as const, notices: [] } };
+  const editor = await targetEditor({ ...derivedQuery, groupBy: ["region", "platform"], bucketSeconds: "2m", offsetSeconds: "1m", sampling: "auto",
+    ranking: { direction: "top", limit: 3, by: "peak" }, filters: [
+      { label: "region", op: "in", values: ["EU"] }, { label: "platform", op: "in", values: ["web"] },
+    ] }, { getDerivedVersions: () => historical.promise });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    expect(text(editor.redraw().tree)).toContain("Loading selected saved equation version…");
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
+    historical.resolve([version]);
+    await Bun.sleep(0);
+    expect(editor.runs).toEqual([{ ...derivedQuery, version: { mode: "number", number: 1 }, groupBy: ["region"], bucketSeconds: undefined,
+      offsetSeconds: undefined, filters: [{ label: "region", op: "in", values: ["EU"] }], ranking: undefined, sampling: "off", timeMode: "range" }]);
+    expect(control(editor.redraw().tree, "Group by continent")).toBeDefined();
+    editor.props.query = { ...editor.props.query, groupBy: ["continent", "region"], bucketSeconds: "5m",
+      filters: [{ label: "continent", op: "in", values: ["Europe"] }, ...editor.props.query.filters!] };
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "current");
+    expect(editor.runs.at(-1)).toMatchObject({ version: { mode: "current" }, groupBy: ["region"], bucketSeconds: "5m", filters: [{ label: "region", op: "in", values: ["EU"] }] });
+    expect(editor.runs).toHaveLength(2);
+  } finally { editor.close(); }
+});
+
+test("Builder supersedes a pending historical selection and never runs an unavailable version", async () => {
+  const slow = Promise.withResolvers<[]>();
+  let request = 0;
+  const editor = await targetEditor(derivedQuery, { getDerivedVersions: () => request++ === 0 ? slow.promise : Promise.resolve([]) });
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:2");
+    slow.resolve([]);
+    await Bun.sleep(0);
+    expect(editor.runs.map(target => target.version)).toEqual([{ mode: "number", number: 2 }]);
+    expect(text(editor.redraw().tree)).not.toContain("Saved equation version is unavailable.");
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    await Bun.sleep(0);
+    expect(text(editor.redraw().tree)).toContain("Saved equation version is unavailable.");
+    expect(editor.runs).toHaveLength(1);
+  } finally { editor.close(); }
+});
+
+test("Builder makes custom percentile levels removable at the eight-level limit without invalidating ranking", async () => {
+  const values = [.1, .2, .3, .4, .6, .7, .8, .97];
+  const query: BayouQuery = { ...baseQuery, aggregations: [{ kind: "percentiles", values, groupBy: ["region"],
+    ranking: { direction: "top", limit: 125, by: "peak", percentile: .97 } }] };
+  const full = await render({ query, editingFunctionIndex: 0 });
+  expect(values.map(value => control(full.tree, `Remove percentile ${value}`)?.props.disabled)).toEqual(Array(8).fill(false));
+  const addPreset = control(full.tree, "Add percentile 0.5")!;
+  expect(addPreset.props.disabled).toBe(true);
+  (addPreset.props.onClick as () => void)();
+  expect(full.patches).toHaveLength(0);
+  (control(full.tree, "Remove percentile 0.97")!.props.onClick as () => void)();
+  expect(full.patches.at(-1)?.aggregations?.[0]?.ranking?.percentile).toBe(.8);
+  const room = await render({ query: { ...query, ...full.patches.at(-1) }, editingFunctionIndex: 0 });
+  expect(control(room.tree, "Add percentile 0.5")?.props.disabled).toBe(false);
+  (control(room.tree, "Add percentile 0.5")!.props.onClick as () => void)();
+  expect(room.patches.at(-1)?.aggregations?.[0]).toMatchObject({ values: [.1, .2, .3, .4, .5, .6, .7, .8], ranking: { percentile: .8 } });
+});
+
+test("Builder switching from all-history to a templated saved equation selects current", async () => {
+  const view = await render({ query: { ...baseQuery, sourceKind: "metric", version: { mode: "all" } }, definitions: mixedDefinitions,
+    templateOptions: [{ value: "$source", label: "$source" }], resolveTemplate: value => value === "$source" ? derivedDefinition.definitionId : value });
+  choose(dropdown(view.tree, "bayou-metric"), "$source");
+  expect(view.patches.at(-1)).toMatchObject({ definitionId: "$source", sourceKind: "derived_metric", version: { mode: "current" } });
+});
+
+test("Builder formula and analysis edits run once across the switch to Code and back", async () => {
+  const input = { slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] };
+  for (const query of [
+    { ...baseQuery, sourceKind: "inline_equation" as const, equation: { expression: "A", inputs: [input] } },
+    { ...baseQuery, sourceKind: "analysis" as const, analysis: { operation: { kind: "trend" as const, output: "slope" as const }, inputs: [input] } },
+  ]) {
+    const editor = await targetEditor(query);
+    try {
+      let { tree, equation } = editor.redraw();
+      if (query.sourceKind === "analysis") choose(dropdown(equation, "analysis-output"), "line");
+      else (elements(equation, "textarea")[0]!.props.onChange as (event: unknown) => void)({ target: { value: "A * 2" } });
+      ({ tree } = editor.redraw());
+      expect(editor.runs).toEqual([]);
+      (elements(tree, "button").find(button => text(button) === "Code")!.props.onClick as () => void)();
+      ({ tree, equation } = editor.redraw());
+      expect(equation).toBeNull();
+      await Bun.sleep(450);
+      expect(editor.runs).toEqual([editor.props.query]);
+      (elements(tree, "button").find(button => text(button) === "Builder")!.props.onClick as () => void)();
+      ({ equation } = editor.redraw());
+      expect(equation).not.toBeNull();
+      await Bun.sleep(450);
+      expect(editor.runs).toHaveLength(1);
+    } finally { editor.close(); }
+  }
 });

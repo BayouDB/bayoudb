@@ -4,16 +4,24 @@ export class FormulaAutoRun {
 
   constructor(private lastRunKey: string, private readonly delayMs = 400) {}
 
-  update(key: string, ready: boolean, run: () => void): void {
+  update(key: string, ready: boolean, run: () => void, stillCurrent: () => boolean = () => true): void {
     this.cancel();
     if (!ready || key === this.lastRunKey) return;
-    this.timer = setTimeout(() => this.runNow(key, run), this.delayMs);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (stillCurrent()) this.runNow(key, run);
+    }, this.delayMs);
   }
 
   runNow(key: string, run: () => void): void {
+    this.markRun(key);
+    run();
+  }
+
+  /** A manual or externally committed run makes the pending automatic run redundant. */
+  markRun(key: string): void {
     this.cancel();
     this.lastRunKey = key;
-    run();
   }
 
   cancel(): void {

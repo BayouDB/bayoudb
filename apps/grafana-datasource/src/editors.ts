@@ -2,7 +2,7 @@ import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
 import { buildAnalysisApiRequest } from "./analysis";
-import { MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
+import { MAX_PERCENTILES, MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
 import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
 import { FormulaAutoRun } from "./auto-run";
 import { BayouQLEditor } from "./code-editor";
@@ -17,7 +17,7 @@ import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
 import type { EditorSessionState, ExplorerState } from "./session";
-import { EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
+import { codeDraftTargetKey, EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
   BayouAnalysis,
   BayouChartEquation,
@@ -25,6 +25,7 @@ import type {
   BayouDefinitionMetadata,
   BayouDependencyIssue,
   BayouDerivedDefinitionMetadata,
+  BayouDerivedVersion,
   BayouDerivedVersionMetadata,
   BayouFilter,
   BayouFunction,
@@ -56,6 +57,7 @@ type QueryEditorFormProps = {
   namespacesError: string | null;
   definitions: BayouDefinitionMetadata[];
   historicalDerived?: { loading: boolean; version?: BayouDerivedVersionMetadata; error?: string };
+  derivedVersionSelection?: { loading: boolean; error?: string };
   loading: boolean;
   definitionsError: string | null;
   labelValues: ReadonlyMap<string, string[]>;
@@ -64,6 +66,9 @@ type QueryEditorFormProps = {
   explorer: ExplorerState;
   editingFunctionIndex: number | null;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
+  onDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion): void;
+  autoRun: FormulaAutoRun;
+  isAutoRunCurrent(key: string): boolean;
   onNamespace(namespaceId: string): void;
   onRetryNamespaces(): void;
   onRetryDefinitions(): void;
@@ -354,13 +359,14 @@ function SmartFunction({ id, charted, labels, timeMode, templateOptions = [], op
     open ? h("div", { style: { ...STYLES.popover, left: placement.left, top: placement.above ? "auto" : "calc(100% + 5px)", bottom: placement.above ? "calc(100% + 5px)" : undefined, maxHeight: placement.height, overflowY: "auto" }, role: "group", "aria-label": `${charted.kind} arguments` },
       charted.kind === "percentiles" ? h("div", { style: STYLES.section },
         h("span", { style: STYLES.sectionLabel }, "Percentiles"),
-        h("div", { style: STYLES.tags }, PERCENTILES.map((percentile) => {
+        h("div", { style: STYLES.tags }, [...new Set([...PERCENTILES, ...values])].sort((a, b) => a - b).map((percentile) => {
           const selected = values.includes(percentile);
-          return tag(`p${percentile * 100}`, selected, `${selected ? "Remove" : "Add"} percentile ${percentile}`, selected && values.length === 1, () => changeArguments(chartedFunction(
-            charted.kind,
-            (selected ? values.filter((value) => value !== percentile) : [...values, percentile]).sort((left, right) => left - right),
-            keys,
-          )));
+          const disabled = selected ? values.length === 1 : values.length >= MAX_PERCENTILES;
+          return tag(`p${percentile * 100}`, selected, `${selected ? "Remove" : "Add"} percentile ${percentile}`, disabled, () => {
+            if (disabled) return;
+            changeArguments(chartedFunction(charted.kind,
+              (selected ? values.filter((value) => value !== percentile) : [...values, percentile]).sort((a, b) => a - b), keys));
+          });
         })),
       ) : null,
       h("div", { style: STYLES.section },
@@ -531,6 +537,7 @@ export function QueryEditorForm({
   namespacesError,
   definitions,
   historicalDerived,
+  derivedVersionSelection,
   loading,
   definitionsError,
   labelValues,
@@ -539,6 +546,9 @@ export function QueryEditorForm({
   explorer,
   editingFunctionIndex,
   onPatch,
+  onDerivedVersion,
+  autoRun,
+  isAutoRunCurrent,
   onNamespace,
   onRetryNamespaces,
   onRetryDefinitions,
@@ -552,7 +562,7 @@ export function QueryEditorForm({
   // namespace at all, or the namespace it names is gone. None of them infers
   // one, because inferring would chart a namespace nobody chose.
   const namespaceUnset = query.namespaceId === undefined;
-  const namespaceUnavailable = !namespaceUnset && !namespace && !namespacesLoading && namespacesError === null;
+  const namespaceUnavailable = !namespaceUnset && !namespace && !namespacesLoading && !loading && !definitionsError && namespacesError === null;
   const scoped = namespace !== undefined;
   const catalog = catalogOrder(definitions);
   const definition = catalog.find((item) => item.definitionId === resolveTemplate(query.definitionId ?? ""));
@@ -563,7 +573,7 @@ export function QueryEditorForm({
   // base-metric controls, so the form never offers an aggregation the API would
   // reject the moment discovery catches up.
   const derivedTarget = definition ? derived !== undefined : query.sourceKind === "derived_metric";
-  const version = query.version ?? { mode: "current" as const };
+  const version = derivedTarget && query.version?.mode === "all" ? { mode: "current" as const } : query.version ?? { mode: "current" as const };
   const versions = selectedVersions(base, version);
   const metadataCompatible = versionsAreCompatible(versions);
   const metadata = versions[0];
@@ -619,7 +629,11 @@ export function QueryEditorForm({
       "aria-pressed": (["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value,
       onClick: () => {
         if ((["inline_equation", "analysis"].includes(query.sourceKind ?? "") ? query.sourceKind : "catalog") === mode.value) return;
-        if (mode.value === "catalog") { onPatch({ sourceKind: definition?.kind ?? "metric" }); return; }
+        if (mode.value === "catalog") {
+          const sourceKind = definition?.kind ?? "metric";
+          onPatch({ sourceKind, ...(sourceKind === "derived_metric" && query.version?.mode === "all" ? { version: { mode: "current" } } : {}) });
+          return;
+        }
         if (mode.value === "analysis") {
           onPatch({ sourceKind: "analysis", timeMode: query.analysis && ["slo", "set"].includes(query.analysis.operation.kind) ? query.timeMode : "series", analysis: query.analysis ?? {
             operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0,
@@ -650,7 +664,7 @@ export function QueryEditorForm({
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
       h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
     namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
-    h(ChartEquationEditor, { query, resolvedQuery, templateError, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
+    h(ChartEquationEditor, { query, resolvedQuery, templateError, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
   );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
@@ -679,8 +693,10 @@ export function QueryEditorForm({
   function changeDefinition(definitionId: string) {
     const nextDefinition = catalog.find((item) => item.definitionId === resolveTemplate(definitionId));
     if (hasTemplate(definitionId)) {
-      onPatch({ definitionId, sourceKind: nextDefinition?.kind ?? query.sourceKind ?? "metric",
-        aggregations: query.aggregations ?? (nextDefinition?.kind === "derived_metric" ? undefined : [{ kind: "sum" }]) });
+      const sourceKind = nextDefinition?.kind ?? query.sourceKind ?? "metric";
+      onPatch({ definitionId, sourceKind,
+        ...(sourceKind === "derived_metric" && query.version?.mode === "all" ? { version: { mode: "current" } } : {}),
+        aggregations: query.aggregations ?? (sourceKind === "derived_metric" ? undefined : [{ kind: "sum" }]) });
       return;
     }
     if (!nextDefinition) return;
@@ -723,7 +739,7 @@ export function QueryEditorForm({
       // `all` is never offered for a derived source, and a stray one is refused
       // rather than sent for the API to reject.
       if (value === "all") return;
-      onPatch({ version: value === "current" ? { mode: "current" } : { mode: "number", number: Number(value.slice(2)) } });
+      onDerivedVersion(derived, value === "current" ? { mode: "current" } : { mode: "number", number: Number(value.slice(2)) });
       return;
     }
     if (!base) return;
@@ -999,9 +1015,12 @@ export function QueryEditorForm({
             options: versionOptions,
             value: versionValue,
             disabled: !definition,
+            loading: derivedVersionSelection?.loading,
             width: 30,
             onChange: (option) => changeVersion(option.value),
           }),
+          derivedVersionSelection?.loading ? h("p", { role: "status", style: STYLES.muted }, "Loading selected saved equation version…") : null,
+          derivedVersionSelection?.error ? h("p", { role: "alert", style: STYLES.warning }, derivedVersionSelection.error) : null,
           h("p", { style: STYLES.muted }, "Uses the current version by default. Pin a version only when you need a fixed definition.")))),
     explorer.open ? h(MetricCatalog, {
       definitions: catalog,
@@ -1130,13 +1149,27 @@ function AnalysisOptions({ analysis, timeMode, onPatch }: { analysis: BayouAnaly
       : "Linear fit over at least three buckets. Slope is change per second; time to an upper threshold is estimated from the latest fitted point."));
 }
 
+function formulaRunKey(query: BayouQuery, resolved: BayouQuery): string {
+  const active = ({ refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation, analysis }: BayouQuery): BayouQuery =>
+    sourceKind === "analysis" ? { refId, sourceKind, namespaceId, timeMode, analysis }
+      : { refId, sourceKind, namespaceId, timeMode, offsetSeconds, ranking, sampling, equation };
+  return JSON.stringify([codeDraftTargetKey(active(query)), codeDraftTargetKey(active(resolved))]);
+}
+
+function currentFormulaRunKey(query: BayouQuery, datasource: QueryEditorProps["datasource"]): string {
+  try { return formulaRunKey(query, datasource.applyTemplateVariables(query)); }
+  catch { return formulaRunKey(query, query); }
+}
+
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
-export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
+export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
   templateError?: string;
   query: BayouQuery; resolvedQuery?: BayouQuery; templateOptions?: Option[]; resolveTemplate?: (value: string) => string; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
   labelValues: ReadonlyMap<string, string[]>; loadingLabels: ReadonlySet<string>; labelErrors: ReadonlyMap<string, string>;
   onLoadLabelValues(label: string, slot?: number): void;
   onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
+  autoRun: FormulaAutoRun;
+  isAutoRunCurrent(key: string): boolean;
 }) {
   const analysis = query.sourceKind === "analysis" ? query.analysis : undefined;
   const resolvedAnalysis = resolvedQuery.sourceKind === "analysis" ? resolvedQuery.analysis : undefined;
@@ -1194,14 +1227,9 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   const patchEquation = (changes: Partial<BayouChartEquation>) => commit({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : analysis && changes.groupBy ? { ...input, groupBy: changes.groupBy } : input) });
   const ready = !problem && !disabled && !loading && !templateError;
-  const refreshKey = JSON.stringify([query.namespaceId, query.timeMode, query.offsetSeconds, query.ranking, equation,
-    resolvedQuery.namespaceId, resolvedQuery.offsetSeconds, resolvedEquation, analysis?.operation]);
-  const [autoRun] = React.useState(() => new FormulaAutoRun(refreshKey));
-  const latestPatch = React.useRef(onPatch);
-  latestPatch.current = onPatch;
+  const refreshKey = formulaRunKey(query, resolvedQuery);
   React.useEffect(() => {
-    autoRun.update(refreshKey, ready, () => latestPatch.current({}, true));
-    return () => autoRun.cancel();
+    autoRun.update(refreshKey, ready, () => onPatch({}, true), () => isAutoRunCurrent(refreshKey));
   }, [autoRun, refreshKey, ready]);
   const runNow = () => { if (ready) autoRun.runNow(refreshKey, () => onPatch({}, true)); };
   return h("div", { style: { ...STYLES.root, gap: 12 } },
@@ -1372,11 +1400,18 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     const to = live.current.range?.to.toDate() ?? new Date();
     return { from: live.current.range?.from.toDate() ?? new Date(to.getTime() - 60 * 60_000), to };
   }
+  // Builder can unmount when Code opens; its validated debounce belongs to the target editor.
+  const [autoRun] = React.useState(() => new FormulaAutoRun(currentFormulaRunKey(query, datasource)));
+  React.useLayoutEffect(() => {
+    autoRun.markRun(currentFormulaRunKey(live.current.query, datasource));
+    return () => autoRun.cancel();
+  }, [autoRun, datasource]);
   const [session] = React.useState(() => new EditorSession({
     get datasource() { return live.current.datasource; },
     query: () => live.current.query,
     range: editorRange,
     commit: (next, run) => {
+      if (run) autoRun.markRun(currentFormulaRunKey(next, live.current.datasource));
       live.current.onChange(next);
       if (run) live.current.onRunQuery();
     },
@@ -1403,15 +1438,18 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const pinnedVersion = target.version?.mode === "number" ? target.version.number : undefined;
   const historyKey = derived && pinnedVersion !== undefined && pinnedVersion !== derived.currentVersion
     ? `${scopeContext}/${derivedId}/${pinnedVersion}` : "";
-  const [history, setHistory] = React.useState<{ key: string; version?: BayouDerivedVersionMetadata; error?: string } | null>(null);
+  const [history, setHistory] = React.useState<{ datasource: QueryEditorProps["datasource"]; key: string; version?: BayouDerivedVersionMetadata; error?: string } | null>(null);
+  const [versionSelection, setVersionSelection] = React.useState<{ originKey: string; scope: string; loading: boolean; error?: string } | null>(null);
+  const versionRequest = React.useRef(0);
+  React.useEffect(() => () => { ++versionRequest.current; }, [datasource]);
   React.useEffect(() => {
-    if (!historyKey) return;
+    if (!historyKey || (history?.datasource === datasource && history.key === historyKey && history.version)) return;
     let cancelled = false;
     void datasource.getDerivedVersions(scopeContext, derivedId).then(versions => {
       if (cancelled) return;
       const version = versions.find(item => item.version === pinnedVersion);
-      setHistory(version ? { key: historyKey, version } : { key: historyKey, error: "Saved equation version is unavailable." });
-    }, () => { if (!cancelled) setHistory({ key: historyKey, error: "Could not load saved equation version metadata." }); });
+      setHistory(version ? { datasource, key: historyKey, version } : { datasource, key: historyKey, error: "Saved equation version is unavailable." });
+    }, () => { if (!cancelled) setHistory({ datasource, key: historyKey, error: "Could not load saved equation version metadata." }); });
     return () => { cancelled = true; };
   }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion]);
 
@@ -1424,7 +1462,69 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   function patch(changes: Partial<BayouQuery>, run = true) {
     if ("definitionId" in changes || "version" in changes) session.clearSelectionState();
+    const current = session.query();
+    // Entering Formula or Analysis from the catalog is a mount, not an edit.
+    if (!run && changes.sourceKind && current.sourceKind !== "inline_equation" && current.sourceKind !== "analysis") {
+      autoRun.markRun(currentFormulaRunKey({ ...current, ...changes }, datasource));
+    }
     session.patchTarget(changes, run);
+  }
+
+  async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {
+    const origin = session.query();
+    const originKey = codeDraftTargetKey(origin);
+    const request = ++versionRequest.current;
+    const number = version.mode === "number" ? version.number : definition.currentVersion;
+    let shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata = definition;
+    if (number !== definition.currentVersion) {
+      const key = `${scopeContext}/${definition.definitionId}/${number}`;
+      const selection = { originKey, scope: scopeContext };
+      const stillSelected = () => versionRequest.current === request && live.current.datasource === datasource
+        && codeDraftTargetKey(session.query()) === originKey && resolveTemplate(origin.namespaceId ?? "") === scopeContext
+        && resolveTemplate(origin.definitionId ?? "") === definition.definitionId;
+      let historical = history?.datasource === datasource && history.key === key ? history.version : undefined;
+      if (!historical) {
+        setVersionSelection({ ...selection, loading: true });
+        try {
+          historical = (await datasource.getDerivedVersions(scopeContext, definition.definitionId)).find(item => item.version === number);
+        } catch {
+          if (stillSelected()) setVersionSelection({ ...selection, loading: false, error: "Could not load saved equation version metadata." });
+          return;
+        }
+        if (!stillSelected()) return;
+        if (!historical) {
+          setVersionSelection({ ...selection, loading: false, error: "Saved equation version is unavailable." });
+          return;
+        }
+      }
+      setHistory({ datasource, key, version: historical });
+      shape = historical;
+    }
+    setVersionSelection(null);
+    const dimensions = new Set(shape.dimensions.map(({ name }) => name));
+    const keepGroup = (group: string) => {
+      if (!hasTemplate(group)) return dimensions.has(group);
+      try {
+        const scoped = datasource.applyTemplateVariables({ refId: origin.refId, sourceKind: "derived_metric", groupBy: [group] }).groupBy;
+        return !!scoped?.length && scoped.every(label => dimensions.has(label));
+      } catch { return false; }
+    };
+    const groupBy = origin.groupBy?.filter(keepGroup);
+    const filters = origin.filters?.filter(filter => dimensions.has(resolveTemplate(filter.label)));
+    const widthCompatible = (value: number | string, parse: typeof bucketSeconds) => {
+      try {
+        const seconds = parse(typeof value === "string" ? resolveTemplate(value) : value);
+        return seconds !== undefined && seconds % shape.minimumGranularitySeconds === 0;
+      } catch { return false; }
+    };
+    patch({ version,
+      ...(groupBy?.length !== origin.groupBy?.length ? { groupBy: groupBy?.length ? groupBy : undefined } : {}),
+      ...(filters?.length !== origin.filters?.length ? { filters } : {}),
+      ...(origin.bucketSeconds !== undefined && !widthCompatible(origin.bucketSeconds, bucketSeconds) ? { bucketSeconds: undefined } : {}),
+      ...(origin.offsetSeconds !== undefined && !widthCompatible(origin.offsetSeconds, parseOffsetDuration) ? { offsetSeconds: undefined } : {}),
+      ...(origin.ranking && (!groupBy?.length || shape.analysis) ? { ranking: undefined } : {}),
+      ...(shape.analysis ? { sampling: "off", timeMode: shape.analysis.timeMode ?? origin.timeMode } : {}),
+    });
   }
 
   return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
@@ -1439,7 +1539,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       namespacesLoading: state.namespacesLoading,
       namespacesError: state.namespacesError,
       definitions: state.definitions,
-      historicalDerived: historyKey ? history?.key === historyKey ? { loading: false, version: history.version, error: history.error } : { loading: true } : undefined,
+      historicalDerived: historyKey ? history?.datasource === datasource && history.key === historyKey ? { loading: false, version: history.version, error: history.error } : { loading: true } : undefined,
+      derivedVersionSelection: versionSelection?.originKey === codeDraftTargetKey(target) && versionSelection.scope === scopeContext ? versionSelection : undefined,
       loading: state.definitionsLoading,
       definitionsError: state.definitionsError,
       labelValues: state.labelValues,
@@ -1448,6 +1549,9 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       explorer: state.explorer,
       editingFunctionIndex: state.editingFunctionIndex,
       onPatch: patch,
+      onDerivedVersion: selectDerivedVersion,
+      autoRun,
+      isAutoRunCurrent: (key: string) => datasource === live.current.datasource && key === currentFormulaRunKey(session.query(), datasource),
       onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
       onRetryNamespaces: () => session.retryNamespaces(),
       onRetryDefinitions: () => session.retryDefinitions(),
