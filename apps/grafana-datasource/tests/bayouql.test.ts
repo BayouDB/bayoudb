@@ -48,7 +48,7 @@ const roundTrips = [
   // formula percent labels, and whole-range set comparison over pinned metrics.
   `namespace $namespace\nmetric id("${latency.definitionId}") @current {region in ($region), platform in ($platform)} select avg() by ($label) every $interval`,
   `${setInputs}\nanalysis set(A,B) intersection_ratio range legend "Returning players"`,
-  `${inputA}\n${inputB}\nanalysis correlation(A,B) every $interval legend "Correlation"`,
+  `${inputA.replace("(region)", "(region, service)")}\n${inputB.replace("(region)", "(service, region)")}\nanalysis correlation(A,B) every $interval legend "Correlation"`,
   ...["slope", "line", "time_to_threshold threshold -4.2e1"].map(option => `${inputA}\nanalysis trend(A) ${option} every auto`),
   ...["compliance", "burn_rate", "budget_remaining"].map(option => `${inputA}\n${inputB}\nanalysis slo(A,B) ${option} objective .999 range`),
   ...["union", "intersection", "difference", "jaccard"].map(option => `${setInputs}\nanalysis set(A,B) ${option} identity "Player IDs" every 5m`),

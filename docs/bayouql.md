@@ -67,7 +67,7 @@ analysis slo(A, B) burn_rate objective 0.999
 every 5m
 ```
 
-Analysis uses the same `let` version rules as formulas. Its inputs use the same grouping in the same order. Choose the operation that matches the inputs:
+Analysis uses the same `let` version rules as formulas. Its inputs must select the same grouping names, but their order may differ. Choose the operation that matches the inputs:
 
 | Operation | Inputs and options |
 | --- | --- |

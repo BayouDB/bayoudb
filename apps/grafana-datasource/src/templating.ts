@@ -55,7 +55,12 @@ export class BayouTemplating {
   }
 
   filters(filters: BayouFilter[] = []): BayouFilter[] {
-    return filters.map((filter) => filter.values.length ? { ...filter, label: this.scalar(filter.label), values: this.list(filter.values) } : { ...filter, values: [] });
+    return filters.map((filter) => {
+      if (!filter.values.length) return { ...filter, values: [] };
+      const label = this.scalar(filter.label);
+      if (!label) throw new Error(`Filter label${filter.label ? ` ${filter.label}` : ""} must not be empty`);
+      return { ...filter, label, values: this.list(filter.values) };
+    });
   }
 
   expression(expression: string): string {

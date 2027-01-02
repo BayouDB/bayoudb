@@ -54,6 +54,24 @@ test("unknown, empty, multi-valued scalar and over-budget substitutions fail ins
   expect(hasTemplate("[[region]]")).toBe(true);
 });
 
+test("populated filters reject empty resolved labels without rejecting empty values or unfinished rows", () => {
+  const template = new BayouTemplating(templateService({ dimension: "", emptyValue: "" }));
+  const filter = { label: "$dimension", op: "in" as const, values: ["EU"] };
+  const input = { slot: 0, aggregation: { kind: "avg" as const }, filters: [filter], groupBy: [] };
+  for (const target of [
+    { refId: "A", filters: [filter] },
+    { refId: "A", sourceKind: "derived_metric", filters: [filter] },
+    { refId: "A", sourceKind: "inline_equation", equation: { expression: "A", inputs: [input] } },
+    { refId: "A", sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } },
+  ] satisfies BayouQuery[]) {
+    expect(() => template.query(target)).toThrow("Filter label $dimension must not be empty");
+  }
+  const unfinished = { ...filter, values: [] };
+  expect(template.filters([unfinished, { ...filter, label: "region", values: ["$emptyValue"] }])).toEqual([
+    unfinished, { ...filter, label: "region", values: [""] },
+  ]);
+});
+
 test("only finite numeric constants can substitute into arithmetic", () => {
   const template = new BayouTemplating(templateService({ scale: 42.5, negative: "-2", attack: "1 + B", nan: "NaN" }));
   expect(template.expression("A * $scale / $negative")).toBe("A * (42.5) / (-2)");

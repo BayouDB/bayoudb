@@ -325,6 +325,7 @@ function SmartFunction({ id, charted, labels, timeMode, ranksVersions, templateO
     onToggle();
   };
   const keys = charted.groupBy ?? [];
+  const groupOptions = [...new Set([...labels, ...keys.filter(key => !hasTemplate(key))])];
   const values = charted.kind === "percentiles" ? charted.values : [];
   const changeArguments = (next: BayouFunction) => {
     const nextValues = next.kind === "percentiles" ? next.values : [];
@@ -378,14 +379,14 @@ function SmartFunction({ id, charted, labels, timeMode, ranksVersions, templateO
       ) : null,
       h("div", { style: STYLES.section },
         h("span", { style: STYLES.sectionLabel }, "Group by"),
-        labels.length === 0
+        groupOptions.length === 0
           ? h("span", { style: STYLES.muted }, "Metric declares no labels")
-          : h("div", { style: STYLES.tags }, labels.map((label) => {
+          : h("div", { style: STYLES.tags }, groupOptions.map((label) => {
             const selected = keys.includes(label);
             return tag(label, selected, `${selected ? "Ungroup" : "Group"} ${charted.kind} by ${label}`, false, () => changeArguments(chartedFunction(
               charted.kind,
               values,
-              [...labels.filter((name) => name === label ? !selected : keys.includes(name)), ...keys.filter(hasTemplate)],
+              selected ? keys.filter(name => name !== label) : [...keys, label],
             )));
           })),
         templateOptions.length || keys.some(hasTemplate) ? h(FilterValues, { id: `bayou-${id}-${charted.kind}-group-variable`, label: `${charted.kind} grouping variable`,
@@ -610,6 +611,7 @@ function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata,
   const version = query.version ?? { mode: "current" };
   let projection: string[];
   let grouping: string[];
+  let granularities: number[];
   if (definition.kind === "derived_metric") {
     if (version.mode === "all") return "Saved equations require a single version. Choose Current or a specific version.";
     if (!shape) return "The selected saved equation version is unavailable.";
@@ -623,6 +625,7 @@ function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata,
     }
     projection = shape.dimensions.map(({ name }) => name);
     grouping = query.groupBy ?? [];
+    granularities = [shape.minimumGranularitySeconds];
   } else {
     const versions = selectedVersions(definition, version);
     if (!versions.length) return "The selected metric version is unavailable. Choose another version.";
@@ -633,7 +636,17 @@ function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata,
     if (incompatible) return `The selected metric version does not support ${incompatible.kind}(). Remove the function to run this query.`;
     projection = versions[0]!.labels.map(({ name }) => name);
     grouping = functions.flatMap(fn => fn.groupBy ?? []);
+    granularities = versions.map(item => item.granularitySeconds);
   }
+  if (query.timeMode !== "range") {
+    const bucket = bucketSeconds(query.bucketSeconds);
+    if (bucket === undefined && new Set(granularities).size > 1) return "Choose an explicit bucket for history with different stored resolutions.";
+    const incompatible = granularities.find(width => bucket !== undefined && bucket % width !== 0);
+    if (incompatible !== undefined) return `The bucket must be a multiple of stored resolution ${formatDuration(incompatible)}.`;
+  }
+  const offset = parseOffsetDuration(query.offsetSeconds);
+  const incompatibleOffset = granularities.find(width => offset && offset % width !== 0);
+  if (incompatibleOffset !== undefined) return `The time offset must be a multiple of stored resolution ${formatDuration(incompatibleOffset)}.`;
   const undeclared = [...grouping, ...completeFilters(query).map(({ label }) => label)].find(label => !projection.includes(label));
   if (undeclared !== undefined) return `The selected version does not declare “${undeclared}”. Remove it from grouping or filters to run this query.`;
 }
@@ -792,17 +805,21 @@ export function QueryEditorForm({
           onPatch({ sourceKind: definition?.kind ?? "metric" });
           return;
         }
+        const inputVersion = version.mode === "number" ? metadata : base?.versions.find(item => item.version === base.currentVersion);
         if (mode.value === "analysis") {
+          const numeric = inputVersion?.valueType === "numeric" ? inputVersion : undefined;
           onPatch({ sourceKind: "analysis", timeMode: query.analysis && ["slo", "set"].includes(query.analysis.operation.kind) ? query.timeMode : "series", analysis: query.analysis ?? {
             operation: { kind: "trend", output: "slope" }, inputs: [{ slot: 0,
-              definitionId: metadata?.valueType === "numeric" ? base?.definitionId : undefined,
-              version: metadata?.version, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } }, false);
+              definitionId: numeric ? query.definitionId : undefined,
+              version: numeric?.version, aggregation: { kind: "avg" }, filters: [], groupBy: [] }] } }, false);
           return;
         }
-        const first = aggregations.find(item => item.kind !== "top_values");
+        const valueType = inputVersion?.valueType ?? "numeric";
+        const first = aggregations.find((item): item is Exclude<BayouFunction, { kind: "top_values" }> =>
+          valueType === "string" ? item.kind === "approx_distinct" : NUMERIC_FUNCTIONS.some(option => option.value === item.kind));
         const initial: BayouChartEquation = { expression: "A / B * 100", inputs: [
-          { slot: 0, definitionId: base?.definitionId, version: query.version?.mode === "number" ? metadata?.version : base?.currentVersion,
-            aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? "sum" }, filters: base ? query.filters ?? [] : [], groupBy: first?.groupBy ?? [] },
+          { slot: 0, definitionId: inputVersion ? query.definitionId : undefined, version: inputVersion?.version,
+            aggregation: first?.kind === "percentiles" ? { kind: "percentiles", values: [first.values[0]!] } : { kind: first?.kind ?? (valueType === "string" ? "approx_distinct" : "sum") }, filters: inputVersion ? query.filters ?? [] : [], groupBy: first?.groupBy ?? [] },
           { slot: 1, aggregation: { kind: "sum" }, filters: [], groupBy: [] },
         ] };
         onPatch({ sourceKind: "inline_equation", equation: query.equation ?? initial }, false);
@@ -1405,13 +1422,17 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
               value: input.definitionId ?? null, createCustomValue: true, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
               onChange: (option) => {
                 const next = catalog.find((item) => item.definitionId === resolveTemplate(option.value));
-                if (hasTemplate(option.value)) {
-                  patchInput(input.slot, { definitionId: option.value, version: input.version ?? next?.currentVersion ?? 1 });
+                if (!next) {
+                  if (hasTemplate(option.value)) patchInput(input.slot, { definitionId: option.value, version: input.version ?? 1 });
                   return;
                 }
-                if (!next) return;
-                const version = next.versions.find((item) => item.version === next.currentVersion)!;
-                patchInput(input.slot, { definitionId: next.definitionId, version: version.version,
+                if (next === definition) {
+                  if (option.value !== input.definitionId) patchInput(input.slot, { definitionId: option.value });
+                  return;
+                }
+                const version = next.versions.find((item) => item.version === next.currentVersion);
+                if (!version) return;
+                patchInput(input.slot, { definitionId: option.value, version: version.version,
                   aggregation: { kind: analysis?.operation.kind === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" }, filters: [] });
               } }),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-function`, label: `${letter} aggregate`, options: functions,

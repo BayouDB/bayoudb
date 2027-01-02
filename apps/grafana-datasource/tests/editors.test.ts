@@ -493,7 +493,7 @@ test("Builder independently edits and removes repeated functions and keeps them 
   (edit[0]!.props.onClick as () => void)();
   expect(editing.at(-1)).toBe(0);
   (control(tree, "Group sum by region")!.props.onClick as () => void)();
-  expect(patches.at(-1)?.aggregations).toEqual([aggregations[0], { kind: "sum", groupBy: ["region", "platform"] }]);
+  expect(patches.at(-1)?.aggregations).toEqual([aggregations[0], { kind: "sum", groupBy: ["platform", "region"] }]);
   (elements(tree, "button").filter(node => node.props["aria-label"] === "Remove sum")[1]!.props.onClick as () => void)();
   expect(patches.at(-1)?.aggregations).toEqual([aggregations[0]]);
   choose(dropdown(tree, "bayou-add-function"), "max");
@@ -1266,6 +1266,45 @@ test("templates stay editable in namespace, metric, and filter choices without b
   expect(result.patches.at(-1)!.filters![0]!.values).toEqual(["$region", "prefix-${region}"]);
   choose(dropdown(result.tree, "bayou-metric"), "$metric");
   expect(result.patches).toHaveLength(1);
+});
+
+test("switching from a templated metric initializes Formula and Analysis with the authored selector and numbered pin", async () => {
+  const resolveTemplate = (value: string) => value === "$metric" ? baseQuery.definitionId! : value;
+  const query: BayouQuery = { ...baseQuery, definitionId: "$metric", version: { mode: "number", number: 1 },
+    aggregations: [{ kind: "avg", groupBy: ["region"] }], filters: [{ label: "region", op: "in", values: ["EU"] }] };
+  const view = await render({ query, resolveTemplate });
+  for (const mode of ["Formula", "Analysis"]) {
+    (elements(view.tree, "button").find(node => text(node) === mode)!.props.onClick as () => void)();
+    const patch = view.patches.at(-1)!;
+    const input = (mode === "Formula" ? patch.equation : patch.analysis)?.inputs[0];
+    expect(input).toMatchObject({ definitionId: "$metric", version: 1, aggregation: { kind: "avg" } });
+    if (mode === "Formula") expect(input).toMatchObject({ filters: query.filters!, groupBy: ["region"] });
+  }
+  const [metric] = definitions;
+  if (metric?.kind !== "metric") throw new Error("Expected a metric fixture");
+  const stringMetric: BayouDefinitionMetadata = { ...metric, versions: [{ ...metric.versions[1]!, valueType: "string" }] };
+  const stringView = await render({ query: { ...query, version: { mode: "current" }, aggregations: [{ kind: "count" }] },
+    resolveTemplate, definitions: [stringMetric] });
+  (elements(stringView.tree, "button").find(node => text(node) === "Formula")!.props.onClick as () => void)();
+  expect(stringView.patches.at(-1)?.equation?.inputs[0]).toMatchObject({ definitionId: "$metric", version: 3, aggregation: { kind: "approx_distinct" } });
+});
+
+test("Formula and Analysis preserve input options when only the metric selector spelling changes", async () => {
+  const templates = new BayouTemplating(templateService({ metric: baseQuery.definitionId! }));
+  const input = { slot: 0, definitionId: "$metric", version: 1, aggregation: { kind: "avg" as const },
+    filters: [{ label: "region", op: "in" as const, values: ["EU"] }], groupBy: ["region"], offsetSeconds: 30 };
+  for (const query of [
+    { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", inputs: [input] } },
+    { ...baseQuery, sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } },
+  ] satisfies BayouQuery[]) {
+    const view = await render({ query, resolveTemplate: value => templates.scalar(value), resolvedQuery: templates.query(query) });
+    const select = dropdown(view.tree, "equation-A-A-metric");
+    const changedInput = () => (view.patches.at(-1)?.equation ?? view.patches.at(-1)?.analysis)?.inputs[0];
+    choose(select, baseQuery.definitionId!);
+    expect(changedInput()).toEqual({ ...input, definitionId: baseQuery.definitionId! });
+    choose(select, definitions[1]!.definitionId);
+    expect(changedInput()).toEqual({ ...input, definitionId: definitions[1]!.definitionId, version: 1, aggregation: { kind: "sum" }, filters: [] });
+  }
 });
 
 test("metric and saved-equation rollups preserve selected variables and duration text", async () => {
@@ -2091,6 +2130,96 @@ test("Builder guards saved-analysis runs using effective sampling and the select
     expect(pinned.runs).toEqual([pinned.commits.at(-1)!]);
     expect(pinned.runs[0]).toMatchObject({ version: { mode: "number", number: 1 }, sampling: "off", bucketSeconds: 300 });
   } finally { pinned.close(); }
+});
+
+test("Builder blocks incompatible buckets and offsets after a metric variable changes stored resolution", async () => {
+  const [metric] = definitions;
+  if (metric?.kind !== "metric") throw new Error("Expected a metric fixture");
+  const other: BayouDefinitionMetadata = { ...metric, definitionId: definitions[1]!.definitionId, versions: [{ ...metric.versions[1]!, version: 1 }] };
+  const values = { source: metric.definitionId, bucket: "30s", offset: "30s" };
+  const templates = new BayouTemplating(templateService(values));
+  const query: BayouQuery = { ...baseQuery, definitionId: "$source", version: { mode: "number", number: 1 },
+    bucketSeconds: "$bucket", offsetSeconds: "$offset" };
+  const editor = await targetEditor(query, { getQueryDefinitions: async () => [metric, other],
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+  const redraw = () => editor.redraw().tree;
+  const editGrouping = () => {
+    (control(redraw(), "Edit sum")!.props.onClick as () => void)();
+    (control(redraw(), "Group sum by region")!.props.onClick as () => void)();
+  };
+  try {
+    expect(text(redraw())).not.toContain("must be a multiple of stored resolution");
+    values.source = other.definitionId;
+    expect(text(redraw())).toContain("The bucket must be a multiple of stored resolution 1m.");
+    expect(editor.commits).toEqual([]);
+    editGrouping();
+    expect(editor.commits).toEqual([{ ...query, aggregations: [{ kind: "sum", groupBy: ["region"] }] }]);
+    expect(editor.runs).toEqual([]);
+    values.bucket = "60s";
+    expect(text(redraw())).toContain("The time offset must be a multiple of stored resolution 1m.");
+    choose(dropdown(redraw(), "bayou-rollup"), "range");
+    expect(editor.runs).toEqual([]);
+    expect(text(redraw())).toContain("The time offset must be a multiple of stored resolution 1m.");
+    choose(dropdown(redraw(), "offset-Time-offset"), "1m");
+    expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+  } finally { editor.close(); }
+});
+
+test("Builder validates every historical resolution and the pinned derived minimum before running", async () => {
+  const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId, minimumGranularitySeconds: 120 };
+  const cases = [
+    { query: { ...baseQuery, version: { mode: "all" as const } }, message: "Choose an explicit bucket for history with different stored resolutions.", wrong: "30" },
+    { query: { ...derivedQuery, version: { mode: "number" as const, number: 1 }, bucketSeconds: 60 }, message: "The bucket must be a multiple of stored resolution 2m.", wrong: "180" },
+  ];
+  for (const { query, message, wrong } of cases) {
+    const editor = await targetEditor(query, { getDerivedVersions: async () => [historical] });
+    const redraw = () => editor.redraw().tree;
+    try {
+      redraw();
+      await Bun.sleep(0);
+      expect(text(redraw())).toContain(message);
+      choose(dropdown(redraw(), "bayou-rollup"), wrong);
+      expect(editor.runs).toEqual([]);
+      choose(dropdown(redraw(), "bayou-rollup"), "120");
+      expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+    } finally { editor.close(); }
+  }
+});
+
+test("Builder keeps stale literal function grouping removable without dropping other keys or percentile settings", async () => {
+  const [metric, other] = definitions;
+  if (metric?.kind !== "metric" || other?.kind !== "metric") throw new Error("Expected metric fixtures");
+  const platformOnly = { ...other, versions: other.versions.map(version => ({ ...version, labels: labels.slice(1) })) };
+  for (const replacement of [other, platformOnly]) {
+    const values = { source: metric.definitionId };
+    const templates = new BayouTemplating(templateService(values));
+    const ranking = { direction: "top", by: "range", limit: 5, percentile: 0.95 } as const;
+    const fn = { kind: "percentiles" as const, values: [0.5, 0.95], groupBy: ["region", "platform"], ranking };
+    const query: BayouQuery = { ...baseQuery, definitionId: "$source", aggregations: [fn] };
+    const editor = await targetEditor(query, { getQueryDefinitions: async () => [metric, replacement],
+      resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+    const redraw = () => editor.redraw().tree;
+    const click = (label: string) => (control(redraw(), label)!.props.onClick as () => void)();
+    try {
+      values.source = replacement.definitionId;
+      expect(text(redraw())).toContain("does not declare “region”");
+      click("Edit percentiles");
+      expect(control(redraw(), "Ungroup percentiles by region")?.props["aria-pressed"]).toBe(true);
+      click("Ungroup percentiles by platform");
+      expect(editor.commits.at(-1)?.aggregations).toEqual([{ ...fn, groupBy: ["region"] }]);
+      expect(editor.runs).toEqual([]);
+      if (replacement === platformOnly) {
+        click("Group percentiles by platform");
+        expect(editor.commits.at(-1)?.aggregations).toEqual([fn]);
+        expect(editor.runs).toEqual([]);
+      }
+      click("Ungroup percentiles by region");
+      expect(editor.commits.at(-1)?.aggregations).toEqual(replacement === platformOnly ? [{ ...fn, groupBy: ["platform"] }] : [
+        { kind: "percentiles", values: fn.values, ranking: undefined },
+      ]);
+      expect(editor.runs).toEqual([editor.commits.at(-1)!]);
+    } finally { editor.close(); }
+  }
 });
 
 test("Builder shows undeclared derived grouping after variable discovery and runs only after removal", async () => {
